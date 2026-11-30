@@ -2,9 +2,12 @@ package abstract
 
 import (
 	"context"
+	"encoding/json"
 	"errors"
 	"fmt"
 	"net"
+	"os"
+	"path/filepath"
 	"slices"
 	"strings"
 	"sync"
@@ -17,6 +20,7 @@ import (
 	"github.com/datazip-inc/olake/destination"
 	"github.com/datazip-inc/olake/types"
 	"github.com/datazip-inc/olake/utils/errs"
+	"github.com/spf13/viper"
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 )
@@ -774,4 +778,91 @@ func TestDiscoverSampledBucketsContextEndsBetweenBuckets(t *testing.T) {
 			assert.Equal(t, map[string][]string{"a": {bucketColumn(first)}, "b": {bucketColumn(first)}, "c": {bucketColumn(first)}}, sampledColumns(streams))
 		})
 	}
+}
+
+func TestClearStateGlobal(t *testing.T) {
+	t.Run("clearing all streams resets global state and persists cleared state file", func(t *testing.T) {
+		stateFile := filepath.Join(t.TempDir(), "state.json")
+		prevStatePath := viper.GetString(constants.StatePath)
+		viper.Set(constants.StatePath, stateFile)
+		t.Cleanup(func() { viper.Set(constants.StatePath, prevStatePath) })
+
+		state := &types.State{
+			RWMutex: &sync.RWMutex{},
+			Type:    types.GlobalType,
+			Version: constants.LatestStateVersion,
+		}
+		state.SetGlobal(map[string]any{"consumer_group_id": "olake-consumer-group-123"}, "topics.orders", "topics.users")
+
+		driver := NewAbstractDriver(context.Background(), stubDriver{typ: "kafka"})
+		driver.SetupState(state)
+
+		dropStreams := []types.StreamInterface{
+			types.NewStream("orders", "topics", nil).Wrap(0),
+			types.NewStream("users", "topics", nil).Wrap(0),
+		}
+		newState, err := driver.ClearState(dropStreams)
+		require.NoError(t, err)
+		require.NotNil(t, newState.Global)
+		assert.Nil(t, newState.Global.State)
+		assert.Equal(t, 0, newState.Global.Streams.Len())
+
+		newState.LogState()
+		raw, err := os.ReadFile(stateFile)
+		require.NoError(t, err)
+
+		var persisted map[string]any
+		require.NoError(t, json.Unmarshal(raw, &persisted))
+		globalMap, ok := persisted["global"].(map[string]any)
+		require.True(t, ok)
+		assert.Nil(t, globalMap["state"])
+		assert.Empty(t, globalMap["streams"])
+	})
+
+	t.Run("clearing subset of streams preserves global state for remaining streams", func(t *testing.T) {
+		stateFile := filepath.Join(t.TempDir(), "state.json")
+		prevStatePath := viper.GetString(constants.StatePath)
+		viper.Set(constants.StatePath, stateFile)
+		t.Cleanup(func() { viper.Set(constants.StatePath, prevStatePath) })
+
+		state := &types.State{
+			RWMutex: &sync.RWMutex{},
+			Type:    types.GlobalType,
+			Version: constants.LatestStateVersion,
+		}
+		savedGlobal := map[string]any{"consumer_group_id": "olake-consumer-group-123"}
+		state.SetGlobal(savedGlobal, "topics.orders", "topics.users")
+
+		driver := NewAbstractDriver(context.Background(), stubDriver{typ: "kafka"})
+		driver.SetupState(state)
+
+		newState, err := driver.ClearState([]types.StreamInterface{
+			types.NewStream("orders", "topics", nil).Wrap(0),
+		})
+		require.NoError(t, err)
+		require.NotNil(t, newState.Global)
+		assert.Equal(t, savedGlobal, newState.Global.State)
+		assert.True(t, newState.Global.Streams.Exists("topics.users"))
+		assert.False(t, newState.Global.Streams.Exists("topics.orders"))
+	})
+
+	t.Run("clearing with nil global streams resets global state", func(t *testing.T) {
+		state := &types.State{
+			RWMutex: &sync.RWMutex{},
+			Type:    types.GlobalType,
+			Global: &types.GlobalState{
+				State: map[string]any{"consumer_group_id": "olake-consumer-group-123"},
+			},
+		}
+
+		driver := NewAbstractDriver(context.Background(), stubDriver{typ: "kafka"})
+		driver.SetupState(state)
+
+		newState, err := driver.ClearState([]types.StreamInterface{
+			types.NewStream("orders", "topics", nil).Wrap(0),
+		})
+		require.NoError(t, err)
+		require.NotNil(t, newState.Global)
+		assert.Nil(t, newState.Global.State)
+	})
 }

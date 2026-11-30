@@ -2,6 +2,7 @@ package protocol
 
 import (
 	"fmt"
+	"sync"
 
 	"github.com/datazip-inc/olake/destination"
 	"github.com/datazip-inc/olake/types"
@@ -31,7 +32,8 @@ var clearCmd = &cobra.Command{
 		}
 
 		state = &types.State{
-			Type: types.StreamType,
+			RWMutex: &sync.RWMutex{},
+			Type:    types.StreamType,
 		}
 		if statePath != "" {
 			if err = utils.UnmarshalFile(statePath, state, false); err != nil {

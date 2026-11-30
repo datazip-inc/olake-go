@@ -1,9 +1,13 @@
 package driver
 
 import (
+	"context"
 	"encoding/json"
+	"sync"
 	"testing"
 
+	"github.com/datazip-inc/olake/drivers/abstract"
+	"github.com/datazip-inc/olake/types"
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 	"github.com/twmb/franz-go/pkg/kgo"
@@ -150,4 +154,66 @@ func TestParseKafkaData(t *testing.T) {
 			assert.Equal(t, tt.wantKeyFields, keyFields)
 		})
 	}
+}
+
+func TestResolveConsumerGroupIDAfterClearState(t *testing.T) {
+	roundTripState := func(t *testing.T, state *types.State) *types.State {
+		t.Helper()
+		raw, err := json.Marshal(state)
+		require.NoError(t, err)
+
+		var loaded types.State
+		require.NoError(t, json.Unmarshal(raw, &loaded))
+		loaded.RWMutex = &sync.RWMutex{}
+		return &loaded
+	}
+
+	t.Run("clearing all streams removes saved consumer_group_id so next sync generates a fresh group", func(t *testing.T) {
+		k := &Kafka{config: &Config{}}
+		driver := abstract.NewAbstractDriver(context.Background(), k)
+
+		initialState := &types.State{
+			RWMutex: &sync.RWMutex{},
+			Type:    types.GlobalType,
+			Global: &types.GlobalState{
+				State:   map[string]any{"consumer_group_id": "olake-consumer-group-100"},
+				Streams: types.NewSet("topics.orders"),
+			},
+		}
+		driver.SetupState(initialState)
+		assert.Equal(t, "olake-consumer-group-100", k.resolveConsumerGroupID())
+
+		clearedState, err := driver.ClearState([]types.StreamInterface{
+			types.NewStream("orders", "topics", nil).Wrap(0),
+		})
+		require.NoError(t, err)
+
+		driver.SetupState(roundTripState(t, clearedState))
+		nextGroupID := k.resolveConsumerGroupID()
+		assert.NotEqual(t, "olake-consumer-group-100", nextGroupID)
+		assert.Contains(t, nextGroupID, "olake-consumer-group-")
+	})
+
+	t.Run("clearing subset of streams preserves saved consumer_group_id", func(t *testing.T) {
+		k := &Kafka{config: &Config{}}
+		driver := abstract.NewAbstractDriver(context.Background(), k)
+
+		initialState := &types.State{
+			RWMutex: &sync.RWMutex{},
+			Type:    types.GlobalType,
+			Global: &types.GlobalState{
+				State:   map[string]any{"consumer_group_id": "olake-consumer-group-100"},
+				Streams: types.NewSet("topics.orders", "topics.users"),
+			},
+		}
+		driver.SetupState(initialState)
+
+		clearedState, err := driver.ClearState([]types.StreamInterface{
+			types.NewStream("orders", "topics", nil).Wrap(0),
+		})
+		require.NoError(t, err)
+
+		driver.SetupState(roundTripState(t, clearedState))
+		assert.Equal(t, "olake-consumer-group-100", k.resolveConsumerGroupID())
+	})
 }

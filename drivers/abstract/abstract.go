@@ -282,10 +282,17 @@ func (a *AbstractDriver) ClearState(streams []types.StreamInterface) (*types.Sta
 		dropStreams[stream.ID()] = true
 	}
 
-	// if global state exists (in case of relational sources)
-	if a.state.Global != nil && a.state.Global.Streams != nil {
-		for streamID := range dropStreams {
-			a.state.Global.Streams.Remove(streamID)
+	// if global state exists (e.g. relational CDC positions or Kafka consumer group)
+	if a.state.Global != nil {
+		if a.state.Global.Streams != nil {
+			for streamID := range dropStreams {
+				a.state.Global.Streams.Remove(streamID)
+			}
+		}
+		if a.state.Global.Streams == nil || a.state.Global.Streams.Len() == 0 {
+			// Clear global cursor/metadata only when no synced streams remain, keeping Global
+			// non-nil so LogState persists the reset instead of treating the state as zero.
+			a.state.Global.State = nil
 		}
 	}
 

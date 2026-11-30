@@ -26,6 +26,27 @@ func (k *Kafka) ChangeStreamConfig() (bool, bool, bool) {
 	return false, true, false // parallel change streams supported
 }
 
+func (k *Kafka) resolveConsumerGroupID() string {
+	// NOTE: in kafka we are giving priority of available consumer group id from state over config
+	if k.state != nil {
+		if globalState := k.state.GetGlobal(); globalState != nil && globalState.State != nil {
+			if stateMap, ok := globalState.State.(map[string]any); ok {
+				if consumerGroupID, exists := stateMap["consumer_group_id"]; exists {
+					if gID, ok := consumerGroupID.(string); ok && gID != "" {
+						return gID
+					}
+				}
+			}
+		}
+	}
+
+	if k.config != nil && k.config.ConsumerGroupID != "" {
+		return k.config.ConsumerGroupID
+	}
+
+	return fmt.Sprintf("olake-consumer-group-%d", time.Now().Unix())
+}
+
 func (k *Kafka) PreCDC(ctx context.Context, streams []types.StreamInterface) error {
 	if len(streams) == 0 {
 		return fmt.Errorf("no valid streams found for CDC")
@@ -39,23 +60,7 @@ func (k *Kafka) PreCDC(ctx context.Context, streams []types.StreamInterface) err
 		}
 	}
 
-	var groupID string
-
-	// NOTE: in kafka we are giving priority of available consumer group id from state over config
-	// get consumer group id from global state
-	if globalState := k.state.GetGlobal(); globalState != nil && globalState.State != nil {
-		if stateMap, ok := globalState.State.(map[string]any); ok {
-			if consumerGroupID, exists := stateMap["consumer_group_id"]; exists {
-				if gID, ok := consumerGroupID.(string); ok && gID != "" {
-					groupID = gID
-				}
-			}
-		}
-	}
-
-	// generate a new consumer group id if not present in state or config
-	groupID = utils.Ternary(groupID == "", utils.Ternary(k.config.ConsumerGroupID != "", k.config.ConsumerGroupID, fmt.Sprintf("olake-consumer-group-%d", time.Now().Unix())), groupID).(string)
-	k.consumerGroupID = groupID
+	k.consumerGroupID = k.resolveConsumerGroupID()
 	logger.Infof("configured consumer group id: %s", k.consumerGroupID)
 
 	// create a reader manager for kafka
