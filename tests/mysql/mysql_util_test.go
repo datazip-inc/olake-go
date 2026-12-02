@@ -2,6 +2,7 @@ package mysql
 
 import (
 	"context"
+	"encoding/json"
 	"fmt"
 	"math"
 	"strconv"
@@ -209,6 +210,18 @@ func updateRowQuery(table string, cols []seedColumn, primaryKey string) string {
 	return fmt.Sprintf("UPDATE %s SET %s WHERE id = 1", table, strings.Join(sets, ", "))
 }
 
+// sourceConnString is the DSN of the database the suite's source config points at.
+func sourceConnString(conf *testutils.TestConfig) string {
+	config := conf.SourceBaseConfig
+	// the mysql driver spells its single host "hosts"
+	return fmt.Sprintf("%s:%s@tcp(%s:%d)/%s?parseTime=true",
+		config.String("username"),
+		config.String("password"),
+		config.Host("hosts"),
+		config.Int("port"),
+		config.String("database"))
+}
+
 // ExecuteQuery executes MySQL queries for testing based on the operation type. Columns named in
 // conf.SeedExcludedColumns are left out of the seed DDL and DML entirely.
 func ExecuteQuery(ctx context.Context, t *testing.T, conf *testutils.TestConfig, operation string) {
@@ -218,16 +231,8 @@ func ExecuteQuery(ctx context.Context, t *testing.T, conf *testutils.TestConfig,
 	seedCols := filterSeedColumns(t, excludedColumns)
 	primaryKey := seedPrimaryKey(conf)
 
-	var connStr, database string
-	config := conf.SourceBaseConfig
-	database = config.String("database")
-	// the mysql driver spells its single host "hosts"
-	connStr = fmt.Sprintf("%s:%s@tcp(%s:%d)/%s?parseTime=true",
-		config.String("username"),
-		config.String("password"),
-		config.Host("hosts"),
-		config.Int("port"),
-		database)
+	database := conf.SourceBaseConfig.String("database")
+	connStr := sourceConnString(conf)
 	db, err := sqlx.ConnectContext(ctx, "mysql", connStr)
 	require.NoError(t, err, "failed to connect to  mysql")
 	defer func() {
@@ -892,4 +897,60 @@ var MySQLTypeMapping = map[string]string{
 	"unsigned tinyint":   "int",
 	"varbinary":          "binary",
 	"varchar":            "string",
+}
+
+// multiTableSource gives the multi-table CDC suite its tables in the suite's database and reads the
+// binlog position out of olake's state. MySQL keeps no acknowledged position of its own: olake's
+// state file is the only one.
+var multiTableSource = &integration.MultiTableSource{
+	Exec: func(ctx context.Context, t *testing.T, conf *testutils.TestConfig, statements ...string) {
+		t.Helper()
+		db, err := sqlx.ConnectContext(ctx, "mysql", sourceConnString(conf))
+		require.NoError(t, err, "failed to connect to mysql")
+		defer func() { require.NoError(t, db.Close(), "failed to close mysql connection") }()
+		for _, statement := range statements {
+			_, err := db.ExecContext(ctx, statement)
+			require.NoError(t, err, "failed to execute %s", statement)
+		}
+	},
+	Rows: func(ctx context.Context, t *testing.T, conf *testutils.TestConfig, table string) map[string]string {
+		t.Helper()
+		db, err := sqlx.ConnectContext(ctx, "mysql", sourceConnString(conf))
+		require.NoError(t, err, "failed to connect to mysql")
+		defer func() { require.NoError(t, db.Close(), "failed to close mysql connection") }()
+		var rows []struct {
+			ID  int64  `db:"id"`
+			Val string `db:"val"`
+		}
+		require.NoError(t, db.SelectContext(ctx, &rows, fmt.Sprintf("SELECT id, val FROM %s", table)), "failed to read %s", table)
+		out := make(map[string]string, len(rows))
+		for _, row := range rows {
+			out[fmt.Sprint(row.ID)] = row.Val
+		}
+		return out
+	},
+	// SavedPosition reads state.position and, when the checkpoint is a GTID one, state.gtid_set
+	// (binlog.Binlog in drivers/mysql/internal/binlog). server_id, server_uuid and the schemas the
+	// information_schema fallback caches are left out: they are not the position.
+	SavedPosition: func(t *testing.T, globalState json.RawMessage) string {
+		t.Helper()
+		var global struct {
+			State struct {
+				Position struct {
+					Name string `json:"Name"`
+					Pos  uint32 `json:"Pos"`
+				} `json:"position"`
+				GTIDSet *string `json:"gtid_set"`
+			} `json:"state"`
+		}
+		require.NoError(t, json.Unmarshal(globalState, &global), "failed to parse the mysql global state %s", globalState)
+		position := global.State.Position
+		require.Truef(t, position.Name != "" || global.State.GTIDSet != nil, "the mysql global state has no binlog position: %s", globalState)
+		saved := fmt.Sprintf("%s:%d", position.Name, position.Pos)
+		if global.State.GTIDSet != nil {
+			saved += " gtid_set=" + *global.State.GTIDSet
+		}
+		return saved
+	},
+	RetryCountKey: "backoff_retry_count",
 }
