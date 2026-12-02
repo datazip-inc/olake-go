@@ -48,7 +48,7 @@ These apply to every finding, and most strictly to Important ones.
 
 ## Keep the review proportional
 
-- Small PRs (under ~50 changed lines, or docs, CI or test-only changes) get a quick pass: report only Important findings. Don't explore unrelated modules.
+- Small PRs (under ~50 changed lines, or docs, CI or test-only changes) get a quick pass: report only Important findings, plus the Tests section for code changes. Don't explore unrelated modules.
 - Release PRs (`staging` -> `master`) contain commits that were already reviewed. Report only Important findings, and only on code that differs from what was reviewed on `staging`.
 
 ## Always check
@@ -65,7 +65,15 @@ These apply to every finding, and most strictly to Important ones.
 
 - Driver-specific logic outside `drivers/<name>/` (for example in `drivers/abstract/`, `types/`, `destination/` or `utils/`). Name the driver it is specific to.
 - A new helper that duplicates an existing one. Cite the existing helper's `file:line`.
-- A changed function in type mapping, `utils/typeutils/`, state handling or chunking that has no test. Name the input case that is untested (for example unsigned max, NaN, nil, timezone). If the case needs a real database or destination, name the integration suite to extend instead, for example `TestPostgresSync` in `tests/postgres/postgres_test.go`.
+- A new package outside `drivers/<name>/` (for example under `pkg/` or `utils/`) that only one driver imports. Grep its importers to confirm, then name the driver and the folder it belongs in, `drivers/<name>/internal/<package>`, as `drivers/postgres/internal/waljs` does. Code in the root module reaches every driver.
+
+## Tests (in the summary, not inline)
+
+- For each function the PR adds, or whose behavior it changes, look for its test: grep for `func Test<Func>(` (`Test<Type><Method>` for a method) and for calls to it in the package's `_test.go` files. For an unexported function, check the exported function that reaches it.
+- Skip renames, moves, refactors that keep behavior, and generated code. For code only a live database or destination can run, name the integration suite to extend instead, for example `TestPostgresSync` in `tests/postgres/postgres_test.go`.
+- Test code this PR adds follows the team's shape: one `Test<Func>` per function (`Test<Type><Method>` for a method), its cases a slice of keyed structs run with `t.Run(tc.name, ...)`, and a new case added to the existing table instead of a new `Test<Func><Case>`. Check this from the diff only; don't read whole existing test files.
+- If the PR adds or changes more than about 15 functions, check exported functions only, and say so.
+- Report all of this once, under a **Tests** heading in the review summary: one line per function or test, with the cases it needs (input and expected result). These are not inline findings and don't count toward the Nit limit.
 
 ## Do not report
 

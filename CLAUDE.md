@@ -21,7 +21,7 @@ destination/iceberg/     Iceberg destination: Go side + Java writer (olake-icebe
 destination/parquet/     Plain Parquet to S3, GCS, Azure or local. No Java, no catalog
 types/                   Stream, catalog (streams.json), State, DataType, delete modes, sync modes
 utils/                   Concurrency (CxGroup, safego), typeutils (value reformatting), logger, telemetry
-pkg/                     Protocol libraries: waljs (pg WAL), jdbc, kafka, objstorage, indexdb (pebble)
+pkg/                     Protocol libraries: jdbc, kafka, objstorage, indexdb (pebble)
 constants/               Global constants, state-versions.json (state version manifest)
 tests/                   Separate Go module: integration, 2PC, performance, compatibility suites
 ```
@@ -34,7 +34,7 @@ The root `go.work` links the root module and each driver module. `tests/` has it
 2. **sync**: modes are `full_refresh`, `incremental` (cursor column), `cdc` (backfill, then change stream) and `strict_cdc` (change stream only).
    - **Backfill:** `GetOrSplitChunks` splits a table into chunks, and `ChunkIterator` reads each chunk in parallel. State keeps the pending chunks, and `RemoveChunk` runs only after the chunk's writer commits.
    - **CDC:** only some drivers support it (`CDCSupported()`), each with its own change source:
-     - postgres: logical replication WAL via `pkg/waljs`
+     - postgres: logical replication WAL via `drivers/postgres/internal/waljs`
      - mysql: binlog
      - mongodb: change streams
      - mssql: SQL Server CDC change tables, LSN-based
