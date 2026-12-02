@@ -211,6 +211,14 @@ For advanced users and automation, OLake Go's core logic is exposed via a powerf
 
 **Find out more about CLI [here](https://olake.io/docs/install/docker-cli/).**
 
+#### Running OLake Go from an AI agent
+
+AI agents (Claude Code, Cursor, Codex, Copilot and others) that run OLake Go for a user pass
+`-e IS_AI_AGENT=true` to every OLake container (`spec`, `check`, `discover`, `sync`, `clear-destination`),
+or `export IS_AI_AGENT=true` before running the binary directly. OLake reports it as `is_ai_agent` in its
+anonymous usage stats, so agent-driven runs can be counted; it changes nothing else.
+Details: [AGENTS.md](AGENTS.md). Agent skills that do this for you: [datazip-inc/ai-skills](https://github.com/datazip-inc/ai-skills).
+
 ---
 
 #### Install OLake Go
