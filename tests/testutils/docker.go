@@ -35,6 +35,10 @@ const (
 	// rebuild it. CI sets it after its own build step; a local run leaves it unset, so the build
 	// still runs and picks up current code.
 	preBuiltImageEnvVar = "OLAKE_PRE_BUILT_IMAGE"
+
+	// testTZEnvVar, when set, runs every driver container in that timezone. Unset keeps
+	// today's behavior, so the existing UTC sweep is unchanged.
+	testTZEnvVar = "OLAKE_TEST_TZ"
 )
 
 var (
@@ -166,7 +170,9 @@ func DockerRunArgs(cfg *TestConfig, extraFlags []string, olakeArgs []string) []s
 		"-e", "OLAKE_TIMING=1",
 		"-e", fmt.Sprintf("OLAKE_INDEX_DB_DIR=%s", containerTableIndexDir),
 	}
-
+	if tz := os.Getenv(testTZEnvVar); tz != "" {
+		args = append(args, "-e", "TZ="+tz)
+	}
 	if u, err := user.Current(); err == nil {
 		args = append(args, "--user", u.Uid+":"+u.Gid)
 	}

@@ -125,10 +125,12 @@
       {
         "data_types": ["decfloat"],
         "exclude_below": "v0.7.6",
-        "note": "older discovers type DECFLOAT number while the candidate reads it as String, so the upgraded incremental sync fatals on the mixed batch",
+        "note": "older discovers type DECFLOAT number while the candidate reads it as String, so the upgraded incremental sync fatals on the mixed batch"
+      },
+      {
         "columns": ["col_date", "col_timestamp"],
         "assert_value_from": "v0.7.8",
-        "newnote": "upstream go_ibm_db built DATE/TIMESTAMP with time.Local; fixed to time.UTC in #990 (v0.7.8)"
+        "note": "upstream go_ibm_db built DATE/TIMESTAMP with time.Local; fixed to time.UTC in #990 (v0.7.8)"
       }
     ]
   },
