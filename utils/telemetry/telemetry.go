@@ -38,6 +38,8 @@ const (
 	defaultService = "CLI"
 	// maxUIConfigSize bounds the read: the file is written by another process.
 	maxEventPropsFileSize = 1 << 20 // 1 MiB
+	// aiAgentEnv is set to true by an AI agent (the OLake agent skills, or any agent that runs OLake), so runs an agent drives can be counted.
+	aiAgentEnv = "IS_AI_AGENT"
 )
 
 // PropsFiles returns optional job-dir files S3 mode should fetch so Init can read them.
@@ -62,6 +64,8 @@ type Telemetry struct {
 	ipAddress    string
 	locationInfo *LocationInfo
 	userID       string
+	// isAIAgent reports whether an AI agent launched this run (telemetry.json, else IS_AI_AGENT).
+	isAIAgent bool
 	// eventProps is the telemetry.json object merged onto every event last, so caller keys override the CLI defaults.
 	eventProps map[string]interface{}
 }
@@ -114,6 +118,7 @@ func Init() {
 			httpClient: &http.Client{Timeout: 5 * time.Second},
 			userID:     getUserID(eventProps),
 			service:    getService(eventProps),
+			isAIAgent:  getAIAgent(eventProps),
 			eventProps: eventProps,
 			platform: platformInfo{
 				OS:           runtime.GOOS,
@@ -122,6 +127,9 @@ func Init() {
 				DeviceCPU:    fmt.Sprintf("%d cores", runtime.NumCPU()),
 			},
 			ipAddress: ip,
+		}
+		if telemetry.isAIAgent {
+			logger.Info("telemetry: run started by an AI agent (is_ai_agent=true)")
 		}
 
 		if ip != ipNotFoundPlaceholder {
@@ -435,6 +443,7 @@ func (t *Telemetry) sendEvent(event string, props map[string]interface{}) error 
 		"distinct_id":         t.userID,
 		"time":                time.Now().Unix(),
 		"event_original_name": eventName,
+		"is_ai_agent":         t.isAIAgent,
 	}
 
 	for key, value := range properties {
@@ -494,6 +503,20 @@ func getOutboundIP() string {
 	}
 
 	return string(ip)
+}
+
+// aiAgentRun reports whether IS_AI_AGENT is true; unset or unparsable is false.
+func aiAgentRun() bool {
+	isAIAgent, _ := strconv.ParseBool(os.Getenv(aiAgentEnv))
+	return isAIAgent
+}
+
+// getAIAgent returns telemetry.json's is_ai_agent, which the UI sets per job, defaulting to IS_AI_AGENT.
+func getAIAgent(eventProps map[string]interface{}) bool {
+	if isAIAgent, ok := eventProps["is_ai_agent"].(bool); ok {
+		return isAIAgent
+	}
+	return aiAgentRun()
 }
 
 // getService returns telemetry.json's service, defaulting to the CLI.

@@ -2,6 +2,8 @@
 
 OLake is an open-source (Apache-2.0) **EL tool**. It replicates databases, Kafka and S3 into **Apache Iceberg** tables or plain **Parquet** files. Users run it through the CLI, Docker images (`olakego/source-<driver>`) or OLake UI (a separate repo, `datazip-inc/olake-ui`, which consumes this repo's specs, catalogs and state).
 
+@AGENTS.md
+
 The repo is public. Correctness of the data a sync writes, and safe resume after failure or upgrade, matter more than anything else here.
 
 ## Layout
