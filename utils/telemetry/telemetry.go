@@ -63,7 +63,7 @@ type Telemetry struct {
 	ipAddress    string
 	locationInfo *LocationInfo
 	userID       string
-	// isAIAgent reports whether an AI agent launched this run (IS_AI_AGENT).
+	// isAIAgent reports whether an AI agent launched this run (telemetry.json, else IS_AI_AGENT).
 	isAIAgent bool
 	// eventProps is the telemetry.json object merged onto every event last, so caller keys override the CLI defaults.
 	eventProps map[string]interface{}
@@ -117,7 +117,7 @@ func Init() {
 			httpClient: &http.Client{Timeout: 5 * time.Second},
 			userID:     getUserID(eventProps),
 			service:    getService(eventProps),
-			isAIAgent:  aiAgentRun(),
+			isAIAgent:  getAIAgent(eventProps),
 			eventProps: eventProps,
 			platform: platformInfo{
 				OS:           runtime.GOOS,
@@ -126,6 +126,9 @@ func Init() {
 				DeviceCPU:    fmt.Sprintf("%d cores", runtime.NumCPU()),
 			},
 			ipAddress: ip,
+		}
+		if telemetry.isAIAgent {
+			logger.Info("telemetry: run started by an AI agent (is_ai_agent=true)")
 		}
 
 		if ip != ipNotFoundPlaceholder {
@@ -383,6 +386,14 @@ func getOutboundIP() string {
 func aiAgentRun() bool {
 	isAIAgent, _ := strconv.ParseBool(os.Getenv(aiAgentEnv))
 	return isAIAgent
+}
+
+// getAIAgent returns telemetry.json's is_ai_agent, which the UI sets per job, defaulting to IS_AI_AGENT.
+func getAIAgent(eventProps map[string]interface{}) bool {
+	if isAIAgent, ok := eventProps["is_ai_agent"].(bool); ok {
+		return isAIAgent
+	}
+	return aiAgentRun()
 }
 
 // getService returns telemetry.json's service, defaulting to the CLI.
