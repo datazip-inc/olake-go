@@ -7,6 +7,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"maps"
 	"math"
 	"math/big"
 	"net/http"
@@ -245,11 +246,11 @@ func ExecuteQueryJSON(ctx context.Context, t *testing.T, conf *testutils.TestCon
 
 	switch operation {
 	case "create":
-		createKafkaTopic(ctx, t, client, topic)
+		createKafkaTopic(ctx, t, client, topic, partitionCount)
 
 	case "clean":
 		deleteKafkaTopic(ctx, t, client, topic)
-		createKafkaTopic(ctx, t, client, topic)
+		createKafkaTopic(ctx, t, client, topic, partitionCount)
 
 	case "drop":
 		deleteKafkaTopic(ctx, t, client, topic)
@@ -277,6 +278,28 @@ func ExecuteQueryJSON(ctx context.Context, t *testing.T, conf *testutils.TestCon
 	case "add_two":
 		// the operation TableSpec.Operations maps "add" to for the second table: add with its own value
 		addJSONMessages(ctx, t, client, topic, jsonValueTable2)
+
+	case "seed_single_partition":
+		seedJSONSinglePartition(ctx, t, client, topic)
+
+	case "evolve_second_partition":
+		writeMessagesWithRetry(ctx, t, client, &kgo.Record{Key: jsonKey, Partition: 1, Value: jsonMessageWith(t, map[string]any{"int_zero": json.Number("5000000000")})})
+
+	case "evolve_concurrent":
+		// one message on each of the three partitions, all introducing the same new column (col_concurrent), and one of them
+		// a second new column (col_fraction) holding a fraction
+		fields := []map[string]any{
+			{"col_concurrent": "a"},
+			{"col_concurrent": "b"},
+			{"col_concurrent": "c", "col_fraction": 1.5},
+		}
+		for partition := range int32(3) {
+			writeMessagesWithRetry(ctx, t, client, &kgo.Record{Key: jsonKey, Partition: partition, Value: jsonMessageWith(t, fields[partition])})
+		}
+
+	case "evolve_third_partition":
+		addKafkaPartitions(ctx, t, client, topic, 1)
+		writeMessagesWithRetry(ctx, t, client, &kgo.Record{Key: jsonKey, Partition: 2, Value: jsonMessageWith(t, map[string]any{"col_new_partition": "new column"})})
 
 	case "update_table2":
 		// the operation TableSpec.Operations maps "update" to for the second table
@@ -500,11 +523,11 @@ func ExecuteQueryAvro(ctx context.Context, t *testing.T, conf *testutils.TestCon
 
 	switch operation {
 	case "create":
-		createKafkaTopic(ctx, t, client, topic)
+		createKafkaTopic(ctx, t, client, topic, partitionCount)
 
 	case "clean":
 		deleteKafkaTopic(ctx, t, client, topic)
-		createKafkaTopic(ctx, t, client, topic)
+		createKafkaTopic(ctx, t, client, topic, partitionCount)
 
 	case "drop":
 		deleteKafkaTopic(ctx, t, client, topic)
@@ -537,6 +560,19 @@ func ExecuteQueryAvro(ctx context.Context, t *testing.T, conf *testutils.TestCon
 
 	case "update":
 		updateAvroMessage(ctx, t, client, topic, avroUpdatedValue)
+
+	case "evolve_long":
+		writeAvroMessage(ctx, t, client, topic, updatedAvroSchema, avroMessage(map[string]any{"int_value": int64(5000000000)}))
+
+	case "evolve_concurrent":
+		// two messages at once, under the schema with the same new column (col_concurrent)
+		for i, value := range []int64{6000000000, 7000000000} {
+			writeAvroMessage(ctx, t, client, topic, avroNewColumnSchema(t, "col_concurrent"),
+				avroMessage(map[string]any{"int_value": value, "col_concurrent": map[string]any{"string": fmt.Sprint("concurrent ", i)}}))
+		}
+
+	case "evolve_new_column":
+		writeAvroMessage(ctx, t, client, topic, avroNewColumnSchema(t, "col_new_column"), avroMessage(map[string]any{"int_value": int64(5000000000), "col_new_column": map[string]any{"string": "new column"}}))
 
 	case "update_table2":
 		// the operation TableSpec.Operations maps "update" to for the second table
@@ -602,10 +638,10 @@ func deleteAllKafkaTopics(ctx context.Context, t *testing.T, client *kgo.Client)
 }
 
 // createTopic creates the test topic with a fixed partition count and replication factor 1.
-func createKafkaTopic(ctx context.Context, t *testing.T, client *kgo.Client, topic string) {
+func createKafkaTopic(ctx context.Context, t *testing.T, client *kgo.Client, topic string, partitions int32) {
 	t.Helper()
 
-	res, err := kadm.NewClient(client).CreateTopics(ctx, int32(partitionCount), 1, nil, topic)
+	res, err := kadm.NewClient(client).CreateTopics(ctx, partitions, 1, nil, topic)
 	if err == nil && res[topic].Err != nil && !errors.Is(res[topic].Err, kerr.TopicAlreadyExists) {
 		err = res[topic].Err
 	}
@@ -1113,4 +1149,62 @@ var KafkaTypeMapping = map[string]string{
 // withStringValue returns the JSON message with its string_value replaced.
 func withStringValue(message []byte, value string) []byte {
 	return bytes.Replace(message, []byte(`"string_value": "test_string"`), []byte(`"string_value": "`+value+`"`), 1)
+}
+
+// seedJSONMessageCount is how many standard messages the "seed_single_partition" operation writes.
+const seedJSONMessageCount = 5
+
+// jsonMessageWith is the standard JSON message with the fields replaced.
+func jsonMessageWith(t *testing.T, fields map[string]any) []byte {
+	t.Helper()
+	decoder := json.NewDecoder(bytes.NewReader(jsonValue))
+	decoder.UseNumber() // keeps a number above 2^53 exact
+	var message map[string]any
+	require.NoError(t, decoder.Decode(&message), "failed to read the standard JSON message")
+	maps.Copy(message, fields)
+	out, err := json.Marshal(message)
+	require.NoError(t, err, "failed to write the JSON message")
+	return out
+}
+
+// seedJSONSinglePartition recreates the topic with two partitions and writes seedJSONMessageCount standard messages to the
+// first only, so the full refresh reads one partition. The later steps write to the second partition and to a third one
+// they add.
+func seedJSONSinglePartition(ctx context.Context, t *testing.T, client *kgo.Client, topic string) {
+	t.Helper()
+	deleteKafkaTopic(ctx, t, client, topic)
+	createKafkaTopic(ctx, t, client, topic, 2)
+	for i := 0; i < seedJSONMessageCount; i++ {
+		writeMessagesWithRetry(ctx, t, client, &kgo.Record{Key: jsonKey, Value: jsonValue, Partition: 0})
+	}
+	t.Logf("Added %d messages to partition 0 of the 2 partitions of topic '%s'", seedJSONMessageCount, topic)
+}
+
+// avroMessage is the updated Avro message with the fields replaced.
+func avroMessage(fields map[string]any) map[string]any {
+	message := maps.Clone(avroUpdatedValue)
+	maps.Copy(message, fields)
+	return message
+}
+
+// avroNewColumnSchema is the updated schema with a nullable column the topic does not have.
+func avroNewColumnSchema(t *testing.T, column string) string {
+	t.Helper()
+	var doc map[string]any
+	require.NoError(t, json.Unmarshal([]byte(updatedAvroSchema), &doc), "failed to read the updated Avro schema")
+	fields, ok := doc["fields"].([]any)
+	require.True(t, ok, "the Avro schema has no fields")
+	doc["fields"] = append(fields, map[string]any{"name": column, "type": []any{"null", "string"}, "default": nil})
+	out, err := json.Marshal(doc)
+	require.NoError(t, err, "failed to write the Avro schema")
+	return string(out)
+}
+
+// writeAvroMessage registers schema for the topic and writes one message encoded with it.
+func writeAvroMessage(ctx context.Context, t *testing.T, client *kgo.Client, topic, schema string, value map[string]any) {
+	t.Helper()
+	codec, err := goavro.NewCodec(schema)
+	require.NoError(t, err)
+	encodeAndWriteAvro(ctx, t, client, codec, registerSchemaWithRetry(t, avroSchemaRegistryURL, topic, schema), avroKey, value, topic)
+	t.Logf("Added 1 message to topic '%s'", topic)
 }

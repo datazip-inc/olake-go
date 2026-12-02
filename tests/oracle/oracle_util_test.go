@@ -654,3 +654,11 @@ var OracleSettingsTable2 = integration.TableSettings{
 			]
 		}`,
 }
+
+// TestOracleClearAndResync runs a full refresh and a full refresh sync, clears the destination and the state, runs a full
+// refresh again, and a full refresh sync again, counting the rows at every step. Each step adds one row: the standard insert,
+// then the insert of the 2PC suite (a different row, so the source accepts both).
+func TestOracleClearAndResync(t *testing.T) {
+	t.Parallel()
+	oracleSyncConfig(t).TestClearAndResync(t, "insert", "insert_2pc", 5, 1)
+}

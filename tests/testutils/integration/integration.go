@@ -67,6 +67,11 @@ type TableSpec struct {
 	// Settings is this table's partition regex, filter and excluded column. Nil inherits the
 	// TestConfig's; non-nil replaces all three, so an empty field means "none" for this table.
 	Settings *TableSettings
+	// ExpectedRowCount is, per source operation, how many rows a verify finds in the destination with the
+	// operation's _op_type: "" is the full refresh, then "insert", "update" and "delete". Zero is valid, and means the
+	// table or its rows are absent (a filter that drops every row of that sync). An operation without an entry is not
+	// counted.
+	ExpectedRowCount map[string]int
 	// partition is the partition case a table built by PartitionTables with Rows seeds.
 	partition *PartitionCase
 }
@@ -462,6 +467,9 @@ func (th *TestHandler) verifyTable(
 	defer testutils.TrackPhaseTiming(t, th.TestConfig.Driver, destinationType+" verify")()
 	settings := th.settings(spec)
 	rows := RowExpectation{KeyColumn: spec.RowKey, Expected: schema}
+	if count, ok := spec.ExpectedRowCount[operation]; ok {
+		rows.Count = &count
+	}
 
 	switch destinationType {
 	case "iceberg":

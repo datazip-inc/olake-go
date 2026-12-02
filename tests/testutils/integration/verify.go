@@ -61,6 +61,9 @@ func VerifyIcebergSync(t *testing.T, tableName, icebergDB string, datatypeSchema
 	var queryErr error
 	maxRetries := 20
 	retryDelay := 5 * time.Second
+	// a sync whose filter drops every row writes none, so the table may not exist: that is zero rows, not stale data
+	wantEmpty := rows.Count != nil && *rows.Count == 0
+	tableMissing := false
 
 	for attempt := 0; attempt < maxRetries; attempt++ {
 		if attempt > 0 {
@@ -70,6 +73,11 @@ func VerifyIcebergSync(t *testing.T, tableName, icebergDB string, datatypeSchema
 		// This is to check if the table exists in destination, as race condition might cause table to not be created yet
 		selectQueryDf, queryErr = spark.Sql(ctx, selectQuery)
 		if queryErr != nil {
+			if wantEmpty && isMissingTable(queryErr) {
+				queryErr, selectRows, tableMissing = nil, nil, true
+				t.Logf("Table %s does not exist, which is the expected %d rows for _op_type = '%s'", fullTableName, 0, opSymbol)
+				break
+			}
 			t.Logf("Query attempt %d failed: %v", attempt+1, queryErr)
 			continue
 		}
@@ -81,6 +89,12 @@ func VerifyIcebergSync(t *testing.T, tableName, icebergDB string, datatypeSchema
 			continue
 		}
 		if len(selectRows) > 0 {
+			queryErr = nil
+			break
+		}
+
+		// A count of zero is the expectation: nothing to wait for
+		if wantEmpty {
 			queryErr = nil
 			break
 		}
@@ -109,13 +123,20 @@ func VerifyIcebergSync(t *testing.T, tableName, icebergDB string, datatypeSchema
 		}
 		t.Logf("Delete verification passed: found %d row(s) for _op_type = 'd'", len(selectRows))
 		// the rows left in the table still sit in the partitions of their values
-		if partitionRegex != "" {
+		// (a table the sync never wrote has no partitions to check)
+		if partitionRegex != "" && !tableMissing {
 			_, describeRows := testutils.DescribeSchema(ctx, t, spark, fullTableName)
 			if fields := extractPartitionFieldsFromRows(describeRows); len(fields) > 0 {
 				verifyIcebergPartitionValues(ctx, t, spark, fullTableName, fields)
 			}
 		}
 		return
+	}
+	if rows.Count != nil {
+		require.Len(t, selectRows, *rows.Count, "Iceberg holds %d rows with _op_type = '%s', expected %d", len(selectRows), opSymbol, *rows.Count)
+		if *rows.Count == 0 {
+			return
+		}
 	}
 	require.NotEmpty(t, selectRows, "No rows returned for _op_type = '%s'", opSymbol)
 
@@ -279,6 +300,11 @@ func VerifyParquetSync(t *testing.T, tableName, parquetDB string, datatypeSchema
 			t.Logf("Delete verification passed: Parquet path does not exist (no data written)")
 			return
 		}
+		// A sync whose filter drops every row writes no file: that is the expected zero rows
+		if rowExpectation.Count != nil && *rowExpectation.Count == 0 && strings.Contains(err.Error(), "PATH_NOT_FOUND") {
+			t.Logf("Parquet path does not exist, which is the expected 0 rows for _op_type = '%s'", opSymbol)
+			return
+		}
 		if attempt < maxRetries {
 			t.Logf("Attempt %d/%d: Failed to create view, retrying in 2s: %v", attempt, maxRetries, err)
 			time.Sleep(2 * time.Second)
@@ -313,6 +339,13 @@ func VerifyParquetSync(t *testing.T, tableName, parquetDB string, datatypeSchema
 		}
 		t.Logf("Delete verification passed: found %d row(s) for _op_type = 'd'", len(parquetRows))
 		return
+	}
+
+	if rowExpectation.Count != nil {
+		require.Len(t, parquetRows, *rowExpectation.Count, "Parquet holds %d rows with _op_type = '%s', expected %d", len(parquetRows), opSymbol, *rowExpectation.Count)
+		if *rowExpectation.Count == 0 {
+			return
+		}
 	}
 
 	// For non-delete operations, require at least one row
@@ -606,4 +639,10 @@ func verifyParquetBinaryTypes(ctx context.Context, t *testing.T, parquetDB, tabl
 		require.Equal(t, expected, actual, "binary columns in %s carry a different parquet physical type than expected (Spark shows both as binary, so this reads the footer)", file)
 	}
 	t.Logf("Verified fixed and variable-length binary types in %d parquet footer(s) of %s/%s", len(files), parquetDB, tableName)
+}
+
+// isMissingTable reports whether err is Spark saying the table does not exist, which a sync that wrote no row leaves.
+func isMissingTable(err error) bool {
+	message := strings.ToUpper(err.Error())
+	return strings.Contains(message, "TABLE_OR_VIEW_NOT_FOUND") || strings.Contains(message, "NOSUCHTABLE") || strings.Contains(message, "NOT FOUND")
 }

@@ -267,6 +267,25 @@ func RunSync(ctx context.Context, t *testing.T, cfg *TestConfig, destinationFile
 	return nil
 }
 
+// ClearArgs builds the `olake clear-destination ...` argument vector run against the driver image: it drops the selected
+// streams' destination tables and clears their state in state.json, reading cfg's working catalog.
+func ClearArgs(cfg *TestConfig, destinationFile string, flags ...string) []string {
+	args := append([]string{"clear-destination", "--config", ContainerPath("source.json")}, cfg.CatalogArgs()...)
+	args = append(args, "--destination", ContainerPath(destinationFile), "--state", ContainerPath("state.json"))
+	return append(args, flags...)
+}
+
+// RunClear runs olake's clear-destination of cfg against destinationFile under the suite's own destination prefix and
+// renders a failed run as one error.
+func RunClear(ctx context.Context, t *testing.T, cfg *TestConfig, destinationFile string) error {
+	args := ClearArgs(cfg, destinationFile, "--destination-database-prefix", cfg.UniqueID())
+	code, out, err := RunOlake(ctx, t, cfg, args...)
+	if err != nil || code != 0 {
+		return RenderOlakeFailure(code, err, out)
+	}
+	return nil
+}
+
 // WaitForSyncProgress blocks until the running sync has reported its first records in stats.json,
 // or until ctx ends, which the caller checks since a sync that finishes first is not a failure.
 // A driver uses it to time an event at a point where the sync is demonstrably mid-flight, rather

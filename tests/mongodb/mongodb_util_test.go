@@ -616,3 +616,11 @@ func mustDecimal128(value string) primitive.Decimal128 {
 	}
 	return d
 }
+
+// TestMongodbClearAndResync runs a full refresh and a CDC sync, clears the destination and the state, runs a full
+// refresh again, and a CDC sync again, counting the rows at every step. Each step adds one row: the standard insert,
+// then the insert of the 2PC suite (a different row, so the source accepts both).
+func TestMongodbClearAndResync(t *testing.T) {
+	t.Parallel()
+	mongodbSyncConfig(t).TestClearAndResync(t, "insert", "insert_2pc", 5, 1)
+}

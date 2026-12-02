@@ -1079,3 +1079,11 @@ var multiTableSource = &integration.MultiTableSource{
 	},
 	RetryCountKey: "retry_count",
 }
+
+// TestPostgresClearAndResync runs a full refresh and a CDC sync, clears the destination and the state, runs a full
+// refresh again, and a CDC sync again, counting the rows at every step. Each step adds one row: the standard insert,
+// then the insert of the 2PC suite (a different row, so the source accepts both).
+func TestPostgresClearAndResync(t *testing.T) {
+	t.Parallel()
+	postgresSyncConfig(t).TestClearAndResync(t, "insert", "insert_2pc", 5, 1)
+}

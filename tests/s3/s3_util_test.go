@@ -1634,3 +1634,16 @@ func s3SettingsTable2(variant S3TestVariant) *integration.TableSettings {
 		FilterConfig:    variant.FilterConfig,
 	}
 }
+
+// TestS3ClearAndResync runs, for every source format, a full refresh and a sync, clears the destination and the state,
+// runs a full refresh again, and a sync again, counting the rows at every step. The seed is 2 files of rowsPerFile rows;
+// each step uploads one more file (the insert file, then the update file, since a second insert would overwrite the first).
+func TestS3ClearAndResync(t *testing.T) {
+	t.Parallel()
+	for _, variant := range S3TestVariants {
+		t.Run(variant.Name, func(t *testing.T) {
+			t.Parallel()
+			s3SyncConfig(t, variant).TestClearAndResync(t, "insert", "update", 2*rowsPerFile, rowsPerFile)
+		})
+	}
+}

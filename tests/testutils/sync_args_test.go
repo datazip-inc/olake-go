@@ -31,3 +31,15 @@ func TestSyncArgsDestinationBufferSize(t *testing.T) {
 		t.Fatalf("negative size passed %s: %v", flag, args)
 	}
 }
+
+func TestClearArgs(t *testing.T) {
+	args := ClearArgs(&TestConfig{}, "destination.json", "--destination-database-prefix", "p")
+	if len(args) == 0 || args[0] != "clear-destination" {
+		t.Fatalf("clear does not run the clear-destination command: %v", args)
+	}
+	for _, want := range []string{"--destination", ContainerPath("destination.json"), "--state", ContainerPath("state.json"), "--destination-database-prefix", "p"} {
+		if !slices.Contains(args, want) {
+			t.Fatalf("clear args lack %q: %v", want, args)
+		}
+	}
+}

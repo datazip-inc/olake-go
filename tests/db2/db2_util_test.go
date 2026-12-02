@@ -667,3 +667,11 @@ var DB2SettingsTable2 = integration.TableSettings{
 			]
 		}`,
 }
+
+// TestDB2ClearAndResync runs a full refresh and a full refresh sync, clears the destination and the state, runs a full
+// refresh again, and a full refresh sync again, counting the rows at every step. Each step adds one row: the standard insert,
+// then the insert of the 2PC suite (a different row, so the source accepts both).
+func TestDB2ClearAndResync(t *testing.T) {
+	t.Parallel()
+	db2SyncConfig(t).TestClearAndResync(t, "insert", "insert_2pc", 5, 1)
+}

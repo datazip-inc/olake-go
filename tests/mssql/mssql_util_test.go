@@ -433,8 +433,17 @@ func startCDCCapture(ctx context.Context, t *testing.T, db *sqlx.DB) {
 
 // ensureFastCDCPolling drops this database's CDC capture job to the minimum 1s polling interval
 // (default 5s) -- the cycle every create / wait-cdc-catchup, and the driver's own catch-up, waits out.
+//
+// The capture job reads the interval only when it starts, and sp_cdc_enable_table has already started
+// it: a change that lands a second or two later is stored in cdc_jobs but ignored by the running job,
+// which then polls every 5s for as long as the database lives. So the job is stopped here after the
+// change, and the startCDCCapture that follows starts it again with the new interval.
 func ensureFastCDCPolling(ctx context.Context, t *testing.T, db *sqlx.DB) {
 	t.Helper()
+	const (
+		pollInterval = 500 * time.Millisecond
+		timeout      = 30 * time.Second
+	)
 
 	var interval int
 	err := db.QueryRowContext(ctx,
@@ -445,7 +454,21 @@ func ensureFastCDCPolling(ctx context.Context, t *testing.T, db *sqlx.DB) {
 	if err := execCDCMetadata(ctx, t, db,
 		`EXEC sys.sp_cdc_change_job @job_type = N'capture', @pollinginterval = 1;`); err != nil {
 		t.Logf("could not lower the CDC capture polling interval (staying on the 5s default): %s", err)
+		return
 	}
+	if err := execCDCMetadata(ctx, t, db, `EXEC sys.sp_cdc_stop_job @job_type = N'capture';`); err != nil {
+		t.Logf("could not stop the CDC capture job to apply the 1s polling interval (staying on 5s): %s", err)
+		return
+	}
+	// a start request is refused while the stop is pending, so wait for the agent to report the job stopped
+	deadline := time.Now().Add(timeout)
+	for time.Now().Before(deadline) {
+		if status, err := cdcCaptureJobStatus(ctx, db); err == nil && status != 1 {
+			return
+		}
+		time.Sleep(pollInterval)
+	}
+	t.Logf("CDC capture job still reported running %v after the stop request", timeout)
 }
 
 // verifyCDCEnabled polls until sys.fn_cdc_get_max_lsn() >= start_lsn of the
@@ -1050,4 +1073,12 @@ var MSSQLSettingsTable2 = integration.TableSettings{
 				}
 			]
 		}`,
+}
+
+// TestMSSQLClearAndResync runs a full refresh and a CDC sync, clears the destination and the state, runs a full
+// refresh again, and a CDC sync again, counting the rows at every step. Each step adds one row: the standard insert,
+// then the insert of the 2PC suite (a different row, so the source accepts both).
+func TestMSSQLClearAndResync(t *testing.T) {
+	t.Parallel()
+	mssqlSyncConfig(t).TestClearAndResync(t, "insert", "insert_2pc", 5, 1)
 }

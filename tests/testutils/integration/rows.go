@@ -59,6 +59,8 @@ func (e ExpectedRows) keyNames() []string {
 type RowExpectation struct {
 	KeyColumn string
 	Expected  ExpectedRows
+	// Count, when set, is how many rows the verify must find, zero included (see TableSpec.ExpectedRowCount).
+	Count *int
 }
 
 // sameKey reports whether a destination row's key value is the expected key. Integers compare by value whatever their
