@@ -256,6 +256,25 @@ func TestConfigValidateStore(t *testing.T) {
 			}(),
 			wantErr: "azure_auth_type must be",
 		},
+		{
+			name: "s3 bucket without region",
+			cfg: &Config{
+				StorageType: "s3",
+				Bucket:      "test-bucket",
+			},
+			wantErr: "s3_region is required when s3_bucket is set",
+		},
+		{
+			name: "default storage type bucket without region",
+			cfg: &Config{
+				Bucket: "test-bucket",
+			},
+			wantErr: "s3_region is required when s3_bucket is set",
+		},
+		{
+			name: "s3 without bucket or region",
+			cfg:  &Config{},
+		},
 	}
 
 	for _, tt := range tests {
