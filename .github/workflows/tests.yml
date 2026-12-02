@@ -37,6 +37,11 @@ on:
       - "*"
     paths: *paths
 
+# A new push to a PR cancels that PR's older run; push and manual runs each get their own group.
+concurrency:
+  group: tests-${{ github.event.pull_request.number || github.run_id }}
+  cancel-in-progress: true
+
 jobs:
   preflight:
     name: Pre-Validation
