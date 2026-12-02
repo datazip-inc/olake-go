@@ -44,11 +44,7 @@ func minioClient(ctx context.Context, s *testhandler.Service) (*s3.Client, error
 }
 
 // listObjects returns the keys of every object under a key prefix of the shared bucket.
-func listObjects(ctx context.Context, prefix string) ([]string, error) {
-	client, err := minioClient(ctx, minioService)
-	if err != nil {
-		return nil, err
-	}
+func listObjects(ctx context.Context, client *s3.Client, prefix string) ([]string, error) {
 	var keys []string
 	pages := s3.NewListObjectsV2Paginator(client, &s3.ListObjectsV2Input{Bucket: aws.String(bucket), Prefix: aws.String(prefix + "/")})
 	for pages.HasMorePages() {
@@ -65,11 +61,11 @@ func listObjects(ctx context.Context, prefix string) ([]string, error) {
 
 // removePrefix deletes every object under a key prefix of the shared bucket.
 func removePrefix(ctx context.Context, prefix string) error {
-	keys, err := listObjects(ctx, prefix)
+	client, err := minioClient(ctx, minioService)
 	if err != nil {
 		return err
 	}
-	client, err := minioClient(ctx, minioService)
+	keys, err := listObjects(ctx, client, prefix)
 	if err != nil {
 		return err
 	}

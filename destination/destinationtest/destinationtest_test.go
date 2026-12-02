@@ -165,7 +165,9 @@ func TestHandlerDestination(t *testing.T) {
 // objects lists what the shared bucket holds under a key prefix.
 func objects(t *testing.T, prefix string) []string {
 	t.Helper()
-	keys, err := listObjects(t.Context(), prefix)
+	client, err := minioClient(t.Context(), minioService)
+	require.NoError(t, err)
+	keys, err := listObjects(t.Context(), client, prefix)
 	require.NoError(t, err)
 	return keys
 }
