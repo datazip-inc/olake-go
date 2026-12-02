@@ -260,6 +260,16 @@ func ExecuteQueryJSON(ctx context.Context, t *testing.T, conf *testutils.TestCon
 	case "add":
 		addJSONMessages(ctx, t, client, topic, jsonValue)
 
+	case integration.SeedAddOp:
+		// a partition table's add: the base messages, then its seeded rows
+		addJSONMessages(ctx, t, client, topic, jsonValue)
+		seedJSONMessages(ctx, t, client, topic, kafkaPartitionCaseOf(t, kafkaJSONPartitionCases, tableKey), jsonValue)
+
+	case integration.SeedInsertOp, integration.SeedUpdateOp, integration.SeedDeleteOp:
+		// Kafka seeds its partition topics once, in the full load: a message cannot be updated or deleted, and the
+		// strict-insert case reads every message there is
+		t.Logf("Kafka has no %s of seeded rows to run", operation)
+
 	case "update":
 		writeMessagesWithRetry(ctx, t, client, &kgo.Record{Key: jsonKey, Value: jsonUpdatedValue})
 		t.Logf("Added 1 updated message to topic '%s'", topic)
@@ -505,6 +515,22 @@ func ExecuteQueryAvro(ctx context.Context, t *testing.T, conf *testutils.TestCon
 	case "add":
 		addAvroMessages(ctx, t, client, topic, avroValue)
 
+	case integration.SeedAddOp:
+		// a partition table's add: the base messages, then its seeded rows, which go to the partition they name
+		addAvroMessages(ctx, t, client, topic, avroValue)
+		manual, err := kgo.NewClient(
+			kgo.SeedBrokers(kafkaAvroBroker),
+			kgo.DefaultProduceTopic(topic),
+			kgo.RecordPartitioner(kgo.ManualPartitioner()),
+		)
+		require.NoError(t, err)
+		defer manual.Close()
+		seedAvroMessages(ctx, t, manual, topic, kafkaPartitionCaseOf(t, kafkaAvroPartitionCases, tableKey), avroValue)
+
+	case integration.SeedInsertOp, integration.SeedUpdateOp, integration.SeedDeleteOp:
+		// see ExecuteQueryJSON
+		t.Logf("Kafka has no %s of seeded rows to run", operation)
+
 	case "add_two":
 		// the operation TableSpec.Operations maps "add" to for the second table: add with its own value
 		addAvroMessages(ctx, t, client, topic, avroValueTable2)
@@ -725,6 +751,13 @@ func registerSchemaWithRetry(t *testing.T, url, topic, schema string) uint32 {
 // encodeAndWriteAvro encodes the Avro value and writes it to the Kafka topic
 func encodeAndWriteAvro(ctx context.Context, t *testing.T, writer *kgo.Client, codec *goavro.Codec, schemaID uint32, key []byte, value map[string]interface{}, topic string) {
 	t.Helper()
+	// write message
+	writeMessagesWithRetry(ctx, t, writer, &kgo.Record{Key: key, Value: avroWireMessage(t, codec, schemaID, value, topic)})
+}
+
+// avroWireMessage encodes value in the Confluent wire format.
+func avroWireMessage(t *testing.T, codec *goavro.Codec, schemaID uint32, value map[string]interface{}, topic string) []byte {
+	t.Helper()
 	binaryData, err := codec.BinaryFromNative(nil, value)
 	require.NoError(t, err, "encode Avro value to binary (topic=%q, schema_id=%d)", topic, schemaID)
 
@@ -733,9 +766,7 @@ func encodeAndWriteAvro(ctx context.Context, t *testing.T, writer *kgo.Client, c
 	msg[0] = 0x00
 	binary.BigEndian.PutUint32(msg[1:5], schemaID)
 	copy(msg[5:], binaryData)
-
-	// write message
-	writeMessagesWithRetry(ctx, t, writer, &kgo.Record{Key: key, Value: msg})
+	return msg
 }
 
 func ensureTopicDeletion(ctx context.Context, t *testing.T, client *kgo.Client, topics ...string) {

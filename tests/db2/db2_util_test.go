@@ -264,6 +264,16 @@ func ExecuteQuery(ctx context.Context, t *testing.T, conf *testutils.TestConfig,
 		seedTable(ctx, t, db, integrationTestTable, excludedColumns, "'varchar_val'")
 		return
 
+	case integration.SeedAddOp:
+		// the partition tables' add: the base rows, then their own rows
+		seedTable(ctx, t, db, integrationTestTable, excludedColumns, "'varchar_val'")
+		executeDB2Seed(ctx, t, db, integrationTestTable, tableKey, operation)
+		return
+
+	case integration.SeedInsertOp, integration.SeedUpdateOp, integration.SeedDeleteOp:
+		executeDB2Seed(ctx, t, db, integrationTestTable, tableKey, operation)
+		return
+
 	case "add_two":
 		// the second table's add: the same rows with its own varchar value
 		seedTable(ctx, t, db, integrationTestTable, excludedColumns, "'varchar_val_two'")

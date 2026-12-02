@@ -199,6 +199,16 @@ func ExecuteQuery(ctx context.Context, t *testing.T, conf *testutils.TestConfig,
 		insertTestData(ctx, t, db, integrationTestTable, "varchar_val")
 		return // Early return since we handle all inserts in the helper function
 
+	case integration.SeedAddOp:
+		// the partition tables' add: the base rows, then their own rows
+		insertTestData(ctx, t, db, integrationTestTable, "varchar_val")
+		executePostgresSeed(ctx, t, db, integrationTestTable, tableKey, operation)
+		return
+
+	case integration.SeedInsertOp, integration.SeedUpdateOp, integration.SeedDeleteOp:
+		executePostgresSeed(ctx, t, db, integrationTestTable, tableKey, operation)
+		return
+
 	case "add_two":
 		// the second table's add: the same rows with its own varchar value
 		insertTestData(ctx, t, db, integrationTestTable, "varchar_val_two")

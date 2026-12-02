@@ -15,7 +15,7 @@ type Upsert struct {
 	Operation string
 	UseState  bool
 	OpSymbol  string
-	Expected  map[string]interface{}
+	Expected  ExpectedRows
 }
 
 // RunUpsertIceberg seeds a Kafka upsert stream's topic with seedOp and runs steps as Arrow Iceberg sync+verify rounds.

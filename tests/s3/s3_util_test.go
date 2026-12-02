@@ -13,6 +13,7 @@ import (
 	"net/url"
 	"os"
 	"slices"
+	"strconv"
 	"strings"
 	"testing"
 	"time"
@@ -153,6 +154,47 @@ type rowValues struct {
 	NullInt    *int64
 	NullBool   *bool
 	ValToNull  *string
+
+	// Rows is the number of rows a file carries; zero means rowsPerFile. The partition suites' seeded rows are one
+	// row each.
+	Rows int
+	// Mixed replaces mixed_col's value, otherwise cycled by id (see mixedCycle): "42", "text" or "true".
+	Mixed string
+	// TSFar replaces the Parquet ts_far_col instant, otherwise farFutureTS.
+	TSFar time.Time
+}
+
+// rowCount is the number of rows a file built with these values carries.
+func (v rowValues) rowCount() int64 {
+	if v.Rows > 0 {
+		return int64(v.Rows)
+	}
+	return rowsPerFile
+}
+
+// farTS is the instant of the Parquet ts_far_col.
+func (v rowValues) farTS() time.Time {
+	if v.TSFar.IsZero() {
+		return farFutureTS
+	}
+	return v.TSFar
+}
+
+// mixedCycle holds the mixed_col values, one per id%3: every 3-row file then carries a boolean, a number and a word, so
+// the parsers have to fall back to string, the shapes' common ancestor.
+var mixedCycle = [3]string{"true", "42", "text"}
+
+// mixedFor is the mixed_col value of the row with this id, as a CSV cell and as a raw JSON token: the value Mixed sets,
+// otherwise the one the id picks from mixedCycle.
+func (v rowValues) mixedFor(id int64) (csvCell, jsonToken string) {
+	csvCell = v.Mixed
+	if csvCell == "" {
+		csvCell = mixedCycle[id%3]
+	}
+	if csvCell == "text" {
+		return csvCell, strconv.Quote(csvCell)
+	}
+	return csvCell, csvCell
 }
 
 func ptr[T any](v T) *T { return &v }
@@ -565,7 +607,7 @@ func expectedParquetData(v rowValues) map[string]interface{} {
 		// The micro, nano and Int96 columns carry finer digits and are asserted through
 		// parquetWriterExpectedData, which is merged over this map.
 		"ts_ms_col":  arrow.Timestamp(v.TSMilli.UnixMicro()),
-		"ts_far_col": arrow.Timestamp(farFutureTS.UnixMicro()),
+		"ts_far_col": arrow.Timestamp(v.farTS().UnixMicro()),
 
 		// The destination flattener (utils/typeutils/flatten.go) JSON-encodes every
 		// non-scalar value before it reaches the writer, so the map, struct and array all
@@ -820,8 +862,8 @@ func (v S3TestVariant) mergeWriterExpectations(table *integration.TableSpec, see
 	if table == nil {
 		return
 	}
-	maps.Copy(table.ExpectedData, v.WriterExpectedData(seed))
-	maps.Copy(table.ExpectedUpdatedData, v.WriterExpectedData(updated))
+	maps.Copy(table.ExpectedData[integration.DefaultRowKey], v.WriterExpectedData(seed))
+	maps.Copy(table.ExpectedUpdatedData[integration.DefaultRowKey], v.WriterExpectedData(updated))
 }
 
 // applyParquetStreamingMode pins parquet.streaming_enabled in this config's source.json
@@ -923,6 +965,29 @@ func ExecuteQueryFactory(variant S3TestVariant, cfg *integration.TestHandler) fu
 			// the second table's update: the same file with its own values
 			variant.updateFile(ctx, t, src, prefix, updatedValuesTable2, excluded)
 
+		case integration.SeedAddOp:
+			// a partition table's add: the base files, then one file for each of its seeded rows
+			variant.seedFiles(ctx, t, src, prefix, seedValues, excluded)
+			partitionCase := s3PartitionCaseOf(t, variant, tableKey)
+			variant.seedPartitionFiles(ctx, t, src, prefix, "seed_row", partitionCase, len(partitionCase.SeedRows()), integration.SeedID, seedValues,
+				func(i int) int { return i }, false, excluded)
+
+		case integration.SeedInsertOp:
+			// the copies: a file for each row but the twin, with the row's values and an id of its own
+			partitionCase := s3PartitionCaseOf(t, variant, tableKey)
+			variant.seedPartitionFiles(ctx, t, src, prefix, "insert_row", partitionCase, len(partitionCase.Rows), integration.CopyID, seedValues,
+				func(i int) int { return i }, true, excluded)
+
+		case integration.SeedUpdateOp:
+			// the moves: a file repeating each seeded id with the next row's values, and one repeating each copy's id
+			// with its own row's, since a file cannot change a row in place
+			partitionCase := s3PartitionCaseOf(t, variant, tableKey)
+			n := len(partitionCase.Rows)
+			variant.seedPartitionFiles(ctx, t, src, prefix, "update_row", partitionCase, n, integration.SeedID, seedValues,
+				func(i int) int { return (i + 1) % n }, true, excluded)
+			variant.seedPartitionFiles(ctx, t, src, prefix, "update_copy", partitionCase, n, integration.CopyID, seedValues,
+				func(i int) int { return i }, false, excluded)
+
 		case "evolve-schema":
 			variant.evolveFile(ctx, t, src, prefix, updatedValues, excluded)
 
@@ -1005,20 +1070,6 @@ const (
 	tsNanoLayout  = "2006-01-02T15:04:05.000000000Z07:00"
 )
 
-// mixedValue returns the mixed_col value for one row, as a CSV cell and as a raw JSON
-// token. It cycles number, text and boolean by id so every 3-row file carries all three
-// shapes and both parsers fall back to String, the shapes' common ancestor.
-func mixedValue(id int64) (csvCell, jsonToken string) {
-	switch id % 3 {
-	case 1:
-		return "42", "42"
-	case 2:
-		return "text", `"text"`
-	default:
-		return "true", "true"
-	}
-}
-
 func buildCSVFile(t *testing.T, startID int64, vals rowValues, excluded []string) []byte {
 	evolvedColumnExcluded(t, excluded)
 	return csvFile(startID, vals, false, ",")
@@ -1038,9 +1089,9 @@ func csvFile(startID int64, vals rowValues, evolved bool, sep string) []byte {
 		b.WriteString(sep + evolvedColumn)
 	}
 	b.WriteString("\n")
-	for i := int64(0); i < rowsPerFile; i++ {
+	for i := int64(0); i < vals.rowCount(); i++ {
 		id := startID + i
-		mixed, _ := mixedValue(id)
+		mixed, _ := vals.mixedFor(id)
 		// null_col is the empty cell after mixed_col: CSV cannot omit a column, so an
 		// empty value is how the variant spells null.
 		b.WriteString(fmt.Sprintf(strings.ReplaceAll("%d,%s,%t,%v,%d,%s,,%s,%s,%s,%s,%s,%d,%v,%v,%s,%s,%s,%s", ",", sep),
@@ -1099,9 +1150,9 @@ func buildEvolvedJSONLFile(t *testing.T, startID int64, vals rowValues, excluded
 
 func jsonlFile(startID int64, vals rowValues, evolved bool) []byte {
 	var b strings.Builder
-	for i := int64(0); i < rowsPerFile; i++ {
+	for i := int64(0); i < vals.rowCount(); i++ {
 		id := startID + i
-		_, mixed := mixedValue(id)
+		_, mixed := vals.mixedFor(id)
 		fields := []string{
 			fmt.Sprintf(`"id": %d`, id),
 			fmt.Sprintf(`"str_col": %q`, vals.Str),
@@ -1153,9 +1204,9 @@ func xmlFile(startID int64, vals rowValues, evolved bool) []byte {
 	var b strings.Builder
 	b.WriteString("<root>\n")
 	b.WriteString("<batch>\n")
-	for i := int64(0); i < rowsPerFile; i++ {
+	for i := int64(0); i < vals.rowCount(); i++ {
 		id := startID + i
-		mixed, _ := mixedValue(id)
+		mixed, _ := vals.mixedFor(id)
 		b.WriteString("  <order empty=''>\n")
 		b.WriteString("	    <order>inner</order>\n")
 		fmt.Fprintf(&b, "    <id>%d</id>\n", id)
@@ -1423,7 +1474,7 @@ func makeParquetRow(id int64, vals rowValues) parquetRow {
 		TSMsCol:     vals.TSMilli.UnixMilli(),
 		TSCol:       vals.TSMicro.UnixMicro(),
 		TSNsCol:     vals.TSNano.UnixNano(),
-		TSFarCol:    farFutureTS.UnixMicro(),
+		TSFarCol:    vals.farTS().UnixMicro(),
 		Int96Col:    timeToInt96(vals.TSNano),
 		ExcludedCol: excludedColumnValue,
 
@@ -1450,8 +1501,8 @@ func makeParquetRow(id int64, vals rowValues) parquetRow {
 
 func buildParquetFile(t *testing.T, startID int64, vals rowValues, excluded []string) []byte {
 	t.Helper()
-	rows := make([]parquetRow, 0, rowsPerFile)
-	for i := int64(0); i < rowsPerFile; i++ {
+	rows := make([]parquetRow, 0, vals.rowCount())
+	for i := int64(0); i < vals.rowCount(); i++ {
 		rows = append(rows, makeParquetRow(startID+i, vals))
 	}
 
@@ -1478,8 +1529,8 @@ func writeParquetRows(t *testing.T, schema *pq.Schema, rows []parquetRow) []byte
 // the discovered schema lacks, which the parser hands through for the destination to evolve.
 func buildEvolvedParquetFile(t *testing.T, startID int64, vals rowValues, excluded []string) []byte {
 	t.Helper()
-	rows := make([]parquetRow, 0, rowsPerFile)
-	for i := int64(0); i < rowsPerFile; i++ {
+	rows := make([]parquetRow, 0, vals.rowCount())
+	for i := int64(0); i < vals.rowCount(); i++ {
 		row := makeParquetRow(startID+i, vals)
 		row.NewCol = evolvedColumnValue
 		rows = append(rows, row)

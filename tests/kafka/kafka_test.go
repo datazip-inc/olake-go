@@ -58,8 +58,8 @@ func kafkaJSONTestConfig(t *testing.T, opts ...testutils.TestConfigOption) *test
 func kafkaJSONTables() map[string]*integration.TableSpec {
 	return map[string]*integration.TableSpec{
 		"kafka": {
-			ExpectedData:                     ExpectedKafkaJSONData,
-			ExpectedUpdatedData:              ExpectedKafkaUpdatedJSONData,
+			ExpectedData:                     integration.Row(ExpectedKafkaJSONData),
+			ExpectedUpdatedData:              integration.Row(ExpectedKafkaUpdatedJSONData),
 			DestinationDataTypeSchema:        KafkaToDestinationJSONSchema,
 			UpdatedDestinationDataTypeSchema: UpdatedKafkaToDestinationJSONSchema,
 		},
@@ -67,8 +67,8 @@ func kafkaJSONTables() map[string]*integration.TableSpec {
 		// time) and differs in three ways: its rows carry another string_value, its add and update run their own
 		// source operations, and it is partitioned and filtered on its own settings.
 		"kafka_two": {
-			ExpectedData:                     ExpectedKafkaJSONDataTable2,
-			ExpectedUpdatedData:              ExpectedKafkaUpdatedJSONDataTable2,
+			ExpectedData:                     integration.Row(ExpectedKafkaJSONDataTable2),
+			ExpectedUpdatedData:              integration.Row(ExpectedKafkaUpdatedJSONDataTable2),
 			DestinationDataTypeSchema:        KafkaToDestinationJSONSchema,
 			UpdatedDestinationDataTypeSchema: UpdatedKafkaToDestinationJSONSchema,
 			Operations:                       KafkaJSONOperationsTable2,
@@ -118,8 +118,8 @@ func kafkaAvroTestConfig(t *testing.T, opts ...testutils.TestConfigOption) *test
 func kafkaAvroTables() map[string]*integration.TableSpec {
 	return map[string]*integration.TableSpec{
 		"kafka": {
-			ExpectedData:                     ExpectedKafkaAvroData,
-			ExpectedUpdatedData:              ExpectedKafkaUpdatedAvroData,
+			ExpectedData:                     integration.Row(ExpectedKafkaAvroData),
+			ExpectedUpdatedData:              integration.Row(ExpectedKafkaUpdatedAvroData),
 			DestinationDataTypeSchema:        KafkaToDestinationAvroSchema,
 			UpdatedDestinationDataTypeSchema: UpdatedKafkaToDestinationAvroSchema,
 		},
@@ -127,8 +127,8 @@ func kafkaAvroTables() map[string]*integration.TableSpec {
 		// time) and differs in three ways: its rows carry another string_value, its add and update run their own
 		// source operations, and it is partitioned and filtered on its own settings.
 		"kafka_two": {
-			ExpectedData:                     ExpectedKafkaAvroDataTable2,
-			ExpectedUpdatedData:              ExpectedKafkaUpdatedAvroDataTable2,
+			ExpectedData:                     integration.Row(ExpectedKafkaAvroDataTable2),
+			ExpectedUpdatedData:              integration.Row(ExpectedKafkaUpdatedAvroDataTable2),
 			DestinationDataTypeSchema:        KafkaToDestinationAvroSchema,
 			UpdatedDestinationDataTypeSchema: UpdatedKafkaToDestinationAvroSchema,
 			Operations:                       KafkaAvroOperationsTable2,
@@ -245,14 +245,14 @@ func TestKafkaUpsert(t *testing.T) {
 					Name:     "insert",
 					UseState: false,
 					OpSymbol: "c",
-					Expected: ExpectedKafkaJSONData,
+					Expected: integration.Row(ExpectedKafkaJSONData),
 				},
 				{
 					Name:      "update-out-of-filter",
 					Operation: "upsert_update_out_of_filter",
 					UseState:  true,
 					OpSymbol:  "c",
-					Expected:  ExpectedKafkaJSONData,
+					Expected:  integration.Row(ExpectedKafkaJSONData),
 				},
 			},
 		},
@@ -265,14 +265,14 @@ func TestKafkaUpsert(t *testing.T) {
 					Name:     "insert",
 					UseState: false,
 					OpSymbol: "c",
-					Expected: ExpectedKafkaJSONData,
+					Expected: integration.Row(ExpectedKafkaJSONData),
 				},
 				{
 					Name:      "update-repartition",
 					Operation: "upsert_update_repartition",
 					UseState:  true,
 					OpSymbol:  "u",
-					Expected:  ExpectedKafkaRepartitionJSONData,
+					Expected:  integration.Row(ExpectedKafkaRepartitionJSONData),
 				},
 			},
 		},
@@ -285,7 +285,7 @@ func TestKafkaUpsert(t *testing.T) {
 					Name:     "insert",
 					UseState: false,
 					OpSymbol: "u",
-					Expected: ExpectedKafkaUpdatedJSONData,
+					Expected: integration.Row(ExpectedKafkaUpdatedJSONData),
 				},
 			},
 		},
@@ -298,14 +298,14 @@ func TestKafkaUpsert(t *testing.T) {
 					Name:     "insert",
 					UseState: false,
 					OpSymbol: "c",
-					Expected: ExpectedKafkaJSONData,
+					Expected: integration.Row(ExpectedKafkaJSONData),
 				},
 				{
 					Name:      "update-other-partition",
 					Operation: "upsert_update_partition_1",
 					UseState:  true,
 					OpSymbol:  "u",
-					Expected:  ExpectedKafkaUpdatedJSONData,
+					Expected:  integration.Row(ExpectedKafkaUpdatedJSONData),
 				},
 			},
 		},
@@ -325,7 +325,7 @@ func TestKafkaUpsert(t *testing.T) {
 					Name:     "insert",
 					UseState: false,
 					OpSymbol: "c",
-					Expected: ExpectedKafkaJSONData,
+					Expected: integration.Row(ExpectedKafkaJSONData),
 				},
 			},
 		},
@@ -349,4 +349,22 @@ func TestKafkaUpsert(t *testing.T) {
 			cfg.RunUpsertIceberg(t, tc.seed, tc.syncs)
 		})
 	}
+}
+
+// TestKafkaPartitionSync runs the common sync over the first topic and every partition topic, once per message
+// format. The filter and excluded column are the first topic's.
+func TestKafkaPartitionSync(t *testing.T) {
+	t.Parallel()
+	t.Run("JSON-Format", func(t *testing.T) {
+		t.Parallel()
+		cfg := kafkaJSONBaseConfig(t)
+		cfg.Tables[cfg.Driver].RowKey = kafkaRowKeyColumn
+		cfg.TestPartitionTablesSync(t, integration.PartitionTables(KafkaJSONSettingsTable2, kafkaJSONPartitionCases, integration.PartitionIDKey(kafkaRowKey), integration.PartitionSeedOnly()))
+	})
+	t.Run("AVRO-Format", func(t *testing.T) {
+		t.Parallel()
+		cfg := kafkaAvroBaseConfig(t)
+		cfg.Tables[cfg.Driver].RowKey = kafkaRowKeyColumn
+		cfg.TestPartitionTablesSync(t, integration.PartitionTables(KafkaAvroSettingsTable2, kafkaAvroPartitionCases, integration.PartitionIDKey(kafkaRowKey), integration.PartitionSeedOnly()))
+	})
 }

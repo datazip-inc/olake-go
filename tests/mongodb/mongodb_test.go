@@ -44,14 +44,14 @@ func mongodbTestConfig(t *testing.T, opts ...testutils.TestConfigOption) *testut
 func mongodbTables() map[string]*integration.TableSpec {
 	return map[string]*integration.TableSpec{
 		"mongodb": {
-			ExpectedData:              ExpectedMongoData,
+			ExpectedData:              integration.Row(ExpectedMongoData),
 			DestinationDataTypeSchema: MongoToDestinationSchema,
 		},
 		// A second table with the same schema; its stream is cloned from the first table's at run time. It inherits
 		// the first table's expected rows and schemas, so only its settings are set here.
 		"mongodb_two": {
-			ExpectedData:        ExpectedMongoDataTable2,
-			ExpectedUpdatedData: ExpectedUpdatedDataTable2,
+			ExpectedData:        integration.Row(ExpectedMongoDataTable2),
+			ExpectedUpdatedData: integration.Row(ExpectedUpdatedDataTable2),
 			Operations:          MongoOperationsTable2,
 			Settings:            &MongoSettingsTable2,
 		},
@@ -74,7 +74,7 @@ func TestMongodbDiscover(t *testing.T) {
 // mongodbSyncConfig adds to mongodbBaseConfig what the sync suites verify after the update sync.
 func mongodbSyncConfig(t *testing.T, opts ...testutils.TestConfigOption) *integration.TestHandler {
 	cfg := mongodbBaseConfig(t, opts...)
-	cfg.Tables[cfg.Driver].ExpectedUpdatedData = ExpectedUpdatedData
+	cfg.Tables[cfg.Driver].ExpectedUpdatedData = integration.Row(ExpectedUpdatedData)
 	cfg.Tables[cfg.Driver].UpdatedDestinationDataTypeSchema = UpdatedMongoToDestinationSchema
 	return cfg
 }
@@ -116,4 +116,13 @@ func TestMongodbCompatibility(t *testing.T) {
 		CDCColumnsSchema:  ExpectedMongoDBDefaultCDCColumnsSchema,
 	}
 	testHandler.RunBackwardCompatibility(t)
+}
+
+// TestMongodbPartitionSync runs the common sync over the first table and every partition table. The filter and
+// excluded column are the first table's.
+func TestMongodbPartitionSync(t *testing.T) {
+	t.Parallel()
+	cfg := mongodbSyncConfig(t)
+	cfg.Tables[cfg.Driver].RowKey = mongodbRowKey
+	cfg.TestPartitionTablesSync(t, integration.PartitionTables(MongoSettingsTable2, mongodbPartitionTables))
 }

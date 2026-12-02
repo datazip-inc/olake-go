@@ -43,14 +43,14 @@ func mssqlTestConfig(t *testing.T, opts ...testutils.TestConfigOption) *testutil
 func mssqlTables() map[string]*integration.TableSpec {
 	return map[string]*integration.TableSpec{
 		"mssql": {
-			ExpectedData:              ExpectedMSSQLData,
+			ExpectedData:              integration.Row(ExpectedMSSQLData),
 			DestinationDataTypeSchema: MSSQLToDestinationSchema,
 		},
 		// A second table with the same schema; its stream is cloned from the first table's at run time. It inherits
 		// the first table's expected rows and schemas, so only its settings are set here.
 		"mssql_two": {
-			ExpectedData:        ExpectedMSSQLDataTable2,
-			ExpectedUpdatedData: ExpectedUpdatedMSSQLDataTable2,
+			ExpectedData:        integration.Row(ExpectedMSSQLDataTable2),
+			ExpectedUpdatedData: integration.Row(ExpectedUpdatedMSSQLDataTable2),
 			Operations:          MSSQLOperationsTable2,
 			Settings:            &MSSQLSettingsTable2,
 		},
@@ -72,7 +72,7 @@ func TestMSSQLDiscover(t *testing.T) {
 // mssqlSyncConfig adds to mssqlBaseConfig what the sync suites verify after the update sync.
 func mssqlSyncConfig(t *testing.T, opts ...testutils.TestConfigOption) *integration.TestHandler {
 	cfg := mssqlBaseConfig(t, opts...)
-	cfg.Tables[cfg.Driver].ExpectedUpdatedData = ExpectedUpdatedMSSQLData
+	cfg.Tables[cfg.Driver].ExpectedUpdatedData = integration.Row(ExpectedUpdatedMSSQLData)
 	cfg.Tables[cfg.Driver].UpdatedDestinationDataTypeSchema = MSSQLToDestinationSchema
 	return cfg
 }
@@ -117,7 +117,7 @@ func TestMSSQLDecimalSync(t *testing.T) {
                         }
                     ]
                 }`
-				cfg.Tables[cfg.Driver].ExpectedData = ExpectedFilteredMSSQLData()
+				cfg.Tables[cfg.Driver].ExpectedData = integration.Row(ExpectedFilteredMSSQLData())
 			},
 		},
 		{
@@ -177,4 +177,13 @@ func TestMSSQLCompatibility(t *testing.T) {
 	}
 
 	testHandler.RunBackwardCompatibility(t)
+}
+
+// TestMSSQLPartitionSync runs the common sync over the first table and every partition table. The filter and
+// excluded column are the first table's.
+func TestMSSQLPartitionSync(t *testing.T) {
+	t.Parallel()
+	cfg := mssqlSyncConfig(t)
+	cfg.Tables[cfg.Driver].RowKey = mssqlRowKey
+	cfg.TestPartitionTablesSync(t, integration.PartitionTables(MSSQLSettingsTable2, mssqlPartitionTables))
 }

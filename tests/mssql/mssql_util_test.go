@@ -260,6 +260,14 @@ func ExecuteQuery(ctx context.Context, t *testing.T, conf *testutils.TestConfig,
 	case "add":
 		insertTestData(ctx, t, db, integrationTestTable, "varchar_val")
 
+	case integration.SeedAddOp:
+		// the partition tables' add: the base rows, then their own rows
+		insertTestData(ctx, t, db, integrationTestTable, "varchar_val")
+		executeMSSQLSeed(ctx, t, db, integrationTestTable, tableKey, operation)
+
+	case integration.SeedInsertOp, integration.SeedUpdateOp, integration.SeedDeleteOp:
+		executeMSSQLSeed(ctx, t, db, integrationTestTable, tableKey, operation)
+
 	case "add_two":
 		// the second table's add: the same rows with its own varchar value
 		insertTestData(ctx, t, db, integrationTestTable, "varchar_val_two")
@@ -330,7 +338,8 @@ func ExecuteQuery(ctx context.Context, t *testing.T, conf *testutils.TestConfig,
 	}
 
 	switch operation {
-	case "add", "add_two", "insert", "insert_two", "insert_2pc", "update", "update_table2", "delete":
+	case "add", "add_two", "insert", "insert_two", "insert_2pc", "update", "update_table2", "delete",
+		integration.SeedAddOp, integration.SeedInsertOp, integration.SeedUpdateOp, integration.SeedDeleteOp:
 		waitForCDCCapture(ctx, t, db)
 	}
 }

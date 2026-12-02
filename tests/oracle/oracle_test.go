@@ -42,14 +42,14 @@ func oracleTestConfig(t *testing.T, opts ...testutils.TestConfigOption) *testuti
 func oracleTables() map[string]*integration.TableSpec {
 	return map[string]*integration.TableSpec{
 		"oracle": {
-			ExpectedData:              ExpectedOracleData,
+			ExpectedData:              integration.Row(ExpectedOracleData),
 			DestinationDataTypeSchema: OracleToDestinationSchema,
 		},
 		// A second table with the same schema; its stream is cloned from the first table's at run time. It inherits
 		// the first table's expected rows and schemas, so only its settings are set here.
 		"oracle_two": {
-			ExpectedData:        ExpectedOracleDataTable2,
-			ExpectedUpdatedData: ExpectedUpdatedOracleDataTable2,
+			ExpectedData:        integration.Row(ExpectedOracleDataTable2),
+			ExpectedUpdatedData: integration.Row(ExpectedUpdatedOracleDataTable2),
 			Operations:          OracleOperationsTable2,
 			Settings:            &OracleSettingsTable2,
 		},
@@ -70,7 +70,7 @@ func TestOracleDiscover(t *testing.T) {
 // oracleSyncConfig adds to oracleBaseConfig what the sync suites verify after the update sync.
 func oracleSyncConfig(t *testing.T, opts ...testutils.TestConfigOption) *integration.TestHandler {
 	cfg := oracleBaseConfig(t, opts...)
-	cfg.Tables[cfg.Driver].ExpectedUpdatedData = ExpectedUpdatedOracleData
+	cfg.Tables[cfg.Driver].ExpectedUpdatedData = integration.Row(ExpectedUpdatedOracleData)
 	cfg.Tables[cfg.Driver].UpdatedDestinationDataTypeSchema = UpdatedOracleToDestinationSchema
 	return cfg
 }
@@ -115,7 +115,7 @@ func TestOracleDecimalSync(t *testing.T) {
                         }
                     ]
                 }`
-				cfg.Tables[cfg.Driver].ExpectedData = ExpectedFilteredOracleData
+				cfg.Tables[cfg.Driver].ExpectedData = integration.Row(ExpectedFilteredOracleData)
 			},
 		},
 		{
@@ -172,4 +172,13 @@ func TestOracleCompatibility(t *testing.T) {
 		DestinationSchema: OracleToDestinationSchema,
 	}
 	testHandler.RunBackwardCompatibility(t)
+}
+
+// TestOraclePartitionSync runs the common sync over the first table and every partition table. The filter and
+// excluded column are the first table's.
+func TestOraclePartitionSync(t *testing.T) {
+	t.Parallel()
+	cfg := oracleSyncConfig(t)
+	cfg.Tables[cfg.Driver].RowKey = oracleRowKey
+	cfg.TestPartitionTablesSync(t, integration.PartitionTables(OracleSettingsTable2, oraclePartitionTables))
 }

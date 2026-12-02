@@ -11,7 +11,7 @@ import (
 	"github.com/datazip-inc/olake/tests/testutils"
 )
 
-func rowOf(v string) map[string]interface{} { return map[string]interface{}{"v": v} }
+func rowOf(v string) ExpectedRows { return Row(map[string]interface{}{"v": v}) }
 
 // catalogWithStream writes a streams v1 catalog holding one stream and returns a config reading it.
 func catalogWithStream(t *testing.T, stream string) *testutils.TestConfig {
@@ -140,10 +140,10 @@ func TestTablesInheritFromTheFirstTable(t *testing.T) {
 	for _, spec := range th.tables() {
 		got[spec.Key] = spec
 	}
-	if got["postgres_two"].ExpectedData["v"] != "a" || got["postgres_two"].ExpectedUpdatedData["v"] != "updated" {
+	if got["postgres_two"].ExpectedData[DefaultRowKey]["v"] != "a" || got["postgres_two"].ExpectedUpdatedData[DefaultRowKey]["v"] != "updated" {
 		t.Fatalf("postgres_two = %+v, want the first table's rows", got["postgres_two"])
 	}
-	if got["postgres_own"].ExpectedData["v"] != "own" {
+	if got["postgres_own"].ExpectedData[DefaultRowKey]["v"] != "own" {
 		t.Fatalf("postgres_own = %+v, want its own rows", got["postgres_own"])
 	}
 }
@@ -154,7 +154,7 @@ func TestFirstTableIsTheOneKeyedByTheDriver(t *testing.T) {
 		"postgres":     {ExpectedData: rowOf("a")},
 		"postgres_two": {ExpectedData: rowOf("b")},
 	}}
-	if got := th.firstTable(); got.Key != "postgres" || got.ExpectedData["v"] != "a" {
+	if got := th.firstTable(); got.Key != "postgres" || got.ExpectedData[DefaultRowKey]["v"] != "a" {
 		t.Fatalf("firstTable = %+v, want the postgres table", got)
 	}
 }

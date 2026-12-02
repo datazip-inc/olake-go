@@ -81,6 +81,15 @@ func ExecuteQuery(ctx context.Context, t *testing.T, conf *testutils.TestConfig,
 		insertTestData(ctx, t, collection, "varchar_val")
 		return
 
+	case integration.SeedAddOp:
+		// the partition tables' add: the base documents, then their own
+		insertTestData(ctx, t, collection, "varchar_val")
+		executeMongoSeed(ctx, t, collection, tableKey, operation)
+		return
+
+	case integration.SeedInsertOp, integration.SeedUpdateOp, integration.SeedDeleteOp:
+		executeMongoSeed(ctx, t, collection, tableKey, operation)
+
 	case "add_two":
 		// the second table's add: the same documents with its own name_varchar
 		insertTestData(ctx, t, collection, "varchar_val_two")

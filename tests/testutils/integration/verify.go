@@ -20,7 +20,7 @@ import (
 )
 
 // requireExpectations fails a verification that has nothing to assert.
-func requireExpectations(t *testing.T, datatypeSchema, defaultCDCColumnsSchema map[string]string, schema map[string]interface{}, opSymbol, driver string, isCDC bool) {
+func requireExpectations(t *testing.T, datatypeSchema, defaultCDCColumnsSchema map[string]string, schema ExpectedRows, opSymbol, driver string, isCDC bool) {
 	t.Helper()
 	require.NotEmpty(t, datatypeSchema, "the %s suite passed no destination datatype schema; set DestinationDataTypeSchema, or UpdatedDestinationDataTypeSchema for a sync whose schema evolved", driver)
 	if opSymbol != "d" {
@@ -33,9 +33,9 @@ func requireExpectations(t *testing.T, datatypeSchema, defaultCDCColumnsSchema m
 
 // TODO: Refactor parsing logic into a reusable utility functions
 // verifyIcebergSync verifies that data was correctly synchronized to Iceberg
-func VerifyIcebergSync(t *testing.T, tableName, icebergDB string, datatypeSchema, typeMapping map[string]string, defaultCDCColumnsSchema map[string]string, schema map[string]interface{}, opSymbol, partitionRegex, driver string, isCDC bool, excludedColumn string) {
+func VerifyIcebergSync(t *testing.T, tableName, icebergDB string, datatypeSchema, typeMapping map[string]string, defaultCDCColumnsSchema map[string]string, rows RowExpectation, opSymbol, partitionRegex, driver string, isCDC bool, excludedColumn string) {
 	t.Helper()
-	requireExpectations(t, datatypeSchema, defaultCDCColumnsSchema, schema, opSymbol, driver, isCDC)
+	requireExpectations(t, datatypeSchema, defaultCDCColumnsSchema, rows.Expected, opSymbol, driver, isCDC)
 	ctx := t.Context()
 	spark, err := testutils.SparkSession(ctx, t)
 	require.NoError(t, err, "Failed to connect to Spark Connect server")
@@ -51,7 +51,7 @@ func VerifyIcebergSync(t *testing.T, tableName, icebergDB string, datatypeSchema
 	// Kafka append keeps _op_type 'c'. Upsert writes c (first insert, Iceberg rewrite), u, or d.
 	// col_included appears only on evolved/update rows.
 	if driver == string(constants.Kafka) {
-		if _, ok := schema["col_included"]; ok {
+		if rows.Expected.hasColumn("col_included") {
 			selectQuery += " AND col_included IS NOT NULL"
 		}
 	}
@@ -108,16 +108,23 @@ func VerifyIcebergSync(t *testing.T, tableName, icebergDB string, datatypeSchema
 			require.NotEmpty(t, deletedID, "Delete verification failed: _olake_id should not be empty")
 		}
 		t.Logf("Delete verification passed: found %d row(s) for _op_type = 'd'", len(selectRows))
+		// the rows left in the table still sit in the partitions of their values
+		if partitionRegex != "" {
+			_, describeRows := testutils.DescribeSchema(ctx, t, spark, fullTableName)
+			if fields := extractPartitionFieldsFromRows(describeRows); len(fields) > 0 {
+				verifyIcebergPartitionValues(ctx, t, spark, fullTableName, fields)
+			}
+		}
 		return
 	}
 	require.NotEmpty(t, selectRows, "No rows returned for _op_type = '%s'", opSymbol)
 
 	for rowIdx, row := range selectRows {
-		icebergMap := make(map[string]interface{}, len(schema)+1)
+		icebergMap := make(map[string]interface{})
 		for _, col := range row.FieldNames() {
 			icebergMap[col] = row.Value(col)
 		}
-		for key, expected := range schema {
+		for key, expected := range rows.expectedFor(t, rowIdx, icebergMap, "Iceberg") {
 			icebergValue, ok := icebergMap[key]
 			require.Truef(t, ok, "Row %d: missing column %q in Iceberg result", rowIdx, key)
 			if bothNaN(expected, icebergValue) {
@@ -194,6 +201,7 @@ func VerifyIcebergSync(t *testing.T, tableName, icebergDB string, datatypeSchema
 	require.NotEmpty(t, actual, "Partition fields not found in Iceberg metadata")
 	require.Equal(t, expected, actual, "Partition spec does not match the regex '%s'", partitionRegex)
 	t.Logf("Verified partition spec: %v", actual)
+	verifyIcebergPartitionValues(ctx, t, spark, fullTableName, actual)
 }
 
 // VerifyIcebergNoDuplicates asserts that no duplicate _olake_id values exist for the given
@@ -249,9 +257,9 @@ func VerifyIcebergNoDuplicates(ctx context.Context, t *testing.T, tableName, ice
 }
 
 // VerifyParquetSync verifies that data was correctly synchronized to Parquet files in MinIO
-func VerifyParquetSync(t *testing.T, tableName, parquetDB string, datatypeSchema, typeMapping map[string]string, defaultCDCColumnsSchema map[string]string, schema map[string]interface{}, opSymbol, driver string, isCDC bool, excludedColumn string) {
+func VerifyParquetSync(t *testing.T, tableName, parquetDB string, datatypeSchema, typeMapping map[string]string, defaultCDCColumnsSchema map[string]string, rowExpectation RowExpectation, opSymbol, driver string, isCDC bool, excludedColumn string) {
 	t.Helper()
-	requireExpectations(t, datatypeSchema, defaultCDCColumnsSchema, schema, opSymbol, driver, isCDC)
+	requireExpectations(t, datatypeSchema, defaultCDCColumnsSchema, rowExpectation.Expected, opSymbol, driver, isCDC)
 	ctx := t.Context()
 
 	spark, err := testutils.SparkSession(ctx, t)
@@ -285,7 +293,7 @@ func VerifyParquetSync(t *testing.T, tableName, parquetDB string, datatypeSchema
 	// Kafka append keeps _op_type 'c'. Upsert writes c (first insert, Iceberg rewrite), u, or d.
 	// col_included appears only on evolved/update rows.
 	if driver == string(constants.Kafka) {
-		if _, ok := schema["col_included"]; ok {
+		if rowExpectation.Expected.hasColumn("col_included") {
 			selectQuery += " AND `col_included` IS NOT NULL"
 		}
 	}
@@ -294,28 +302,28 @@ func VerifyParquetSync(t *testing.T, tableName, parquetDB string, datatypeSchema
 	df, err := spark.Sql(ctx, selectQuery)
 	require.NoError(t, err, "Failed to run select query on Parquet files")
 
-	rows, err := df.Collect(ctx)
+	parquetRows, err := df.Collect(ctx)
 	require.NoError(t, err, "Failed to collect rows from Parquet query")
 
 	// For delete operations, accept both 0 and 1 row (both are valid outcomes)
 	if opSymbol == "d" {
-		if len(rows) > 0 {
-			deletedID := rows[0].Value("_olake_id")
+		if len(parquetRows) > 0 {
+			deletedID := parquetRows[0].Value("_olake_id")
 			require.NotEmpty(t, deletedID, "Delete verification failed: _olake_id should not be empty")
 		}
-		t.Logf("Delete verification passed: found %d row(s) for _op_type = 'd'", len(rows))
+		t.Logf("Delete verification passed: found %d row(s) for _op_type = 'd'", len(parquetRows))
 		return
 	}
 
 	// For non-delete operations, require at least one row
-	require.NotEmpty(t, rows, "No rows returned for _op_type = '%s'", opSymbol)
+	require.NotEmpty(t, parquetRows, "No rows returned for _op_type = '%s'", opSymbol)
 
-	for rowIdx, row := range rows {
-		parquetMap := make(map[string]interface{}, len(schema)+1)
+	for rowIdx, row := range parquetRows {
+		parquetMap := make(map[string]interface{})
 		for _, col := range row.FieldNames() {
 			parquetMap[col] = row.Value(col)
 		}
-		for key, expected := range schema {
+		for key, expected := range rowExpectation.expectedFor(t, rowIdx, parquetMap, "Parquet") {
 			val, ok := parquetMap[key]
 			require.Truef(t, ok, "Row %d: missing column %q in Parquet result", rowIdx, key)
 			if bothNaN(expected, val) {
