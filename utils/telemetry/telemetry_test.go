@@ -108,7 +108,7 @@ func TestSendEventCommonProperties(t *testing.T) {
 
 	for _, key := range []string{
 		"os", "arch", "olake_version", "num_cpu", "service", "ip_address",
-		"location", "distinct_id", "time", "event_original_name", "ai_skills",
+		"location", "distinct_id", "time", "event_original_name", "is_ai_agent",
 	} {
 		assert.Contains(t, props, key, "common property %q is missing", key)
 	}
@@ -740,13 +740,13 @@ func TestSendEventCallerContext(t *testing.T) {
 	}
 }
 
-func TestAISkillsRun(t *testing.T) {
+func TestAIAgentRun(t *testing.T) {
 	testCases := []struct {
 		name     string
 		value    string
 		expected bool
 	}{
-		// the point of the variable: a run started by the agent skills says so
+		// the point of the variable: a run started by an AI agent says so
 		{name: "true", value: "true", expected: true},
 		{name: "1", value: "1", expected: true},
 		// a plain CLI run never sets it
@@ -758,8 +758,8 @@ func TestAISkillsRun(t *testing.T) {
 
 	for _, tc := range testCases {
 		t.Run(tc.name, func(t *testing.T) {
-			t.Setenv(aiSkillsEnv, tc.value)
-			assert.Equal(t, tc.expected, aiSkillsRun())
+			t.Setenv(aiAgentEnv, tc.value)
+			assert.Equal(t, tc.expected, aiAgentRun())
 		})
 	}
 }
