@@ -245,7 +245,7 @@ func TestEveryEventCarriesAIAgent(t *testing.T) {
 		"sync started":   func() { TrackSyncStarted("sync-1", types.StreamMix{}, "postgres", destination, 1) },
 		"sync completed": func() { TrackSyncCompleted("sync-1", types.StreamMix{}, "postgres", destination, true, 1, 1) },
 		"failure": func() {
-			TrackFailure("sync", "postgres", "sync-1", errs.Failure{Category: errs.AuthFailed, ClassifiedBy: errs.ClassifiedByVendor})
+			TrackFailure("sync", "postgres", "sync-1", destination, errs.Failure{Category: errs.AuthFailed, ClassifiedBy: errs.ClassifiedByVendor})
 		},
 	}
 	sources := map[string]func(){
