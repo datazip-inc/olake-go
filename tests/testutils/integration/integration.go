@@ -297,11 +297,13 @@ func (th *TestHandler) RenderCatalog(prefix string) (testutils.CatalogFiles, err
 // resetTable drops, creates and seeds every table, then resets the catalog and drops the tables' Iceberg tables so the
 // scenario starts fresh
 func (th *TestHandler) resetTable(ctx context.Context, t *testing.T) {
-	for _, spec := range th.tables() {
-		th.TestConfig.ExecuteQuery(ctx, t, th.TestConfig, spec.Key, "drop")
-		th.TestConfig.ExecuteQuery(ctx, t, th.TestConfig, spec.Key, "create")
-		th.runSourceOperation(ctx, t, spec, testutils.Ternary(len(th.DedupKeys) > 0, testutils.Ternary(th.UpsertAddOp != "", th.UpsertAddOp, "upsert_add"), "add").(string))
-	}
+	testutils.BatchSourceOperations(ctx, t, func(ctx context.Context) {
+		for _, spec := range th.tables() {
+			th.TestConfig.ExecuteQuery(ctx, t, th.TestConfig, spec.Key, "drop")
+			th.TestConfig.ExecuteQuery(ctx, t, th.TestConfig, spec.Key, "create")
+			th.runSourceOperation(ctx, t, spec, testutils.Ternary(len(th.DedupKeys) > 0, testutils.Ternary(th.UpsertAddOp != "", th.UpsertAddOp, "upsert_add"), "add").(string))
+		}
+	})
 	th.resetCatalog(t)
 	// a run that failed part way never reached its closing drop, and the next run would append to that table: with
 	// the old partition spec, and the old data files in the new table's scans
@@ -386,9 +388,12 @@ func (th *TestHandler) runSyncAndVerifyTables(
 ) error {
 	active := scenario.active()
 	if useState && operation != "" {
-		for _, spec := range active {
-			th.runSourceOperation(ctx, t, spec, operation)
-		}
+		// one settle for the whole scenario step, not one per table
+		testutils.BatchSourceOperations(ctx, t, func(ctx context.Context) {
+			for _, spec := range active {
+				th.runSourceOperation(ctx, t, spec, operation)
+			}
+		})
 	}
 	if err := testutils.RunSync(ctx, t, th.TestConfig, th.destinationFile(destinationType), useState); err != nil {
 		scenario.syncFailed = true

@@ -3,6 +3,7 @@ package testutils
 import (
 	"bytes"
 	"context"
+	"errors"
 	"fmt"
 	"io"
 	"maps"
@@ -200,6 +201,80 @@ func ReadParquetTableObject(ctx context.Context, client *minio.Client, parquetDB
 		return nil, fmt.Errorf("failed to read %s: %s", key, err)
 	}
 	return data, nil
+}
+
+// ReadParquetRows reads every row of every data file of a table, in the table folder and its partition
+// folders, each row as column -> value. A null, and a column the row's file does not have, is absent from
+// the row, so files written under different schemas read side by side. A table with no data file has no rows.
+func ReadParquetRows(ctx context.Context, t *testing.T, parquetDB, tableName string) []map[string]any {
+	t.Helper()
+	client, err := NewMinIOClient()
+	require.NoError(t, err, "failed to create the MinIO client")
+	keys, err := ParquetTableObjects(ctx, client, parquetDB, tableName)
+	require.NoErrorf(t, err, "failed to list the objects of %s/%s", parquetDB, tableName)
+
+	var rows []map[string]any
+	for _, key := range keys {
+		if !strings.HasSuffix(key, ".parquet") || strings.HasPrefix(key, parquetStagingPrefix) {
+			continue
+		}
+		data, err := ReadParquetTableObject(ctx, client, parquetDB, tableName, key)
+		require.NoErrorf(t, err, "failed to read %s/%s/%s", parquetDB, tableName, key)
+		fileRows, err := parquetFileRows(data)
+		require.NoErrorf(t, err, "failed to read the rows of %s/%s/%s", parquetDB, tableName, key)
+		rows = append(rows, fileRows...)
+	}
+	return rows
+}
+
+// parquetFileRows is the pure half of ReadParquetRows: the rows of one parquet file with a flat schema.
+// Byte arrays are returned as strings.
+func parquetFileRows(data []byte) ([]map[string]any, error) {
+	file, err := parquet.OpenFile(bytes.NewReader(data), int64(len(data)))
+	if err != nil {
+		return nil, err
+	}
+	columns := file.Schema().Columns()
+	var rows []map[string]any
+	for _, rowGroup := range file.RowGroups() {
+		reader := rowGroup.Rows()
+		buffer := make([]parquet.Row, 128)
+		for {
+			n, err := reader.ReadRows(buffer)
+			for _, row := range buffer[:n] {
+				values := map[string]any{}
+				for _, value := range row {
+					if value.IsNull() {
+						continue
+					}
+					column := strings.Join(columns[value.Column()], ".")
+					switch value.Kind() {
+					case parquet.Boolean:
+						values[column] = value.Boolean()
+					case parquet.Int32:
+						values[column] = value.Int32()
+					case parquet.Int64:
+						values[column] = value.Int64()
+					case parquet.Float:
+						values[column] = value.Float()
+					case parquet.Double:
+						values[column] = value.Double()
+					default:
+						values[column] = string(value.Bytes())
+					}
+				}
+				rows = append(rows, values)
+			}
+			if err != nil {
+				_ = reader.Close()
+				if errors.Is(err, io.EOF) {
+					break
+				}
+				return nil, err
+			}
+		}
+	}
+	return rows, nil
 }
 
 // parquetObject is one object of a parquet table's folder, by its key relative to that folder.

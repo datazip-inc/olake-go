@@ -12,6 +12,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/datazip-inc/olake/constants"
 	"github.com/datazip-inc/olake/types"
 	"github.com/datazip-inc/olake/utils/errs"
 	"github.com/stretchr/testify/assert"
@@ -399,4 +400,47 @@ func TestRecoverToError(t *testing.T) {
 			}
 		})
 	}
+}
+
+func TestApplyBackfillChunkSize(t *testing.T) {
+	defaultSize := constants.EffectiveParquetSize
+	flag := RootCmd.PersistentFlags().Lookup("backfill-chunk-size-mb")
+	require.NotNil(t, flag)
+
+	reset := func() {
+		require.NoError(t, flag.Value.Set(flag.DefValue))
+		flag.Changed = false
+		constants.EffectiveParquetSize = defaultSize
+	}
+	t.Cleanup(reset)
+
+	tests := []struct {
+		name     string
+		args     []string
+		wantErr  bool
+		wantSize int64
+	}{
+		{name: "not set keeps default", args: nil, wantSize: defaultSize},
+		{name: "zero keeps default", args: []string{"--backfill-chunk-size-mb=0"}, wantSize: defaultSize},
+		{name: "positive overrides", args: []string{"--backfill-chunk-size-mb=5"}, wantSize: 5 * 1024 * 1024},
+		{name: "negative rejected", args: []string{"--backfill-chunk-size-mb=-1"}, wantErr: true, wantSize: defaultSize},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			reset()
+			require.NoError(t, RootCmd.ParseFlags(tt.args))
+			err := applyBackfillChunkSize()
+			if tt.wantErr {
+				require.Error(t, err)
+				assert.Contains(t, err.Error(), "--backfill-chunk-size-mb must be >= 0")
+				got := errs.From(errs.Classify(err))
+				assert.Equal(t, errs.ConfigInvalid, got.Category)
+				assert.Equal(t, codeBackfillChunkSizeInvalid, got.Code)
+			} else {
+				require.NoError(t, err)
+			}
+			assert.Equal(t, tt.wantSize, constants.EffectiveParquetSize)
+		})
+	}
+	assert.Equal(t, "0", flag.DefValue)
 }

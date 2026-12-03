@@ -46,9 +46,7 @@ const (
 	UpdateMethodCDC        = "CDC"
 	UpdateMethodStandalone = "Standalone"
 	// DestinationDatabasePrefix is used as prefix for destination database name
-	DestinationDatabasePrefix = "DESTINATION_DATABASE_PREFIX"
-	// EffectiveParquetSize is the effective size in bytes considering 256mb targeted parquet size, compression ratio as 8
-	EffectiveParquetSize        = int64(256) * 1024 * 1024 * int64(8)
+	DestinationDatabasePrefix   = "DESTINATION_DATABASE_PREFIX"
 	DB2StateTimestampFormat     = "2006-01-02 15:04:05.000000"
 	DefaultStateTimestampFormat = "2006-01-02T15:04:05.000000000Z"
 	// DistributionLower and DistributionUpper define the acceptable range
@@ -103,6 +101,10 @@ const (
 	Kafka    DriverType = "kafka"
 	MSSQL    DriverType = "mssql"
 )
+
+// EffectiveParquetSize is the target size in bytes of one backfill chunk: 256mb targeted parquet size,
+// compression ratio as 8. A variable so the --backfill-chunk-size-mb flag can override it.
+var EffectiveParquetSize = int64(256) * 1024 * 1024 * int64(8)
 
 // Drivers where filters are applied in memory after full refresh data is read.
 var FullRefreshPostReadFilterDrivers = []DriverType{S3, Kafka}

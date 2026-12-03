@@ -340,7 +340,22 @@ func ExecuteQuery(ctx context.Context, t *testing.T, conf *testutils.TestConfig,
 	switch operation {
 	case "add", "add_two", "insert", "insert_two", "insert_2pc", "update", "update_table2", "delete",
 		integration.SeedAddOp, integration.SeedInsertOp, integration.SeedUpdateOp, integration.SeedDeleteOp:
-		waitForCDCCapture(ctx, t, db)
+		var baseline []byte
+		err := db.QueryRowContext(ctx, "SELECT sys.fn_cdc_get_max_lsn()").Scan(&baseline)
+		require.NoError(t, err, "failed to read CDC max LSN baseline")
+		// Inside a harness batch the wait runs once, after the batch's last operation and against its
+		// baseline: the max LSN is per database, so that covers the DML of every table of the suite.
+		if testutils.DeferSourceSettle(ctx, func(ctx context.Context, t *testing.T) {
+			settleDB, err := sqlx.ConnectContext(ctx, "sqlserver", connStr)
+			require.NoError(t, err, "failed to connect to mssql")
+			defer func() {
+				require.NoError(t, settleDB.Close())
+			}()
+			waitForCDCCapture(ctx, t, settleDB, baseline)
+		}) {
+			return
+		}
+		waitForCDCCapture(ctx, t, db, baseline)
 	}
 }
 
@@ -507,22 +522,18 @@ func verifyCDCEnabled(ctx context.Context, t *testing.T, db *sqlx.DB, captureIns
 }
 
 // waitForCDCCapture blocks until the capture job's processed high-water mark
-// (sys.fn_cdc_get_max_lsn()) advances past its current value, i.e. until the job has completed a
+// (sys.fn_cdc_get_max_lsn()) advances past baseline, its value right after the DML, i.e. until the job has completed a
 // transaction-log scan that includes the DML the caller just committed (this test database has no
 // other writers). A CDC sync only reads changes up to that mark, so syncing earlier would see no
 // rows. Timing out is not an error: if the capture job processed the DML before the baseline was
 // read, the mark only moves on future activity — proceeding then costs no more than the blind
 // 20-second sleep this wait replaced.
-func waitForCDCCapture(ctx context.Context, t *testing.T, db *sqlx.DB) {
+func waitForCDCCapture(ctx context.Context, t *testing.T, db *sqlx.DB, baseline []byte) {
 	t.Helper()
 	const (
 		pollInterval = 500 * time.Millisecond
 		timeout      = 20 * time.Second
 	)
-
-	var baseline []byte
-	err := db.QueryRowContext(ctx, "SELECT sys.fn_cdc_get_max_lsn()").Scan(&baseline)
-	require.NoError(t, err, "failed to read CDC max LSN baseline")
 
 	deadline := time.Now().Add(timeout)
 	for time.Now().Before(deadline) {

@@ -30,6 +30,7 @@ var (
 	destinationDatabasePrefix      string
 	syncID                         string
 	batchSize                      int64
+	backfillChunkSizeMB            int64
 	maxDiscoverThreads             int
 	discoverSchema                 bool
 	noSave                         bool
@@ -103,6 +104,12 @@ var RootCmd = &cobra.Command{
 		// logger uses CONFIG_FOLDER; S3 jobs get JSON stdout matching olake.log
 		logger.Init(s3.IsS3Job())
 		telemetry.Init()
+
+		// After logger.Init so a rejected --backfill-chunk-size-mb is reported
+		// through the logger instead of being silently discarded
+		if err := applyBackfillChunkSize(); err != nil {
+			return err
+		}
 
 		// Checked last so a resolution failure is reported through the
 		// now-initialized logger instead of being silently discarded.
@@ -188,6 +195,7 @@ func init() {
 	RootCmd.PersistentFlags().StringVarP(&selectedStreamsPath, "selected-streams", "", "", "Path to selected_streams file for the connector")
 	RootCmd.PersistentFlags().StringVarP(&statePath, "state", "", "", "(Required) State for connector")
 	RootCmd.PersistentFlags().Int64VarP(&batchSize, "destination-buffer-size", "", 10000, "(Optional) Batch size for destination")
+	RootCmd.PersistentFlags().Int64VarP(&backfillChunkSizeMB, "backfill-chunk-size-mb", "", 0, "(Optional) Target source-side backfill chunk size in MB (default 2048 when 0 or not set)")
 	RootCmd.PersistentFlags().IntVarP(&maxDiscoverThreads, "max-discover-threads", "", 50, "(Optional) Max number of parallel threads for discovery of table in database")
 	RootCmd.PersistentFlags().BoolVar(&discoverSchema, "discover-schema", false, "(Optional) Re-discover source schema during sync and validate sync mode, primary keys, and cursor fields")
 	RootCmd.PersistentFlags().BoolVarP(&noSave, "no-save", "", false, "(Optional) Flag to skip logging artifacts in file")
@@ -224,6 +232,8 @@ const (
 	codeUpdateTypeInvalid = "catalog.update_type_invalid"
 	// codeDestinationConfigInvalid marks a destination config discover cannot read.
 	codeDestinationConfigInvalid = "config.destination_invalid"
+	// codeBackfillChunkSizeInvalid marks a --backfill-chunk-size-mb value below 0.
+	codeBackfillChunkSizeInvalid = "config.backfill_chunk_size_invalid"
 	// recovered panic as an internal error
 	codePanicRecovered = "sync.panic_recovered"
 )
@@ -248,6 +258,19 @@ func validateCatalogFlags(streamsFlagRequired bool) error {
 	}
 	if hasLegacy {
 		logger.Warn("--streams is deprecated and will be removed in a future release; use --available-streams and --selected-streams instead")
+	}
+	return nil
+}
+
+// applyBackfillChunkSize overrides the default backfill chunk size when --backfill-chunk-size-mb
+// is above 0. 0 (also the unset value) keeps the default; a negative value is rejected.
+func applyBackfillChunkSize() error {
+	if backfillChunkSizeMB < 0 {
+		return errs.Precondition(errs.ConfigInvalid, codeBackfillChunkSizeInvalid,
+			fmt.Errorf("--backfill-chunk-size-mb must be >= 0, got %d", backfillChunkSizeMB))
+	}
+	if backfillChunkSizeMB > 0 {
+		constants.EffectiveParquetSize = backfillChunkSizeMB * 1024 * 1024
 	}
 	return nil
 }

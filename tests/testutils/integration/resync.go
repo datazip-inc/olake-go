@@ -3,9 +3,11 @@ package integration
 import (
 	"context"
 	"fmt"
+	"maps"
 	"reflect"
 	"slices"
 	"strconv"
+	"strings"
 	"testing"
 
 	"github.com/apache/spark-connect-go/v35/spark/sql"
@@ -13,26 +15,97 @@ import (
 	"github.com/datazip-inc/olake/tests/testutils/require"
 )
 
-// resyncWriters are the two Iceberg writers these scenarios run against.
+// resyncWriters are the two Iceberg writers these scenarios run against; runResyncScenario adds Parquet.
 var resyncWriters = []struct {
 	name     string
 	useArrow bool
 }{{"Legacy", false}, {"Arrow", true}}
 
-// runResyncScenario runs scenario once per Iceberg writer, on a freshly seeded source, then drops the source table.
-func (th *TestHandler) runResyncScenario(t *testing.T, scenario func(ctx context.Context, t *testing.T, fullTableName string)) {
+// resyncTable is what a resync step asserts on the destination table.
+type resyncTable struct {
+	rows        int64
+	distinctIDs int64               // distinct _olake_id values
+	columns     map[string][]string // per asked column, every non-null value, normalized and sorted (see normalizedValues)
+	types       map[string]string   // per asked column, the type the destination stores it as, for the log
+}
+
+// readResyncTable reads the suite's destination table: "iceberg" or "parquet", as destinationFile names it. A table
+// that does not exist (a cleared destination) has no rows. An asked column the table lacks fails the test.
+func (th *TestHandler) readResyncTable(ctx context.Context, t *testing.T, destination string, columns ...string) resyncTable {
+	t.Helper()
+	if destination == "parquet" {
+		return readParquetResyncTable(ctx, t, th.TestConfig.DestinationDB, th.TableName(th.Driver), columns...)
+	}
+	return readIcebergResyncTable(ctx, t, fmt.Sprintf("%s.%s.%s", testutils.IcebergCatalog, th.TestConfig.DestinationDB, th.TableName(th.Driver)), columns...)
+}
+
+// readIcebergResyncTable reads an Iceberg table through Spark.
+func readIcebergResyncTable(ctx context.Context, t *testing.T, table string, columns ...string) resyncTable {
+	t.Helper()
+	spark := getSparkSession(ctx, t)
+	result := resyncTable{rows: rowCount(ctx, t, spark, table), columns: map[string][]string{}, types: map[string]string{}}
+	if result.rows == 0 {
+		return result
+	}
+	result.distinctIDs = countSpark(ctx, t, spark, "SELECT count(DISTINCT _olake_id) as cnt FROM "+table)
+	for _, column := range columns {
+		result.columns[column] = columnValues(ctx, t, spark, table, column)
+		result.types[column] = columnType(ctx, t, spark, table, column)
+	}
+	return result
+}
+
+// readParquetResyncTable reads every data file of a parquet table from MinIO once, each with its own schema. Spark is no
+// use here: threads that meet different columns and types write files of different schemas, and a Spark view over them
+// takes the schema of one file. A column's type is every Go type its values were read as, one per parquet physical type.
+func readParquetResyncTable(ctx context.Context, t *testing.T, database, table string, columns ...string) resyncTable {
+	t.Helper()
+	rows := testutils.ReadParquetRows(ctx, t, database, table)
+	result := resyncTable{rows: int64(len(rows)), columns: map[string][]string{}, types: map[string]string{}}
+	ids := map[any]bool{}
+	for _, row := range rows {
+		ids[row["_olake_id"]] = true
+	}
+	result.distinctIDs = int64(len(ids))
+	for _, column := range columns {
+		var values []any
+		types := map[string]bool{}
+		for _, row := range rows {
+			if value, ok := row[column]; ok {
+				values = append(values, value)
+				types[fmt.Sprintf("%T", value)] = true
+			}
+		}
+		require.NotEmpty(t, values, "no parquet file of %s/%s holds a value in column %q", database, table, column)
+		result.columns[column] = normalizedValues(values)
+		result.types[column] = strings.Join(slices.Sorted(maps.Keys(types)), ",")
+	}
+	return result
+}
+
+// runResyncScenario runs scenario once per Iceberg writer and once on Parquet, each on a freshly seeded source, then
+// drops the source table.
+func (th *TestHandler) runResyncScenario(t *testing.T, scenario func(ctx context.Context, t *testing.T, destination string)) {
 	ctx := t.Context()
 	for _, writer := range resyncWriters {
 		t.Run(writer.name, func(t *testing.T) {
-			require.NoError(t, th.IcebergWriter(ctx, t, th.TableName(th.Driver), writer.useArrow, func(ctx context.Context, t *testing.T, testTable string) error {
+			require.NoError(t, th.IcebergWriter(ctx, t, th.TableName(th.Driver), writer.useArrow, func(ctx context.Context, t *testing.T, _ string) error {
 				th.resetTable(ctx, t)
 				th.useSuiteCursor(t)
 				defer th.dropIcebergTables(t)
-				scenario(ctx, t, fmt.Sprintf("%s.%s.%s", testutils.IcebergCatalog, th.TestConfig.DestinationDB, testTable))
+				scenario(ctx, t, "iceberg")
 				return nil
 			}))
 		})
 	}
+	t.Run("Parquet", func(t *testing.T) {
+		th.resetTable(ctx, t)
+		th.useSuiteCursor(t)
+		// a table folder an earlier run left behind would add its rows to this run's
+		th.deleteParquetTables(t)
+		defer th.deleteParquetTables(t)
+		scenario(ctx, t, "parquet")
+	})
 	if !testutils.KeepTestData() {
 		th.ExecuteQuery(ctx, t, th.TestConfig, th.Driver, "drop")
 	}
@@ -64,10 +137,18 @@ func (th *TestHandler) useSuiteCursor(t *testing.T) {
 	}
 }
 
-// sync runs one iceberg sync and fails the test when it fails.
-func (th *TestHandler) sync(ctx context.Context, t *testing.T, step string, useState bool) {
+// deleteParquetTables deletes the parquet table folder of every table the handler drives.
+func (th *TestHandler) deleteParquetTables(t *testing.T) {
 	t.Helper()
-	require.NoError(t, th.runIcebergSync(ctx, t, step, useState))
+	for _, spec := range th.tables() {
+		require.NoError(t, testutils.DeleteParquetTable(t, th.TestConfig.DestinationDB, th.TestConfig.TableName(spec.Key)))
+	}
+}
+
+// sync runs one sync to the destination and fails the test when it fails.
+func (th *TestHandler) sync(ctx context.Context, t *testing.T, destination, step string, useState bool) {
+	t.Helper()
+	require.NoErrorf(t, testutils.RunSync(ctx, t, th.TestConfig, th.destinationFile(destination), useState), "%s failed", step)
 }
 
 // ConcurrentEvolutionStep is one source change of TestConcurrentSchemaEvolution: the source operation to run, the rows it
@@ -87,26 +168,47 @@ type ConcurrentEvolutionStep struct {
 // lists (numbers compare as numbers, so a column widened from an integer to a float still matches), so no row lost or changed a
 // value in a schema change. The destination type of each such column is logged after every step.
 func (th *TestHandler) TestConcurrentSchemaEvolution(t *testing.T, steps ...ConcurrentEvolutionStep) {
-	th.runResyncScenario(t, func(ctx context.Context, t *testing.T, table string) {
-		spark := getSparkSession(ctx, t)
-		th.sync(ctx, t, "full refresh", false)
-		total := rowCount(ctx, t, spark, table)
+	th.runResyncScenario(t, func(ctx context.Context, t *testing.T, destination string) {
+		th.sync(ctx, t, destination, "full refresh", false)
+		total := th.readResyncTable(ctx, t, destination).rows
 		t.Logf("rows after the full refresh: %d", total)
 		require.Greaterf(t, total, int64(0), "the full refresh wrote no row")
 
 		for _, step := range steps {
 			th.runOnTables(ctx, t, step.Operation)
-			th.sync(ctx, t, "sync after "+step.Operation, true)
+			th.sync(ctx, t, destination, "sync after "+step.Operation, true)
 
 			total += step.NewRows
-			require.Equal(t, total, rowCount(ctx, t, spark, table), "rows after %s", step.Operation)
+			table := th.readResyncTable(ctx, t, destination, slices.Collect(maps.Keys(step.ColumnValues))...)
+			require.Equal(t, total, table.rows, "rows after %s", step.Operation)
 			for column, want := range step.ColumnValues {
-				got := columnValues(ctx, t, spark, table, column)
-				t.Logf("after %s: column %s holds %d values, type %s", step.Operation, column, len(got), columnType(ctx, t, spark, table, column))
+				got := table.columns[column]
+				t.Logf("after %s: column %s holds %d values, type %s", step.Operation, column, len(got), table.types[column])
 				require.Equal(t, normalizedValues(want), got, "values in column %q after %s", column, step.Operation)
 			}
-			require.Equal(t, total, countSpark(ctx, t, spark, "SELECT count(DISTINCT _olake_id) as cnt FROM "+table), "duplicate rows by _olake_id after %s", step.Operation)
+			require.Equal(t, total, table.distinctIDs, "duplicate rows by _olake_id after %s", step.Operation)
 		}
+	})
+}
+
+// TestConcurrentBackfill tests a backfill read by several chunk readers at once: the source holds more data than one chunk
+// (the suite sets a small chunk size, see testutils.WithBackfillChunkSizeMB), so the sync splits it into chunks that run on
+// concurrent threads, all writing the one destination table. Documents of different chunks differ in shape, so the threads
+// meet different columns and types at the same time. One full refresh must succeed, and afterwards the destination must
+// hold wantRows rows without duplicates by _olake_id, and each column of columns must hold exactly the values listed (numbers
+// compare as numbers). The destination type of each such column is logged.
+func (th *TestHandler) TestConcurrentBackfill(t *testing.T, wantRows int64, columns map[string][]any) {
+	th.runResyncScenario(t, func(ctx context.Context, t *testing.T, destination string) {
+		th.sync(ctx, t, destination, "full refresh", false)
+
+		table := th.readResyncTable(ctx, t, destination, slices.Collect(maps.Keys(columns))...)
+		require.Equal(t, wantRows, table.rows, "rows after the backfill")
+		for column, want := range columns {
+			got := table.columns[column]
+			t.Logf("after the backfill: column %s holds %d values, type %s", column, len(got), table.types[column])
+			require.Equal(t, normalizedValues(want), got, "values in column %q after the backfill", column)
+		}
+		require.Equal(t, wantRows, table.distinctIDs, "duplicate rows by _olake_id after the backfill")
 	})
 }
 
@@ -154,10 +256,9 @@ func normalizedValues(values []any) []string {
 // rowsAfterClearRefresh, when given, replaces the expected count after the full refresh that follows the clear; the last CDC
 // sync then expects that count plus rowsPerStep. Kafka passes 0 (see TestKafkaClearAndResync).
 func (th *TestHandler) TestClearAndResync(t *testing.T, firstOperation, secondOperation string, seedRows, rowsPerStep int64, rowsAfterClearRefresh ...int64) {
-	th.runResyncScenario(t, func(ctx context.Context, t *testing.T, table string) {
-		spark := getSparkSession(ctx, t)
+	th.runResyncScenario(t, func(ctx context.Context, t *testing.T, destination string) {
 		step := func(name string, want int64) {
-			got := rowCount(ctx, t, spark, table)
+			got := th.readResyncTable(ctx, t, destination).rows
 			t.Logf("rows after %s: %d", name, got)
 			require.Equal(t, want, got, "rows after %s", name)
 		}
@@ -168,18 +269,18 @@ func (th *TestHandler) TestClearAndResync(t *testing.T, firstOperation, secondOp
 			afterLastCDC = afterClearRefresh + rowsPerStep
 		}
 
-		th.sync(ctx, t, "full refresh", false)
+		th.sync(ctx, t, destination, "full refresh", false)
 		step("the full refresh", seedRows)
 		th.runOnTables(ctx, t, firstOperation)
-		th.sync(ctx, t, "CDC sync", true)
+		th.sync(ctx, t, destination, "CDC sync", true)
 		step("the CDC sync", seedRows+rowsPerStep)
 
-		require.NoError(t, testutils.RunClear(ctx, t, th.TestConfig, th.destinationFile("iceberg")))
+		require.NoError(t, testutils.RunClear(ctx, t, th.TestConfig, th.destinationFile(destination)))
 		step("the clear", 0)
-		th.sync(ctx, t, "full refresh after the clear", true)
+		th.sync(ctx, t, destination, "full refresh after the clear", true)
 		step("the full refresh after the clear", afterClearRefresh)
 		th.runOnTables(ctx, t, secondOperation)
-		th.sync(ctx, t, "CDC sync after the resync", true)
+		th.sync(ctx, t, destination, "CDC sync after the resync", true)
 		step("the last CDC sync", afterLastCDC)
 	})
 }

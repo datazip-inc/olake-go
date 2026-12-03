@@ -2,6 +2,8 @@ package mongodb
 
 import (
 	"context"
+	"crypto/rand"
+	"encoding/hex"
 	"fmt"
 	"math"
 	"strings"
@@ -89,6 +91,10 @@ func ExecuteQuery(ctx context.Context, t *testing.T, conf *testutils.TestConfig,
 
 	case integration.SeedInsertOp, integration.SeedUpdateOp, integration.SeedDeleteOp:
 		executeMongoSeed(ctx, t, collection, tableKey, operation)
+
+	case "seed_concurrent_backfill":
+		insertConcurrentBackfillData(ctx, t, collection)
+		return
 
 	case "add_two":
 		// the second table's add: the same documents with its own name_varchar
@@ -623,4 +629,71 @@ func mustDecimal128(value string) primitive.Decimal128 {
 func TestMongodbClearAndResync(t *testing.T) {
 	t.Parallel()
 	mongodbSyncConfig(t).TestClearAndResync(t, "insert", "insert_2pc", 5, 1)
+}
+
+// Concurrent backfill seed: concurrentBackfillDocs documents with an integer _id (so OLake chunks the collection with
+// $bucketAuto, which follows --backfill-chunk-size-mb), each padded with ~2*concurrentBackfillPadBytes of random text so the
+// collection spans several chunks at a 1 MB chunk size. The documents come in three groups, one per range of _id, so the
+// chunk readers meet these changes at the same time (BSON has no float32, so there is no float32 to float64 change):
+//   - group one (the first chunk) sets the schema: int_value and int_other are int32.
+//   - group two widens int_value to int64 and adds col_new.
+//   - group three widens int_other to int64 and adds the same col_new.
+const (
+	concurrentBackfillDocs     = 24
+	concurrentBackfillGroup    = concurrentBackfillDocs / 3
+	concurrentBackfillPadBytes = 256 * 1024
+	concurrentBackfillBigInt   = int64(5000000000)
+)
+
+// concurrentBackfillValues is what the document with the given _id holds: int_value, int_other (an int32 or an int64), and
+// col_new, which is empty when the document has none.
+func concurrentBackfillValues(id int) (intValue, intOther any, colNew string) {
+	switch (id - 1) / concurrentBackfillGroup {
+	case 0:
+		return int32(id), int32(id * 10), "" //nolint:gosec // G115: id is at most concurrentBackfillDocs
+	case 1:
+		return concurrentBackfillBigInt + int64(id), int32(id * 10), fmt.Sprint("new ", id) //nolint:gosec // G115: see above
+	default:
+		return int32(id), concurrentBackfillBigInt + int64(id*10), fmt.Sprint("new ", id) //nolint:gosec // G115: see above
+	}
+}
+
+func insertConcurrentBackfillData(ctx context.Context, t *testing.T, collection *mongo.Collection) {
+	t.Helper()
+	docs := make([]any, 0, concurrentBackfillDocs)
+	for id := 1; id <= concurrentBackfillDocs; id++ {
+		raw := make([]byte, concurrentBackfillPadBytes)
+		_, err := rand.Read(raw)
+		require.NoError(t, err, "failed to generate the pad of document %d", id)
+		intValue, intOther, colNew := concurrentBackfillValues(id)
+		doc := bson.D{
+			{Key: "_id", Value: int32(id)}, //nolint:gosec // G115: id is at most concurrentBackfillDocs
+			{Key: "pad", Value: hex.EncodeToString(raw)},
+			{Key: "int_value", Value: intValue},
+			{Key: "int_other", Value: intOther},
+		}
+		if colNew != "" {
+			doc = append(doc, bson.E{Key: "col_new", Value: colNew})
+		}
+		docs = append(docs, doc)
+	}
+	_, err := collection.InsertMany(ctx, docs)
+	require.NoError(t, err, "failed to insert the concurrent backfill documents")
+	// collStats.storageSize, which sizes the backfill chunks, lags the inserts until a checkpoint: flush so the
+	// collection splits into more than one chunk
+	require.NoError(t, collection.Database().Client().Database("admin").RunCommand(ctx, bson.D{{Key: "fsync", Value: 1}}).Err(), "failed to flush the concurrent backfill documents")
+}
+
+// concurrentBackfillColumns is every non-null value each changing column must hold after the backfill.
+func concurrentBackfillColumns() map[string][]any {
+	columns := map[string][]any{"int_value": nil, "int_other": nil, "col_new": nil}
+	for id := 1; id <= concurrentBackfillDocs; id++ {
+		intValue, intOther, colNew := concurrentBackfillValues(id)
+		columns["int_value"] = append(columns["int_value"], intValue)
+		columns["int_other"] = append(columns["int_other"], intOther)
+		if colNew != "" {
+			columns["col_new"] = append(columns["col_new"], colNew)
+		}
+	}
+	return columns
 }

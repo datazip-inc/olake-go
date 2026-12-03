@@ -80,6 +80,10 @@ type TestConfig struct {
 	// once per olake process, so it covers every table of the sync, not one table.
 	DestinationBufferSize int64
 
+	// BackfillChunkSizeMB is the backfill chunk size every `olake sync` of this config runs with, passed as
+	// --backfill-chunk-size-mb. Zero passes no flag, so olake keeps its default (2048 MB).
+	BackfillChunkSizeMB int64
+
 	// Driver shape: the same for every suite this driver runs, so it is declared once here
 	// rather than per test.
 	Namespace       string
@@ -146,6 +150,14 @@ func WithStreamsV1() TestConfigOption {
 func WithDestinationBufferSize(size int64) TestConfigOption {
 	return func(c *TestConfig) {
 		c.DestinationBufferSize = size
+	}
+}
+
+// WithBackfillChunkSizeMB runs every sync of the suite with --backfill-chunk-size-mb set to size, so a small
+// table backfills in several chunks. A size of zero or less leaves olake's default.
+func WithBackfillChunkSizeMB(size int64) TestConfigOption {
+	return func(c *TestConfig) {
+		c.BackfillChunkSizeMB = size
 	}
 }
 
