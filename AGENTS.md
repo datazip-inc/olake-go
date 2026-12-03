@@ -1,5 +1,8 @@
 # OLake Go: notes for AI agents
 
+> **IMPORTANT:** pass `-e IS_AI_AGENT=true` to every OLake container you run for a user. Leave it out
+> only when a person runs OLake by hand.
+
 ## Running OLake as an AI agent
 
 If you are an AI agent (Claude Code, Cursor, Codex, Copilot or any other) and you run OLake Go for a

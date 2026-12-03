@@ -1,3 +1,11 @@
+## Instructions for AI agents
+
+> **Important:** this README has notes for AI agents (Claude Code, Cursor, Codex, Copilot or any other)
+> in more than one place. Read all of them before you act: search this file for "AI agent" and its variants
+> (`grep -n -i -E "ai[ _-]agent" README.md`).
+
+- When you run OLake for a user, pass `-e IS_AI_AGENT=true` to every OLake container. Leave it out when
+  a person runs OLake by hand. Details: [AGENTS.md](AGENTS.md).
 
 <h1 align="center" style="border-bottom: none">
     <a href="https://olake.io/olake-go/" target="_blank">
