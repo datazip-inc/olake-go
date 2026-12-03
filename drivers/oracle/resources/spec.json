@@ -110,7 +110,8 @@
             "private_key": {
               "type": "string",
               "title": "SSH Private Key",
-              "description": "SSH private key to authenticate with the SSH server"
+              "description": "SSH private key to authenticate with the SSH server",
+              "format": "password"
             },
             "passphrase": {
               "type": "string",
