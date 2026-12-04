@@ -6,6 +6,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/datazip-inc/olake/constants"
 	"github.com/datazip-inc/olake/types"
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
@@ -470,4 +471,154 @@ func TestCSVParser_StreamRecords_ColumnMissingFromSchema(t *testing.T) {
 	assert.Nil(t, records[1]["amount"], "empty numeric unknown cell is null")
 	assert.Nil(t, records[1]["active"], "empty boolean unknown cell is null")
 	assert.Nil(t, records[1]["created"], "empty timestamp unknown cell is null")
+}
+
+// Not parallel: the quote_character gate reads constants.LoadedStateVersion, a process global.
+func TestCSVParserInferSchema(t *testing.T) {
+	defer func(v int) { constants.LoadedStateVersion = v }(constants.LoadedStateVersion)
+
+	testCases := []struct {
+		name         string
+		stateVersion int
+		config       CSVConfig
+		csvData      string
+		want         map[string]types.DataType
+	}{
+		{
+			name:         "single quote encloses headers and values",
+			stateVersion: quoteCharacterStateVersion,
+			config: CSVConfig{
+				Delimiter:      ",",
+				HasHeader:      true,
+				QuoteCharacter: "'",
+			},
+			csvData: "'id','full name'\n'1','Smith, John'\n'2','Doe'\n",
+			want: map[string]types.DataType{
+				"id":        types.Float64,
+				"full name": types.String,
+			},
+		},
+		{
+			name:         "older state keeps single quotes as text",
+			stateVersion: quoteCharacterStateVersion - 1,
+			config: CSVConfig{
+				Delimiter:      ",",
+				HasHeader:      true,
+				QuoteCharacter: "'",
+			},
+			csvData: "'id','name'\n'1','Doe'\n'2','Roe'\n",
+			want: map[string]types.DataType{
+				"'id'":   types.String,
+				"'name'": types.String,
+			},
+		},
+	}
+
+	for _, tc := range testCases {
+		t.Run(tc.name, func(t *testing.T) {
+			constants.LoadedStateVersion = tc.stateVersion
+			parser := NewCSVParser(tc.config, types.NewStream("test", "test", nil))
+
+			result, err := parser.InferSchema(context.Background(), strings.NewReader(tc.csvData))
+			require.NoError(t, err)
+
+			got := map[string]types.DataType{}
+			for _, column := range result.Schema.ColumnNames() {
+				dataType, typeErr := result.Schema.GetType(column)
+				require.NoError(t, typeErr)
+				got[column] = dataType
+			}
+			assert.Equal(t, tc.want, got)
+		})
+	}
+}
+
+// Not parallel: the quote_character gate reads constants.LoadedStateVersion, a process global.
+func TestCSVParserStreamRecords(t *testing.T) {
+	defer func(v int) { constants.LoadedStateVersion = v }(constants.LoadedStateVersion)
+
+	testCases := []struct {
+		name         string
+		stateVersion int
+		config       CSVConfig
+		csvData      string
+		want         []map[string]any
+	}{
+		{
+			name:         "single quote encloses fields",
+			stateVersion: quoteCharacterStateVersion,
+			config: CSVConfig{
+				Delimiter:      ",",
+				HasHeader:      true,
+				QuoteCharacter: "'",
+			},
+			csvData: "id,name\n1,'Smith, John'\n2,'O''Brien'\n3,'He said \"hi\"'\n4,'two\nlines'\n5,plain \"text\"\n",
+			want: []map[string]any{
+				{"id": int64(1), "name": "Smith, John"},
+				{"id": int64(2), "name": "O'Brien"},
+				{"id": int64(3), "name": `He said "hi"`},
+				{"id": int64(4), "name": "two\nlines"},
+				{"id": int64(5), "name": `plain "text"`},
+			},
+		},
+		{
+			name:         "double quote encloses fields",
+			stateVersion: quoteCharacterStateVersion,
+			config: CSVConfig{
+				Delimiter:      ",",
+				HasHeader:      true,
+				QuoteCharacter: `"`,
+			},
+			csvData: "id,name\n1,\"Smith, John\"\n2,'Doe'\n",
+			want: []map[string]any{
+				{"id": int64(1), "name": "Smith, John"},
+				{"id": int64(2), "name": "'Doe'"},
+			},
+		},
+		{
+			name:         "older state quotes with a double quote whatever quote_character says",
+			stateVersion: quoteCharacterStateVersion - 1,
+			config: CSVConfig{
+				Delimiter:      ",",
+				HasHeader:      true,
+				QuoteCharacter: "'",
+			},
+			csvData: "id,name\n1,'Smith, John'\n2,'Doe'\n3,\"Roe, Ann\"\n",
+			want: []map[string]any{
+				{"id": int64(2), "name": "'Doe'"},
+				{"id": int64(3), "name": "Roe, Ann"},
+			},
+		},
+		{
+			name:         "double quote as the delimiter",
+			stateVersion: quoteCharacterStateVersion,
+			config: CSVConfig{
+				Delimiter:      `"`,
+				HasHeader:      true,
+				QuoteCharacter: "'",
+			},
+			csvData: "id\"name\n1\"'a\"b'\n",
+			want: []map[string]any{
+				{"id": int64(1), "name": `a"b`},
+			},
+		},
+	}
+
+	for _, tc := range testCases {
+		t.Run(tc.name, func(t *testing.T) {
+			constants.LoadedStateVersion = tc.stateVersion
+			stream := types.NewStream("test", "test", nil)
+			stream.UpsertField("id", types.Int64, true, false)
+			stream.UpsertField("name", types.String, true, false)
+			parser := NewCSVParser(tc.config, stream)
+
+			got := []map[string]any{}
+			err := parser.StreamRecords(context.Background(), strings.NewReader(tc.csvData), func(_ context.Context, record map[string]any) error {
+				got = append(got, record)
+				return nil
+			})
+			require.NoError(t, err)
+			assert.Equal(t, tc.want, got)
+		})
+	}
 }
