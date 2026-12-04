@@ -39,23 +39,41 @@ func postgresTestConfig(t *testing.T, opts ...testutils.TestConfigOption) *testu
 	return cfg
 }
 
+// postgresTables lists the tables of the postgres catalog templates. The driver-named key is the first table; add a
+// table by adding an entry here, keyed by its table key. It builds a new map on every call, because a suite assigns into
+// the handler's tables and parallel suites must not share them.
+func postgresTables() map[string]*integration.TableSpec {
+	return map[string]*integration.TableSpec{
+		"postgres": {
+			ExpectedData:              ExpectedPostgresData,
+			DestinationDataTypeSchema: PostgresToDestinationSchema,
+		},
+		// A second table with the same schema; its stream is cloned from the first table's at run time. Its rows
+		// differ in col_character_varying (its add and update operations rewrite it); the schemas are inherited.
+		"postgres_two": {
+			ExpectedData:           ExpectedPostgresDataTable2,
+			ExpectedUpdatedData:    ExpectedUpdatedDataTable2,
+			ExpectedCDCUpdatedData: ExpectedCDCUpdatedDataTable2,
+			Operations:             PostgresOperationsTable2,
+			Settings:               &PostgresSettingsTable2,
+		},
+	}
+}
+
 // postgresBaseConfig is postgresTestConfig with the integration suites' expected data.
 func postgresBaseConfig(t *testing.T, opts ...testutils.TestConfigOption) *integration.TestHandler {
-	return &integration.TestHandler{
-		TestConfig:                postgresTestConfig(t, opts...),
-		ExpectedData:              ExpectedPostgresData,
-		DestinationDataTypeSchema: PostgresToDestinationSchema,
-		TypeMapping:               PostgresTypeMapping,
-		DefaultCDCColumnsSchema:   ExpectedPostgresDefaultCDCColumnsSchema,
-	}
+	cfg := integration.NewHandler(t, postgresTestConfig(t, opts...), postgresTables())
+	cfg.TypeMapping = PostgresTypeMapping
+	cfg.DefaultCDCColumnsSchema = ExpectedPostgresDefaultCDCColumnsSchema
+	return cfg
 }
 
 func createReplicationSlot(t *testing.T, cfg *testutils.TestConfig) {
 	t.Helper()
 	ctx := t.Context()
-	ExecuteQuery(ctx, t, cfg, "create-slot")
+	ExecuteQuery(ctx, t, cfg, cfg.Driver, "create-slot")
 	t.Cleanup(func() {
-		ExecuteQuery(context.WithoutCancel(ctx), t, cfg, "drop-slot")
+		ExecuteQuery(context.WithoutCancel(ctx), t, cfg, cfg.Driver, "drop-slot")
 	})
 }
 
@@ -68,7 +86,7 @@ func TestPostgresDiscover(t *testing.T) {
 func TestPostgresUnchangedToastRecovery(t *testing.T) {
 	t.Parallel()
 	cfg := postgresBaseConfig(t)
-	cfg.UpdatedDestinationDataTypeSchema = UpdatedPostgresToDestinationSchema
+	cfg.Tables[cfg.Driver].UpdatedDestinationDataTypeSchema = UpdatedPostgresToDestinationSchema
 	createReplicationSlot(t, cfg.TestConfig)
 	cfg.TestUnchangedToastRecovery(t)
 }
@@ -77,9 +95,9 @@ func TestPostgresUnchangedToastRecovery(t *testing.T) {
 // the replication slot the suite's source config points at.
 func postgresSyncConfig(t *testing.T, opts ...testutils.TestConfigOption) *integration.TestHandler {
 	cfg := postgresBaseConfig(t, opts...)
-	cfg.ExpectedUpdatedData = ExpectedUpdatedData
-	cfg.ExpectedCDCUpdatedData = ExpectedCDCUpdatedData
-	cfg.UpdatedDestinationDataTypeSchema = UpdatedPostgresToDestinationSchema
+	cfg.Tables[cfg.Driver].ExpectedUpdatedData = ExpectedUpdatedData
+	cfg.Tables[cfg.Driver].ExpectedCDCUpdatedData = ExpectedCDCUpdatedData
+	cfg.Tables[cfg.Driver].UpdatedDestinationDataTypeSchema = UpdatedPostgresToDestinationSchema
 	createReplicationSlot(t, cfg.TestConfig)
 	return cfg
 }
@@ -124,7 +142,7 @@ func TestPostgresDecimalSync(t *testing.T) {
                         }
                     ]
                 }`
-				cfg.ExpectedData = ExpectedFilteredData
+				cfg.Tables[cfg.Driver].ExpectedData = ExpectedFilteredData
 			},
 		},
 		{
@@ -158,7 +176,7 @@ func TestPostgresDecimalSync(t *testing.T) {
 			tc.configure(cfg)
 			cfg.TestCommonSync(t)
 			if !testutils.KeepTestData() {
-				cfg.ExecuteQuery(t.Context(), t, cfg.TestConfig, "drop")
+				cfg.ExecuteQuery(t.Context(), t, cfg.TestConfig, cfg.Driver, "drop")
 			}
 		})
 	}

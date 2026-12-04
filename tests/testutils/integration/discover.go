@@ -23,16 +23,22 @@ func (th *TestHandler) TestDiscover(t *testing.T) {
 	// equality one: discover enumerates everything, so anything an aborted run (or a perf seed)
 	// left behind would show up as an extra stream. Safe only here -- the discover suite runs
 	// alone, while every parallel suite owns a table drop-all would take with it.
-	th.TestConfig.ExecuteQuery(ctx, t, th.TestConfig, "drop-all")
-	th.TestConfig.ExecuteQuery(ctx, t, th.TestConfig, "create")
-	th.TestConfig.ExecuteQuery(ctx, t, th.TestConfig, "add")
+	// Every table the handler lists is seeded, because the expected catalog holds a stream for each
+	// of them and the compare below is an equality one.
+	th.TestConfig.ExecuteQuery(ctx, t, th.TestConfig, th.Driver, "drop-all")
+	for _, spec := range th.tables() {
+		th.TestConfig.ExecuteQuery(ctx, t, th.TestConfig, spec.Key, "create")
+		th.TestConfig.ExecuteQuery(ctx, t, th.TestConfig, spec.Key, "add")
+	}
 	// Deferred, so a failed discover still hands the parallel suites behind it a clean source.
 	defer func() {
 		if testutils.KeepTestData() {
 			t.Logf("keeping %s discover data in source as (%s) is set", th.TestConfig.Driver, testutils.KeepTestDataEnvVar)
 			return
 		}
-		th.TestConfig.ExecuteQuery(ctx, t, th.TestConfig, "drop")
+		for _, spec := range th.tables() {
+			th.TestConfig.ExecuteQuery(ctx, t, th.TestConfig, spec.Key, "drop")
+		}
 	}()
 
 	// 2. Generate the expected catalog from the committed templates

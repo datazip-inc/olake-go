@@ -1,1 +1,11 @@
-{"selected_streams":{"public":[{"partition_regex":"","stream_name":"test_table_olake_${suite}","sync_mode":"cdc"}]}}
+{
+    "selected_streams": {
+        "public": [
+            {
+                "partition_regex": "",
+                "stream_name": "test_table_olake_postgres_${suite}",
+                "sync_mode": "cdc"
+            }
+        ]
+    }
+}

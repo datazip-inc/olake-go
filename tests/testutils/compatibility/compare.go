@@ -39,7 +39,7 @@ func compareSyncMode(t *testing.T, diag *diagnostics, policies *assertionPolicie
 	require.NoError(t, err, "failed to connect to Spark Connect server")
 
 	referenceDB, upgradedDB := reference.DestinationDB, upgraded.DestinationDB
-	referenceTable, upgradedTable := reference.GetTableName(), upgraded.GetTableName()
+	referenceTable, upgradedTable := reference.TableName(reference.Driver), upgraded.TableName(upgraded.Driver)
 	var referenceOutput, upgradedOutput string
 	switch group.destination {
 	case "iceberg":

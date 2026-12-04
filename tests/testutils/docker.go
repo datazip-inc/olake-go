@@ -7,6 +7,7 @@ import (
 	"os/exec"
 	"os/user"
 	"path/filepath"
+	"strconv"
 	"strings"
 	"sync"
 	"sync/atomic"
@@ -241,6 +242,10 @@ func SyncArgs(cfg *TestConfig, useState bool, destinationFile string, flags ...s
 
 	if useState {
 		args = append(args, "--state", ContainerPath("state.json"))
+	}
+
+	if cfg.DestinationBufferSize > 0 {
+		args = append(args, "--destination-buffer-size", strconv.FormatInt(cfg.DestinationBufferSize, 10))
 	}
 
 	return append(args, flags...)

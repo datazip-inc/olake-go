@@ -11,6 +11,7 @@ import (
 
 	"github.com/apache/arrow-go/v18/arrow"
 	"github.com/datazip-inc/olake/tests/testutils"
+	"github.com/datazip-inc/olake/tests/testutils/integration"
 	"github.com/datazip-inc/olake/tests/testutils/require"
 	_ "github.com/ibmdb/go_ibm_db"
 	"github.com/jmoiron/sqlx"
@@ -217,7 +218,7 @@ func exec(ctx context.Context, db *sqlx.DB, query string) error {
 	return err
 }
 
-func ExecuteQuery(ctx context.Context, t *testing.T, conf *testutils.TestConfig, operation string) {
+func ExecuteQuery(ctx context.Context, t *testing.T, conf *testutils.TestConfig, tableKey, operation string) {
 	t.Helper()
 
 	dsn := buildDSN(conf.SourceBaseConfig)
@@ -225,7 +226,7 @@ func ExecuteQuery(ctx context.Context, t *testing.T, conf *testutils.TestConfig,
 	db := getDB(ctx, t, dsn)
 	var err error
 
-	integrationTestTable := conf.GetTableName()
+	integrationTestTable := conf.TableName(tableKey)
 	excludedColumns := conf.SeedExcludedColumns
 	seedCols := filterSeedColumns(t, excludedColumns)
 	var query string
@@ -260,20 +261,21 @@ func ExecuteQuery(ctx context.Context, t *testing.T, conf *testutils.TestConfig,
 		query = fmt.Sprintf("DELETE FROM %s", integrationTestTable)
 
 	case "add":
-		insertTestData(ctx, t, db, integrationTestTable, excludedColumns)
-		require.NoError(t, exec(ctx, db, fmt.Sprintf(`CALL SYSPROC.ADMIN_CMD('RUNSTATS ON TABLE DB2INST1.%s AND INDEXES ALL')`, integrationTestTable)),
-			"Failed to populate stats after seeding")
+		seedTable(ctx, t, db, integrationTestTable, excludedColumns, "'varchar_val'")
+		return
+
+	case "add_two":
+		// the second table's add: the same rows with its own varchar value
+		seedTable(ctx, t, db, integrationTestTable, excludedColumns, "'varchar_val_two'")
 		return
 
 	case "insert":
-		err = exec(ctx, db, insertRowQuery(integrationTestTable, seedCols, false,
-			map[string]string{"col_cursor": "6", "col_cursor_decimal": "6", "excludedColumn": "101"}))
-		require.NoError(t, err, "Failed to execute %s operation", operation)
-		// insert a filtered row — timestamp is before the filter threshold, so it won't be synced; its
-		// col_cursor_decimal tops every other row's yet still fits DECIMAL(20,4) once rounded through a double
-		err = exec(ctx, db, insertRowQuery(integrationTestTable, seedCols, true,
-			map[string]string{"col_cursor_decimal": "999999999999999.9999", "excludedColumn": "200"}))
-		require.NoError(t, err, "Failed to insert filtered test data row")
+		insertCDCRows(ctx, t, db, integrationTestTable, seedCols, "'varchar_val'")
+		return
+
+	case "insert_two":
+		// the second table's insert: the same row with its own varchar value
+		insertCDCRows(ctx, t, db, integrationTestTable, seedCols, "'varchar_val_two'")
 		return
 
 	case "insert_2pc":
@@ -319,12 +321,33 @@ func requireEmptyTable(ctx context.Context, t *testing.T, db *sqlx.DB, table, op
 	require.Zerof(t, rows, "%s left %d rows in %s", operation, rows, table)
 }
 
-func insertTestData(ctx context.Context, t *testing.T, db *sqlx.DB, tableName string, excludedColumns []string) {
+// seedTable seeds the table with varcharValue in col_varchar and refreshes its statistics.
+func seedTable(ctx context.Context, t *testing.T, db *sqlx.DB, tableName string, excludedColumns []string, varcharValue string) {
+	t.Helper()
+	insertTestData(ctx, t, db, tableName, excludedColumns, varcharValue)
+	require.NoError(t, exec(ctx, db, fmt.Sprintf(`CALL SYSPROC.ADMIN_CMD('RUNSTATS ON TABLE DB2INST1.%s AND INDEXES ALL')`, tableName)),
+		"Failed to populate stats after seeding")
+}
+
+// insertCDCRows inserts the row the CDC insert case syncs, with varcharValue in col_varchar, and a row the filter drops.
+func insertCDCRows(ctx context.Context, t *testing.T, db *sqlx.DB, tableName string, seedCols []seedColumn, varcharValue string) {
+	t.Helper()
+	err := exec(ctx, db, insertRowQuery(tableName, seedCols, false,
+		map[string]string{"col_cursor": "6", "col_cursor_decimal": "6", "excludedColumn": "101", "col_varchar": varcharValue}))
+	require.NoError(t, err, "Failed to execute insert operation")
+	// insert a filtered row — timestamp is before the filter threshold, so it won't be synced; its
+	// col_cursor_decimal tops every other row's yet still fits DECIMAL(20,4) once rounded through a double
+	err = exec(ctx, db, insertRowQuery(tableName, seedCols, true,
+		map[string]string{"col_cursor_decimal": "999999999999999.9999", "excludedColumn": "200"}))
+	require.NoError(t, err, "Failed to insert filtered test data row")
+}
+
+func insertTestData(ctx context.Context, t *testing.T, db *sqlx.DB, tableName string, excludedColumns []string, varcharValue string) {
 	t.Helper()
 
 	seedCols := filterSeedColumns(t, excludedColumns)
 	for i := 1; i <= 5; i++ {
-		row := map[string]string{"col_cursor": strconv.Itoa(i), "col_cursor_decimal": strconv.Itoa(i), "excludedColumn": "100"}
+		row := map[string]string{"col_cursor": strconv.Itoa(i), "col_cursor_decimal": strconv.Itoa(i), "excludedColumn": "100", "col_varchar": varcharValue}
 		require.NoError(t, exec(ctx, db, insertRowQuery(tableName, seedCols, false, row)), "Failed to insert test data")
 	}
 	// insert a filtered row — timestamp is before the filter threshold, so it won't be synced
@@ -409,6 +432,16 @@ var ExpectedFilteredDB2Data = map[string]interface{}{
 	"col_time":       "10:00:00",
 	"col_vargraphic": "filtered",
 }
+
+// The second table's rows: the first table's with a different col_varchar. The update does not touch that column.
+var ExpectedDB2DataTable2 = testutils.Override(ExpectedDB2Data,
+	map[string]interface{}{"col_varchar": "varchar_val_two"})
+
+var ExpectedUpdatedDB2DataTable2 = testutils.Override(ExpectedUpdatedDB2Data,
+	map[string]interface{}{"col_varchar": "varchar_val_two"})
+
+// DB2OperationsTable2 is the source operations the second table runs in place of the scenario's.
+var DB2OperationsTable2 = map[string][]string{"add": {"add_two"}, "insert": {"insert_two"}}
 
 var ExpectedUpdatedDB2Data = map[string]interface{}{
 	"col_bigint":              int64(12345678901234),
@@ -600,4 +633,27 @@ var DB2TypeMapping = map[string]string{
 	"integer":        "int",
 	"string":         "string",
 	"timestamp":      "timestamp",
+}
+
+// DB2SettingsTable2 is the second table's own partition regex, filter and excluded column. It partitions on a string
+// column; the first table partitions on an integer one. The filter and excluded column are the first table's, so
+// the shared expected rows still hold.
+var DB2SettingsTable2 = integration.TableSettings{
+	PartitionRegex:  "/{col_varchar, identity}",
+	ColumnToExclude: "EXCLUDEDCOLUMN",
+	FilterConfig: `{
+			"logical_operator": "And",
+			"conditions": [
+				{
+					"column": "COL_DOUBLE",
+					"operator": "<",
+					"value": 239834.89
+				},
+				{
+					"column": "COL_TIMESTAMP",
+					"operator": ">=",
+					"value": "2022-07-01T15:30:00.000+00:00"
+				}
+			]
+		}`,
 }

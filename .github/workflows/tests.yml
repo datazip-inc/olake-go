@@ -33,8 +33,10 @@ on:
       - '.github/workflows/tests.yml'
       - '.github/workflows/test-preflight.yml'
   pull_request:
+    #temporary. "**" runs the tests for PRs into any base branch (including branch names with
+    # a "/"); "*" matched no slash names, so only staging/master ran. Revert to "*" (or staging/master) once done.
     branches:
-      - "*"
+      - "**"
     paths: *paths
 
 # A new push to a PR cancels that PR's older run; push and manual runs each get their own group.

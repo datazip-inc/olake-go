@@ -244,13 +244,17 @@ func insertRowQuery(table string, cols []seedColumn, filtered bool, overrides ma
 
 // updateRowQuery rewrites every column with an updated value except the primary key, which the
 // update must leave in place for the row to keep its identity.
-func updateRowQuery(table string, cols []seedColumn, primaryKey string) string {
+func updateRowQuery(table string, cols []seedColumn, primaryKey string, overrides map[string]string) string {
 	sets := make([]string, 0, len(cols)+1)
 	for _, col := range cols {
-		if col.updated == "" || col.name == primaryKey {
+		updated := col.updated
+		if override, ok := overrides[col.name]; ok {
+			updated = override
+		}
+		if updated == "" || col.name == primaryKey {
 			continue
 		}
-		sets = append(sets, col.name+" = "+col.updated)
+		sets = append(sets, col.name+" = "+updated)
 	}
 	sets = append(sets, "includedColumn = 202")
 	return fmt.Sprintf("UPDATE %s SET %s WHERE id = 1", table, strings.Join(sets, ", "))
@@ -270,7 +274,7 @@ func sourceConnString(conf *testutils.TestConfig) string {
 
 // ExecuteQuery executes MySQL queries for testing based on the operation type. Columns named in
 // conf.SeedExcludedColumns are left out of the seed DDL and DML entirely.
-func ExecuteQuery(ctx context.Context, t *testing.T, conf *testutils.TestConfig, operation string) {
+func ExecuteQuery(ctx context.Context, t *testing.T, conf *testutils.TestConfig, tableKey, operation string) {
 	t.Helper()
 
 	excludedColumns := conf.SeedExcludedColumns
@@ -286,7 +290,7 @@ func ExecuteQuery(ctx context.Context, t *testing.T, conf *testutils.TestConfig,
 	}()
 
 	// integration test uses only one stream for testing
-	integrationTestTable := conf.GetTableName()
+	integrationTestTable := conf.TableName(tableKey)
 	var query string
 
 	switch operation {
@@ -305,18 +309,21 @@ func ExecuteQuery(ctx context.Context, t *testing.T, conf *testutils.TestConfig,
 		query = fmt.Sprintf("DELETE FROM %s", integrationTestTable)
 
 	case "add":
-		insertTestData(ctx, t, db, integrationTestTable, excludedColumns)
+		insertTestData(ctx, t, db, integrationTestTable, excludedColumns, "'varchar_val'")
 		return // Early return since we handle all inserts in the helper function
 
+	case "add_two":
+		// the second table's add: the same rows with its own varchar value
+		insertTestData(ctx, t, db, integrationTestTable, excludedColumns, "'varchar_val_two'")
+		return
+
 	case "insert":
-		_, err = db.ExecContext(ctx, insertRowQuery(integrationTestTable, seedCols, false,
-			map[string]string{"id": "6", "id_cursor": "6", "id_cursor_binary": binaryCursor(6), "id_cursor_decimal": "6", "excludedColumn": "101"}))
-		require.NoError(t, err, "Failed to execute %s operation", operation)
-		// insert a filtered doc; its id_cursor_binary and id_cursor_decimal top every other row's, so a binary
-		// or decimal cursor incremental sync reads it and only the filter decides whether it reaches the destination
-		_, err = db.ExecContext(ctx, insertRowQuery(integrationTestTable, seedCols, true,
-			map[string]string{"id": "999", "id_cursor_binary": "X'FFFF'", "id_cursor_decimal": "9999999999999999.9999", "excludedColumn": "200"}))
-		require.NoError(t, err, "Failed to insert filtered test data row")
+		insertCDCRows(ctx, t, db, integrationTestTable, seedCols, "'varchar_val'")
+		return
+
+	case "insert_two":
+		// the second table's insert: the same row with its own varchar value
+		insertCDCRows(ctx, t, db, integrationTestTable, seedCols, "'varchar_val_two'")
 		return
 
 	case "insert_2pc":
@@ -324,7 +331,11 @@ func ExecuteQuery(ctx context.Context, t *testing.T, conf *testutils.TestConfig,
 			map[string]string{"id": "7", "id_cursor": "7", "id_cursor_binary": binaryCursor(7), "id_cursor_decimal": "7"})
 
 	case "update":
-		query = updateRowQuery(integrationTestTable, seedCols, primaryKey)
+		query = updateRowQuery(integrationTestTable, seedCols, primaryKey, map[string]string{"name_varchar": "'updated varchar'"})
+
+	case "update_table2":
+		// the second table's update: the same change with its own varchar value
+		query = updateRowQuery(integrationTestTable, seedCols, primaryKey, map[string]string{"name_varchar": "'updated varchar two'"})
 
 	case "delete":
 		query = fmt.Sprintf("DELETE FROM %s WHERE id = 1", integrationTestTable)
@@ -552,14 +563,27 @@ func ExecuteQuery(ctx context.Context, t *testing.T, conf *testutils.TestConfig,
 	require.NoError(t, err, "Failed to execute %s operation", operation)
 }
 
+// insertCDCRows inserts the row the CDC insert case syncs, with varcharValue in name_varchar, and a row the filter drops.
+func insertCDCRows(ctx context.Context, t *testing.T, db *sqlx.DB, tableName string, seedCols []seedColumn, varcharValue string) {
+	t.Helper()
+	_, err := db.ExecContext(ctx, insertRowQuery(tableName, seedCols, false,
+		map[string]string{"id": "6", "id_cursor": "6", "id_cursor_binary": binaryCursor(6), "id_cursor_decimal": "6", "excludedColumn": "101", "name_varchar": varcharValue}))
+	require.NoError(t, err, "Failed to execute insert operation")
+	// insert a filtered doc; its id_cursor_binary and id_cursor_decimal top every other row's, so a binary
+	// or decimal cursor incremental sync reads it and only the filter decides whether it reaches the destination
+	_, err = db.ExecContext(ctx, insertRowQuery(tableName, seedCols, true,
+		map[string]string{"id": "999", "id_cursor_binary": "X'FFFF'", "id_cursor_decimal": "9999999999999999.9999", "excludedColumn": "200"}))
+	require.NoError(t, err, "Failed to insert filtered test data row")
+}
+
 // insertTestData inserts test data into the specified table
-func insertTestData(ctx context.Context, t *testing.T, db *sqlx.DB, tableName string, excludedColumns []string) {
+func insertTestData(ctx context.Context, t *testing.T, db *sqlx.DB, tableName string, excludedColumns []string, varcharValue string) {
 	t.Helper()
 
 	seedCols := filterSeedColumns(t, excludedColumns)
 	for i := 1; i <= 5; i++ {
 		_, err := db.ExecContext(ctx, insertRowQuery(tableName, seedCols, false,
-			map[string]string{"id": strconv.Itoa(i), "id_cursor": strconv.Itoa(i), "id_cursor_binary": binaryCursor(i), "id_cursor_decimal": strconv.Itoa(i), "excludedColumn": "100"}))
+			map[string]string{"id": strconv.Itoa(i), "id_cursor": strconv.Itoa(i), "id_cursor_binary": binaryCursor(i), "id_cursor_decimal": strconv.Itoa(i), "excludedColumn": "100", "name_varchar": varcharValue}))
 		require.NoError(t, err, "Failed to insert test data row %d", i)
 	}
 	// insert a filtered doc, it would be filtered out by the filter, won't be synced into the destination
@@ -758,6 +782,17 @@ var ExpectedFilteredData = map[string]interface{}{
 
 // TODO: olake has no uint64 data type, so the id_bigint_unsigned_* values past MaxInt64 pin what
 // olake writes today, not what MySQL stored.
+// The second table's rows: the first table's with a different name_varchar.
+var ExpectedMySQLDataTable2 = testutils.Override(ExpectedMySQLData,
+	map[string]interface{}{"name_varchar": "varchar_val_two"})
+
+func ExpectedUpdatedDataTable2() map[string]interface{} {
+	return testutils.Override(ExpectedUpdatedData(), map[string]interface{}{"name_varchar": "updated varchar two"})
+}
+
+// MySQLOperationsTable2 is the source operations the second table runs in place of the scenario's.
+var MySQLOperationsTable2 = map[string][]string{"add": {"add_two"}, "insert": {"insert_two"}, "update": {"update_table2"}}
+
 func ExpectedUpdatedData() map[string]interface{} {
 	return map[string]interface{}{
 		"id_bigint":                     int64(987654321098765),
@@ -1142,6 +1177,29 @@ var MySQLTypeMapping = map[string]string{
 	"unsigned tinyint":   "int",
 	"varbinary":          "binary",
 	"varchar":            "string",
+}
+
+// MySQLSettingsTable2 is the second table's own partition regex, filter and excluded column. It partitions on a string
+// column; the first table partitions on an integer one. The filter and excluded column are the first table's, so
+// the shared expected rows still hold.
+var MySQLSettingsTable2 = integration.TableSettings{
+	PartitionRegex:  "/{name_varchar,identity}",
+	ColumnToExclude: "excludedColumn",
+	FilterConfig: `{
+			"logical_operator": "And",
+			"conditions": [
+				{
+					"column": "price_double",
+					"operator": "<",
+					"value": 239834.89
+				},
+				{
+					"column": "created_timestamp",
+					"operator": ">=",
+					"value": "2022-07-01T15:30:00.000+00:00"
+				}
+			]
+		}`,
 }
 
 // multiTableSource gives the multi-table CDC suite its tables in the suite's database and reads the

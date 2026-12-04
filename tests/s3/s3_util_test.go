@@ -392,6 +392,17 @@ var (
 	S3ParquetUpdatedDestinationSchema = evolvedSchema(S3ParquetToDestinationSchema)
 )
 
+// The second table's rows: the first table's with a different Str.
+var (
+	seedValuesTable2    = withStr(seedValues, "test_string_two")
+	updatedValuesTable2 = withStr(updatedValues, "updated_string_two")
+)
+
+func withStr(vals rowValues, str string) rowValues {
+	vals.Str = str
+	return vals
+}
+
 // evolvedSchema is base plus the string column the "evolve-schema" operation introduces.
 func evolvedSchema(base map[string]string) map[string]string {
 	schema := maps.Clone(base)
@@ -800,8 +811,17 @@ func (v S3TestVariant) applyWriterExpectations(cfg *integration.TestHandler) {
 		return
 	}
 
-	maps.Copy(cfg.ExpectedData, v.WriterExpectedData(seedValues))
-	maps.Copy(cfg.ExpectedUpdatedData, v.WriterExpectedData(updatedValues))
+	v.mergeWriterExpectations(cfg.Tables[cfg.Driver], seedValues, updatedValues)
+	v.mergeWriterExpectations(cfg.Tables["s3_two"], seedValuesTable2, updatedValuesTable2)
+}
+
+// mergeWriterExpectations merges the writer expectations of the rows a table's files carry into its expected rows.
+func (v S3TestVariant) mergeWriterExpectations(table *integration.TableSpec, seed, updated rowValues) {
+	if table == nil {
+		return
+	}
+	maps.Copy(table.ExpectedData, v.WriterExpectedData(seed))
+	maps.Copy(table.ExpectedUpdatedData, v.WriterExpectedData(updated))
 }
 
 // applyParquetStreamingMode pins parquet.streaming_enabled in this config's source.json
@@ -849,8 +869,8 @@ func (v S3TestVariant) applySourceConfig(t *testing.T, config *testutils.TestCon
 // "insert"/"update" upload a further file each, and "clean"/"drop" remove everything under
 // the prefix.
 // Columns named in conf.SeedExcludedColumns are left out of the files this uploads entirely.
-func ExecuteQueryFactory(variant S3TestVariant, cfg *integration.TestHandler) func(ctx context.Context, t *testing.T, conf *testutils.TestConfig, operation string) {
-	return func(ctx context.Context, t *testing.T, conf *testutils.TestConfig, operation string) {
+func ExecuteQueryFactory(variant S3TestVariant, cfg *integration.TestHandler) func(ctx context.Context, t *testing.T, conf *testutils.TestConfig, tableKey, operation string) {
+	return func(ctx context.Context, t *testing.T, conf *testutils.TestConfig, tableKey, operation string) {
 		t.Helper()
 		excluded := conf.SeedExcludedColumns
 
@@ -861,7 +881,7 @@ func ExecuteQueryFactory(variant S3TestVariant, cfg *integration.TestHandler) fu
 		variant.applySourceConfig(t, conf)
 
 		src := variant.source(t, conf)
-		prefix := src.prefix + "/" + conf.GetTableName() + "/"
+		prefix := src.prefix + "/" + conf.TableName(tableKey) + "/"
 
 		switch operation {
 		case "drop-all":
@@ -883,34 +903,69 @@ func ExecuteQueryFactory(variant S3TestVariant, cfg *integration.TestHandler) fu
 			src.removeUnder(ctx, t, prefix)
 
 		case "add":
-			// One plain file and, where the variant allows it, one gzipped: a single stream
-			// mixing both proves compression is detected per file rather than per stream.
-			variant.putFile(ctx, t, src, prefix, "seed_1", variant.BuildFile, 1, seedValues, false, false, excluded)
-			variant.putFile(ctx, t, src, prefix, "seed_2", variant.BuildFile, 4, seedValues, variant.Gzipped, false, excluded)
+			variant.seedFiles(ctx, t, src, prefix, seedValues, excluded)
+
+		case "add_two":
+			// the second table's add: the same files with its own values
+			variant.seedFiles(ctx, t, src, prefix, seedValuesTable2, excluded)
 
 		case "insert":
-			// A file the incremental cursor has not seen: it is stamped after the previous
-			// sync, so only its rows are re-read.
-			variant.putFile(ctx, t, src, prefix, "insert_1", variant.BuildFile, 7, seedValues, false, true, excluded)
+			variant.insertFile(ctx, t, src, prefix, seedValues, excluded)
+
+		case "insert_two":
+			// the second table's insert: the same file with its own values
+			variant.insertFile(ctx, t, src, prefix, seedValuesTable2, excluded)
 
 		case "update":
-			// Object stores have no in-place update: changed data arrives as another file.
-			variant.putFile(ctx, t, src, prefix, "update_1", variant.BuildFile, 10, updatedValues, false, true, excluded)
+			variant.updateFile(ctx, t, src, prefix, updatedValues, excluded)
+
+		case "update_table2":
+			// the second table's update: the same file with its own values
+			variant.updateFile(ctx, t, src, prefix, updatedValuesTable2, excluded)
 
 		case "evolve-schema":
-			// An object store's ALTER TABLE: a file whose rows carry a column discover has
-			// never seen. It is stamped after the previous sync like the "update" file, so
-			// the update sync reads both and must evolve the destination to fit this one.
-			// The rows carry updatedValues because that sync asserts every row against
-			// ExpectedUpdatedData; evolvedColumn itself is asserted through the schema, not
-			// per row, since the "update" file's rows sync a null there.
-			if variant.BuildEvolvedFile != nil {
-				variant.putFile(ctx, t, src, prefix, "evolve_1", variant.BuildEvolvedFile, 13, updatedValues, false, true, excluded)
-			}
+			variant.evolveFile(ctx, t, src, prefix, updatedValues, excluded)
+
+		case "evolve_two":
+			// the second table's evolve-schema: the same file with its own values
+			variant.evolveFile(ctx, t, src, prefix, updatedValuesTable2, excluded)
 
 		default:
 			t.Fatalf("unsupported operation: %s", operation)
 		}
+	}
+}
+
+// seedFiles uploads the files "add" seeds: one plain file and, where the variant allows it, one gzipped, so a single
+// stream mixing both proves compression is detected per file rather than per stream.
+func (v S3TestVariant) seedFiles(ctx context.Context, t *testing.T, src s3Source, prefix string, vals rowValues, excluded []string) {
+	t.Helper()
+	v.putFile(ctx, t, src, prefix, "seed_1", v.BuildFile, 1, vals, false, false, excluded)
+	v.putFile(ctx, t, src, prefix, "seed_2", v.BuildFile, 4, vals, v.Gzipped, false, excluded)
+}
+
+// insertFile uploads a file the incremental cursor has not seen: it is stamped after the previous sync, so only its
+// rows are re-read.
+func (v S3TestVariant) insertFile(ctx context.Context, t *testing.T, src s3Source, prefix string, vals rowValues, excluded []string) {
+	t.Helper()
+	v.putFile(ctx, t, src, prefix, "insert_1", v.BuildFile, 7, vals, false, true, excluded)
+}
+
+// updateFile uploads the changed data: object stores have no in-place update, so it arrives as another file.
+func (v S3TestVariant) updateFile(ctx context.Context, t *testing.T, src s3Source, prefix string, vals rowValues, excluded []string) {
+	t.Helper()
+	v.putFile(ctx, t, src, prefix, "update_1", v.BuildFile, 10, vals, false, true, excluded)
+}
+
+// evolveFile is an object store's ALTER TABLE: a file whose rows carry a column discover has never seen. It is
+// stamped after the previous sync like the "update" file, so the update sync reads both and must evolve the
+// destination to fit this one. The rows carry the updated values because that sync asserts every row against
+// ExpectedUpdatedData; evolvedColumn itself is asserted through the schema, not per row, since the "update" file's
+// rows sync a null there.
+func (v S3TestVariant) evolveFile(ctx context.Context, t *testing.T, src s3Source, prefix string, vals rowValues, excluded []string) {
+	t.Helper()
+	if v.BuildEvolvedFile != nil {
+		v.putFile(ctx, t, src, prefix, "evolve_1", v.BuildEvolvedFile, 13, vals, false, true, excluded)
 	}
 }
 
@@ -1503,4 +1558,28 @@ var S3TypeMapping = map[string]string{
 	"json":          "string",
 	"string":        "string",
 	"timestamp":     "timestamp",
+}
+
+// S3OperationsTable2 is the source operations the second table runs in place of the scenario's.
+var S3OperationsTable2 = map[string][]string{
+	"add":           {"add_two"},
+	"insert":        {"insert_two"},
+	"update":        {"update_table2"},
+	"evolve-schema": {"evolve_two"},
+}
+
+// s3SettingsTable2 is the second table's own partition regex, filter and excluded column. It partitions on another
+// string column than the first table's str_col: Parquet files carry unicode_col, CSV and XML mixed_col. The filter
+// and excluded column are the first table's, so the shared expected rows still hold.
+func s3SettingsTable2(variant S3TestVariant) *integration.TableSettings {
+	column := testutils.Ternary(variant.DataFormat == "parquet", "unicode_col", "mixed_col").(string)
+	// JSON carries mixed_col as raw numbers, booleans and text, so it cannot be partitioned as a string:
+	// the partition step fails with "expected string for colType "string", got float64". JSON partitions
+	// table 2 on str_col with a bucket transform instead, which also checks the transform is applied.
+	regex := testutils.Ternary(variant.DataFormat == "json", "/{str_col, bucket[4]}", "/{"+column+", identity}").(string)
+	return &integration.TableSettings{
+		PartitionRegex:  regex,
+		ColumnToExclude: excludedColumn,
+		FilterConfig:    variant.FilterConfig,
+	}
 }

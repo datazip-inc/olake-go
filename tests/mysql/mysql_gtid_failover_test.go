@@ -137,7 +137,7 @@ type gtidFailoverTest struct {
 func newGTIDFailoverTest(t *testing.T) *gtidFailoverTest {
 	t.Helper()
 	cfg := mysqlTestConfig(t)
-	f := &gtidFailoverTest{cfg: cfg, table: cfg.GetTableName(), ports: make(map[*sqlx.DB]int)}
+	f := &gtidFailoverTest{cfg: cfg, table: cfg.TableName(cfg.Driver), ports: make(map[*sqlx.DB]int)}
 	project := fmt.Sprintf("olake-%s-%d", cfg.Suite, os.Getpid())
 	compose := func(args ...string) string {
 		t.Helper()

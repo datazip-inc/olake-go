@@ -39,7 +39,7 @@ func TestKafka2PCMultiTopicReaders(t *testing.T) {
 
 	topics := make([]string, len(multiTopicPartitions))
 	for i := range multiTopicPartitions {
-		topics[i] = testutils.Combine(cfg.GetTableName(), "mt", fmt.Sprint(i))
+		topics[i] = testutils.Combine(cfg.TableName(cfg.Driver), "mt", fmt.Sprint(i))
 	}
 	consumerGroup := suiteConsumerGroup(t, cfg.TestConfig)
 
@@ -58,7 +58,7 @@ func TestKafka2PCMultiTopicReaders(t *testing.T) {
 	_, _ = admin.DeleteGroups(ctx, consumerGroup)
 	require.NoError(t, cfg.IsolateDestinationDB(), "failed to isolate the destination database in the catalog")
 	require.NoError(t, cfg.Catalog().Edit(func(doc map[string]interface{}) error {
-		return selectTopics(doc, cfg.Namespace, cfg.GetTableName(), topics)
+		return selectTopics(doc, cfg.Namespace, cfg.TableName(cfg.Driver), topics)
 	}), "failed to select the topics in the catalog")
 	for _, topic := range topics {
 		testutils.DropIcebergTable(t, topic, cfg.DestinationDB)

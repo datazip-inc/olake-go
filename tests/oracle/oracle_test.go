@@ -36,14 +36,31 @@ func oracleTestConfig(t *testing.T, opts ...testutils.TestConfigOption) *testuti
 	return cfg
 }
 
+// oracleTables lists the tables of the oracle catalog templates. The driver-named key is the first table; add a
+// table by adding an entry here, keyed by its table key. It builds a new map on every call, because a suite assigns into
+// the handler's tables and parallel suites must not share them.
+func oracleTables() map[string]*integration.TableSpec {
+	return map[string]*integration.TableSpec{
+		"oracle": {
+			ExpectedData:              ExpectedOracleData,
+			DestinationDataTypeSchema: OracleToDestinationSchema,
+		},
+		// A second table with the same schema; its stream is cloned from the first table's at run time. It inherits
+		// the first table's expected rows and schemas, so only its settings are set here.
+		"oracle_two": {
+			ExpectedData:        ExpectedOracleDataTable2,
+			ExpectedUpdatedData: ExpectedUpdatedOracleDataTable2,
+			Operations:          OracleOperationsTable2,
+			Settings:            &OracleSettingsTable2,
+		},
+	}
+}
+
 // oracleBaseConfig is oracleTestConfig with the integration suites' expected data.
 func oracleBaseConfig(t *testing.T, opts ...testutils.TestConfigOption) *integration.TestHandler {
-	return &integration.TestHandler{
-		TestConfig:                oracleTestConfig(t, opts...),
-		ExpectedData:              ExpectedOracleData,
-		DestinationDataTypeSchema: OracleToDestinationSchema,
-		TypeMapping:               OracleTypeMapping,
-	}
+	cfg := integration.NewHandler(t, oracleTestConfig(t, opts...), oracleTables())
+	cfg.TypeMapping = OracleTypeMapping
+	return cfg
 }
 
 func TestOracleDiscover(t *testing.T) {
@@ -53,8 +70,8 @@ func TestOracleDiscover(t *testing.T) {
 // oracleSyncConfig adds to oracleBaseConfig what the sync suites verify after the update sync.
 func oracleSyncConfig(t *testing.T, opts ...testutils.TestConfigOption) *integration.TestHandler {
 	cfg := oracleBaseConfig(t, opts...)
-	cfg.ExpectedUpdatedData = ExpectedUpdatedOracleData
-	cfg.UpdatedDestinationDataTypeSchema = UpdatedOracleToDestinationSchema
+	cfg.Tables[cfg.Driver].ExpectedUpdatedData = ExpectedUpdatedOracleData
+	cfg.Tables[cfg.Driver].UpdatedDestinationDataTypeSchema = UpdatedOracleToDestinationSchema
 	return cfg
 }
 
@@ -98,7 +115,7 @@ func TestOracleDecimalSync(t *testing.T) {
                         }
                     ]
                 }`
-				cfg.ExpectedData = ExpectedFilteredOracleData
+				cfg.Tables[cfg.Driver].ExpectedData = ExpectedFilteredOracleData
 			},
 		},
 		{
@@ -132,7 +149,7 @@ func TestOracleDecimalSync(t *testing.T) {
 			tc.configure(cfg)
 			cfg.TestCommonSync(t)
 			if !testutils.KeepTestData() {
-				cfg.ExecuteQuery(t.Context(), t, cfg.TestConfig, "drop")
+				cfg.ExecuteQuery(t.Context(), t, cfg.TestConfig, cfg.Driver, "drop")
 			}
 		})
 	}

@@ -125,7 +125,7 @@ func prepareSourceTable(
 	policies *assertionPolicies,
 ) {
 	ctx := t.Context()
-	table := cfg.GetTableName()
+	table := cfg.TableName(cfg.Driver)
 	t.Logf("compatibility side %q: source table %s", cfg.Suite, table)
 
 	// The driver's own ExecuteQuery reads this, so a column a rule excluded for this baseline
@@ -134,19 +134,19 @@ func prepareSourceTable(
 
 	// Dropped when the side finishes all its cases; t.Context() is already canceled by then.
 	if !testutils.KeepTestData() {
-		t.Cleanup(func() { cfg.ExecuteQuery(context.Background(), t, cfg, "drop") })
+		t.Cleanup(func() { cfg.ExecuteQuery(context.Background(), t, cfg, cfg.Driver, "drop") })
 	}
 
 	// Seed the source: the same reset every TestSync scenario starts from.
-	cfg.ExecuteQuery(ctx, t, cfg, "drop")
-	cfg.ExecuteQuery(ctx, t, cfg, "create")
-	cfg.ExecuteQuery(ctx, t, cfg, "add")
+	cfg.ExecuteQuery(ctx, t, cfg, cfg.Driver, "drop")
+	cfg.ExecuteQuery(ctx, t, cfg, cfg.Driver, "create")
+	cfg.ExecuteQuery(ctx, t, cfg, cfg.Driver, "add")
 
 	discoverCatalog(t, cfg)
 
 	// Stream selection on the discovered catalog. No filter and no column selection: this
 	// suite compares what a sync produces, and either would only narrow both sides equally.
-	require.NoError(t, testutils.UpdateSelectedStreams(cfg, cfg.Namespace, cfg.PartitionRegex, "", []string{table}, policies.seedExcluded),
+	require.NoError(t, testutils.UpdateSelectedStreams(cfg, cfg.Namespace, []testutils.StreamSelection{{Name: table, PartitionRegex: cfg.PartitionRegex, ExcludedColumns: policies.seedExcluded}}),
 		"failed to select the compatibility stream")
 	if v.kind == syncModeIncremental {
 		require.NoError(t, setIncrementalMode(cfg, table), "failed to patch streams.json for incremental")
@@ -225,14 +225,14 @@ func discoveredDestinationDB(cfg *testutils.TestConfig) (string, error) {
 		wrapper, _ := entry.(map[string]any)
 		stream, _ := wrapper["stream"].(map[string]any)
 		name, _ := stream["name"].(string)
-		if !strings.EqualFold(name, cfg.GetTableName()) || stream["namespace"] != cfg.Namespace {
+		if !strings.EqualFold(name, cfg.TableName(cfg.Driver)) || stream["namespace"] != cfg.Namespace {
 			continue
 		}
 		if destinationDB, _ := stream["destination_database"].(string); destinationDB != "" {
 			return strings.ReplaceAll(destinationDB, ":", "_"), nil
 		}
 	}
-	return "", fmt.Errorf("stream %s.%s has no destination_database in the discovered catalog", cfg.Namespace, cfg.GetTableName())
+	return "", fmt.Errorf("stream %s.%s has no destination_database in the discovered catalog", cfg.Namespace, cfg.TableName(cfg.Driver))
 }
 
 func newOutputComparisonCheckpoint() *outputComparisonCheckpoint {
@@ -303,17 +303,17 @@ func runSync(
 	ctx := t.Context()
 
 	if syncCase.operation == "update" && !cfg.SkipSchemaEvolution {
-		cfg.ExecuteQuery(ctx, t, cfg, "evolve-schema")
+		cfg.ExecuteQuery(ctx, t, cfg, cfg.Driver, "evolve-schema")
 	}
 	if syncCase.useState && syncCase.operation != "" {
-		cfg.ExecuteQuery(ctx, t, cfg, syncCase.operation)
+		cfg.ExecuteQuery(ctx, t, cfg, cfg.Driver, syncCase.operation)
 	}
 
 	// Successive syncs write the same parquet column with different types, which Spark refuses
 	// to read together (CANNOT_MERGE_SCHEMAS; F2 in docs/backward-compatibility.md) -- so a
 	// parquet sync mode holds, and compares, only its last case's files.
 	if group.destination == "parquet" {
-		require.NoErrorf(t, testutils.DeleteParquetFiles(t, cfg.DestinationDB, cfg.GetTableName()), "failed to clear parquet files before %q", syncCase.operation)
+		require.NoErrorf(t, testutils.DeleteParquetFiles(t, cfg.DestinationDB, cfg.TableName(cfg.Driver)), "failed to clear parquet files before %q", syncCase.operation)
 	}
 
 	t.Logf("running %s sync on image %s", testutils.Ternary(syncCase.useState, "stateful", "stateless").(string), cfg.GetDriverImage())

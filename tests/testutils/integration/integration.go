@@ -3,7 +3,11 @@ package integration
 import (
 	"context"
 	"fmt"
+	"maps"
 	"os"
+	"regexp"
+	"slices"
+	"strings"
 	"testing"
 
 	"github.com/datazip-inc/olake/tests/testutils"
@@ -22,53 +26,385 @@ type TestHandler struct {
 
 	// icebergDestination is the destination config the next iceberg sync runs against, which is how
 	// IcebergWriter selects between the legacy and the arrow writer.
-	icebergDestination               string
+	icebergDestination string
+	// Tables are the tables the suite drives, keyed by table key, named after the driver for
+	// a single-table suite. They run in key order. Build the handler with NewHandler.
+	Tables                  map[string]*TableSpec
+	DefaultCDCColumnsSchema map[string]string
+	TypeMapping             map[string]string
+	ParquetTypeMapping      map[string]string
+	DedupKeys               []string
+	UpsertAddOp             string
+	UpsertUpdateOp          string
+	SkipTombstone           bool
+	MultiTableSource        *MultiTableSource // the driver's source access for TestMultiTableCDC; nil for drivers that do not run it
+}
+
+// TableSpec is one table of a suite: the data a verify expects of it. A single-table suite has one
+// entry, keyed by its driver's name.
+type TableSpec struct {
+	// Key is the table's part of its name (see TestConfig.TableName): lowercase letters,
+	// digits and underscores. tables() (and firstTable()) fill it from the key of the Tables
+	// map on every spec they return; the entry stored in Tables keeps the zero value, so
+	// read Key only from a tables()/firstTable() result. Do not set it.
+	Key                              string
 	ExpectedData                     map[string]interface{}
 	ExpectedUpdatedData              map[string]interface{}
 	ExpectedCDCUpdatedData           map[string]interface{} // expected row after the CDC update when CDC leaves columns out; nil means use ExpectedUpdatedData
 	DestinationDataTypeSchema        map[string]string
 	UpdatedDestinationDataTypeSchema map[string]string
-	DefaultCDCColumnsSchema          map[string]string
-	TypeMapping                      map[string]string
-	ParquetTypeMapping               map[string]string
-	DedupKeys                        []string
-	UpsertAddOp                      string
-	UpsertUpdateOp                   string
-	SkipTombstone                    bool
-	MultiTableSource                 *MultiTableSource // the driver's source access for TestMultiTableCDC; nil for drivers that do not run it
+	// Operations replaces, for this table only, the source operations a scenario runs. The key is the
+	// operation the scenario would run ("add", "insert", "update", "delete", "evolve-schema", ...); the
+	// value is the operations to run instead, in order, as the driver's ExecuteQuery names them. An empty
+	// list runs none. A table with no entry runs the scenario's operation. When a replacement changes
+	// what the table holds, set that table's Expected* rows to match.
+	Operations map[string][]string
+	// Settings is this table's partition regex, filter and excluded column. Nil inherits the
+	// TestConfig's; non-nil replaces all three, so an empty field means "none" for this table.
+	Settings *TableSettings
 }
 
-// reset table and add back data to the table, then reset the catalog so the scenario starts fresh
+// TableSettings are the per-table stream settings: what the catalog selects the table with and what
+// the verify expects of it.
+type TableSettings struct {
+	PartitionRegex  string
+	FilterConfig    string
+	ColumnToExclude string
+}
+
+// settings is the effective settings of spec's table.
+func (th *TestHandler) settings(spec TableSpec) TableSettings {
+	if spec.Settings != nil {
+		return *spec.Settings
+	}
+	return TableSettings{
+		PartitionRegex:  th.TestConfig.PartitionRegex,
+		FilterConfig:    th.TestConfig.FilterConfig,
+		ColumnToExclude: th.TestConfig.ColumnToExclude,
+	}
+}
+
+// sourceOperations is what to run on this table's source for the scenario's operation.
+func (spec TableSpec) sourceOperations(operation string) []string {
+	if replacement, ok := spec.Operations[operation]; ok {
+		return replacement
+	}
+	return []string{operation}
+}
+
+// runSourceOperation runs the scenario's operation on spec's source table, or the operations the
+// spec replaces it with.
+func (th *TestHandler) runSourceOperation(ctx context.Context, t *testing.T, spec TableSpec, operation string) {
+	t.Helper()
+	for _, op := range spec.sourceOperations(operation) {
+		if op != "" {
+			th.TestConfig.ExecuteQuery(ctx, t, th.TestConfig, spec.Key, op)
+		}
+	}
+}
+
+// ExpectedData is every table's ExpectedData.
+func (th *TestHandler) ExpectedData() map[string]map[string]interface{} {
+	return th.rows(func(spec TableSpec) map[string]interface{} { return spec.ExpectedData })
+}
+
+// ExpectedUpdatedData is every table's ExpectedUpdatedData.
+func (th *TestHandler) ExpectedUpdatedData() map[string]map[string]interface{} {
+	return th.rows(func(spec TableSpec) map[string]interface{} { return spec.ExpectedUpdatedData })
+}
+
+// ExpectedCDCUpdatedData is every table's ExpectedCDCUpdatedData, else its ExpectedUpdatedData.
+func (th *TestHandler) ExpectedCDCUpdatedData() map[string]map[string]interface{} {
+	return th.rows(func(spec TableSpec) map[string]interface{} {
+		return testutils.Ternary(spec.ExpectedCDCUpdatedData != nil, spec.ExpectedCDCUpdatedData, spec.ExpectedUpdatedData).(map[string]interface{})
+	})
+}
+
+// rows picks one expected row per table, keyed by TableSpec.Key, reading the field pick names. A
+// table that leaves that field unset holds the first table's (see inheritFrom), so leaving it unset
+// does not mean "expect no row". An entry is nil only when the first table leaves the field unset
+// too; verify accepts a nil row only for a delete ("d") and fails any other op.
+func (th *TestHandler) rows(pick func(TableSpec) map[string]interface{}) map[string]map[string]interface{} {
+	rows := map[string]map[string]interface{}{}
+	for _, spec := range th.tables() {
+		rows[spec.Key] = pick(spec)
+	}
+	return rows
+}
+
+var tableKeyPattern = regexp.MustCompile(`^[a-z0-9_]+$`)
+
+// NewHandler builds a driver's handler from its config and the tables it drives, keyed by table
+// key, and fails the test when the tables are unusable: none, a key spelled outside [a-z0-9_], a
+// table without expected data, or a keyed table the rendered catalog has no stream for.
+func NewHandler(t *testing.T, cfg *testutils.TestConfig, tables map[string]*TableSpec) *TestHandler {
+	t.Helper()
+	// The handler keeps its own copy: suites assign into cfg.Tables[key] after construction.
+	own := make(map[string]*TableSpec, len(tables))
+	for key, spec := range tables {
+		if spec != nil {
+			copied := *spec
+			own[key] = &copied
+		} else {
+			own[key] = nil
+		}
+	}
+	th := &TestHandler{TestConfig: cfg, Tables: own}
+	if err := th.validateTables(); err != nil {
+		t.Fatalf("invalid tables for the %s suite: %s", cfg.Driver, err)
+	}
+	return th
+}
+
+func (th *TestHandler) validateTables() error {
+	if len(th.Tables) == 0 {
+		return fmt.Errorf("a handler needs at least one table")
+	}
+	base := th.Tables[th.Driver]
+	for _, key := range slices.Sorted(maps.Keys(th.Tables)) {
+		spec := th.Tables[key]
+		if !tableKeyPattern.MatchString(key) {
+			return fmt.Errorf("table key %q must hold only lowercase letters, digits and underscores", key)
+		}
+		// A table inherits unset expected rows from the first table, so only the first one must set them.
+		inherits := key != th.Driver && base != nil && base.ExpectedData != nil
+		if spec == nil || (spec.ExpectedData == nil && !inherits) {
+			return fmt.Errorf("table %q has no ExpectedData", key)
+		}
+	}
+	// The driver's table is the first table: its stream is in the committed templates, and every
+	// other table is a clone of it (see RenderCatalog), so the source tables must share its schema.
+	if _, ok := th.Tables[th.Driver]; !ok {
+		return fmt.Errorf("the first table must be keyed by the driver name %q", th.Driver)
+	}
+	doc, err := th.Catalog().Read()
+	if err != nil {
+		return fmt.Errorf("failed to read the catalog %s: %w", th.Catalog(), err)
+	}
+	name := testutils.NormalizeStreamName(th.Driver, th.TestConfig.TableName(th.Driver))
+	if testutils.AvailableStreamEntry(doc, th.Namespace, name) == nil {
+		return fmt.Errorf("the first table needs a stream named %q in namespace %q of %s", name, th.Namespace, th.Catalog())
+	}
+	return nil
+}
+
+// firstTable is the spec of the first table, the one keyed by the driver name. Suites that seed and
+// verify a single table select only it.
+func (th *TestHandler) firstTable() TableSpec {
+	for _, spec := range th.tables() {
+		if spec.Key == th.Driver {
+			return spec
+		}
+	}
+	panic("integration.TestHandler has no table keyed by the driver name " + th.Driver)
+}
+
+// tables returns the handler's tables in key order, so the order is stable
+// and every run drives them in the same order. A handler must have at least one: a bare
+// TestHandler literal with no Tables is a mistake, so it fails loudly here instead of quietly
+// driving an empty table. Build handlers with NewHandler.
+func (th *TestHandler) tables() []TableSpec {
+	if len(th.Tables) == 0 {
+		panic("integration.TestHandler has no Tables: build it with integration.NewHandler(t, cfg, map[string]*TableSpec{...}), or list its Tables")
+	}
+	specs := make([]TableSpec, 0, len(th.Tables))
+	base := th.Tables[th.Driver]
+	for _, key := range slices.Sorted(maps.Keys(th.Tables)) {
+		entry := th.Tables[key]
+		if entry == nil {
+			panic(fmt.Sprintf("integration.TestHandler has a nil table %q: build it with integration.NewHandler(t, cfg, map[string]*TableSpec{...}), which rejects nil entries", key))
+		}
+		spec := *entry
+		spec.Key = key
+		if base != nil && key != th.Driver {
+			spec.inheritFrom(base)
+		}
+		specs = append(specs, spec)
+	}
+	return specs
+}
+
+// inheritFrom fills the expected rows and datatype schemas the spec leaves unset from the first table's, so
+// a table that differs only in its settings follows whatever a suite sets on the first table.
+func (spec *TableSpec) inheritFrom(base *TableSpec) {
+	if spec.ExpectedData == nil {
+		spec.ExpectedData = base.ExpectedData
+	}
+	if spec.ExpectedUpdatedData == nil {
+		spec.ExpectedUpdatedData = base.ExpectedUpdatedData
+	}
+	if spec.ExpectedCDCUpdatedData == nil {
+		spec.ExpectedCDCUpdatedData = base.ExpectedCDCUpdatedData
+	}
+	if spec.DestinationDataTypeSchema == nil {
+		spec.DestinationDataTypeSchema = base.DestinationDataTypeSchema
+	}
+	if spec.UpdatedDestinationDataTypeSchema == nil {
+		spec.UpdatedDestinationDataTypeSchema = base.UpdatedDestinationDataTypeSchema
+	}
+}
+
+// dropIcebergTables drops the Iceberg table of every table the handler drives.
+func (th *TestHandler) dropIcebergTables(t *testing.T) {
+	t.Helper()
+	var names []string
+	for _, spec := range th.tables() {
+		name := th.TestConfig.TableName(spec.Key)
+		testutils.DropIcebergTable(t, name, th.TestConfig.DestinationDB)
+		names = append(names, name)
+	}
+	t.Logf("Dropped Iceberg tables: %s", strings.Join(names, ", "))
+}
+
+// RenderCatalog renders the catalog templates, which hold the first table's stream (keyed by the
+// driver name), then adds a clone of that stream for every other table. Source tables share one
+// schema, so adding a table needs no template change.
+func (th *TestHandler) RenderCatalog(prefix string) (testutils.CatalogFiles, error) {
+	catalog, err := th.TestConfig.RenderCatalog(prefix)
+	if err != nil {
+		return catalog, err
+	}
+	// CloneStream keeps the letter case of each name field it renames (Oracle and DB2 spell the stream
+	// name in upper case and the destination table in lower case), so it gets the plain table names.
+	base := th.TestConfig.TableName(th.Driver)
+	return catalog, catalog.Edit(func(doc map[string]interface{}) error {
+		for _, spec := range th.tables() {
+			name := th.TestConfig.TableName(spec.Key)
+			if spec.Key == th.Driver || testutils.AvailableStreamEntry(doc, th.Namespace, testutils.NormalizeStreamName(th.Driver, name)) != nil {
+				continue
+			}
+			if err := testutils.CloneStream(doc, th.Namespace, base, name); err != nil {
+				return err
+			}
+		}
+		return nil
+	})
+}
+
+// resetTable drops, creates and seeds every table, then resets the catalog so the scenario starts fresh
 func (th *TestHandler) resetTable(ctx context.Context, t *testing.T) {
-	th.TestConfig.ExecuteQuery(ctx, t, th.TestConfig, "drop")
-	th.TestConfig.ExecuteQuery(ctx, t, th.TestConfig, "create")
-	th.TestConfig.ExecuteQuery(ctx, t, th.TestConfig, testutils.Ternary(len(th.DedupKeys) > 0, testutils.Ternary(th.UpsertAddOp != "", th.UpsertAddOp, "upsert_add"), "add").(string))
+	for _, spec := range th.tables() {
+		th.TestConfig.ExecuteQuery(ctx, t, th.TestConfig, spec.Key, "drop")
+		th.TestConfig.ExecuteQuery(ctx, t, th.TestConfig, spec.Key, "create")
+		th.runSourceOperation(ctx, t, spec, testutils.Ternary(len(th.DedupKeys) > 0, testutils.Ternary(th.UpsertAddOp != "", th.UpsertAddOp, "upsert_add"), "add").(string))
+	}
 	th.resetCatalog(t)
 }
 
 // resetCatalog renders the catalog from its templates with the suite's settings and empties the table
-// index, so a scenario never inherits another scenario's catalog edits or index entries.
+// index, so a scenario never inherits another scenario's catalog edits or index entries. Only the
+// handler's tables stay selected: that is how a suite that drives one table of a larger template
+// leaves the others out.
 func (th *TestHandler) resetCatalog(t *testing.T) {
 	t.Helper()
-	testTable := th.GetTableName()
 	_, err := th.RenderCatalog("")
 	require.NoError(t, err, "failed to render the catalog")
 	require.NoError(t, th.IsolateDestinationDB(), "failed to isolate the destination database in the catalog")
-	if th.PrimaryKey != "" {
-		require.NoError(t, updateStreamPrimaryKey(th.TestConfig, th.Namespace, testTable, th.PrimaryKey), "failed to key the stream on %s in the catalog", th.PrimaryKey)
+	for _, spec := range th.tables() {
+		name := th.TestConfig.TableName(spec.Key)
+		if th.TestConfig.PrimaryKey != "" {
+			require.NoError(t, updateStreamPrimaryKey(th.TestConfig, th.Namespace, name, th.TestConfig.PrimaryKey), "failed to key the stream on %s in the catalog", th.TestConfig.PrimaryKey)
+		}
+		if len(th.DedupKeys) > 0 {
+			require.NoError(t, setStreamUpsert(th.TestConfig, th.Namespace, name, th.DedupKeys), "failed to set stream upsert")
+		}
 	}
-	if len(th.DedupKeys) > 0 {
-		require.NoError(t, setStreamUpsert(th.TestConfig, th.Namespace, testTable, th.DedupKeys), "failed to set stream upsert")
-	}
-	require.NoError(t, testutils.UpdateSelectedStreams(th.TestConfig, th.Namespace, th.PartitionRegex, th.FilterConfig, []string{testTable}, []string{th.ColumnToExclude}), "failed to enable normalization and partition regex in the catalog")
+	require.NoError(t, th.selectTables(th.tables()...), "failed to enable normalization and partition regex in the catalog")
 	require.NoError(t, os.RemoveAll(th.tableIndexHostDir()), "failed to clear table index")
 }
 
-// runSyncAndVerify executes a sync command and verifies the results in Iceberg
+// scenarioState tracks one scenario's tables across its cases. One sync covers every table, so a
+// failed sync ends the scenario, but a table whose verify failed only drops out of the later
+// cases: the others still hold state that sync wrote.
+type scenarioState struct {
+	th         *TestHandler
+	syncFailed bool
+	failed     map[string]bool // table keys whose verify failed
+}
+
+func (th *TestHandler) newScenario() *scenarioState {
+	return &scenarioState{th: th, failed: map[string]bool{}}
+}
+
+// active are the tables still being driven.
+func (s *scenarioState) active() []TableSpec {
+	var specs []TableSpec
+	for _, spec := range s.th.tables() {
+		if !s.failed[spec.Key] {
+			specs = append(specs, spec)
+		}
+	}
+	return specs
+}
+
+// runCase runs one case as a subtest and reports whether the scenario must stop: the sync failed,
+// no table is left, or the case failed for a reason other than a table's verify (a later case
+// would build on state the failed one never wrote).
+func (s *scenarioState) runCase(t *testing.T, name string, fn func(t *testing.T)) (stop bool) {
+	before := len(s.failed)
+	if t.Run(name, fn) {
+		return false
+	}
+	if s.syncFailed || len(s.active()) == 0 || len(s.failed) == before {
+		t.Logf("stopping this scenario after %q failed; the remaining cases depend on the state it did not write", name)
+		return true
+	}
+	t.Logf("%q failed for some tables; the other tables continue", name)
+	return false
+}
+
+// runSyncAndVerifyTables runs one sync for every active table, then verifies each against its own
+// expected row of the given kind. A failed sync is returned; a failed verify is recorded on the
+// scenario and leaves the other tables to be verified.
+func (th *TestHandler) runSyncAndVerifyTables(
+	ctx context.Context,
+	t *testing.T,
+	scenario *scenarioState,
+	useState bool,
+	destinationType string,
+	operation string,
+	opSymbol string,
+	expected map[string]map[string]interface{},
+	isCDC bool,
+) error {
+	active := scenario.active()
+	if useState && operation != "" {
+		for _, spec := range active {
+			th.runSourceOperation(ctx, t, spec, operation)
+		}
+	}
+	if err := testutils.RunSync(ctx, t, th.TestConfig, th.destinationFile(destinationType), useState); err != nil {
+		scenario.syncFailed = true
+		return err
+	}
+	t.Logf("Sync successful for %s driver", th.TestConfig.Driver)
+
+	single := len(th.tables()) == 1
+	for _, spec := range active {
+		verify := func(t *testing.T) {
+			th.verifyTable(t, spec, th.TestConfig.TableName(spec.Key), destinationType, operation, opSymbol, expected[spec.Key], isCDC)
+		}
+		if single {
+			// Inline, so the subtest names of a single-table suite stay as they were. A failed
+			// verify ends this goroutine before the mark below is cleared.
+			scenario.failed[spec.Key] = true
+			verify(t)
+			delete(scenario.failed, spec.Key)
+			continue
+		}
+		if !t.Run(testutils.Combine("table", spec.Key), verify) {
+			scenario.failed[spec.Key] = true
+		}
+	}
+	return nil
+}
+
+// runSyncAndVerify runs one sync and verifies spec's table against an explicit expected row. It is
+// the single-table form the suites that drive a single table use.
 func (th *TestHandler) runSyncAndVerify(
 	ctx context.Context,
 	t *testing.T,
-	testTable string,
+	spec TableSpec,
 	useState bool,
 	destinationType string,
 	operation string,
@@ -78,7 +414,7 @@ func (th *TestHandler) runSyncAndVerify(
 ) error {
 	// Execute operation before sync if needed
 	if useState && operation != "" {
-		th.TestConfig.ExecuteQuery(ctx, t, th.TestConfig, operation)
+		th.runSourceOperation(ctx, t, spec, operation)
 	}
 
 	// Run sync against the driver image
@@ -87,39 +423,43 @@ func (th *TestHandler) runSyncAndVerify(
 	}
 
 	t.Logf("Sync successful for %s driver", th.TestConfig.Driver)
+	th.verifyTable(t, spec, th.TestConfig.TableName(spec.Key), destinationType, operation, opSymbol, schema, isCDC)
+	return nil
+}
 
+// verifyTable verifies one synced table in the destination against the expected row, with the
+// schemas and settings of its spec.
+func (th *TestHandler) verifyTable(
+	t *testing.T,
+	spec TableSpec,
+	testTable string,
+	destinationType string,
+	operation string,
+	opSymbol string,
+	schema map[string]interface{},
+	isCDC bool,
+) {
+	t.Helper()
 	// Use evolved schema only for CDC "update" operation (where schema evolution is expected)
 	// Incremental "insert" uses opSymbol "u" but doesn't have schema evolution
 	evolvedSchema := operation == "update" || operation == "upsert_update" || operation == "upsert_column_update" || operation == "upsert_update_repartition" || operation == "upsert_update_partition_1"
+	datatypeSchema := testutils.Ternary(evolvedSchema, spec.UpdatedDestinationDataTypeSchema, spec.DestinationDataTypeSchema).(map[string]string)
 
 	// Verification reads the destination back through Spark Connect (with retries), a real slice of
 	// sync wall-clock; time it as its own phase.
 	defer testutils.TrackPhaseTiming(t, th.TestConfig.Driver, destinationType+" verify")()
+	settings := th.settings(spec)
 
 	switch destinationType {
 	case "iceberg":
-		{
-			if evolvedSchema {
-				VerifyIcebergSync(t, testTable, th.TestConfig.DestinationDB, th.UpdatedDestinationDataTypeSchema, th.TypeMapping, th.DefaultCDCColumnsSchema, schema, opSymbol, th.TestConfig.PartitionRegex, th.TestConfig.Driver, isCDC, th.TestConfig.ColumnToExclude)
-			} else {
-				VerifyIcebergSync(t, testTable, th.TestConfig.DestinationDB, th.DestinationDataTypeSchema, th.TypeMapping, th.DefaultCDCColumnsSchema, schema, opSymbol, th.TestConfig.PartitionRegex, th.TestConfig.Driver, isCDC, th.TestConfig.ColumnToExclude)
-			}
-		}
+		VerifyIcebergSync(t, testTable, th.TestConfig.DestinationDB, datatypeSchema, th.TypeMapping, th.DefaultCDCColumnsSchema, schema, opSymbol, settings.PartitionRegex, th.TestConfig.Driver, isCDC, settings.ColumnToExclude)
 	case "parquet":
-		{
-			typeMapping := th.TypeMapping
-			if th.ParquetTypeMapping != nil {
-				typeMapping = th.ParquetTypeMapping
-			}
-			if evolvedSchema {
-				VerifyParquetSync(t, testTable, th.TestConfig.DestinationDB, th.UpdatedDestinationDataTypeSchema, typeMapping, th.DefaultCDCColumnsSchema, schema, opSymbol, th.TestConfig.Driver, isCDC, th.TestConfig.ColumnToExclude)
-			} else {
-				VerifyParquetSync(t, testTable, th.TestConfig.DestinationDB, th.DestinationDataTypeSchema, typeMapping, th.DefaultCDCColumnsSchema, schema, opSymbol, th.TestConfig.Driver, isCDC, th.TestConfig.ColumnToExclude)
-			}
+		typeMapping := th.TypeMapping
+		if th.ParquetTypeMapping != nil {
+			typeMapping = th.ParquetTypeMapping
 		}
+		VerifyParquetSync(t, testTable, th.TestConfig.DestinationDB, datatypeSchema, typeMapping, th.DefaultCDCColumnsSchema, schema, opSymbol, th.TestConfig.Driver, isCDC, settings.ColumnToExclude)
 	}
-
-	return nil
 }
 
 // destinationFile names the destination config a sync of this kind runs against. The iceberg one
@@ -143,9 +483,8 @@ func (th *TestHandler) IcebergDestinationFile() string {
 func (th *TestHandler) IcebergWriter(
 	ctx context.Context,
 	t *testing.T,
-	testTable string,
 	useArrowWriter bool,
-	testFunc func(context.Context, *testing.T, string) error,
+	testFunc func(context.Context, *testing.T) error,
 ) error {
 	// Writer variants are separate config files, so no suite ever edits one in place; SyncArgs
 	// hands whichever is named here to --destination.
@@ -153,7 +492,7 @@ func (th *TestHandler) IcebergWriter(
 	th.icebergDestination = testutils.Ternary(useArrowWriter, icebergArrowDestinationFile, icebergDestinationFile).(string)
 	defer func() { th.icebergDestination = previous }()
 
-	return testFunc(ctx, t, testTable)
+	return testFunc(ctx, t)
 }
 
 type syncTestCase struct {
@@ -161,7 +500,7 @@ type syncTestCase struct {
 	operation                string
 	useState                 bool
 	opSymbol                 string
-	expected                 map[string]interface{}
+	expected                 map[string]map[string]interface{}   // each table's expected row, keyed by table key
 	preSetup                 []func(*testutils.TestConfig) error // host-side actions executed before the sync
 	verifyNoDuplicates       bool                                // if true, assert COUNT(*) == COUNT(DISTINCT _olake_id) after sync
 	expectedRowCountByOpType int64                               // when > 0, assert COUNT(DISTINCT _olake_id) == this value (catches over-sync and under-sync)

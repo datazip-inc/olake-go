@@ -1,6 +1,7 @@
 package testutils
 
 import (
+	"encoding/json"
 	"fmt"
 	"strings"
 )
@@ -143,4 +144,69 @@ func SelectedStreamEntry(doc map[string]interface{}, namespace, name string) map
 		}
 	}
 	return nil
+}
+
+// CloneStream adds to doc a stream named to that is a copy of the stream named from in namespace:
+// its streams[] entry and its selected_streams entry. Only the name fields change (name,
+// destination_table, stream_name), so the clone has the schema of the original, which is what a
+// source table of the same shape discovers as. A name field keeps the letter case of the original,
+// because Oracle and DB2 spell their streams in upper case. A from missing from streams[] is an
+// error. If from has no selected_streams entry, the clone is added unselected; callers that need
+// it selected must select it themselves.
+func CloneStream(doc map[string]interface{}, namespace, from, to string) error {
+	rename := func(value interface{}) interface{} {
+		current, _ := value.(string)
+		if strings.EqualFold(current, from) {
+			return Ternary(current == strings.ToUpper(current), strings.ToUpper(to), to)
+		}
+		return value
+	}
+	entries, _ := doc["streams"].([]interface{})
+	var cloned bool
+	for _, raw := range entries {
+		wrapper, _ := raw.(map[string]interface{})
+		stream, _ := wrapper["stream"].(map[string]interface{})
+		if stream == nil || stream["namespace"] != namespace || !strings.EqualFold(fmt.Sprint(stream["name"]), from) {
+			continue
+		}
+		copied, err := deepCopyJSON(wrapper)
+		if err != nil {
+			return err
+		}
+		copiedStream := copied["stream"].(map[string]interface{})
+		copiedStream["name"] = rename(copiedStream["name"])
+		if _, ok := copiedStream["destination_table"]; ok {
+			copiedStream["destination_table"] = rename(copiedStream["destination_table"])
+		}
+		doc["streams"] = append(entries, copied)
+		cloned = true
+		break
+	}
+	if !cloned {
+		return fmt.Errorf("stream %s.%s not found in the catalog to clone as %s", namespace, from, to)
+	}
+	selected, _ := doc["selected_streams"].(map[string]interface{})
+	selectedEntries, _ := selected[namespace].([]interface{})
+	for _, raw := range selectedEntries {
+		entry, _ := raw.(map[string]interface{})
+		if entry == nil || !strings.EqualFold(fmt.Sprint(entry["stream_name"]), from) {
+			continue
+		}
+		copied, err := deepCopyJSON(entry)
+		if err != nil {
+			return err
+		}
+		copied["stream_name"] = rename(copied["stream_name"])
+		selected[namespace] = append(selectedEntries, copied)
+		break
+	}
+	return nil
+}
+
+func deepCopyJSON(in map[string]interface{}) (map[string]interface{}, error) {
+	raw, err := json.Marshal(in)
+	if err != nil {
+		return nil, fmt.Errorf("failed to copy a catalog entry: %w", err)
+	}
+	return ParseJSONDoc(raw)
 }

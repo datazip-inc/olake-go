@@ -37,15 +37,32 @@ func mysqlTestConfig(t *testing.T, opts ...testutils.TestConfigOption) *testutil
 	return cfg
 }
 
+// mysqlTables lists the tables of the mysql catalog templates. The driver-named key is the first table; add a
+// table by adding an entry here, keyed by its table key. It builds a new map on every call, because a suite assigns into
+// the handler's tables and parallel suites must not share them.
+func mysqlTables() map[string]*integration.TableSpec {
+	return map[string]*integration.TableSpec{
+		"mysql": {
+			ExpectedData:              ExpectedMySQLData,
+			DestinationDataTypeSchema: MySQLToDestinationSchema,
+		},
+		// A second table with the same schema; its stream is cloned from the first table's at run time. It inherits
+		// the first table's expected rows and schemas, so only its settings are set here.
+		"mysql_two": {
+			ExpectedData:        ExpectedMySQLDataTable2,
+			ExpectedUpdatedData: ExpectedUpdatedDataTable2(),
+			Operations:          MySQLOperationsTable2,
+			Settings:            &MySQLSettingsTable2,
+		},
+	}
+}
+
 // mysqlBaseConfig is mysqlTestConfig with the integration suites' expected data.
 func mysqlBaseConfig(t *testing.T, opts ...testutils.TestConfigOption) *integration.TestHandler {
-	return &integration.TestHandler{
-		TestConfig:                mysqlTestConfig(t, opts...),
-		ExpectedData:              ExpectedMySQLData,
-		DestinationDataTypeSchema: MySQLToDestinationSchema,
-		TypeMapping:               MySQLTypeMapping,
-		DefaultCDCColumnsSchema:   ExpectedMySQLDefaultCDCColumnsSchema,
-	}
+	cfg := integration.NewHandler(t, mysqlTestConfig(t, opts...), mysqlTables())
+	cfg.TypeMapping = MySQLTypeMapping
+	cfg.DefaultCDCColumnsSchema = ExpectedMySQLDefaultCDCColumnsSchema
+	return cfg
 }
 
 func TestMySQLDiscover(t *testing.T) {
@@ -56,8 +73,8 @@ func TestMySQLDiscover(t *testing.T) {
 func mysqlSyncConfig(t *testing.T, opts ...testutils.TestConfigOption) *integration.TestHandler {
 	cfg := mysqlBaseConfig(t, opts...)
 	cfg.CursorField = "id_cursor_binary:id_smallint"
-	cfg.ExpectedUpdatedData = ExpectedUpdatedData()
-	cfg.UpdatedDestinationDataTypeSchema = EvolvedMySQLToDestinationSchema
+	cfg.Tables[cfg.Driver].ExpectedUpdatedData = ExpectedUpdatedData()
+	cfg.Tables[cfg.Driver].UpdatedDestinationDataTypeSchema = EvolvedMySQLToDestinationSchema
 	return cfg
 }
 
@@ -80,7 +97,7 @@ func TestMySQLBinarySync(t *testing.T) {
 			configure: func(cfg *integration.TestHandler) {
 				cfg.PrimaryKey = "id_cursor_binary"
 				cfg.PartitionRegex = "/{data_fixed_binary,identity}"
-				cfg.ExpectedUpdatedData["_olake_id"] = binaryCursorOlakeID(1)
+				cfg.Tables[cfg.Driver].ExpectedUpdatedData["_olake_id"] = binaryCursorOlakeID(1)
 			},
 		},
 		{
@@ -104,7 +121,7 @@ func TestMySQLBinarySync(t *testing.T) {
                         }
                     ]
                 }`
-				cfg.ExpectedData = ExpectedFilteredData
+				cfg.Tables[cfg.Driver].ExpectedData = ExpectedFilteredData
 			},
 		},
 		{
@@ -134,12 +151,12 @@ func TestMySQLBinarySync(t *testing.T) {
 		t.Run(tc.name, func(t *testing.T) {
 			t.Parallel()
 			cfg := mysqlBaseConfig(t)
-			cfg.ExpectedUpdatedData = ExpectedUpdatedData()
-			cfg.UpdatedDestinationDataTypeSchema = EvolvedMySQLToDestinationSchema
+			cfg.Tables[cfg.Driver].ExpectedUpdatedData = ExpectedUpdatedData()
+			cfg.Tables[cfg.Driver].UpdatedDestinationDataTypeSchema = EvolvedMySQLToDestinationSchema
 			tc.configure(cfg)
 			cfg.TestCommonSync(t)
 			if !testutils.KeepTestData() {
-				cfg.ExecuteQuery(t.Context(), t, cfg.TestConfig, "drop")
+				cfg.ExecuteQuery(t.Context(), t, cfg.TestConfig, cfg.Driver, "drop")
 			}
 		})
 	}
@@ -180,7 +197,7 @@ func TestMySQLDecimalSync(t *testing.T) {
                         }
                     ]
                 }`
-				cfg.ExpectedData = ExpectedFilteredData
+				cfg.Tables[cfg.Driver].ExpectedData = ExpectedFilteredData
 			},
 		},
 		{
@@ -211,12 +228,12 @@ func TestMySQLDecimalSync(t *testing.T) {
 		t.Run(tc.name, func(t *testing.T) {
 			t.Parallel()
 			cfg := mysqlBaseConfig(t)
-			cfg.ExpectedUpdatedData = ExpectedUpdatedData()
-			cfg.UpdatedDestinationDataTypeSchema = EvolvedMySQLToDestinationSchema
+			cfg.Tables[cfg.Driver].ExpectedUpdatedData = ExpectedUpdatedData()
+			cfg.Tables[cfg.Driver].UpdatedDestinationDataTypeSchema = EvolvedMySQLToDestinationSchema
 			tc.configure(cfg)
 			cfg.TestCommonSync(t)
 			if !testutils.KeepTestData() {
-				cfg.ExecuteQuery(t.Context(), t, cfg.TestConfig, "drop")
+				cfg.ExecuteQuery(t.Context(), t, cfg.TestConfig, cfg.Driver, "drop")
 			}
 		})
 	}

@@ -21,7 +21,7 @@ type Upsert struct {
 // RunUpsertIceberg seeds a Kafka upsert stream's topic with seedOp and runs steps as Arrow Iceberg sync+verify rounds.
 func (th *TestHandler) RunUpsertIceberg(t *testing.T, seedOp string, steps []Upsert) {
 	ctx := t.Context()
-	testTable := th.GetTableName()
+	testTable := th.TableName(th.Driver)
 
 	if err := th.IsolateDestinationDB(); err != nil {
 		t.Fatalf("failed to isolate the destination database in the catalog: %s", err)
@@ -29,21 +29,21 @@ func (th *TestHandler) RunUpsertIceberg(t *testing.T, seedOp string, steps []Ups
 	if err := setStreamUpsert(th.TestConfig, th.Namespace, testTable, th.DedupKeys); err != nil {
 		t.Fatalf("failed to set stream upsert: %s", err)
 	}
-	if err := testutils.UpdateSelectedStreams(th.TestConfig, th.Namespace, th.PartitionRegex, th.FilterConfig, []string{testTable}, []string{th.ColumnToExclude}); err != nil {
+	if err := th.selectTables(th.firstTable()); err != nil {
 		t.Fatalf("failed to update the catalog: %s", err)
 	}
 
-	if err := th.IcebergWriter(ctx, t, testTable, true, func(ctx context.Context, t *testing.T, testTable string) error {
+	if err := th.IcebergWriter(ctx, t, true, func(ctx context.Context, t *testing.T) error {
 		testutils.DropIcebergTable(t, testTable, th.DestinationDB)
-		th.ExecuteQuery(ctx, t, th.TestConfig, "drop")
-		th.ExecuteQuery(ctx, t, th.TestConfig, "create")
-		th.ExecuteQuery(ctx, t, th.TestConfig, seedOp)
+		th.ExecuteQuery(ctx, t, th.TestConfig, th.Driver, "drop")
+		th.ExecuteQuery(ctx, t, th.TestConfig, th.Driver, "create")
+		th.ExecuteQuery(ctx, t, th.TestConfig, th.Driver, seedOp)
 		if err := os.RemoveAll(th.tableIndexHostDir()); err != nil {
 			return fmt.Errorf("failed to clear table index: %w", err)
 		}
 
 		for _, tc := range steps {
-			if err := th.runSyncAndVerify(ctx, t, testTable, tc.UseState, "iceberg", tc.Operation, tc.OpSymbol, tc.Expected, true); err != nil {
+			if err := th.runSyncAndVerify(ctx, t, th.firstTable(), tc.UseState, "iceberg", tc.Operation, tc.OpSymbol, tc.Expected, true); err != nil {
 				return fmt.Errorf("%s: %w", tc.Name, err)
 			}
 		}
@@ -57,7 +57,7 @@ func (th *TestHandler) RunUpsertIceberg(t *testing.T, seedOp string, steps []Ups
 // RunUpsertIcebergExpectFail seeds the topic with seedOp and asserts the first Arrow Iceberg sync fails with wantErr.
 func (th *TestHandler) RunUpsertIcebergExpectFail(t *testing.T, seedOp, wantErr string) {
 	ctx := t.Context()
-	testTable := th.GetTableName()
+	testTable := th.TableName(th.Driver)
 
 	if err := th.IsolateDestinationDB(); err != nil {
 		t.Fatalf("failed to isolate the destination database in the catalog: %s", err)
@@ -65,19 +65,19 @@ func (th *TestHandler) RunUpsertIcebergExpectFail(t *testing.T, seedOp, wantErr 
 	if err := setStreamUpsert(th.TestConfig, th.Namespace, testTable, th.DedupKeys); err != nil {
 		t.Fatalf("failed to set stream upsert: %s", err)
 	}
-	if err := testutils.UpdateSelectedStreams(th.TestConfig, th.Namespace, th.PartitionRegex, th.FilterConfig, []string{testTable}, []string{th.ColumnToExclude}); err != nil {
+	if err := th.selectTables(th.firstTable()); err != nil {
 		t.Fatalf("failed to update the catalog: %s", err)
 	}
 
-	if err := th.IcebergWriter(ctx, t, testTable, true, func(ctx context.Context, t *testing.T, testTable string) error {
+	if err := th.IcebergWriter(ctx, t, true, func(ctx context.Context, t *testing.T) error {
 		testutils.DropIcebergTable(t, testTable, th.DestinationDB)
-		th.ExecuteQuery(ctx, t, th.TestConfig, "drop")
-		th.ExecuteQuery(ctx, t, th.TestConfig, "create")
-		th.ExecuteQuery(ctx, t, th.TestConfig, seedOp)
+		th.ExecuteQuery(ctx, t, th.TestConfig, th.Driver, "drop")
+		th.ExecuteQuery(ctx, t, th.TestConfig, th.Driver, "create")
+		th.ExecuteQuery(ctx, t, th.TestConfig, th.Driver, seedOp)
 		if err := os.RemoveAll(th.tableIndexHostDir()); err != nil {
 			return fmt.Errorf("failed to clear table index: %w", err)
 		}
-		return th.runSyncAndVerify(ctx, t, testTable, false, "iceberg", "", "c", th.ExpectedData, true)
+		return th.runSyncAndVerify(ctx, t, th.firstTable(), false, "iceberg", "", "c", th.firstTable().ExpectedData, true)
 	}); err == nil {
 		t.Fatalf("sync must fail (%s)", wantErr)
 	} else if !strings.Contains(err.Error(), wantErr) {

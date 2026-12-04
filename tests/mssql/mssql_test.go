@@ -37,15 +37,32 @@ func mssqlTestConfig(t *testing.T, opts ...testutils.TestConfigOption) *testutil
 	return cfg
 }
 
+// mssqlTables lists the tables of the mssql catalog templates. The driver-named key is the first table; add a
+// table by adding an entry here, keyed by its table key. It builds a new map on every call, because a suite assigns into
+// the handler's tables and parallel suites must not share them.
+func mssqlTables() map[string]*integration.TableSpec {
+	return map[string]*integration.TableSpec{
+		"mssql": {
+			ExpectedData:              ExpectedMSSQLData,
+			DestinationDataTypeSchema: MSSQLToDestinationSchema,
+		},
+		// A second table with the same schema; its stream is cloned from the first table's at run time. It inherits
+		// the first table's expected rows and schemas, so only its settings are set here.
+		"mssql_two": {
+			ExpectedData:        ExpectedMSSQLDataTable2,
+			ExpectedUpdatedData: ExpectedUpdatedMSSQLDataTable2,
+			Operations:          MSSQLOperationsTable2,
+			Settings:            &MSSQLSettingsTable2,
+		},
+	}
+}
+
 // mssqlBaseConfig is mssqlTestConfig with the integration suites' expected data.
 func mssqlBaseConfig(t *testing.T, opts ...testutils.TestConfigOption) *integration.TestHandler {
-	return &integration.TestHandler{
-		TestConfig:                mssqlTestConfig(t, opts...),
-		ExpectedData:              ExpectedMSSQLData,
-		DestinationDataTypeSchema: MSSQLToDestinationSchema,
-		TypeMapping:               MSSQLTypeMapping,
-		DefaultCDCColumnsSchema:   ExpectedMSSQLDefaultCDCColumnsSchema,
-	}
+	cfg := integration.NewHandler(t, mssqlTestConfig(t, opts...), mssqlTables())
+	cfg.TypeMapping = MSSQLTypeMapping
+	cfg.DefaultCDCColumnsSchema = ExpectedMSSQLDefaultCDCColumnsSchema
+	return cfg
 }
 
 func TestMSSQLDiscover(t *testing.T) {
@@ -55,8 +72,8 @@ func TestMSSQLDiscover(t *testing.T) {
 // mssqlSyncConfig adds to mssqlBaseConfig what the sync suites verify after the update sync.
 func mssqlSyncConfig(t *testing.T, opts ...testutils.TestConfigOption) *integration.TestHandler {
 	cfg := mssqlBaseConfig(t, opts...)
-	cfg.ExpectedUpdatedData = ExpectedUpdatedMSSQLData
-	cfg.UpdatedDestinationDataTypeSchema = MSSQLToDestinationSchema
+	cfg.Tables[cfg.Driver].ExpectedUpdatedData = ExpectedUpdatedMSSQLData
+	cfg.Tables[cfg.Driver].UpdatedDestinationDataTypeSchema = MSSQLToDestinationSchema
 	return cfg
 }
 
@@ -100,7 +117,7 @@ func TestMSSQLDecimalSync(t *testing.T) {
                         }
                     ]
                 }`
-				cfg.ExpectedData = ExpectedFilteredMSSQLData()
+				cfg.Tables[cfg.Driver].ExpectedData = ExpectedFilteredMSSQLData()
 			},
 		},
 		{
@@ -134,7 +151,7 @@ func TestMSSQLDecimalSync(t *testing.T) {
 			tc.configure(cfg)
 			cfg.TestCommonSync(t)
 			if !testutils.KeepTestData() {
-				cfg.ExecuteQuery(t.Context(), t, cfg.TestConfig, "drop")
+				cfg.ExecuteQuery(t.Context(), t, cfg.TestConfig, cfg.Driver, "drop")
 			}
 		})
 	}

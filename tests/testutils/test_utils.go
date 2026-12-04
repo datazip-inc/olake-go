@@ -23,9 +23,10 @@ const (
 	KeepTestDataEnvVar = "OLAKE_TEST_KEEP_DATA"
 )
 
-// ExecuteQueryFn drives the driver's source: the suites call it with an operation name, and the
-// driver's own implementation knows what that means for its source.
-type ExecuteQueryFn func(ctx context.Context, t *testing.T, cfg *TestConfig, operation string)
+// ExecuteQueryFn drives the driver's source: the suites call it with the key of the table to act
+// on and an operation name, and the driver's own implementation knows what that means for its
+// source. The driver names the table with cfg.TableName(tableKey).
+type ExecuteQueryFn func(ctx context.Context, t *testing.T, cfg *TestConfig, tableKey, operation string)
 
 // TestConfig holds the configuration for a single test suite run per driver
 type TestConfig struct {
@@ -73,6 +74,11 @@ type TestConfig struct {
 	// StreamsV1 runs olake against the deprecated streams.json (--catalog) instead of
 	// available_streams.json + selected_streams.json. Remove with streams v1 support.
 	StreamsV1 bool
+
+	// DestinationBufferSize is the batch size every `olake sync` of this config runs with, passed as
+	// --destination-buffer-size. Zero passes no flag, so olake keeps its default. The flag is read
+	// once per olake process, so it covers every table of the sync, not one table.
+	DestinationBufferSize int64
 
 	// Driver shape: the same for every suite this driver runs, so it is declared once here
 	// rather than per test.
@@ -132,6 +138,14 @@ func WithDataFormat(dataFormat string) TestConfigOption {
 func WithStreamsV1() TestConfigOption {
 	return func(c *TestConfig) {
 		c.StreamsV1 = true
+	}
+}
+
+// WithDestinationBufferSize runs every sync of the suite with --destination-buffer-size set to size,
+// for all of the suite's tables. A size of zero or less leaves olake's default.
+func WithDestinationBufferSize(size int64) TestConfigOption {
+	return func(c *TestConfig) {
+		c.DestinationBufferSize = size
 	}
 }
 
@@ -204,9 +218,9 @@ func (c *TestConfig) resolveImage(t *testing.T) error {
 
 func (c *TestConfig) addTimingLogsMiddleware() {
 	executeFunc := c.ExecuteQuery
-	c.ExecuteQuery = func(ctx context.Context, t *testing.T, cfg *TestConfig, operation string) {
-		defer TrackPhaseTiming(t, c.Driver, fmt.Sprintf("query %q", operation))()
-		executeFunc(ctx, t, cfg, operation)
+	c.ExecuteQuery = func(ctx context.Context, t *testing.T, cfg *TestConfig, tableKey, operation string) {
+		defer TrackPhaseTiming(t, c.Driver, fmt.Sprintf("query %q of %s", operation, tableKey))()
+		executeFunc(ctx, t, cfg, tableKey, operation)
 	}
 }
 
@@ -229,8 +243,8 @@ func (c *TestConfig) withSuite(base string) string {
 
 // TestTableName is the source table a suite drives. The suite suffix is what keeps concurrent
 // suites off each other's table -- without it they race the same DROP/CREATE.
-func (c *TestConfig) GetTableName() string {
-	return Combine("test_table_olake", c.Suite)
+func (c *TestConfig) TableName(tableKey string) string {
+	return Combine("test_table_olake", tableKey, c.Suite)
 }
 
 // PartitionColumns are the source columns the suite's partition regex names: the first token of
@@ -326,7 +340,7 @@ func (c *TestConfig) isolateSuiteConfigs() error {
 	}
 
 	if _, err := c.RenderCatalog(""); err != nil {
-		return fmt.Errorf("failed to retarget the catalog of driver %q at suite %q table %s: %s", c.Driver, c.Suite, c.GetTableName(), err)
+		return fmt.Errorf("failed to retarget the catalog of driver %q at suite %q table %s: %s", c.Driver, c.Suite, c.TableName(c.Driver), err)
 	}
 	return nil
 }
@@ -459,29 +473,30 @@ func (c *TestConfig) IsolateDestinationDB() error {
 	})
 }
 
+// StreamSelection is one table's entry for UpdateSelectedStreams: the stream to keep selected, with the
+// settings that apply to that stream alone.
+type StreamSelection struct {
+	Name            string
+	PartitionRegex  string
+	FilterConfig    string
+	ExcludedColumns []string
+}
+
 // UpdateSelectedStreams rewrites selected_streams so only the given streams stay selected, with
-// normalization enabled and the partition regex, filter config and excluded columns applied.
-func UpdateSelectedStreams(config *TestConfig, namespace, partitionRegex, filterConfig string, streams []string, excludedColumns []string) error {
-	if len(streams) == 0 {
+// normalization enabled and each stream's own partition regex, filter config and excluded columns
+// applied. It must be one edit for all streams: it replaces the namespace's selection, so a second
+// call for another stream would drop the first. A stream missing from selected_streams is an error.
+func UpdateSelectedStreams(config *TestConfig, namespace string, selections []StreamSelection) error {
+	if len(selections) == 0 {
 		return nil
 	}
-	selectedNames := make(map[string]bool, len(streams))
-	for _, s := range streams {
-		selectedNames[NormalizeStreamName(config.Driver, s)] = true
+	selectionByStream := make(map[string]StreamSelection, len(selections))
+	for _, selection := range selections {
+		selectionByStream[NormalizeStreamName(config.Driver, selection.Name)] = selection
 	}
-
-	var filter interface{} = map[string]interface{}{}
-	if filterConfig != "" {
-		if err := json.Unmarshal([]byte(filterConfig), &filter); err != nil {
-			return fmt.Errorf("failed to parse filter config: %s", err)
-		}
-	}
-
-	excluded := make(map[string]bool, len(excludedColumns))
-	for _, column := range excludedColumns {
-		if column != "" {
-			excluded[column] = true
-		}
+	notFound := make(map[string]bool, len(selectionByStream))
+	for name := range selectionByStream {
+		notFound[name] = true
 	}
 
 	return config.Catalog().Edit(func(doc map[string]interface{}) error {
@@ -490,21 +505,37 @@ func UpdateSelectedStreams(config *TestConfig, namespace, partitionRegex, filter
 		kept := make([]interface{}, 0, len(nsStreams))
 		for _, raw := range nsStreams {
 			stream, ok := raw.(map[string]interface{})
-			if !ok || !selectedNames[fmt.Sprint(stream["stream_name"])] {
+			if !ok {
 				continue
 			}
 			streamName := fmt.Sprint(stream["stream_name"])
-			delete(selectedNames, streamName)
+			selection, wanted := selectionByStream[streamName]
+			if !wanted {
+				continue
+			}
+			var filter interface{} = map[string]interface{}{}
+			if selection.FilterConfig != "" {
+				if err := json.Unmarshal([]byte(selection.FilterConfig), &filter); err != nil {
+					return fmt.Errorf("failed to parse filter config of stream %s: %s", selection.Name, err)
+				}
+			}
+			delete(notFound, streamName)
 			stream["normalization"] = true
-			stream["partition_regex"] = partitionRegex
+			stream["partition_regex"] = selection.PartitionRegex
 			stream["filter_config"] = filter
+			excluded := make(map[string]bool, len(selection.ExcludedColumns))
+			for _, column := range selection.ExcludedColumns {
+				if column != "" {
+					excluded[column] = true
+				}
+			}
 			if len(excluded) > 0 {
 				excludeColumns(doc, namespace, streamName, stream, excluded)
 			}
 			kept = append(kept, stream)
 		}
-		if len(selectedNames) > 0 {
-			return fmt.Errorf("streams %v not found in namespace %q", slices.Sorted(maps.Keys(selectedNames)), namespace)
+		if len(notFound) > 0 {
+			return fmt.Errorf("streams %v not found in namespace %q", slices.Sorted(maps.Keys(notFound)), namespace)
 		}
 		doc["selected_streams"] = map[string]interface{}{namespace: kept}
 		return nil

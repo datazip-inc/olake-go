@@ -9,6 +9,7 @@ import (
 
 	"github.com/apache/arrow-go/v18/arrow"
 	"github.com/datazip-inc/olake/tests/testutils"
+	"github.com/datazip-inc/olake/tests/testutils/integration"
 	"github.com/datazip-inc/olake/tests/testutils/require"
 	"github.com/jmoiron/sqlx"
 	go_ora "github.com/sijms/go-ora/v2"
@@ -39,7 +40,7 @@ func connectionString(config testutils.SourceConfig) string {
 	)
 }
 
-func ExecuteQuery(ctx context.Context, t *testing.T, conf *testutils.TestConfig, operation string) {
+func ExecuteQuery(ctx context.Context, t *testing.T, conf *testutils.TestConfig, tableKey, operation string) {
 	t.Helper()
 
 	connStr := connectionString(conf.SourceBaseConfig)
@@ -50,7 +51,7 @@ func ExecuteQuery(ctx context.Context, t *testing.T, conf *testutils.TestConfig,
 		require.NoError(t, db.Close())
 	}()
 
-	integrationTestTable := conf.GetTableName()
+	integrationTestTable := conf.TableName(tableKey)
 	var query string
 
 	switch operation {
@@ -137,52 +138,21 @@ func ExecuteQuery(ctx context.Context, t *testing.T, conf *testutils.TestConfig,
 		query = fmt.Sprintf("TRUNCATE TABLE %s", integrationTestTable)
 
 	case "add":
-		insertTestData(ctx, t, db, integrationTestTable)
+		insertTestData(ctx, t, db, integrationTestTable, "varchar_val")
+		return
+
+	case "add_two":
+		// the second table's add: the same rows with its own varchar value
+		insertTestData(ctx, t, db, integrationTestTable, "varchar_val_two")
 		return
 
 	case "insert":
-		query = fmt.Sprintf(`
-			INSERT INTO %s (
-				col_cursor, col_cursor_decimal, col_bigint, col_char, col_character,
-				col_varchar2, col_date, col_decimal,
-				col_double_precision, col_float, col_int, col_smallint, col_number_star, col_number_rounded, col_number_tiny, col_float_126, col_number_round_tens, col_number_rounded_wide,
-				col_integer, col_clob, col_nclob, col_blob, col_timestamp, col_timestamptz, col_timestampltz,
-				col_smallint_edge, col_int_edge, col_bigint_edge, col_number_38_int, col_bd_max, col_bd_tiny, col_bf_max, col_date_edge, col_ts_edge, col_tstz_offset, col_varchar2_special, col_varchar2_empty, col_clob_long, col_null_to_val, col_val_to_null, col_null_stay, col_null_bigint, col_null_decimal, col_null_bd, col_null_varchar2, col_null_date, col_null_ts, col_null_clob, col_val_to_null_varchar2, col_val_to_null_ts, col_val_to_null_decimal, col_nvarchar2, col_nchar, col_raw, col_interval_ym, col_interval_ds, col_long,
-				excludedColumn
-			) VALUES (
-				6, 6, 123456789012345, 'c', 'char_val',
-				'varchar_val', TO_DATE('2023-01-01', 'YYYY-MM-DD'), 123.45,
-				123.456789, 123.5, 123, 123, 12345678901234567890.12, 12345678, 0.01234, 123.456789012345678, 12345678, 1234567890123456789012345678901234567800000, 12345,
-				'sample text', 'sample nclob', TO_BLOB(HEXTORAW('4F5241434C4520424C4F42')),
-				TIMESTAMP '2023-01-01 12:00:00.573605',
-				TIMESTAMP '2023-01-01 12:00:00.573605+00:00',
-				TIMESTAMP '2023-01-01 12:00:00.573605+05:30',
-				-99999, -999999999, -9223372036854775808, 999999999999999999, TO_BINARY_DOUBLE('1.7976931348623157E308'), TO_BINARY_DOUBLE('2.2250738585072014E-308'), TO_BINARY_FLOAT('3.40282347E+38'), TO_DATE('0001-01-01', 'YYYY-MM-DD'), TIMESTAMP '0001-01-01 00:00:00', TIMESTAMP '2024-06-15 10:30:00+14:00', 'line1' || CHR(10) || 'line2' || CHR(9) || 'tab "q" ''s'' \ back 世界🎉', '', TO_CLOB(RPAD('x', 4000, 'x'))||TO_CLOB(RPAD('x', 4000, 'x'))||TO_CLOB(RPAD('x', 4000, 'x'))||TO_CLOB(RPAD('x', 4000, 'x')), NULL, 5, NULL, NULL, NULL, NULL, NULL, NULL, NULL, NULL, 'x', TIMESTAMP '2023-01-01 00:00:00', 2.5,
-				N'nvarchar2_val', N'nchar_val', HEXTORAW('4F4C414B45'), INTERVAL '12-6' YEAR TO MONTH, INTERVAL '5 12:34:56.123456' DAY TO SECOND, 'long_val',
-				101
-			)`, integrationTestTable)
-		_, err = db.ExecContext(ctx, query)
-		require.NoError(t, err, "Failed to execute %s operation", operation)
-		// insert a filtered doc, it would be filtered out by the filter, won't be synced into the destination
-		filteredQuery := fmt.Sprintf(`
-			INSERT INTO %s (
-				col_cursor, col_cursor_decimal, col_bigint, col_char, col_character,
-				col_varchar2, col_date, col_decimal,
-				col_double_precision, col_float, col_int, col_smallint, col_number_star, col_number_rounded, col_number_tiny, col_float_126, col_number_round_tens, col_number_rounded_wide,
-				col_integer, col_clob, col_nclob, col_blob, col_timestamp, col_timestamptz, col_timestampltz,
-				excludedColumn
-			) VALUES (
-				-1, 9999999999999999.9999, 111111111111111, 'x', 'filtered',
-				'filtered_val', TO_DATE('2022-06-15', 'YYYY-MM-DD'), 50.123,
-				50.123, 50.0, 0, 0, 0, 0, 0, 0, 0, 0, 0,
-				'filtered text', 'filtered nclob', TO_BLOB(HEXTORAW('46494C544552454420424C4F42')),
-				TIMESTAMP '2022-06-15 10:00:00',
-				TIMESTAMP '2022-06-15 10:00:00+00:00',
-				TIMESTAMP '2022-06-15 10:00:00+05:30',
-				200
-			)`, integrationTestTable)
-		_, err = db.ExecContext(ctx, filteredQuery)
-		require.NoError(t, err, "Failed to insert filtered test data row")
+		insertCDCRows(ctx, t, db, integrationTestTable, "varchar_val")
+		return
+
+	case "insert_two":
+		// the second table's insert: the same row with its own varchar value
+		insertCDCRows(ctx, t, db, integrationTestTable, "varchar_val_two")
 		return
 
 	case "insert_2pc":
@@ -270,7 +240,54 @@ func ExecuteQuery(ctx context.Context, t *testing.T, conf *testutils.TestConfig,
 	require.NoError(t, err, "Failed to execute %s operation", operation)
 }
 
-func insertTestData(ctx context.Context, t *testing.T, db *sqlx.DB, tableName string) {
+// insertCDCRows inserts the row the CDC insert case syncs, with varcharVal in col_varchar2, and a row the filter drops.
+func insertCDCRows(ctx context.Context, t *testing.T, db *sqlx.DB, tableName, varcharVal string) {
+	t.Helper()
+	query := fmt.Sprintf(`
+		INSERT INTO %s (
+			col_cursor, col_cursor_decimal, col_bigint, col_char, col_character,
+			col_varchar2, col_date, col_decimal,
+			col_double_precision, col_float, col_int, col_smallint, col_number_star, col_number_rounded, col_number_tiny, col_float_126, col_number_round_tens, col_number_rounded_wide,
+			col_integer, col_clob, col_nclob, col_blob, col_timestamp, col_timestamptz, col_timestampltz,
+			col_smallint_edge, col_int_edge, col_bigint_edge, col_number_38_int, col_bd_max, col_bd_tiny, col_bf_max, col_date_edge, col_ts_edge, col_tstz_offset, col_varchar2_special, col_varchar2_empty, col_clob_long, col_null_to_val, col_val_to_null, col_null_stay, col_null_bigint, col_null_decimal, col_null_bd, col_null_varchar2, col_null_date, col_null_ts, col_null_clob, col_val_to_null_varchar2, col_val_to_null_ts, col_val_to_null_decimal, col_nvarchar2, col_nchar, col_raw, col_interval_ym, col_interval_ds, col_long,
+			excludedColumn
+		) VALUES (
+			6, 6, 123456789012345, 'c', 'char_val',
+			'%[2]s', TO_DATE('2023-01-01', 'YYYY-MM-DD'), 123.45,
+			123.456789, 123.5, 123, 123, 12345678901234567890.12, 12345678, 0.01234, 123.456789012345678, 12345678, 1234567890123456789012345678901234567800000, 12345,
+			'sample text', 'sample nclob', TO_BLOB(HEXTORAW('4F5241434C4520424C4F42')),
+			TIMESTAMP '2023-01-01 12:00:00.573605',
+			TIMESTAMP '2023-01-01 12:00:00.573605+00:00',
+			TIMESTAMP '2023-01-01 12:00:00.573605+05:30',
+			-99999, -999999999, -9223372036854775808, 999999999999999999, TO_BINARY_DOUBLE('1.7976931348623157E308'), TO_BINARY_DOUBLE('2.2250738585072014E-308'), TO_BINARY_FLOAT('3.40282347E+38'), TO_DATE('0001-01-01', 'YYYY-MM-DD'), TIMESTAMP '0001-01-01 00:00:00', TIMESTAMP '2024-06-15 10:30:00+14:00', 'line1' || CHR(10) || 'line2' || CHR(9) || 'tab "q" ''s'' \ back 世界🎉', '', TO_CLOB(RPAD('x', 4000, 'x'))||TO_CLOB(RPAD('x', 4000, 'x'))||TO_CLOB(RPAD('x', 4000, 'x'))||TO_CLOB(RPAD('x', 4000, 'x')), NULL, 5, NULL, NULL, NULL, NULL, NULL, NULL, NULL, NULL, 'x', TIMESTAMP '2023-01-01 00:00:00', 2.5,
+			N'nvarchar2_val', N'nchar_val', HEXTORAW('4F4C414B45'), INTERVAL '12-6' YEAR TO MONTH, INTERVAL '5 12:34:56.123456' DAY TO SECOND, 'long_val',
+			101
+		)`, tableName, varcharVal)
+	_, err := db.ExecContext(ctx, query)
+	require.NoError(t, err, "Failed to execute insert operation")
+	// insert a filtered doc, it would be filtered out by the filter, won't be synced into the destination
+	filteredQuery := fmt.Sprintf(`
+		INSERT INTO %s (
+			col_cursor, col_cursor_decimal, col_bigint, col_char, col_character,
+			col_varchar2, col_date, col_decimal,
+			col_double_precision, col_float, col_int, col_smallint, col_number_star, col_number_rounded, col_number_tiny, col_float_126, col_number_round_tens, col_number_rounded_wide,
+			col_integer, col_clob, col_nclob, col_blob, col_timestamp, col_timestamptz, col_timestampltz,
+			excludedColumn
+		) VALUES (
+			-1, 9999999999999999.9999, 111111111111111, 'x', 'filtered',
+			'filtered_val', TO_DATE('2022-06-15', 'YYYY-MM-DD'), 50.123,
+			50.123, 50.0, 0, 0, 0, 0, 0, 0, 0, 0, 0,
+			'filtered text', 'filtered nclob', TO_BLOB(HEXTORAW('46494C544552454420424C4F42')),
+			TIMESTAMP '2022-06-15 10:00:00',
+			TIMESTAMP '2022-06-15 10:00:00+00:00',
+			TIMESTAMP '2022-06-15 10:00:00+05:30',
+			200
+		)`, tableName)
+	_, err = db.ExecContext(ctx, filteredQuery)
+	require.NoError(t, err, "Failed to insert filtered test data row")
+}
+
+func insertTestData(ctx context.Context, t *testing.T, db *sqlx.DB, tableName, varcharVal string) {
 	t.Helper()
 
 	for i := 1; i <= 5; i++ {
@@ -284,7 +301,7 @@ func insertTestData(ctx context.Context, t *testing.T, db *sqlx.DB, tableName st
 			excludedColumn
 		) VALUES (
 			%[2]d, %[2]d, 123456789012345, 'c', 'char_val',
-			'varchar_val', TO_DATE('2023-01-01', 'YYYY-MM-DD'), 123.45,
+			'%[3]s', TO_DATE('2023-01-01', 'YYYY-MM-DD'), 123.45,
 			123.456789, 123.5, 123, 123, 12345678901234567890.12, 12345678, 0.01234, 123.456789012345678, 12345678, 1234567890123456789012345678901234567800000, 12345,
 			'sample text', 'sample nclob', TO_BLOB(HEXTORAW('4F5241434C4520424C4F42')),
 			TIMESTAMP '2023-01-01 12:00:00.573605',
@@ -293,7 +310,7 @@ func insertTestData(ctx context.Context, t *testing.T, db *sqlx.DB, tableName st
 			-99999, -999999999, -9223372036854775808, 999999999999999999, TO_BINARY_DOUBLE('1.7976931348623157E308'), TO_BINARY_DOUBLE('2.2250738585072014E-308'), TO_BINARY_FLOAT('3.40282347E+38'), TO_DATE('0001-01-01', 'YYYY-MM-DD'), TIMESTAMP '0001-01-01 00:00:00', TIMESTAMP '2024-06-15 10:30:00+14:00', 'line1' || CHR(10) || 'line2' || CHR(9) || 'tab "q" ''s'' \ back 世界🎉', '', TO_CLOB(RPAD('x', 4000, 'x'))||TO_CLOB(RPAD('x', 4000, 'x'))||TO_CLOB(RPAD('x', 4000, 'x'))||TO_CLOB(RPAD('x', 4000, 'x')), NULL, 5, NULL, NULL, NULL, NULL, NULL, NULL, NULL, NULL, 'x', TIMESTAMP '2023-01-01 00:00:00', 2.5,
 			N'nvarchar2_val', N'nchar_val', HEXTORAW('4F4C414B45'), INTERVAL '12-6' YEAR TO MONTH, INTERVAL '5 12:34:56.123456' DAY TO SECOND, 'long_val',
 			100
-		)`, tableName, i)
+		)`, tableName, i, varcharVal)
 
 		_, err := db.ExecContext(ctx, query)
 		require.NoError(t, err, "Failed to insert test data")
@@ -398,6 +415,16 @@ var ExpectedFilteredOracleData = map[string]interface{}{
 	"col_nclob":               "filtered nclob",
 	"col_blob":                "FILTERED BLOB",
 }
+
+// The second table's rows: the first table's with a different col_varchar2. The update does not touch that column.
+var ExpectedOracleDataTable2 = testutils.Override(ExpectedOracleData,
+	map[string]interface{}{"col_varchar2": "varchar_val_two"})
+
+var ExpectedUpdatedOracleDataTable2 = testutils.Override(ExpectedUpdatedOracleData,
+	map[string]interface{}{"col_varchar2": "varchar_val_two"})
+
+// OracleOperationsTable2 is the source operations the second table runs in place of the scenario's.
+var OracleOperationsTable2 = map[string][]string{"add": {"add_two"}, "insert": {"insert_two"}}
 
 var ExpectedUpdatedOracleData = map[string]interface{}{
 	"col_bigint":               int64(123456789012345),
@@ -593,4 +620,27 @@ var OracleTypeMapping = map[string]string{
 	"int":           "int",
 	"string":        "string",
 	"timestamp":     "timestamp",
+}
+
+// OracleSettingsTable2 is the second table's own partition regex, filter and excluded column. It partitions on a string
+// column; the first table partitions on an integer one. The filter and excluded column are the first table's, so
+// the shared expected rows still hold.
+var OracleSettingsTable2 = integration.TableSettings{
+	PartitionRegex:  "/{col_varchar2, identity}",
+	ColumnToExclude: "EXCLUDEDCOLUMN",
+	FilterConfig: `{
+			"logical_operator": "And",
+			"conditions": [
+				{
+					"column": "COL_DOUBLE_PRECISION",
+					"operator": "<",
+					"value": 239834.89
+				},
+				{
+					"column": "COL_TIMESTAMP",
+					"operator": ">=",
+					"value": "2022-07-01T15:30:00.000+00:00"
+				}
+			]
+		}`,
 }

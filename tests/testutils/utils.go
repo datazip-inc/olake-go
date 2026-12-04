@@ -334,3 +334,18 @@ func Red(message string) string {
 	}
 	return strings.Join(lines, "\n")
 }
+
+// Override returns a copy of base with the given keys replaced (or added). base is not changed,
+// so a table's expected data can be written as the first table's data plus the values that differ:
+//
+//	var ExpectedDataTable2 = testutils.Override(ExpectedData, map[string]any{"string_value": "other"})
+func Override[V any](base map[string]V, overrides map[string]V) map[string]V {
+	out := make(map[string]V, len(base)+len(overrides))
+	for key, value := range base {
+		out[key] = value
+	}
+	for key, value := range overrides {
+		out[key] = value
+	}
+	return out
+}

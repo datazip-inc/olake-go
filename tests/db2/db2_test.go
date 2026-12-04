@@ -37,14 +37,31 @@ func db2TestConfig(t *testing.T, opts ...testutils.TestConfigOption) *testutils.
 	return cfg
 }
 
+// db2Tables lists the tables of the db2 catalog templates. The driver-named key is the first table; add a
+// table by adding an entry here, keyed by its table key. It builds a new map on every call, because a suite assigns into
+// the handler's tables and parallel suites must not share them.
+func db2Tables() map[string]*integration.TableSpec {
+	return map[string]*integration.TableSpec{
+		"db2": {
+			ExpectedData:              ExpectedDB2Data,
+			DestinationDataTypeSchema: DB2ToDestinationSchema,
+		},
+		// A second table with the same schema; its stream is cloned from the first table's at run time. It inherits
+		// the first table's expected rows and schemas, so only its settings are set here.
+		"db2_two": {
+			ExpectedData:        ExpectedDB2DataTable2,
+			ExpectedUpdatedData: ExpectedUpdatedDB2DataTable2,
+			Operations:          DB2OperationsTable2,
+			Settings:            &DB2SettingsTable2,
+		},
+	}
+}
+
 // db2BaseConfig is db2TestConfig with the integration suites' expected data.
 func db2BaseConfig(t *testing.T, opts ...testutils.TestConfigOption) *integration.TestHandler {
-	return &integration.TestHandler{
-		TestConfig:                db2TestConfig(t, opts...),
-		ExpectedData:              ExpectedDB2Data,
-		DestinationDataTypeSchema: DB2ToDestinationSchema,
-		TypeMapping:               DB2TypeMapping,
-	}
+	cfg := integration.NewHandler(t, db2TestConfig(t, opts...), db2Tables())
+	cfg.TypeMapping = DB2TypeMapping
+	return cfg
 }
 
 func TestDB2Discover(t *testing.T) {
@@ -54,8 +71,8 @@ func TestDB2Discover(t *testing.T) {
 // db2SyncConfig adds to db2BaseConfig what the sync suites verify after the update sync.
 func db2SyncConfig(t *testing.T, opts ...testutils.TestConfigOption) *integration.TestHandler {
 	cfg := db2BaseConfig(t, opts...)
-	cfg.ExpectedUpdatedData = ExpectedUpdatedDB2Data
-	cfg.UpdatedDestinationDataTypeSchema = UpdatedDB2ToDestinationSchema
+	cfg.Tables[cfg.Driver].ExpectedUpdatedData = ExpectedUpdatedDB2Data
+	cfg.Tables[cfg.Driver].UpdatedDestinationDataTypeSchema = UpdatedDB2ToDestinationSchema
 	return cfg
 }
 
@@ -99,7 +116,7 @@ func TestDB2DecimalSync(t *testing.T) {
                         }
                     ]
                 }`
-				cfg.ExpectedData = ExpectedFilteredDB2Data
+				cfg.Tables[cfg.Driver].ExpectedData = ExpectedFilteredDB2Data
 			},
 		},
 		{
@@ -133,7 +150,7 @@ func TestDB2DecimalSync(t *testing.T) {
 			tc.configure(cfg)
 			cfg.TestCommonSync(t)
 			if !testutils.KeepTestData() {
-				cfg.ExecuteQuery(t.Context(), t, cfg.TestConfig, "drop")
+				cfg.ExecuteQuery(t.Context(), t, cfg.TestConfig, cfg.Driver, "drop")
 			}
 		})
 	}

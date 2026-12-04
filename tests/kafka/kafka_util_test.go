@@ -16,6 +16,7 @@ import (
 
 	"github.com/apache/arrow-go/v18/arrow"
 	"github.com/datazip-inc/olake/tests/testutils"
+	"github.com/datazip-inc/olake/tests/testutils/integration"
 	"github.com/datazip-inc/olake/tests/testutils/require"
 	"github.com/linkedin/goavro/v2"
 	"github.com/twmb/franz-go/pkg/kadm"
@@ -117,6 +118,10 @@ var (
 	jsonUpdatedValue = []byte(`{"int_value": 100,"float_value": 99.99,"boolean": true,"timestamp_value": "2026-03-22T14:30:00Z","timestamp_micro_value": "2026-03-22T14:30:00.573605Z","string_value": "test_string", "col_excluded": 101, "col_included": 102, "int_edge": -9223372036854775808, "int_zero": -1, "int_over": 18446744073709551616, "float_max": -1.7976931348623157e308, "float_tiny": -5e-324, "float_negzero": 0.0, "float_prec": 1e-10, "string_empty": null, "string_special": "", "bool_val_to_null": null, "int_val_to_null": null, "float_val_to_null": null, "ts_far": "1969-12-31T23:59:59Z", "ts_offset": "2026-03-22T14:30:00-08:00", "ts_val_to_null": null}`)
 	jsonFilterValue  = []byte(`{"string_value": "","float_value": 99.99,"col_excluded": 101}`)
 
+	// The second JSON table (key kafka_two) carries the same messages (all datatype fields) with a different string_value.
+	jsonValueTable2        = withStringValue(jsonValue, "test_string_2")
+	jsonUpdatedValueTable2 = withStringValue(jsonUpdatedValue, "test_string_2")
+
 	upsertKey          = []byte(`{"key":"upsert-key"}`)
 	upsertAdd          = jsonValue
 	upsertUpdate       = jsonUpdatedValue
@@ -214,13 +219,19 @@ var (
 		"map_value":                map[string]interface{}{"k2": "v2"},
 		"enum_value":               "BLUE",
 	}
+
+	// The second Avro table (key kafka_two) carries the same messages with a different string_value.
+	avroValueTable2 = testutils.Override(avroValue,
+		map[string]interface{}{"string_value": "test_string_2"})
+	avroUpdatedValueTable2 = testutils.Override(avroUpdatedValue,
+		map[string]interface{}{"string_value": "test_string_2"})
 )
 
 // ExecuteQueryJSON executes Kafka queries for testing based on the operation type
-func ExecuteQueryJSON(ctx context.Context, t *testing.T, conf *testutils.TestConfig, operation string) {
+func ExecuteQueryJSON(ctx context.Context, t *testing.T, conf *testutils.TestConfig, tableKey, operation string) {
 	t.Helper()
 
-	topic := conf.GetTableName()
+	topic := conf.TableName(tableKey)
 	kafkaJSONBroker := kafkaJSONIntegrationBroker
 
 	// kafka client
@@ -247,15 +258,19 @@ func ExecuteQueryJSON(ctx context.Context, t *testing.T, conf *testutils.TestCon
 		deleteAllKafkaTopics(ctx, t, client)
 
 	case "add":
-		// 5 messages inserted with different partitions
-		for partition := range int32(partitionCount) {
-			writeMessagesWithRetry(ctx, t, client, &kgo.Record{Key: jsonKey, Value: jsonValue, Partition: partition})
-		}
-		writeMessagesWithRetry(ctx, t, client, &kgo.Record{Key: jsonKey, Value: jsonFilterValue})
-		t.Logf("Added 6 messages to topic '%s' (one per partition and one for filters)", topic)
+		addJSONMessages(ctx, t, client, topic, jsonValue)
 
 	case "update":
 		writeMessagesWithRetry(ctx, t, client, &kgo.Record{Key: jsonKey, Value: jsonUpdatedValue})
+		t.Logf("Added 1 updated message to topic '%s'", topic)
+
+	case "add_two":
+		// the operation TableSpec.Operations maps "add" to for the second table: add with its own value
+		addJSONMessages(ctx, t, client, topic, jsonValueTable2)
+
+	case "update_table2":
+		// the operation TableSpec.Operations maps "update" to for the second table
+		writeMessagesWithRetry(ctx, t, client, &kgo.Record{Key: jsonKey, Value: jsonUpdatedValueTable2})
 		t.Logf("Added 1 updated message to topic '%s'", topic)
 
 	case "insert_2pc":
@@ -332,6 +347,39 @@ func ExecuteQueryJSON(ctx context.Context, t *testing.T, conf *testutils.TestCon
 	default:
 		t.Fatalf("unsupported operation: %s", operation)
 	}
+}
+
+// addAvroMessages seeds an Avro topic with the base schema: one message of value and one message the filter drops.
+func addAvroMessages(ctx context.Context, t *testing.T, client *kgo.Client, topic string, value map[string]interface{}) {
+	t.Helper()
+	codec, err := goavro.NewCodec(avroSchema)
+	require.NoError(t, err)
+	schemaID := registerSchemaWithRetry(t, avroSchemaRegistryURL, topic, avroSchema)
+
+	encodeAndWriteAvro(ctx, t, client, codec, schemaID, avroKey, value, topic)
+	encodeAndWriteAvro(ctx, t, client, codec, schemaID, avroKey, avroFilterValue, topic)
+	t.Logf("Added 2 messages to topic '%s' (one valid for sync and one filtered out)", topic)
+}
+
+// updateAvroMessage writes one message of value with the updated schema, which evolves the topic's schema.
+func updateAvroMessage(ctx context.Context, t *testing.T, client *kgo.Client, topic string, value map[string]interface{}) {
+	t.Helper()
+	codec, err := goavro.NewCodec(updatedAvroSchema)
+	require.NoError(t, err)
+	schemaID := registerSchemaWithRetry(t, avroSchemaRegistryURL, topic, updatedAvroSchema)
+
+	encodeAndWriteAvro(ctx, t, client, codec, schemaID, avroKey, value, topic)
+	t.Logf("Added 1 updated message to topic '%s'", topic)
+}
+
+// addJSONMessages seeds a topic: one message of value on each partition and one message the filter drops.
+func addJSONMessages(ctx context.Context, t *testing.T, client *kgo.Client, topic string, value []byte) {
+	t.Helper()
+	for partition := range int32(partitionCount) {
+		writeMessagesWithRetry(ctx, t, client, &kgo.Record{Key: jsonKey, Value: value, Partition: partition})
+	}
+	writeMessagesWithRetry(ctx, t, client, &kgo.Record{Key: jsonKey, Value: jsonFilterValue})
+	t.Logf("Added 6 messages to topic '%s' (one per partition and one for filters)", topic)
 }
 
 // addRebalanceBulkMessages writes a large batch of messages to a single partition for rebalance tests.
@@ -426,10 +474,10 @@ func stopRebalanceTrigger() {
 }
 
 // ExecuteQueryAvro executes Kafka queries for testing based on the operation type
-func ExecuteQueryAvro(ctx context.Context, t *testing.T, conf *testutils.TestConfig, operation string) {
+func ExecuteQueryAvro(ctx context.Context, t *testing.T, conf *testutils.TestConfig, tableKey, operation string) {
 	t.Helper()
 
-	topic := conf.GetTableName()
+	topic := conf.TableName(tableKey)
 	kafkaAvroBroker := kafkaAvroIntegrationBroker
 	// kafka client
 	client, err := kgo.NewClient(
@@ -455,24 +503,18 @@ func ExecuteQueryAvro(ctx context.Context, t *testing.T, conf *testutils.TestCon
 		deleteAllKafkaTopics(ctx, t, client)
 
 	case "add":
-		// avro codec
-		codec, err := goavro.NewCodec(avroSchema)
-		require.NoError(t, err)
-		schemaID := registerSchemaWithRetry(t, avroSchemaRegistryURL, topic, avroSchema)
+		addAvroMessages(ctx, t, client, topic, avroValue)
 
-		// avro messages written
-		encodeAndWriteAvro(ctx, t, client, codec, schemaID, avroKey, avroValue, topic)
-		encodeAndWriteAvro(ctx, t, client, codec, schemaID, avroKey, avroFilterValue, topic)
-		t.Logf("Added 2 messages to topic '%s' (one valid for sync and one filtered out)", topic)
+	case "add_two":
+		// the operation TableSpec.Operations maps "add" to for the second table: add with its own value
+		addAvroMessages(ctx, t, client, topic, avroValueTable2)
 
 	case "update":
-		codec, err := goavro.NewCodec(updatedAvroSchema)
-		require.NoError(t, err)
-		schemaID := registerSchemaWithRetry(t, avroSchemaRegistryURL, topic, updatedAvroSchema)
+		updateAvroMessage(ctx, t, client, topic, avroUpdatedValue)
 
-		// avro message written with new schema
-		encodeAndWriteAvro(ctx, t, client, codec, schemaID, avroKey, avroUpdatedValue, topic)
-		t.Logf("Added 1 updated message to topic '%s'", topic)
+	case "update_table2":
+		// the operation TableSpec.Operations maps "update" to for the second table
+		updateAvroMessage(ctx, t, client, topic, avroUpdatedValueTable2)
 
 	case "upsert_add":
 		codec, err := goavro.NewCodec(avroSchema)
@@ -737,6 +779,37 @@ var ExpectedKafkaJSONData = map[string]interface{}{
 	"ts_val_to_null":        arrow.Timestamp(time.Date(2023, 1, 1, 0, 0, 0, 0, time.UTC).UnixMicro()),
 }
 
+// The second table's rows: the first table's with a different string_value.
+var ExpectedKafkaJSONDataTable2 = testutils.Override(ExpectedKafkaJSONData,
+	map[string]interface{}{"string_value": "test_string_2"})
+
+var ExpectedKafkaUpdatedJSONDataTable2 = testutils.Override(ExpectedKafkaUpdatedJSONData,
+	map[string]interface{}{"string_value": "test_string_2"})
+
+// KafkaJSONOperationsTable2 is the source operations the second JSON table runs in place of the scenario's.
+var KafkaJSONOperationsTable2 = map[string][]string{"add": {"add_two"}, "update": {"update_table2"}}
+
+// KafkaJSONSettingsTable2 is the second JSON table's own partition regex, filter and excluded column.
+var KafkaJSONSettingsTable2 = integration.TableSettings{
+	PartitionRegex:  "/{string_value,identity}",
+	ColumnToExclude: "col_excluded",
+	FilterConfig: `{
+			"logical_operator": "And",
+			"conditions": [
+				{
+					"column": "string_value",
+					"operator": "!=",
+					"value": ""
+				},
+				{
+					"column": "float_value",
+					"operator": "<",
+					"value": 150.00
+				}
+			]
+		}`,
+}
+
 var KafkaToDestinationJSONSchema = map[string]string{
 	"int_value":             "bigint",
 	"float_value":           "double",
@@ -895,6 +968,37 @@ var ExpectedKafkaUpdatedAvroData = map[string]interface{}{
 	"enum_value":               "BLUE",
 }
 
+// The second Avro table's rows: the first table's with a different string_value.
+var ExpectedKafkaAvroDataTable2 = testutils.Override(ExpectedKafkaAvroData,
+	map[string]interface{}{"string_value": "test_string_2"})
+
+var ExpectedKafkaUpdatedAvroDataTable2 = testutils.Override(ExpectedKafkaUpdatedAvroData,
+	map[string]interface{}{"string_value": "test_string_2"})
+
+// KafkaAvroOperationsTable2 is the source operations the second Avro table runs in place of the scenario's.
+var KafkaAvroOperationsTable2 = map[string][]string{"add": {"add_two"}, "update": {"update_table2"}}
+
+// KafkaAvroSettingsTable2 is the second Avro table's own partition regex, filter and excluded column.
+var KafkaAvroSettingsTable2 = integration.TableSettings{
+	PartitionRegex:  "/{string_value,identity}",
+	ColumnToExclude: "col_excluded",
+	FilterConfig: `{
+			"logical_operator": "And",
+			"conditions": [
+				{
+					"column": "string_value",
+					"operator": "!=",
+					"value": ""
+				},
+				{
+					"column": "float64_value",
+					"operator": "<",
+					"value": 150.00
+				}
+			]
+		}`,
+}
+
 var KafkaToDestinationAvroSchema = map[string]string{
 	"int32_value":              "int",
 	"int64_value":              "bigint",
@@ -973,4 +1077,9 @@ var KafkaTypeMapping = map[string]string{
 	"int":       "int",
 	"string":    "string",
 	"timestamp": "timestamp",
+}
+
+// withStringValue returns the JSON message with its string_value replaced.
+func withStringValue(message []byte, value string) []byte {
+	return bytes.Replace(message, []byte(`"string_value": "test_string"`), []byte(`"string_value": "`+value+`"`), 1)
 }

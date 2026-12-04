@@ -52,17 +52,37 @@ func kafkaJSONTestConfig(t *testing.T, opts ...testutils.TestConfigOption) *test
 	return cfg
 }
 
+// kafkaJSONTables lists the tables of the Kafka JSON catalog templates. The driver-named key is the first table; add a
+// table by adding an entry here, keyed by its table key. It builds a new map on every call, because a suite assigns into
+// the handler's tables and parallel suites must not share them.
+func kafkaJSONTables() map[string]*integration.TableSpec {
+	return map[string]*integration.TableSpec{
+		"kafka": {
+			ExpectedData:                     ExpectedKafkaJSONData,
+			ExpectedUpdatedData:              ExpectedKafkaUpdatedJSONData,
+			DestinationDataTypeSchema:        KafkaToDestinationJSONSchema,
+			UpdatedDestinationDataTypeSchema: UpdatedKafkaToDestinationJSONSchema,
+		},
+		// The second topic has the first one's schema (its stream is cloned from the first table's at run
+		// time) and differs in three ways: its rows carry another string_value, its add and update run their own
+		// source operations, and it is partitioned and filtered on its own settings.
+		"kafka_two": {
+			ExpectedData:                     ExpectedKafkaJSONDataTable2,
+			ExpectedUpdatedData:              ExpectedKafkaUpdatedJSONDataTable2,
+			DestinationDataTypeSchema:        KafkaToDestinationJSONSchema,
+			UpdatedDestinationDataTypeSchema: UpdatedKafkaToDestinationJSONSchema,
+			Operations:                       KafkaJSONOperationsTable2,
+			Settings:                         &KafkaJSONSettingsTable2,
+		},
+	}
+}
+
 // kafkaJSONBaseConfig is kafkaJSONTestConfig with the integration suites' expected data.
 func kafkaJSONBaseConfig(t *testing.T, opts ...testutils.TestConfigOption) *integration.TestHandler {
-	return &integration.TestHandler{
-		TestConfig:                       kafkaJSONTestConfig(t, opts...),
-		ExpectedData:                     ExpectedKafkaJSONData,
-		ExpectedUpdatedData:              ExpectedKafkaUpdatedJSONData,
-		DestinationDataTypeSchema:        KafkaToDestinationJSONSchema,
-		UpdatedDestinationDataTypeSchema: UpdatedKafkaToDestinationJSONSchema,
-		TypeMapping:                      KafkaTypeMapping,
-		DefaultCDCColumnsSchema:          ExpectedKafkaDefaultCDCColumnsSchema,
-	}
+	cfg := integration.NewHandler(t, kafkaJSONTestConfig(t, opts...), kafkaJSONTables())
+	cfg.TypeMapping = KafkaTypeMapping
+	cfg.DefaultCDCColumnsSchema = ExpectedKafkaDefaultCDCColumnsSchema
+	return cfg
 }
 
 // kafkaAvroTestConfig builds the config every kafka Avro suite shares: the source, the namespace and the stream settings.
@@ -92,17 +112,37 @@ func kafkaAvroTestConfig(t *testing.T, opts ...testutils.TestConfigOption) *test
 	return cfg
 }
 
+// kafkaAvroTables lists the tables of the Kafka Avro catalog templates. The driver-named key is the first table; add a
+// table by adding an entry here, keyed by its table key. It builds a new map on every call, because a suite assigns into
+// the handler's tables and parallel suites must not share them.
+func kafkaAvroTables() map[string]*integration.TableSpec {
+	return map[string]*integration.TableSpec{
+		"kafka": {
+			ExpectedData:                     ExpectedKafkaAvroData,
+			ExpectedUpdatedData:              ExpectedKafkaUpdatedAvroData,
+			DestinationDataTypeSchema:        KafkaToDestinationAvroSchema,
+			UpdatedDestinationDataTypeSchema: UpdatedKafkaToDestinationAvroSchema,
+		},
+		// The second topic has the first one's schema (its stream is cloned from the first table's at run
+		// time) and differs in three ways: its rows carry another string_value, its add and update run their own
+		// source operations, and it is partitioned and filtered on its own settings.
+		"kafka_two": {
+			ExpectedData:                     ExpectedKafkaAvroDataTable2,
+			ExpectedUpdatedData:              ExpectedKafkaUpdatedAvroDataTable2,
+			DestinationDataTypeSchema:        KafkaToDestinationAvroSchema,
+			UpdatedDestinationDataTypeSchema: UpdatedKafkaToDestinationAvroSchema,
+			Operations:                       KafkaAvroOperationsTable2,
+			Settings:                         &KafkaAvroSettingsTable2,
+		},
+	}
+}
+
 // kafkaAvroBaseConfig is kafkaAvroTestConfig with the integration suites' expected data.
 func kafkaAvroBaseConfig(t *testing.T, opts ...testutils.TestConfigOption) *integration.TestHandler {
-	return &integration.TestHandler{
-		TestConfig:                       kafkaAvroTestConfig(t, opts...),
-		ExpectedData:                     ExpectedKafkaAvroData,
-		ExpectedUpdatedData:              ExpectedKafkaUpdatedAvroData,
-		DestinationDataTypeSchema:        KafkaToDestinationAvroSchema,
-		UpdatedDestinationDataTypeSchema: UpdatedKafkaToDestinationAvroSchema,
-		TypeMapping:                      KafkaTypeMapping,
-		DefaultCDCColumnsSchema:          ExpectedKafkaDefaultCDCColumnsSchema,
-	}
+	cfg := integration.NewHandler(t, kafkaAvroTestConfig(t, opts...), kafkaAvroTables())
+	cfg.TypeMapping = KafkaTypeMapping
+	cfg.DefaultCDCColumnsSchema = ExpectedKafkaDefaultCDCColumnsSchema
+	return cfg
 }
 
 func TestKafkaDiscover(t *testing.T) {
@@ -177,6 +217,9 @@ func TestKafkaUpsert(t *testing.T) {
 				newTestHandler = kafkaJSONBaseConfig
 			}
 			cfg := newTestHandler(t)
+			// The upsert operations write the same messages to every topic and carry no per-table
+			// values, so upsert runs on the first table only; the Sync tests cover several tables.
+			cfg.Tables = map[string]*integration.TableSpec{cfg.Driver: cfg.Tables[cfg.Driver]}
 			cfg.DedupKeys = tc.dedup
 			cfg.UpsertAddOp = tc.add
 			cfg.UpsertUpdateOp = tc.update

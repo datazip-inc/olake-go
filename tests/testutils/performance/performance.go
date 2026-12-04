@@ -65,7 +65,7 @@ func (th *TestHandler) TestPerformance(t *testing.T) {
 	// The CDC configuration a previous run left behind (a slot holding its own WAL, a binlog
 	// position) is what the next backfill would have to read past, so start from a clean one.
 	if th.Driver == string(constants.Postgres) || th.Driver == string(constants.MySQL) {
-		th.ExecuteQuery(ctx, t, th.TestConfig, "reset_cdc_config")
+		th.ExecuteQuery(ctx, t, th.TestConfig, th.TestConfig.Driver, "reset_cdc_config")
 		t.Log("CDC config reset completed")
 	}
 
@@ -114,7 +114,7 @@ func (th *TestHandler) runBackfill(ctx context.Context, t *testing.T) error {
 // runCDC measures a read of the changes bulk_cdc_data_insert leaves behind. The stateless sync
 // before it is what puts the driver's CDC cursor ahead of them.
 func (th *TestHandler) runCDC(ctx context.Context, t *testing.T) error {
-	th.ExecuteQuery(ctx, t, th.TestConfig, "setup_cdc")
+	th.ExecuteQuery(ctx, t, th.TestConfig, th.TestConfig.Driver, "setup_cdc")
 
 	if err := th.discoverStreams(ctx, th.CDCStreams); err != nil {
 		return err
@@ -124,7 +124,7 @@ func (th *TestHandler) runCDC(ctx context.Context, t *testing.T) error {
 		return fmt.Errorf("failed to write the initial CDC state: %s\n%s", err, out)
 	}
 
-	th.ExecuteQuery(ctx, t, th.TestConfig, "bulk_cdc_data_insert")
+	th.ExecuteQuery(ctx, t, th.TestConfig, th.TestConfig.Driver, "bulk_cdc_data_insert")
 
 	defer testutils.TrackPhaseTiming(t, th.Driver, "cdc sync")()
 	if out, err := th.timedSync(ctx, true); err != nil {
@@ -141,7 +141,11 @@ func (th *TestHandler) discoverStreams(ctx context.Context, streams []string) er
 	if err != nil || code != 0 {
 		return fmt.Errorf("discover failed: %s\n%s", err, out)
 	}
-	if err := testutils.UpdateSelectedStreams(th.TestConfig, th.Namespace, "", "", streams, nil); err != nil {
+	selections := make([]testutils.StreamSelection, 0, len(streams))
+	for _, name := range streams {
+		selections = append(selections, testutils.StreamSelection{Name: name})
+	}
+	if err := testutils.UpdateSelectedStreams(th.TestConfig, th.Namespace, selections); err != nil {
 		return fmt.Errorf("failed to select %s: %s", strings.Join(streams, ", "), err)
 	}
 	return nil

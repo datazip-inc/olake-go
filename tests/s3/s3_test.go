@@ -24,16 +24,32 @@ func s3TestConfig(t *testing.T, variant S3TestVariant, opts ...testutils.TestCon
 	return config
 }
 
+// s3Tables lists the tables of the s3 catalog templates. The driver-named key is the first table; add a
+// table by adding an entry here, keyed by its table key. It builds a new map on every call, because a suite assigns into
+// the handler's tables and parallel suites must not share them.
+func s3Tables(variant S3TestVariant) map[string]*integration.TableSpec {
+	return map[string]*integration.TableSpec{
+		"s3": {
+			ExpectedData:              variant.ExpectedRowData(seedValues),
+			ExpectedUpdatedData:       variant.ExpectedRowData(updatedValues),
+			DestinationDataTypeSchema: variant.DestinationSchema,
+		},
+		// A second table with the same schema; its stream is cloned from the first table's at run time. Its files
+		// carry another Str (its operations upload them); the schemas are inherited.
+		"s3_two": {
+			ExpectedData:        variant.ExpectedRowData(seedValuesTable2),
+			ExpectedUpdatedData: variant.ExpectedRowData(updatedValuesTable2),
+			Operations:          S3OperationsTable2,
+			Settings:            s3SettingsTable2(variant),
+		},
+	}
+}
+
 // s3BaseConfig is s3TestConfig with the integration suites' expected data.
 func s3BaseConfig(t *testing.T, variant S3TestVariant, opts ...testutils.TestConfigOption) *integration.TestHandler {
 	config := s3TestConfig(t, variant, opts...)
-	cfg := &integration.TestHandler{
-		TestConfig:                config,
-		ExpectedData:              variant.ExpectedRowData(seedValues),
-		ExpectedUpdatedData:       variant.ExpectedRowData(updatedValues),
-		DestinationDataTypeSchema: variant.DestinationSchema,
-		TypeMapping:               S3TypeMapping,
-	}
+	cfg := integration.NewHandler(t, config, s3Tables(variant))
+	cfg.TypeMapping = S3TypeMapping
 	// The factory refreshes this handler's writer expectations, so it is rebuilt once the handler exists.
 	config.SetExecuteQuery(ExecuteQueryFactory(variant, cfg))
 	return cfg
@@ -53,7 +69,7 @@ func s3SyncConfig(t *testing.T, variant S3TestVariant, opts ...testutils.TestCon
 	// The "evolve-schema" operation ships a file carrying a column discover has not
 	// seen (see S3TestVariant.BuildEvolvedFile), so the update sync must land it in
 	// the destination as a string column.
-	cfg.UpdatedDestinationDataTypeSchema = variant.UpdatedDestinationSchema
+	cfg.Tables[cfg.Driver].UpdatedDestinationDataTypeSchema = variant.UpdatedDestinationSchema
 	return cfg
 }
 
@@ -135,7 +151,7 @@ func TestS3DecimalSync(t *testing.T) {
 				tc.configure(cfg)
 				cfg.TestCommonSync(t)
 				if !testutils.KeepTestData() {
-					cfg.ExecuteQuery(t.Context(), t, cfg.TestConfig, "drop")
+					cfg.ExecuteQuery(t.Context(), t, cfg.TestConfig, cfg.Driver, "drop")
 				}
 			})
 		}

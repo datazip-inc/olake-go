@@ -3,7 +3,7 @@
         "s3": [
             {
                 "partition_regex": "",
-                "stream_name": "test_table_olake_${suite}",
+                "stream_name": "test_table_olake_s3_${suite}",
                 "sync_mode": "incremental",
                 "cursor_field": "_last_modified_time"
             }

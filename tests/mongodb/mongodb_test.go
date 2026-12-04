@@ -38,16 +38,33 @@ func mongodbTestConfig(t *testing.T, opts ...testutils.TestConfigOption) *testut
 	return cfg
 }
 
+// mongodbTables lists the tables of the mongodb catalog templates. The driver-named key is the first table; add a
+// table by adding an entry here, keyed by its table key. It builds a new map on every call, because a suite assigns into
+// the handler's tables and parallel suites must not share them.
+func mongodbTables() map[string]*integration.TableSpec {
+	return map[string]*integration.TableSpec{
+		"mongodb": {
+			ExpectedData:              ExpectedMongoData,
+			DestinationDataTypeSchema: MongoToDestinationSchema,
+		},
+		// A second table with the same schema; its stream is cloned from the first table's at run time. It inherits
+		// the first table's expected rows and schemas, so only its settings are set here.
+		"mongodb_two": {
+			ExpectedData:        ExpectedMongoDataTable2,
+			ExpectedUpdatedData: ExpectedUpdatedDataTable2,
+			Operations:          MongoOperationsTable2,
+			Settings:            &MongoSettingsTable2,
+		},
+	}
+}
+
 // mongodbBaseConfig is mongodbTestConfig with the integration suites' expected data.
 func mongodbBaseConfig(t *testing.T, opts ...testutils.TestConfigOption) *integration.TestHandler {
-	return &integration.TestHandler{
-		TestConfig:                mongodbTestConfig(t, opts...),
-		ExpectedData:              ExpectedMongoData,
-		DestinationDataTypeSchema: MongoToDestinationSchema,
-		TypeMapping:               MongoTypeMapping(),
-		ParquetTypeMapping:        MongoParquetTypeMapping(),
-		DefaultCDCColumnsSchema:   ExpectedMongoDBDefaultCDCColumnsSchema,
-	}
+	cfg := integration.NewHandler(t, mongodbTestConfig(t, opts...), mongodbTables())
+	cfg.TypeMapping = MongoTypeMapping()
+	cfg.ParquetTypeMapping = MongoParquetTypeMapping()
+	cfg.DefaultCDCColumnsSchema = ExpectedMongoDBDefaultCDCColumnsSchema
+	return cfg
 }
 
 func TestMongodbDiscover(t *testing.T) {
@@ -57,8 +74,8 @@ func TestMongodbDiscover(t *testing.T) {
 // mongodbSyncConfig adds to mongodbBaseConfig what the sync suites verify after the update sync.
 func mongodbSyncConfig(t *testing.T, opts ...testutils.TestConfigOption) *integration.TestHandler {
 	cfg := mongodbBaseConfig(t, opts...)
-	cfg.ExpectedUpdatedData = ExpectedUpdatedData
-	cfg.UpdatedDestinationDataTypeSchema = UpdatedMongoToDestinationSchema
+	cfg.Tables[cfg.Driver].ExpectedUpdatedData = ExpectedUpdatedData
+	cfg.Tables[cfg.Driver].UpdatedDestinationDataTypeSchema = UpdatedMongoToDestinationSchema
 	return cfg
 }
 

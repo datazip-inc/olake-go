@@ -108,7 +108,7 @@ func (th *TestHandler) TestMultiTableCDC(t *testing.T) {
 	for _, v := range variants {
 		name := fmt.Sprintf("Iceberg (%s, %s) multi-table CDC", v.writer, v.updateType)
 		t.Run(name, func(t *testing.T) {
-			if err := th.IcebergWriter(ctx, t, "", v.useArrow, func(ctx context.Context, t *testing.T, _ string) error {
+			if err := th.IcebergWriter(ctx, t, v.useArrow, func(ctx context.Context, t *testing.T) error {
 				th.multiTableCDC(ctx, t, v.updateType)
 				return nil
 			}); err != nil {
@@ -295,9 +295,9 @@ func (m *multiTableRun) olakeColumns() (map[string]interface{}, error) {
 	if err != nil {
 		return nil, err
 	}
-	stream := testutils.AvailableStreamEntry(doc, th.Namespace, testutils.NormalizeStreamName(th.Driver, th.GetTableName()))
+	stream := testutils.AvailableStreamEntry(doc, th.Namespace, testutils.NormalizeStreamName(th.Driver, th.TestConfig.TableName(th.Driver)))
 	if stream == nil {
-		return nil, fmt.Errorf("stream %s not found in %s", th.GetTableName(), template)
+		return nil, fmt.Errorf("stream %s not found in %s", th.TestConfig.TableName(th.Driver), template)
 	}
 	schema, _ := stream["type_schema"].(map[string]interface{})
 	properties, _ := schema["properties"].(map[string]interface{})
@@ -308,7 +308,7 @@ func (m *multiTableRun) olakeColumns() (map[string]interface{}, error) {
 		}
 	}
 	if len(columns) == 0 {
-		return nil, fmt.Errorf("no olake columns in stream %s of %s", th.GetTableName(), template)
+		return nil, fmt.Errorf("no olake columns in stream %s of %s", th.TestConfig.TableName(th.Driver), template)
 	}
 	return columns, nil
 }

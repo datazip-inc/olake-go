@@ -134,23 +134,23 @@ func (th *TestHandler) TestDDL(t *testing.T) {
 	defer testutils.DropIcebergTable(t, DDLBacklogTable, th.TestConfig.DestinationDB)
 	defer testutils.DropIcebergTable(t, DDLSwapTable, th.TestConfig.DestinationDB)
 	if !testutils.KeepTestData() {
-		defer th.TestConfig.ExecuteQuery(ctx, t, th.TestConfig, "ddl-drop")
+		defer th.TestConfig.ExecuteQuery(ctx, t, th.TestConfig, th.Driver, "ddl-drop")
 	}
 
-	th.TestConfig.ExecuteQuery(ctx, t, th.TestConfig, "ddl-create")
+	th.TestConfig.ExecuteQuery(ctx, t, th.TestConfig, th.Driver, "ddl-create")
 	require.NoError(t, th.TestConfig.Catalog().Write(ddlCatalogDoc(th.Namespace, th.TestConfig.DestinationDB)), "failed to write the DDL catalog")
 
 	th.ddlSync(ctx, t, false, "initial")
 
 	// Writes elsewhere during the saving sync move the server past the position it stops at, so
 	// the metadata it loads is anchored after that position: the busy-server case.
-	th.TestConfig.ExecuteQuery(ctx, t, th.TestConfig, "ddl-seed")
-	th.TestConfig.ExecuteQuery(ctx, t, th.TestConfig, "ddl-noise-start")
-	defer th.TestConfig.ExecuteQuery(ctx, t, th.TestConfig, "ddl-noise-stop")
+	th.TestConfig.ExecuteQuery(ctx, t, th.TestConfig, th.Driver, "ddl-seed")
+	th.TestConfig.ExecuteQuery(ctx, t, th.TestConfig, th.Driver, "ddl-noise-start")
+	defer th.TestConfig.ExecuteQuery(ctx, t, th.TestConfig, th.Driver, "ddl-noise-stop")
 	th.ddlSync(ctx, t, true, "saving")
-	th.TestConfig.ExecuteQuery(ctx, t, th.TestConfig, "ddl-noise-stop")
+	th.TestConfig.ExecuteQuery(ctx, t, th.TestConfig, th.Driver, "ddl-noise-stop")
 
-	th.TestConfig.ExecuteQuery(ctx, t, th.TestConfig, "ddl-backlog")
+	th.TestConfig.ExecuteQuery(ctx, t, th.TestConfig, th.Driver, "ddl-backlog")
 	th.ddlSync(ctx, t, true, "backlog")
 
 	spark := getSparkSession(ctx, t)

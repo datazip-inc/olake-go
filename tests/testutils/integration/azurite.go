@@ -42,18 +42,22 @@ func azureParquetPrefix(destDB, table string) string {
 }
 
 // testAzureBlob tests the parquet sync by seeding the catalog, executing the query, and verifying the rows
-func (th *TestHandler) testAzureBlob(ctx context.Context, t *testing.T, testTable string) error {
+func (th *TestHandler) testAzureBlob(ctx context.Context, t *testing.T) error {
 	t.Helper()
 
+	testTable := th.TableName(th.Driver)
 	client := requireAzurite(t)
 	seed := testutils.Ternary(len(th.DedupKeys) > 0, testutils.Ternary(th.UpsertAddOp != "", th.UpsertAddOp, "upsert_add"), "add").(string)
-	th.TestConfig.ExecuteQuery(ctx, t, th.TestConfig, "drop")
-	th.TestConfig.ExecuteQuery(ctx, t, th.TestConfig, "create")
-	th.TestConfig.ExecuteQuery(ctx, t, th.TestConfig, "clean")
-	th.TestConfig.ExecuteQuery(ctx, t, th.TestConfig, seed)
+	th.TestConfig.ExecuteQuery(ctx, t, th.TestConfig, th.Driver, "drop")
+	th.TestConfig.ExecuteQuery(ctx, t, th.TestConfig, th.Driver, "create")
+	th.TestConfig.ExecuteQuery(ctx, t, th.TestConfig, th.Driver, "clean")
+	th.TestConfig.ExecuteQuery(ctx, t, th.TestConfig, th.Driver, seed)
 
 	th.resetCatalog(t)
-	if err := testutils.UpdateSelectedStreams(th.TestConfig, th.Namespace, "", "", []string{testTable}, []string{th.ColumnToExclude}); err != nil {
+	// Only the first table is seeded here, so only it is synced, with no partition regex and no filter.
+	first := th.firstTable()
+	first.Settings = &TableSettings{ColumnToExclude: th.settings(first).ColumnToExclude}
+	if err := th.selectTables(first); err != nil {
 		return fmt.Errorf("failed to clear partition regex and filter config in streams.json: %s", err)
 	}
 	syncMode := testutils.Ternary(th.TestConfig.Driver == string(constants.Kafka), "strict_cdc", "full_refresh").(string)

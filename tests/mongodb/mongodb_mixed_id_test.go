@@ -134,12 +134,12 @@ func TestMongodbMixedIDSync(t *testing.T) {
 	t.Parallel()
 	ctx := t.Context()
 	cfg := mongodbTestConfig(t)
-	table := cfg.GetTableName()
+	table := cfg.TableName(cfg.Driver)
 	defer func() {
 		if testutils.KeepTestData() {
 			return
 		}
-		cfg.ExecuteQuery(context.WithoutCancel(ctx), t, cfg, "drop")
+		cfg.ExecuteQuery(context.WithoutCancel(ctx), t, cfg, cfg.Driver, "drop")
 		for _, dest := range mixedIDDestinations {
 			if err := dest.reset(t, cfg.DestinationDB, table); err != nil {
 				t.Logf("cleanup: failed to reset the %s table: %v", dest.name, err)
@@ -150,7 +150,7 @@ func TestMongodbMixedIDSync(t *testing.T) {
 	_, err := cfg.RenderCatalog("")
 	require.NoError(t, err, "failed to render the catalog")
 	require.NoError(t, cfg.IsolateDestinationDB(), "failed to isolate the destination database")
-	require.NoError(t, testutils.UpdateSelectedStreams(cfg, cfg.Namespace, "", "", []string{table}, nil), "failed to select the stream")
+	require.NoError(t, testutils.UpdateSelectedStreams(cfg, cfg.Namespace, []testutils.StreamSelection{{Name: table}}), "failed to select the stream")
 	// mixed _id types land in one destination column only when the data stays a JSON document
 	require.NoError(t, cfg.Catalog().Edit(func(doc map[string]any) error {
 		entry := testutils.SelectedStreamEntry(doc, cfg.Namespace, table)
@@ -197,9 +197,9 @@ func TestMongodbMixedIDSync(t *testing.T) {
 		t.Run(dest.name, func(t *testing.T) {
 			for _, tc := range testCases {
 				t.Run(tc.name, func(t *testing.T) {
-					cfg.ExecuteQuery(ctx, t, cfg, "drop")
-					cfg.ExecuteQuery(ctx, t, cfg, "create")
-					cfg.ExecuteQuery(ctx, t, cfg, tc.seed.seedOp)
+					cfg.ExecuteQuery(ctx, t, cfg, cfg.Driver, "drop")
+					cfg.ExecuteQuery(ctx, t, cfg, cfg.Driver, "create")
+					cfg.ExecuteQuery(ctx, t, cfg, cfg.Driver, tc.seed.seedOp)
 					docs := tc.seed.docs()
 
 					require.NoError(t, dest.reset(t, cfg.DestinationDB, table), "failed to reset the %s table", dest.name)

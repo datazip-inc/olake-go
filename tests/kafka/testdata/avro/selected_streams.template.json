@@ -1,1 +1,1 @@
-{"selected_streams":{"topics":[{"partition_regex":"","stream_name":"test_table_olake_${suite}","sync_mode":"strict_cdc"}]}}
+{"selected_streams":{"topics":[{"partition_regex":"","stream_name":"test_table_olake_kafka_${suite}","sync_mode":"strict_cdc"}]}}
