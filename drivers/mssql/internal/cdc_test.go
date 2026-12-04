@@ -328,12 +328,23 @@ func TestHasPrimaryKeyChanged(t *testing.T) {
 		assert.True(t, changed, "component-by-component comparison must detect changed components despite pipe delimiters")
 	})
 
-	t.Run("empty PK list rejected", func(t *testing.T) {
-		oldRec := map[string]interface{}{"id": 1}
-		newRec := map[string]interface{}{"id": 1}
-		_, err := hasPrimaryKeyChanged(oldRec, newRec, []string{})
-		require.Error(t, err)
-		assert.Contains(t, err.Error(), "primary key columns list cannot be empty")
+	t.Run("empty or nil PK list treated as unchanged", func(t *testing.T) {
+		oldRec := map[string]interface{}{"id": 1, "name": "before"}
+		newRec := map[string]interface{}{"id": 2, "name": "after"}
+
+		for _, tc := range []struct {
+			name   string
+			pkCols []string
+		}{
+			{name: "empty slice", pkCols: []string{}},
+			{name: "nil slice", pkCols: nil},
+		} {
+			t.Run(tc.name, func(t *testing.T) {
+				changed, err := hasPrimaryKeyChanged(oldRec, newRec, tc.pkCols)
+				require.NoError(t, err)
+				assert.False(t, changed)
+			})
+		}
 	})
 
 	t.Run("missing PK column in before-image", func(t *testing.T) {
@@ -601,7 +612,7 @@ func TestMSSQLFetchTableChangesInLSNRange_Operation3Paired_UnchangedPK(t *testin
 	}).Wrap(0)
 
 	var emittedChanges []abstract.CDCChange
-	processFn := func(ctx context.Context, change abstract.CDCChange) error {
+	processFn := func(_ context.Context, change abstract.CDCChange) error {
 		emittedChanges = append(emittedChanges, change)
 		return nil
 	}
@@ -672,7 +683,7 @@ func TestMSSQLFetchTableChangesInLSNRange_ChangedPK(t *testing.T) {
 	}).Wrap(0)
 
 	var emittedChanges []abstract.CDCChange
-	processFn := func(ctx context.Context, change abstract.CDCChange) error {
+	processFn := func(_ context.Context, change abstract.CDCChange) error {
 		emittedChanges = append(emittedChanges, change)
 		return nil
 	}
@@ -732,7 +743,7 @@ func TestMSSQLFetchTableChangesInLSNRange_CompositePK_Changed(t *testing.T) {
 	}).Wrap(0)
 
 	var emittedChanges []abstract.CDCChange
-	processFn := func(ctx context.Context, change abstract.CDCChange) error {
+	processFn := func(_ context.Context, change abstract.CDCChange) error {
 		emittedChanges = append(emittedChanges, change)
 		return nil
 	}
@@ -797,7 +808,7 @@ func TestMSSQLFetchTableChangesInLSNRange_MultipleIndependentPairs(t *testing.T)
 	}).Wrap(0)
 
 	var emittedChanges []abstract.CDCChange
-	processFn := func(ctx context.Context, change abstract.CDCChange) error {
+	processFn := func(_ context.Context, change abstract.CDCChange) error {
 		emittedChanges = append(emittedChanges, change)
 		return nil
 	}
@@ -865,7 +876,7 @@ func TestMSSQLFetchTableChangesInLSNRange_OrphanAfterImage(t *testing.T) {
 		SourceDefinedPrimaryKey: types.NewSet("id"),
 	}).Wrap(0)
 
-	err := m.fetchTableChangesInLSNRange(context.Background(), stream, capture, fromLSNHex, toLSNHex, func(ctx context.Context, change abstract.CDCChange) error {
+	err := m.fetchTableChangesInLSNRange(context.Background(), stream, capture, fromLSNHex, toLSNHex, func(_ context.Context, _ abstract.CDCChange) error {
 		return nil
 	})
 	require.Error(t, err)
@@ -908,7 +919,7 @@ func TestMSSQLFetchTableChangesInLSNRange_ConsecutiveOperation3(t *testing.T) {
 		SourceDefinedPrimaryKey: types.NewSet("id"),
 	}).Wrap(0)
 
-	err := m.fetchTableChangesInLSNRange(context.Background(), stream, capture, fromLSNHex, toLSNHex, func(ctx context.Context, change abstract.CDCChange) error {
+	err := m.fetchTableChangesInLSNRange(context.Background(), stream, capture, fromLSNHex, toLSNHex, func(_ context.Context, _ abstract.CDCChange) error {
 		return nil
 	})
 	require.Error(t, err)
@@ -951,7 +962,7 @@ func TestMSSQLFetchTableChangesInLSNRange_Op3InterruptedByOp1(t *testing.T) {
 		SourceDefinedPrimaryKey: types.NewSet("id"),
 	}).Wrap(0)
 
-	err := m.fetchTableChangesInLSNRange(context.Background(), stream, capture, fromLSNHex, toLSNHex, func(ctx context.Context, change abstract.CDCChange) error {
+	err := m.fetchTableChangesInLSNRange(context.Background(), stream, capture, fromLSNHex, toLSNHex, func(_ context.Context, _ abstract.CDCChange) error {
 		return nil
 	})
 	require.Error(t, err)
@@ -994,7 +1005,7 @@ func TestMSSQLFetchTableChangesInLSNRange_Op3InterruptedByOp2(t *testing.T) {
 		SourceDefinedPrimaryKey: types.NewSet("id"),
 	}).Wrap(0)
 
-	err := m.fetchTableChangesInLSNRange(context.Background(), stream, capture, fromLSNHex, toLSNHex, func(ctx context.Context, change abstract.CDCChange) error {
+	err := m.fetchTableChangesInLSNRange(context.Background(), stream, capture, fromLSNHex, toLSNHex, func(_ context.Context, _ abstract.CDCChange) error {
 		return nil
 	})
 	require.Error(t, err)
@@ -1038,7 +1049,7 @@ func TestMSSQLFetchTableChangesInLSNRange_MismatchedLSN(t *testing.T) {
 		SourceDefinedPrimaryKey: types.NewSet("id"),
 	}).Wrap(0)
 
-	err := m.fetchTableChangesInLSNRange(context.Background(), stream, capture, fromLSNHex, toLSNHex, func(ctx context.Context, change abstract.CDCChange) error {
+	err := m.fetchTableChangesInLSNRange(context.Background(), stream, capture, fromLSNHex, toLSNHex, func(_ context.Context, _ abstract.CDCChange) error {
 		return nil
 	})
 	require.Error(t, err)
@@ -1082,7 +1093,7 @@ func TestMSSQLFetchTableChangesInLSNRange_MismatchedSeqval(t *testing.T) {
 		SourceDefinedPrimaryKey: types.NewSet("id"),
 	}).Wrap(0)
 
-	err := m.fetchTableChangesInLSNRange(context.Background(), stream, capture, fromLSNHex, toLSNHex, func(ctx context.Context, change abstract.CDCChange) error {
+	err := m.fetchTableChangesInLSNRange(context.Background(), stream, capture, fromLSNHex, toLSNHex, func(_ context.Context, _ abstract.CDCChange) error {
 		return nil
 	})
 	require.Error(t, err)
@@ -1124,7 +1135,7 @@ func TestMSSQLFetchTableChangesInLSNRange_IncompletePairAtEOF(t *testing.T) {
 		SourceDefinedPrimaryKey: types.NewSet("id"),
 	}).Wrap(0)
 
-	err := m.fetchTableChangesInLSNRange(context.Background(), stream, capture, fromLSNHex, toLSNHex, func(ctx context.Context, change abstract.CDCChange) error {
+	err := m.fetchTableChangesInLSNRange(context.Background(), stream, capture, fromLSNHex, toLSNHex, func(_ context.Context, _ abstract.CDCChange) error {
 		return nil
 	})
 	require.Error(t, err)
@@ -1178,7 +1189,7 @@ func TestMSSQLFetchTableChangesInLSNRange_DatabaseReadErrorWithPendingOp3(t *tes
 
 	callbackCount := 0
 	var emittedEvents []abstract.CDCChange
-	processFn := func(ctx context.Context, change abstract.CDCChange) error {
+	processFn := func(_ context.Context, change abstract.CDCChange) error {
 		callbackCount++
 		emittedEvents = append(emittedEvents, change)
 		return nil
@@ -1234,7 +1245,7 @@ func TestMSSQLFetchTableChangesInLSNRange_DeleteCallbackFailure(t *testing.T) {
 
 	deleteCalled := false
 	insertCalled := false
-	processFn := func(ctx context.Context, change abstract.CDCChange) error {
+	processFn := func(_ context.Context, change abstract.CDCChange) error {
 		if change.Kind == "delete" {
 			deleteCalled = true
 			return errors.New("delete sink write failed")
@@ -1292,7 +1303,7 @@ func TestMSSQLFetchTableChangesInLSNRange_InsertCallbackFailure(t *testing.T) {
 	deleteCalled := false
 	insertCalled := false
 	laterRowCalled := false
-	processFn := func(ctx context.Context, change abstract.CDCChange) error {
+	processFn := func(_ context.Context, change abstract.CDCChange) error {
 		if change.Kind == "delete" {
 			deleteCalled = true
 			return nil
@@ -1315,47 +1326,98 @@ func TestMSSQLFetchTableChangesInLSNRange_InsertCallbackFailure(t *testing.T) {
 	assert.False(t, laterRowCalled, "processing must halt immediately upon callback failure")
 }
 
-func TestMSSQLFetchTableChangesInLSNRange_EmptyPKList_Fails(t *testing.T) {
-	m, mock := newMockMSSQL(t)
+func TestMSSQLFetchTableChangesInLSNRange_PKLessTable_EmitsPlainUpdate(t *testing.T) {
+	testCases := []struct {
+		name       string
+		primaryKey *types.Set[string]
+	}{
+		{
+			name:       "empty SourceDefinedPrimaryKey set",
+			primaryKey: types.NewSet[string](),
+		},
+		{
+			name:       "nil SourceDefinedPrimaryKey",
+			primaryKey: nil,
+		},
+	}
 
-	fromLSNHex := "00000000000000010000"
-	advancedLSNHex := "00000000000000010001"
-	toLSNHex := "00000000000000020000"
+	for _, tc := range testCases {
+		t.Run(tc.name, func(t *testing.T) {
+			m, mock := newMockMSSQL(t)
 
-	fromLSNBytes, _ := hex.DecodeString(fromLSNHex)
-	advancedLSNBytes, _ := hex.DecodeString(advancedLSNHex)
-	toLSNBytes, _ := hex.DecodeString(toLSNHex)
+			fromLSNHex := "00000000000000010000"
+			advancedLSNHex := "00000000000000010001"
+			toLSNHex := "00000000000000020000"
 
-	mock.ExpectQuery(jdbc.MSSQLCDCAdvanceLSNQuery()).
-		WithArgs(fromLSNBytes).
-		WillReturnRows(sqlmock.NewRows([]string{"next_lsn"}).AddRow(advancedLSNBytes))
+			fromLSNBytes, err := hex.DecodeString(fromLSNHex)
+			require.NoError(t, err)
+			advancedLSNBytes, err := hex.DecodeString(advancedLSNHex)
+			require.NoError(t, err)
+			toLSNBytes, err := hex.DecodeString(toLSNHex)
+			require.NoError(t, err)
 
-	capture := captureInstance{instanceName: "dbo_test_table"}
-	query := jdbc.MSSQLCDCGetChangesQuery(capture.instanceName)
+			mock.ExpectQuery(jdbc.MSSQLCDCAdvanceLSNQuery()).
+				WithArgs(fromLSNBytes).
+				WillReturnRows(sqlmock.NewRows([]string{"next_lsn"}).AddRow(advancedLSNBytes))
 
-	lsnBytes := testLSN(1)
-	seqvalBytes := testLSN(1)
-	updateMask := []byte{0xFF}
+			capture := captureInstance{instanceName: "dbo_pkless_table"}
+			query := jdbc.MSSQLCDCGetChangesQuery(capture.instanceName)
 
-	cdcRows := newMSSQLCDCRows(sqlmock.NewColumn("id").OfType("INT", int64(0))).
-		AddRow(lsnBytes, seqvalBytes, int32(3), updateMask, int32(1)).
-		AddRow(lsnBytes, seqvalBytes, int32(4), updateMask, int32(1))
+			lsnBytes1 := testLSN(1)
+			seqvalBytes1 := testLSN(1)
+			lsnBytes2 := testLSN(2)
+			seqvalBytes2 := testLSN(1)
+			updateMask := []byte{0xFF}
 
-	mock.ExpectQuery(query).
-		WithArgs(advancedLSNBytes, toLSNBytes).
-		WillReturnRows(cdcRows)
+			// Update pair where all columns change on a PK-less table, followed by a subsequent insert.
+			cdcRows := newMSSQLCDCRows(
+				sqlmock.NewColumn("col_a").OfType("INT", int64(0)),
+				sqlmock.NewColumn("col_b").OfType("VARCHAR", ""),
+			).
+				AddRow(lsnBytes1, seqvalBytes1, int32(3), updateMask, int32(1), "before_val").
+				AddRow(lsnBytes1, seqvalBytes1, int32(4), updateMask, int32(2), "after_val").
+				AddRow(lsnBytes2, seqvalBytes2, int32(2), updateMask, int32(3), "inserted_val")
 
-	stream := (&types.Stream{
-		Name:                    "test_table",
-		Namespace:               "dbo",
-		SourceDefinedPrimaryKey: types.NewSet[string](),
-	}).Wrap(0)
+			mock.ExpectQuery(query).
+				WithArgs(advancedLSNBytes, toLSNBytes).
+				WillReturnRows(cdcRows)
 
-	err := m.fetchTableChangesInLSNRange(context.Background(), stream, capture, fromLSNHex, toLSNHex, func(ctx context.Context, change abstract.CDCChange) error {
-		return nil
-	})
-	require.Error(t, err)
-	assert.Contains(t, err.Error(), "primary key columns list cannot be empty")
+			stream := (&types.Stream{
+				Name:                    "pkless_table",
+				Namespace:               "dbo",
+				SourceDefinedPrimaryKey: tc.primaryKey,
+			}).Wrap(0)
+
+			var emittedChanges []abstract.CDCChange
+			processFn := func(_ context.Context, change abstract.CDCChange) error {
+				emittedChanges = append(emittedChanges, change)
+				return nil
+			}
+
+			err = m.fetchTableChangesInLSNRange(context.Background(), stream, capture, fromLSNHex, toLSNHex, processFn)
+			require.NoError(t, err)
+
+			require.Len(t, emittedChanges, 2, "expected plain update followed by insert")
+
+			// First event: plain update with the after-image and metadata stripped from Data.
+			assert.Equal(t, "update", emittedChanges[0].Kind)
+			assert.Equal(t, int32(2), emittedChanges[0].Data["col_a"])
+			assert.Equal(t, "after_val", emittedChanges[0].Data["col_b"])
+			assert.Equal(t, fmt.Sprintf("%x", lsnBytes1), emittedChanges[0].ExtraColumns[CDCStartLSN])
+			assert.Equal(t, fmt.Sprintf("%x", seqvalBytes1), emittedChanges[0].ExtraColumns[CDCSeqVal])
+			assert.NotContains(t, emittedChanges[0].Data, "__$operation")
+			assert.NotContains(t, emittedChanges[0].Data, "__$start_lsn")
+			assert.NotContains(t, emittedChanges[0].Data, "__$seqval")
+			assert.NotContains(t, emittedChanges[0].Data, "__$update_mask")
+
+			// Second event: subsequent insert confirms pairing state reset cleanly.
+			assert.Equal(t, "insert", emittedChanges[1].Kind)
+			assert.Equal(t, int32(3), emittedChanges[1].Data["col_a"])
+			assert.Equal(t, "inserted_val", emittedChanges[1].Data["col_b"])
+			assert.Equal(t, fmt.Sprintf("%x", lsnBytes2), emittedChanges[1].ExtraColumns[CDCStartLSN])
+			assert.Equal(t, fmt.Sprintf("%x", seqvalBytes2), emittedChanges[1].ExtraColumns[CDCSeqVal])
+		})
+	}
 }
 
 func TestMSSQLStreamChanges_FailureDoesNotCacheLSN(t *testing.T) {
@@ -1411,7 +1473,7 @@ func TestMSSQLStreamChanges_FailureDoesNotCacheLSN(t *testing.T) {
 		WithArgs(advancedLSNBytes, targetLSNBytes).
 		WillReturnRows(cdcRows)
 
-	processFn := func(ctx context.Context, change abstract.CDCChange) error {
+	processFn := func(_ context.Context, _ abstract.CDCChange) error {
 		return nil
 	}
 
