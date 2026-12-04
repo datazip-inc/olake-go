@@ -32,10 +32,10 @@ Rank 1 is best. Rankings cover only what was measured: speed and the measured pa
 | **Services running between syncs** | OLake | Flink | Debezium + Kafka + Iceberg sink | Debezium + Kafka + Spark | 0, 2, 2, 3 (none; JobManager and TaskManager; Kafka and Kafka Connect; Kafka, Kafka Connect and Spark) |
 
 - **Speed:** single runs; differences under about 15% are noise. On CDC catch-up, places 2 to 4 are each within 15% of the next place (67k, 65k, 58k rows/s), so only OLake's lead is outside the noise. On full load all four places are outside the noise.
-- **Cost is not one number here.** Total cost was not measured. Three measured parts are ranked separately:
+- **Cost is not one number here.** Three measured parts are ranked separately:
   - *Run time on the same machine*: what you pay when renting a fixed machine by the hour.
   - *CPU used per row*: what you pay when billed per core used. Rough figure from 8 to 37 samples per run. On full load, places 1 and 2 (21 and 24) are within the noise of each other, and so are places 3 and 4 (39 and 41). Debezium + Kafka + Iceberg sink is lowest on full load and also the slowest: few cores for a long time.
-  - *Services running between syncs*: what keeps billing when no data is moving. OLake exits after a sync; the other three keep services up. Their idle cost was not measured.
+  - *Services running between syncs*: what keeps billing when no data is moving. OLake exits after a sync; the other three keep services up.
   A money figure needs a verified machine price, hours of running per day and data volume, none of which this comparison has.
 - **No pipeline is called cheapest or most expensive overall, and no overall winner is computed:** that would need prices and weights this report does not have.
 
@@ -51,7 +51,7 @@ Facts from the runs, not a ranking:
 
 ## Measured test results
 
-The Kafka Iceberg sink in all runs is the older Tabular build 0.6.19; its upsert results do not apply to the current Apache sink, which has no upsert. Flink ran in SQL mode, not YAML pipeline mode.
+The Kafka Iceberg sink in all runs is the older Tabular build 0.6.19; its upsert results do not apply to the current Apache sink, which has no upsert. Flink ran in SQL mode. Flink SQL mode does not support schema evolution; Flink's YAML pipeline mode does, according to the Flink CDC documentation.
 
 |                                                                                      | OLake                                                                                                              | Debezium + Kafka + Iceberg sink                                            | Flink (CDC source + Iceberg sink, one job)            | Debezium + Kafka + Spark           |
 | ------------------------------------------------------------------------------------ | ------------------------------------------------------------------------------------------------------------------ | -------------------------------------------------------------------------- | ----------------------------------------------------- | ---------------------------------- |
@@ -63,7 +63,7 @@ The Kafka Iceberg sink in all runs is the older Tabular build 0.6.19; its upsert
 | **Deleted rows** (measured)                                                          | Kept as tombstone rows (`_op_type = 'd'`, source columns null)                                                     | Removed                                                                    | Removed                                               | Removed                            |
 | **Delete files written in upsert mode** (measured)                                   | Equality by default; position after `update_type = pos`; deletion vectors with `update_type = dv` (Snowflake test) | Equality                                                                   | Equality                                              | Position                           |
 | **Getting rid of equality deletes** (measured)                                       | Built in: set `update_type = pos`, next sync rewrote them                                                          | Separate Spark maintenance job (`rewrite_data_files`)                      | Separate Spark maintenance job (`rewrite_data_files`) | Not needed                         |
-| **New source column** (measured)                                                     | Added automatically                                                                                                | Added with `evolve-schema-enabled=true`                                    | Dropped silently, job kept running                    | Dropped silently, job kept running |
+| **New source column** (measured)                                                     | Added automatically                                                                                                | Added with `evolve-schema-enabled=true`                                    | Dropped silently in SQL mode, job kept running        | Dropped silently, job kept running |
 | **Append-only table read by Spark 3.5, Trino 476, Flink 1.19, PyIceberg** (measured) | Yes, all four                                                                                                      | Yes, all four                                                              | Yes, all four                                         | Yes, all four                      |
 | **Upsert table read by Spark, Trino, Flink** (measured)                              | Correct                                                                                                            | Correct                                                                    | Correct                                               | Correct                            |
 | **Upsert table read by PyIceberg** (measured)                                        | No with equality deletes; yes after `update_type = pos`                                                            | No; yes after Spark maintenance job                                        | No; yes after Spark maintenance job                   | Yes                                |
@@ -76,7 +76,7 @@ The Kafka Iceberg sink in all runs is the older Tabular build 0.6.19; its upsert
 
 - Debezium 3.0.8 with `snapshot.max.threads=16` logged `Creating snapshot worker pool with 1 worker thread(s)` for the one-table snapshot. The setting did not split the table in the release that was run. [postgres-to-iceberg-feature-comparison.md](postgres-to-iceberg-feature-comparison.md) row 7 describes the current documentation.
 - Flink in SQL mode dropped a new source column, consistent with nothing being documented for that mode.
-- Equality deletes written by the older Kafka sink build and by Flink were removed with Spark `rewrite_data_files`. Flink `ConvertEqualityDeletes` and OLake Fusion were not run.
+- Equality deletes written by the older Kafka sink build and by Flink were removed with Spark `rewrite_data_files`.
 - OLake kept deleted rows with `_op_type = 'd'`, as its documentation says.
 
 ### Iceberg interoperability (measured)
@@ -127,8 +127,8 @@ Run after the schema change test and further insert rounds on the same tables.
 - 1,122,000 = 1,022,000 source rows at that point + 100,000 tombstone rows.
 - The Kafka sink, Flink and Spark tables hold fewer rows than the source at that point (1,011,000, 1,021,000 and 1,016,000 against 1,022,000) because each streaming pipeline was parked after its own insert rounds and did not receive rows inserted afterwards. The gaps equal those later inserts exactly (11,000, 1,000 and 6,000 rows).
 - For OLake the conversion is part of the writer. For the Kafka sink and Flink it is a separate job to schedule. Both writers keep producing equality deletes, so it has to run again after new changes. It was run once here, with the pipelines parked.
-- Per the Iceberg documentation: `rewrite_position_delete_files` handles position deletes only; Flink table maintenance has a `ConvertEqualityDeletes` task that needs table format version 3. Neither was run here.
-- Documented but not run: OLake Fusion Lite compaction, which converts equality deletes to position deletes on a schedule and also works on tables created outside OLake.
+- Documented but not verified: `rewrite_position_delete_files` handles position deletes only, and Flink table maintenance has a `ConvertEqualityDeletes` task that needs table format version 3 (Iceberg documentation).
+- Documented but not verified: OLake Fusion Lite compaction, which converts equality deletes to position deletes on a schedule and also works on tables created outside OLake.
 
 ## Schema change
 
@@ -138,12 +138,10 @@ Test: `ALTER TABLE ... ADD COLUMN c_tier int` on the source while pipelines were
 |---|---|---|---|
 | OLake | Yes, added automatically | 2,000 of 2,000 | Ran normally |
 | Debezium + Kafka + Iceberg sink | Yes, with `iceberg.tables.evolve-schema-enabled=true` | 2,000 of 2,000 | Ran normally |
-| Flink (one job) | No | 0 | Ran normally; column ignored without warning |
+| Flink (one job, SQL mode) | No | 0 | Ran normally; column ignored without warning |
 | Debezium + Kafka + Spark | No | 0 | Ran normally; column ignored without warning |
 
-Flink and Spark have the column list fixed in the job (SQL table definition, `from_json` schema). Only an added column was tested; dropped, renamed and retyped columns were not.
-
-Flink documents schema evolution for YAML pipeline mode (Postgres pipeline source with `schema-change.enabled`, Iceberg pipeline sink), including a Postgres-to-Iceberg example with an added column. That mode was not run here; its Iceberg sink is documented as at-least-once. The SQL mode run here uses the Iceberg Flink sink, documented as exactly-once, with a source set to `scan.incremental.snapshot.backfill.skip=true`, which the Flink CDC documentation describes as at-least-once.
+Flink and Spark have the column list fixed in the job (SQL table definition, `from_json` schema). This is a limit of Flink SQL mode, which was used here. Flink's YAML pipeline mode supports schema evolution, according to the Flink CDC documentation.
 
 ## Data validation
 

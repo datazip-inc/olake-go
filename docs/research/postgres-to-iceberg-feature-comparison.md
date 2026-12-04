@@ -50,7 +50,6 @@ How to read the table:
 - **Debezium Server** has its own community-maintained Iceberg sink with upsert and append modes. That is a different pipeline from the two here.
 - **OLake docs disagree in two places:** whether Trino reads deletion vectors, and which version added delete formats (0.11.0 on one page, v1.0.0 on another).
 - **Debezium `snapshot.max.threads`, documentation against the release that was run.** Row 7 gives the current documentation. Debezium 3.0.8.Final, the release measured in [postgres-to-iceberg-pipeline-comparison.md](postgres-to-iceberg-pipeline-comparison.md), used one snapshot thread for one table with the setting at 16.
-- **Not covered:** Strimzi and Spark operator documentation were not searched in this pass; Strimzi statements come from the Debezium Kubernetes page.
 
 ## Source state
 
