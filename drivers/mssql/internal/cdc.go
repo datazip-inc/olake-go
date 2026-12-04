@@ -402,10 +402,11 @@ func extractOperationCode(record map[string]interface{}) (int32, error) {
 		}
 		code = int32(v)
 	case int:
-		if int64(v) < math.MinInt32 || int64(v) > math.MaxInt32 {
+		v64 := int64(v)
+		if v64 < math.MinInt32 || v64 > math.MaxInt32 {
 			return 0, fmt.Errorf("operation code %d overflows int32", v)
 		}
-		code = int32(v)
+		code = int32(v64)
 	case int16:
 		code = int32(v)
 	case int8:
@@ -423,9 +424,11 @@ func extractOperationCode(record map[string]interface{}) (int32, error) {
 
 // hasPrimaryKeyChanged compares primary key values between before-image and after-image records
 // component-by-component using the repository's existing utils.GetKeysHash key-token behavior.
+// When primaryKeyColumns is empty (e.g., a PK-less CDC table), there is no primary key to change,
+// so it returns false, nil to preserve plain update emission.
 func hasPrimaryKeyChanged(oldRecord, newRecord map[string]interface{}, primaryKeyColumns []string) (bool, error) {
 	if len(primaryKeyColumns) == 0 {
-		return false, errors.New("primary key columns list cannot be empty for PK comparison")
+		return false, nil
 	}
 
 	for _, col := range primaryKeyColumns {
@@ -624,21 +627,6 @@ func (m *MSSQL) advanceLSN(ctx context.Context, lsnHex string) (string, error) {
 	}
 
 	return hex.EncodeToString(nextLSNBytes), nil
-}
-
-// operationTypeFromCDCCode converts SQL Server CDC __$operation codes to our operationType string.
-// Codes: 1=delete, 2=insert, 3/4=update (before/after).
-func operationTypeFromCDCCode(code int32) string {
-	switch code {
-	case 1:
-		return "delete"
-	case 2:
-		return "insert"
-	case 3, 4:
-		return "update"
-	default:
-		return "update"
-	}
 }
 
 // resolveInitialLSN returns a correct starting LSN for the first CDC sync.
