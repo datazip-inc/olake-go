@@ -43,6 +43,7 @@
                             "type": "string",
                             "title": "SASL JAAS Config",
                             "description": "JAAS configuration string (e.g., org.apache.kafka.common.security.plain.PlainLoginModule required username=\"user\" password=\"pass\";)",
+                            "format": "password",
                             "minLength": 1
                         }
                     },
@@ -73,6 +74,7 @@
                             "type": "string",
                             "title": "SASL JAAS Config",
                             "description": "JAAS configuration string (e.g., org.apache.kafka.common.security.plain.PlainLoginModule required username=\"user\" password=\"pass\";)",
+                            "format": "password",
                             "minLength": 1
                         },
                         "tls_skip_verify": {
@@ -127,6 +129,7 @@
                                                     "type": "string",
                                                     "title": "Client Key",
                                                     "description": "Client private key content for mTLS authentication in PEM format",
+                                                    "format": "password",
                                                     "multiline": true
                                                 }
                                             }
@@ -223,6 +226,7 @@
                                                     "type": "string",
                                                     "title": "Client Key",
                                                     "description": "Client private key content for mTLS authentication in PEM format",
+                                                    "format": "password",
                                                     "multiline": true
                                                 }
                                             }
@@ -372,6 +376,7 @@
                                                     "type": "string",
                                                     "title": "Password",
                                                     "description": "Password for Schema Registry authentication",
+                                                    "format": "password",
                                                     "minLength": 1
                                                 }
                                             },
@@ -389,6 +394,7 @@
                                                     "type": "string",
                                                     "title": "Bearer Token",
                                                     "description": "Bearer token for Schema Registry authentication",
+                                                    "format": "password",
                                                     "minLength": 1
                                                 }
                                             },
