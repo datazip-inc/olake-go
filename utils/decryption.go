@@ -71,12 +71,12 @@ func Decrypt(encryptedText string) (string, error) {
 	// Local AES-GCM decryption
 	block, err := aes.NewCipher(key)
 	if err != nil {
-		return "", fmt.Errorf("failed to create cipher: %s", err)
+		return "", fmt.Errorf("failed to create cipher: %w", err)
 	}
 
 	gcm, err := cipher.NewGCM(block)
 	if err != nil {
-		return "", fmt.Errorf("failed to create GCM: %s", err)
+		return "", fmt.Errorf("failed to create GCM: %w", err)
 	}
 
 	if len(encryptedData) < gcm.NonceSize() {
@@ -85,7 +85,7 @@ func Decrypt(encryptedText string) (string, error) {
 
 	plaintext, err := gcm.Open(nil, encryptedData[:gcm.NonceSize()], encryptedData[gcm.NonceSize():], nil)
 	if err != nil {
-		return "", fmt.Errorf("failed to decrypt: %s", err)
+		return "", fmt.Errorf("failed to decrypt: %w", err)
 	}
 	return string(plaintext), nil
 }
