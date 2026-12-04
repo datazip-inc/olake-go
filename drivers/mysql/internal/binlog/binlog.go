@@ -85,7 +85,8 @@ func (c *Connection) initSyncer(ctx context.Context) {
 		HeartbeatPeriod: config.HeartbeatPeriod,
 		TLSConfig:       config.TLSConfig,
 		Option:          c.validateReplicationServer,
-		Dialer:          newBinlogDialer(connectionCtx, config),
+		Dialer:             newBinlogDialer(connectionCtx, config),
+		RowsEventDecodeFunc: c.changeFilter.DecodeRowsEvent,
 		// Replaying part of a transaction inside the syncer can duplicate rows already delivered.
 		DisableRetrySync: true,
 	}
