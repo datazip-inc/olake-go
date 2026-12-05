@@ -232,6 +232,19 @@ Details: [AGENTS.md](AGENTS.md). Agent skills that do this for you: [datazip-inc
 
 ---
 
+### Agent skills / plugin
+
+This repo ships an agent-skills marketplace for coding agents (Codex, Claude Code, and any client that reads `.agents/plugins/marketplace.json`).
+
+- Marketplace: [`.agents/plugins/marketplace.json`](.agents/plugins/marketplace.json)
+- Skills: [`skills/`](skills/) (`olake-cli`, `olake-sync-pipeline`, `olake-destinations`)
+
+**Claude Code:** `claude plugin marketplace add datazip-inc/olake-go` then `claude plugin install olake@olake`.  
+**Codex:** add `datazip-inc/olake-go` as a marketplace and enable `olake@olake`.  
+Other agents: point them at this repo (or a checkout) and load the `skills/*/SKILL.md` files.
+
+---
+
 #### Install OLake Go
 
 Below are other different ways you can run OLake Go:
