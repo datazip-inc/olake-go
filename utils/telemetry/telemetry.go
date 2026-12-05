@@ -497,12 +497,17 @@ func getOutboundIP() string {
 	}
 
 	defer resp.Body.Close()
+
+	if resp.StatusCode != http.StatusOK {
+		return string(ip)
+	}
+
 	ipBody, err := io.ReadAll(resp.Body)
 	if err == nil {
 		ip = ipBody
 	}
 
-	return string(ip)
+	return strings.TrimSpace(string(ip))
 }
 
 // aiAgentRun reports whether IS_AI_AGENT is true; unset or unparsable is false.
