@@ -329,7 +329,7 @@ jobs:
   performance-tests:
     name: Performance Test
     needs: approve
-    if: github.head_ref == 'staging' && github.base_ref == 'master'
+    if: (github.head_ref == 'staging' || github.head_ref == 'temp-pf') && github.base_ref == 'master'
     environment: Performance Testing
     permissions:
       actions: read

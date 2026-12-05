@@ -3,7 +3,6 @@ package postgres
 import (
 	"context"
 	"crypto/rand"
-	"encoding/json"
 	"fmt"
 	"maps"
 	"strings"
@@ -26,8 +25,7 @@ const (
 // performance.TestHandler config and the perf operations below.
 var performanceCDCStreams = []string{"trips_cdc", "fhv_trips_cdc"}
 
-// connectSource connects to the database the suite's source config points at; the caller closes it.
-func connectSource(ctx context.Context, t *testing.T, conf *testutils.TestConfig) *sqlx.DB {
+func ExecuteQuery(ctx context.Context, t *testing.T, conf *testutils.TestConfig, operation string) {
 	t.Helper()
 
 	config := conf.SourceBaseConfig
@@ -45,16 +43,8 @@ func connectSource(ctx context.Context, t *testing.T, conf *testutils.TestConfig
 		config.String("database"),
 		sslMode,
 	)
-	db, err := sqlx.ConnectContext(ctx, "postgres", connStr)
-	require.NoError(t, err, "failed to connect to postgres")
-	return db
-}
-
-func ExecuteQuery(ctx context.Context, t *testing.T, conf *testutils.TestConfig, operation string) {
-	t.Helper()
-
-	config := conf.SourceBaseConfig
-	db := connectSource(ctx, t, conf)
+	db, ok := sqlx.ConnectContext(ctx, "postgres", connStr)
+	require.NoError(t, ok, "failed to connect to postgres")
 	defer func() {
 		require.NoError(t, db.Close(), "failed to close postgres connection")
 	}()
@@ -623,59 +613,4 @@ var PostgresTypeMapping = map[string]string{
 	"varbit":           "string",
 	"varchar":          "string",
 	"xml":              "string",
-}
-
-// multiTableSource gives the multi-table CDC suite its tables in the suite's database and reads the
-// LSN out of olake's state and the replication slot's acknowledged position.
-var multiTableSource = &integration.MultiTableSource{
-	Exec: func(ctx context.Context, t *testing.T, conf *testutils.TestConfig, statements ...string) {
-		t.Helper()
-		db := connectSource(ctx, t, conf)
-		defer func() { require.NoError(t, db.Close(), "failed to close postgres connection") }()
-		for _, statement := range statements {
-			_, err := db.ExecContext(ctx, statement)
-			require.NoError(t, err, "failed to execute %s", statement)
-		}
-	},
-	Rows: func(ctx context.Context, t *testing.T, conf *testutils.TestConfig, table string) map[string]string {
-		t.Helper()
-		db := connectSource(ctx, t, conf)
-		defer func() { require.NoError(t, db.Close(), "failed to close postgres connection") }()
-		var rows []struct {
-			ID  int64  `db:"id"`
-			Val string `db:"val"`
-		}
-		require.NoError(t, db.SelectContext(ctx, &rows, fmt.Sprintf("SELECT id, val FROM %s", table)), "failed to read %s", table)
-		out := make(map[string]string, len(rows))
-		for _, row := range rows {
-			out[fmt.Sprint(row.ID)] = row.Val
-		}
-		return out
-	},
-	AckedPosition: func(ctx context.Context, t *testing.T, conf *testutils.TestConfig) (string, bool) {
-		t.Helper()
-		db := connectSource(ctx, t, conf)
-		defer func() { require.NoError(t, db.Close(), "failed to close postgres connection") }()
-		var slot struct {
-			LSN    string `db:"lsn"`
-			Active bool   `db:"active"`
-		}
-		slotName := conf.SourceBaseConfig.Sub("update_method").String("replication_slot")
-		require.NoError(t, db.GetContext(ctx, &slot,
-			"SELECT confirmed_flush_lsn::text AS lsn, active FROM pg_replication_slots WHERE slot_name = $1", slotName),
-			"failed to read replication slot %s", slotName)
-		return slot.LSN, slot.Active
-	},
-	// SavedPosition reads the LSN, the whole of the Postgres global state (waljs.WALState in
-	// drivers/postgres/internal/waljs).
-	SavedPosition: func(t *testing.T, globalState json.RawMessage) string {
-		t.Helper()
-		var global struct {
-			LSN string `json:"lsn"`
-		}
-		require.NoError(t, json.Unmarshal(globalState, &global), "failed to parse the postgres global state %s", globalState)
-		require.NotEmpty(t, global.LSN, "the postgres global state has no lsn: %s", globalState)
-		return global.LSN
-	},
-	RetryCountKey: "retry_count",
 }
