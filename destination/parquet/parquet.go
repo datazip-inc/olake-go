@@ -661,6 +661,28 @@ func (p *Parquet) Type() string {
 	return string(types.Parquet)
 }
 
+// escapePartitionValue renders a partition value as a single path segment. Values come from
+// source data, so a value holding a separator or a dot segment must not move the file out of
+// the table directory: "a/b" stays one directory and ".." cannot climb. Bytes keep their
+// escaped base64 form; everything else is percent-encoded outside the unreserved set,
+// with "." and ".." encoded in full so they cannot act as path segments.
+func escapePartitionValue(value string) string {
+	if value == "." || value == ".." {
+		return strings.ReplaceAll(value, ".", "%2E")
+	}
+	var b strings.Builder
+	for i := 0; i < len(value); i++ {
+		c := value[i]
+		if c >= 'A' && c <= 'Z' || c >= 'a' && c <= 'z' || c >= '0' && c <= '9' ||
+			c == '-' || c == '.' || c == '_' || c == '~' {
+			b.WriteByte(c)
+			continue
+		}
+		fmt.Fprintf(&b, "%%%02X", c)
+	}
+	return b.String()
+}
+
 func (p *Parquet) getPartitionedFilePath(values map[string]any, olakeTimestamp time.Time) string {
 	pattern := p.stream.Self().StreamMetadata.PartitionRegex
 	if pattern == "" {
@@ -712,7 +734,7 @@ func (p *Parquet) getPartitionedFilePath(values map[string]any, olakeTimestamp t
 			if b, isBytes := value.([]byte); isBytes {
 				return url.QueryEscape(base64.StdEncoding.EncodeToString(b))
 			}
-			return fmt.Sprintf("%v", value)
+			return escapePartitionValue(fmt.Sprintf("%v", value))
 		}
 		if colName == "now()" {
 			return granularityFunction(olakeTimestamp)
