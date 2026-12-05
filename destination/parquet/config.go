@@ -62,11 +62,20 @@ func (c *Config) storageKind() string {
 }
 
 func (c *Config) Validate() error {
+	storageType := strings.ToLower(strings.TrimSpace(c.StorageType))
+
+	// Require S3 region whenever an S3 bucket is configured.
+	if (storageType == "" || storageType == "s3") &&
+		strings.TrimSpace(c.Bucket) != "" &&
+		strings.TrimSpace(c.Region) == "" {
+		return fmt.Errorf("s3_region is required when s3_bucket is set")
+	}
+
 	if err := utils.Validate(c); err != nil {
 		return err
 	}
 
-	switch strings.ToLower(strings.TrimSpace(c.StorageType)) {
+	switch storageType {
 	case "azure":
 		return c.validateAzureAuthenticationType()
 	case "", "s3":
