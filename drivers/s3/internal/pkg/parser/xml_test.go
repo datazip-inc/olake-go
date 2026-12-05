@@ -439,7 +439,9 @@ func TestXMLParser_StreamRecords_AttrSameNameAsElementWithText(t *testing.T) {
 	assert.Equal(t, `{"_name":"attr","name":"textval"}`, records[0]["name"])
 }
 
-func TestXMLParser_StreamRecords_OverwriteSiblings(t *testing.T) {
+func TestXMLParser_StreamRecords_RepeatedSiblingsError(t *testing.T) {
+	// A record is a flat map, so a second <tag> sibling would silently overwrite
+	// the first value. The parser must fail instead of dropping data.
 	xmlData := `<root>
 	<item>
 		<tag>a</tag>
@@ -464,12 +466,51 @@ func TestXMLParser_StreamRecords_OverwriteSiblings(t *testing.T) {
 		return nil
 	}
 	err := parser.StreamRecords(ctx, reader, callback)
-	require.NoError(t, err)
-	require.Len(t, records, 2)
-
-	// unique tag is a string, a second sibling overwrites
+	require.Error(t, err)
+	assert.Contains(t, err.Error(), "tag")
+	// the clean first record is delivered before the repeated sibling fails the sync
+	require.Len(t, records, 1)
 	assert.Equal(t, "a", records[0]["tag"])
-	assert.Equal(t, "b", records[1]["tag"])
+}
+
+func TestXMLParser_StreamRecords_RepeatedNestedSiblingsError(t *testing.T) {
+	xmlData := `<root><item><id>1</id><addr><line>first</line><line>second</line></addr></item></root>`
+
+	parser := NewXMLParser(XMLConfig{RowIdentifier: "item"}, types.NewStream("test", "test", nil))
+	var records []map[string]any
+	err := parser.StreamRecords(context.Background(), strings.NewReader(xmlData), func(_ context.Context, record map[string]any) error {
+		records = append(records, record)
+		return nil
+	})
+	require.Error(t, err)
+	assert.Contains(t, err.Error(), "line")
+	assert.Empty(t, records)
+}
+
+func TestXMLParser_InferSchema_RepeatedSiblingsError(t *testing.T) {
+	xmlData := `<root><item><id>1</id><tag>a</tag><tag>b</tag></item></root>`
+
+	parser := NewXMLParser(XMLConfig{RowIdentifier: "item"}, types.NewStream("test", "test", nil))
+	_, err := parser.InferSchema(context.Background(), strings.NewReader(xmlData))
+	require.Error(t, err)
+	assert.Contains(t, err.Error(), "tag")
+}
+
+func TestXMLParser_StreamRecords_UniqueSiblingsControl(t *testing.T) {
+	xmlData := `<root><item id="7"><id>1</id><tag>a</tag><name>x</name></item></root>`
+
+	parser := NewXMLParser(XMLConfig{RowIdentifier: "item"}, types.NewStream("test", "test", nil))
+	var records []map[string]any
+	err := parser.StreamRecords(context.Background(), strings.NewReader(xmlData), func(_ context.Context, record map[string]any) error {
+		records = append(records, record)
+		return nil
+	})
+	require.NoError(t, err)
+	require.Len(t, records, 1)
+	assert.Equal(t, "7", records[0]["_id"])
+	assert.Equal(t, "1", records[0]["id"])
+	assert.Equal(t, "a", records[0]["tag"])
+	assert.Equal(t, "x", records[0]["name"])
 }
 
 func TestXMLParser_StreamRecords_SkipXMLNSAttributes(t *testing.T) {
@@ -651,4 +692,15 @@ func TestXMLParser_StreamRecords_EmptyRecordMidFile(t *testing.T) {
 	assert.Equal(t, "a", records[0]["name"])
 	assert.Empty(t, records[1])
 	assert.Equal(t, "b", records[2]["name"])
+}
+
+func TestXMLParser_DocumentMode_RepeatedSiblingsError(t *testing.T) {
+	xmlData := `<order><line>a</line><line>b</line></order>`
+
+	parser := NewXMLParser(XMLConfig{}, types.NewStream("test", "test", nil))
+	err := parser.StreamRecords(context.Background(), strings.NewReader(xmlData), func(_ context.Context, record map[string]any) error {
+		return nil
+	})
+	require.Error(t, err)
+	assert.Contains(t, err.Error(), "line")
 }
