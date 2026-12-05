@@ -1520,7 +1520,7 @@ func TestParseStringTimestamp(t *testing.T) {
 			expectedErr:     nil,
 		},
 		{
-			name:            "layout 2020-08-17T05:50:22.895Z",
+			name:            "layout 2006-01-02T15:04:05.999999999Z07:00 (RFC3339 fractional seconds)",
 			value:           "2020-08-17T05:50:22.895Z",
 			isTimestampInDB: true,
 			expected:        time.Date(2020, 8, 17, 5, 50, 22, 895000000, time.UTC),
