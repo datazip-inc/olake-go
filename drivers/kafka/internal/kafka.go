@@ -224,6 +224,9 @@ func (k *Kafka) ProduceSampledSchema(ctx context.Context, streamID types.StreamI
 	partitionList := topicDetail.Partitions.Sorted()
 
 	var mu sync.Mutex
+	// messages are resolved one at a time as they stream in, so field
+	// presence is tracked across messages to mark absent fields nullable
+	nullability := typeutils.NewSampleNullability()
 	// get messages from partitions for schema discovery
 	err = utils.Concurrent(ctx, partitionList, len(partitionList), func(ctx context.Context, partitionDetail kadm.PartitionDetail, _ int) error {
 		if partitionDetail.Err != nil {
@@ -264,6 +267,9 @@ func (k *Kafka) ProduceSampledSchema(ctx context.Context, streamID types.StreamI
 				mu.Lock()
 				// resolve data for schema
 				err := typeutils.Resolve(stream, record.Data)
+				if err == nil {
+					nullability.Observe(record.Data)
+				}
 				mu.Unlock()
 				if err != nil {
 					return true, err
@@ -279,6 +285,8 @@ func (k *Kafka) ProduceSampledSchema(ctx context.Context, streamID types.StreamI
 	if err != nil {
 		return nil, fmt.Errorf("failed to fetch schema for topic %s: %w", streamName, err)
 	}
+
+	nullability.Apply(stream)
 
 	stream.SourceDefinedPrimaryKey = types.NewSet(Offset, Partition)
 	return stream, nil
