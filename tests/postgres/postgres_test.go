@@ -2,12 +2,16 @@ package postgres
 
 import (
 	"context"
+	"maps"
+	"os"
+	"slices"
 	"testing"
 
 	"github.com/datazip-inc/olake/tests/testutils"
 	"github.com/datazip-inc/olake/tests/testutils/compatibility"
 	"github.com/datazip-inc/olake/tests/testutils/constants"
 	"github.com/datazip-inc/olake/tests/testutils/integration"
+	"github.com/datazip-inc/olake/tests/testutils/memory"
 	"github.com/datazip-inc/olake/tests/testutils/performance"
 	"github.com/datazip-inc/olake/tests/testutils/require"
 	_ "github.com/lib/pq"
@@ -200,6 +204,47 @@ func TestPostgresPerformance(t *testing.T) {
 	}
 
 	perf.TestPerformance(t)
+}
+
+// TestPostgresMemory runs the memory case OLAKE_MEMORY_TEST_CASE names on the table its seed creates:
+// memory_toast_seed for a toast case, memory_seed otherwise.
+// One case per run: memory-tests.yml gives each a runner of its own, since a sync beside another measures
+// the contention.
+func TestPostgresMemory(t *testing.T) {
+	// One entry per writer, table and case of the memory-tests.yml matrix, keyed <writer>_<table>_<case>.
+	testCases := map[string]memory.TestHandler{
+		"legacy_normal_full_refresh": {SyncMode: "full_refresh", BackfillMemoryLimitMiB: 2800},
+		"legacy_normal_cdc":          {SyncMode: "cdc", BackfillMemoryLimitMiB: 2800, ChangesMemoryLimitMiB: 2700},
+		"legacy_normal_incremental":  {SyncMode: "incremental", BackfillMemoryLimitMiB: 2800, ChangesMemoryLimitMiB: 2700},
+
+		"arrow_normal_full_refresh": {SyncMode: "full_refresh", UseArrowWriter: true, BackfillMemoryLimitMiB: 10000},
+		"arrow_normal_cdc":          {SyncMode: "cdc", UseArrowWriter: true, BackfillMemoryLimitMiB: 10000, ChangesMemoryLimitMiB: 8000},
+		"arrow_normal_incremental":  {SyncMode: "incremental", UseArrowWriter: true, BackfillMemoryLimitMiB: 10000, ChangesMemoryLimitMiB: 8000},
+
+		"legacy_toast_full_refresh": {SyncMode: "full_refresh", Toast: true, BackfillMemoryLimitMiB: 12000},
+		"legacy_toast_cdc":          {SyncMode: "cdc", Toast: true, BackfillMemoryLimitMiB: 12000, ChangesMemoryLimitMiB: 11000},
+	}
+	name := os.Getenv(memoryCaseEnvVar)
+	memoryTest, ok := testCases[name]
+	require.Truef(t, ok, "%s supports only %v, got %q", memoryCaseEnvVar, slices.Sorted(maps.Keys(testCases)), name)
+
+	cfg, err := testutils.NewTestConfig(t, constants.Postgres, "public", ExecuteQuery)
+	require.NoError(t, err, "failed to build the test config")
+	// Read by the incremental case only.
+	cfg.CursorField = "col_ts"
+
+	seed := "memory_seed"
+	if memoryTest.Toast {
+		seed = "memory_toast_seed"
+		require.NoError(t, integration.EnablePreserveToastValues(cfg), "failed to turn on preserve_toast_values")
+	}
+	cfg.ExecuteQuery(t.Context(), t, cfg, seed)
+	// Every case needs the slot, since source.json selects CDC. It is made after the seed, so that the cdc
+	// case's slot advance does not decode the seed's WAL.
+	createReplicationSlot(t, cfg)
+
+	memoryTest.TestConfig = cfg
+	memoryTest.TestMemory(t)
 }
 
 // TestPostgresCompatibility pins the backward-compatibility contract: the same scenarios run twice in

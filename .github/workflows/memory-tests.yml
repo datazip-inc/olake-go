@@ -1,0 +1,120 @@
+name: Memory Tests
+
+# TODO: temporary workflow of its own so the memory test runs and re-runs apart from the integration
+# tests; fold it back into tests.yml as a job on the PRs the performance job runs on,
+# github.head_ref == 'staging' && github.base_ref == 'master'.
+on:
+  pull_request:
+    branches:
+      - "staging"
+
+# A new push to a PR cancels that PR's older run, as in tests.yml.
+concurrency:
+  group: memory-tests-${{ github.event.pull_request.number || github.run_id }}
+  cancel-in-progress: true
+
+jobs:
+  preflight:
+    name: Pre-Validation
+    uses: ./.github/workflows/test-preflight.yml
+    permissions:
+      contents: read
+      pull-requests: read
+      packages: read
+      statuses: read
+    secrets: inherit
+
+  # One runner per case, so no other sync shares its memory and CPU: a sync beside another measures the
+  # contention. Each case seeds its table and runs every sync under a hardcoded limit, against the local stack.
+  memory-tests:
+    name: Memory Test ${{ matrix.driver }} ${{ matrix.writer }} ${{ matrix.table }} ${{ matrix.case }}
+    needs: preflight
+    if: needs.preflight.outputs.drivers != '[]'
+    runs-on: ubuntu-latest
+    timeout-minutes: 45
+    strategy:
+      fail-fast: false
+      matrix:
+        driver: [postgres]
+        writer: [legacy, arrow]
+        table: [normal, toast]
+        case: [full_refresh, cdc, incremental]
+        exclude:
+          - writer: arrow
+            table: toast
+          - table: toast
+            case: incremental
+    steps:
+      - name: Checkout code
+        uses: actions/checkout@v7
+        with:
+          fetch-depth: 0
+
+      # The iceberg catalog's postgres runs as uid 999 and has to own its bind mount.
+      - name: Set up Data Directories
+        run: |
+          sudo mkdir -p destination/iceberg/local-test/data/{postgres-data,minio-data,ivy-cache}
+          sudo chown -R 999:999 destination/iceberg/local-test/data
+          sudo chmod -R 777 destination/iceberg/local-test/data
+
+      - name: Restore driver external dependencies
+        uses: ./.github/actions/driver-deps
+
+      # Bounded so a wedged pull is a killed step rather than the job's whole budget.
+      - name: Start containers
+        id: containers
+        background: true
+        timeout-minutes: 15
+        run: make ${{ matrix.make_vars }} -j2 --output-sync=target olake.${{ matrix.driver }}.up olake.destination.all.up
+
+      - name: Set up Docker Buildx
+        uses: ./.github/actions/buildx
+
+      - name: Restore Iceberg writer jar
+        uses: ./.github/actions/iceberg-jar
+
+      - name: Build driver image
+        id: image
+        background: true
+        timeout-minutes: 20
+        run: make docker.${{ matrix.driver }}.build DOCKER_BUILD="docker buildx build --progress=plain --cache-from type=gha,scope=olake-base --cache-from type=gha,scope=olake-${{ matrix.driver }} --load"
+
+      - name: Set up Go
+        uses: actions/setup-go@v4
+        with:
+          go-version-file: "go.mod"
+          cache: false
+
+      - name: Restore shared Go caches
+        uses: ./.github/actions/go-caches
+
+      - name: Install Dependencies
+        id: go-build
+        timeout-minutes: 15
+        run: make test.build.${{ matrix.driver }}
+
+      - name: Wait for background jobs
+        wait: [containers, image, go-build]
+
+      - name: Wait for source + destination readiness
+        timeout-minutes: 3
+        run: make ${{ matrix.make_vars }} -j2 --output-sync=target olake.${{ matrix.driver }}.wait olake.destination.all.wait
+
+      # Serial, once: olake processes reaching a fresh catalog race each other's CREATE TABLE on
+      # iceberg_tables, and the harness has no runtime fallback for that.
+      - name: Check destination (bootstrap Iceberg catalog)
+        run: |
+          set -euo pipefail
+          echo "Bootstrapping Iceberg catalog via '${{ matrix.driver }}'..."
+          docker run --rm \
+            -v "$PWD/tests/testdata:/testdata" \
+            --add-host host.docker.internal:host-gateway \
+            -e TELEMETRY_DISABLED=true \
+            "olakego/source-${{ matrix.driver }}:local" \
+            check --destination /testdata/iceberg/iceberg_s3_destination.json
+
+      - name: Run memory tests
+        env:
+          OLAKE_PRE_BUILT_IMAGE: olakego/source-${{ matrix.driver }}:local
+          OLAKE_MEMORY_TEST_CASE: ${{ matrix.writer }}_${{ matrix.table }}_${{ matrix.case }}
+        run: make test.memory.${{ matrix.driver }}

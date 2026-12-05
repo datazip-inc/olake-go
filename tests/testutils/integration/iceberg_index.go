@@ -267,7 +267,7 @@ func (th *TestHandler) testIcebergRebuildIndexFromScratch(ctx context.Context, t
 func (th *TestHandler) TestUnchangedToastRecovery(t *testing.T) {
 	ctx := t.Context()
 	testTable := th.GetTableName()
-	require.NoError(t, enablePreserveToastValues(th.TestConfig), "failed enabling preserve_toast_values")
+	require.NoError(t, EnablePreserveToastValues(th.TestConfig), "failed enabling preserve_toast_values")
 
 	toastValue := strings.Repeat("t", ToastValueLength)
 	testCases := []struct {
@@ -306,8 +306,8 @@ func (th *TestHandler) TestUnchangedToastRecovery(t *testing.T) {
 	th.ExecuteQuery(ctx, t, th.TestConfig, "drop")
 }
 
-// enablePreserveToastValues turns preserve_toast_values on in the suite's own copy of source.json.
-func enablePreserveToastValues(config *testutils.TestConfig) error {
+// EnablePreserveToastValues turns preserve_toast_values on in the suite's own copy of source.json.
+func EnablePreserveToastValues(config *testutils.TestConfig) error {
 	return testutils.EditJSONFile(config.GetFilePath("source.json"), func(doc map[string]interface{}) error {
 		updateMethod, ok := doc["update_method"].(map[string]interface{})
 		if !ok {
