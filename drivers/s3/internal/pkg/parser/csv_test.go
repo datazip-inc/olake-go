@@ -471,3 +471,89 @@ func TestCSVParser_StreamRecords_ColumnMissingFromSchema(t *testing.T) {
 	assert.Nil(t, records[1]["active"], "empty boolean unknown cell is null")
 	assert.Nil(t, records[1]["created"], "empty timestamp unknown cell is null")
 }
+
+func TestCSVParser_InferSchema_DuplicateHeader(t *testing.T) {
+	csvData := "id,id,name\n1,2,x\n3,4,y\n"
+
+	config := CSVConfig{
+		Delimiter: ",",
+		HasHeader: true,
+		SkipRows:  0,
+	}
+
+	stream := types.NewStream("test", "test", nil)
+	parser := NewCSVParser(config, stream)
+
+	_, err := parser.InferSchema(context.Background(), strings.NewReader(csvData))
+	require.Error(t, err)
+	assert.Contains(t, err.Error(), `duplicate column name "id"`)
+}
+
+func TestCSVParser_StreamRecords_DuplicateHeader(t *testing.T) {
+	csvData := "id,id,name\n1,2,x\n3,4,y\n"
+
+	config := CSVConfig{
+		Delimiter: ",",
+		HasHeader: true,
+		SkipRows:  0,
+	}
+
+	stream := types.NewStream("test", "test", nil)
+	stream.UpsertField("id", types.Int64, true, false)
+	stream.UpsertField("name", types.String, true, false)
+	parser := NewCSVParser(config, stream)
+
+	records := []map[string]any{}
+	err := parser.StreamRecords(context.Background(), strings.NewReader(csvData), func(_ context.Context, record map[string]any) error {
+		records = append(records, record)
+		return nil
+	})
+	require.Error(t, err)
+	assert.Contains(t, err.Error(), `duplicate column name "id"`)
+	assert.Empty(t, records, "no record should be emitted for a file with duplicate headers")
+}
+
+func TestCSVParser_DuplicateEmptyHeader(t *testing.T) {
+	csvData := ",,name\n1,2,x\n"
+
+	config := CSVConfig{
+		Delimiter: ",",
+		HasHeader: true,
+		SkipRows:  0,
+	}
+
+	stream := types.NewStream("test", "test", nil)
+	parser := NewCSVParser(config, stream)
+
+	_, err := parser.InferSchema(context.Background(), strings.NewReader(csvData))
+	require.Error(t, err)
+	assert.Contains(t, err.Error(), `duplicate column name ""`)
+}
+
+func TestCSVParser_UniqueHeadersStillWork(t *testing.T) {
+	csvData := "id,other_id,name\n1,2,x\n3,4,y\n"
+
+	config := CSVConfig{
+		Delimiter: ",",
+		HasHeader: true,
+		SkipRows:  0,
+	}
+
+	stream := types.NewStream("test", "test", nil)
+	parser := NewCSVParser(config, stream)
+
+	result, err := parser.InferSchema(context.Background(), strings.NewReader(csvData))
+	require.NoError(t, err)
+	assert.ElementsMatch(t, []string{"id", "other_id", "name"}, result.Schema.ColumnNames())
+
+	records := []map[string]any{}
+	err = parser.StreamRecords(context.Background(), strings.NewReader(csvData), func(_ context.Context, record map[string]any) error {
+		records = append(records, record)
+		return nil
+	})
+	require.NoError(t, err)
+	require.Len(t, records, 2)
+	assert.Equal(t, "x", records[0]["name"])
+	assert.NotNil(t, records[0]["id"])
+	assert.NotNil(t, records[0]["other_id"])
+}
