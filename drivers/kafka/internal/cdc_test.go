@@ -168,6 +168,9 @@ func TestKafkaStreamChanges(t *testing.T) {
 		// messages go to the test's topic in this order; a nil value is a tombstone.
 		messages [][]byte
 		want     []abstract.CDCChange
+		// wantErrContains, when set, is a substring the StreamChanges error must carry; the
+		// changes in want are the ones emitted before the failure.
+		wantErrContains string
 	}{
 		{
 			name:     "streams a message",
@@ -190,6 +193,22 @@ func TestKafkaStreamChanges(t *testing.T) {
 			want: []abstract.CDCChange{
 				{Kind: "create", Data: map[string]any{"id": json.Number("1"), "name": "alice", Partition: int32(0), Offset: int64(1)}},
 			},
+		},
+		{
+			// A message that cannot be parsed must fail the sync: skipping it would still
+			// commit its offset, losing the record for good. The valid message ahead of it
+			// is emitted before the failure.
+			name:     "fails on an unparseable message",
+			messages: [][]byte{alice, []byte("not-json")},
+			want: []abstract.CDCChange{
+				{Kind: "create", Data: map[string]any{"id": json.Number("1"), "name": "alice", Partition: int32(0), Offset: int64(0)}},
+			},
+			wantErrContains: "offset 1",
+		},
+		{
+			name:            "fails on a json array message",
+			messages:        [][]byte{[]byte("[1,2,3]")},
+			wantErrContains: "offset 0",
 		},
 	}
 	for _, tc := range testCases {
@@ -214,6 +233,12 @@ func TestKafkaStreamChanges(t *testing.T) {
 				got = append(got, abstract.CDCChange{Kind: change.Kind, Data: change.Data})
 				return nil
 			})
+			if tc.wantErrContains != "" {
+				require.Error(t, err)
+				require.Contains(t, err.Error(), tc.wantErrContains)
+				require.Equal(t, tc.want, got)
+				return
+			}
 			require.NoError(t, err)
 			require.NoError(t, k.PostCDC(t.Context(), 0))
 			require.Equal(t, tc.want, got)

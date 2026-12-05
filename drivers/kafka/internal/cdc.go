@@ -116,7 +116,7 @@ func (k *Kafka) StreamChanges(ctx context.Context, readerID int, metadataStates 
 		}
 	}()
 
-	err = k.processKafkaMessages(ctx, reader, func(record types.KafkaRecord) (bool, error) {
+	err = k.processKafkaMessages(ctx, reader, true, func(record types.KafkaRecord) (bool, error) {
 		// get current partition metadata and key
 		currentPartitionKey := types.PartitionKey{Topic: record.Message.Topic, Partition: record.Message.Partition}
 		currentPartitionMeta, exists := k.readerManager.GetPartitionMeta(kafkapkg.PartitionMetadataKey(record.Message.Topic, record.Message.Partition))
@@ -338,7 +338,10 @@ func (k *Kafka) PostCDC(ctx context.Context, readerIdx int) error {
 
 // processKafkaMessages processes messages from a Kafka reader
 // until stopProcessFn signals stop, a rebalance is detected, or the poll times out (reader caught up).
-func (k *Kafka) processKafkaMessages(ctx context.Context, reader *kgo.Client, stopProcessFn func(record types.KafkaRecord) (bool, error)) error {
+// With failOnParseError set, a message parseKafkaData cannot parse fails the run instead of being
+// skipped: the CDC path sets it, because skipping would still advance the partition offset past a
+// message the destination never saw. Discover sampling leaves it unset, since it commits no offsets.
+func (k *Kafka) processKafkaMessages(ctx context.Context, reader *kgo.Client, failOnParseError bool, stopProcessFn func(record types.KafkaRecord) (bool, error)) error {
 	var iter *kgo.FetchesRecordIter
 
 	for {
@@ -381,6 +384,10 @@ func (k *Kafka) processKafkaMessages(ctx context.Context, reader *kgo.Client, st
 			message := iter.Next()
 			data, key, keyFields, err := k.parseKafkaData(message)
 			if err != nil {
+				if failOnParseError {
+					return fmt.Errorf("%w: failed to parse message of topic %s, partition %d, offset %d: %w",
+						constants.ErrNonRetryable, message.Topic, message.Partition, message.Offset, err)
+				}
 				logger.Warnf("failed to parse message of topic: %s, partition: %d, offset %d, error: %s", message.Topic, message.Partition, message.Offset, err)
 			} else if data != nil {
 				// data map will be nil (in cases like null and unparseable message values) so nil check is required

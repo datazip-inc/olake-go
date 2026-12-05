@@ -258,7 +258,7 @@ func (k *Kafka) ProduceSampledSchema(ctx context.Context, streamID types.StreamI
 
 		messageCount := 0
 
-		_ = k.processKafkaMessages(ctx, reader, func(record types.KafkaRecord) (bool, error) {
+		_ = k.processKafkaMessages(ctx, reader, false, func(record types.KafkaRecord) (bool, error) {
 			messageCount++
 			if record.Data != nil {
 				mu.Lock()
