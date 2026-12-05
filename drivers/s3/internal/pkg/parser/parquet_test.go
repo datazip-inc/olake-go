@@ -20,6 +20,14 @@ import (
 	"github.com/stretchr/testify/require"
 )
 
+// mustConvertValue converts a parquet value for tests that expect conversion to succeed.
+func mustConvertValue(t *testing.T, val pq.Value, fieldType pq.Type) interface{} {
+	t.Helper()
+	converted, err := parquetValueToInterfaceWithType(val, fieldType)
+	require.NoError(t, err)
+	return converted
+}
+
 func TestMapParquetTypeToOlake_LogicalTypes(t *testing.T) {
 	// Covers every logical type the mapper handles: integers (signed/unsigned,
 	// all bit widths), decimal (all backings), date, timestamp (all precisions),
@@ -187,7 +195,7 @@ func TestParquetValueToInterfaceWithType_Date(t *testing.T) {
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
 			val := pq.Int32Value(tt.days)
-			result := parquetValueToInterfaceWithType(val, dateType)
+			result := mustConvertValue(t, val, dateType)
 			resultTime, ok := result.(time.Time)
 			require.True(t, ok, "Date should return time.Time, got %T", result)
 			assert.True(t, tt.expected.Equal(resultTime), tt.description)
@@ -272,7 +280,7 @@ func TestParquetValueToInterfaceWithType_Timestamp(t *testing.T) {
 		t.Run(tt.name, func(t *testing.T) {
 			val := pq.Int64Value(tt.rawValue)
 			pqType := tt.createSchema()
-			result := parquetValueToInterfaceWithType(val, pqType)
+			result := mustConvertValue(t, val, pqType)
 
 			resultTime, ok := result.(time.Time)
 			require.True(t, ok, "Result should be a time.Time, got %T", result)
@@ -365,7 +373,7 @@ func TestParquetValueToInterfaceWithType_Time(t *testing.T) {
 			}
 
 			pqType := tt.createSchema()
-			result := parquetValueToInterfaceWithType(val, pqType)
+			result := mustConvertValue(t, val, pqType)
 
 			resultInt, ok := result.(int64)
 			require.True(t, ok, "Time should return an int64, got %T", result)
@@ -408,7 +416,7 @@ func TestParquetValueToInterfaceWithType_Int96(t *testing.T) {
 		t.Run(tt.name, func(t *testing.T) {
 			i96 := deprecated.Int64ToInt96(tt.nanosOfDay)
 			i96[2] = tt.julianDay
-			result := parquetValueToInterfaceWithType(pq.Int96Value(i96), pq.Int96Type)
+			result := mustConvertValue(t, pq.Int96Value(i96), pq.Int96Type)
 
 			resultTime, ok := result.(time.Time)
 			require.True(t, ok, "Int96 should return time.Time, got %T", result)
@@ -426,7 +434,7 @@ func TestParquetValueToInterfaceWithType_UUID(t *testing.T) {
 	uuidType := schema.Fields()[0].Type()
 
 	raw := []byte{0x10, 0x11, 0x12, 0x13, 0x14, 0x15, 0x16, 0x17, 0x18, 0x19, 0x1a, 0x1b, 0x1c, 0x1d, 0x1e, 0x1f}
-	result := parquetValueToInterfaceWithType(pq.FixedLenByteArrayValue(raw), uuidType)
+	result := mustConvertValue(t, pq.FixedLenByteArrayValue(raw), uuidType)
 
 	resultStr, ok := result.(string)
 	require.True(t, ok, "UUID should return a string, got %T", result)
@@ -440,7 +448,7 @@ func TestParquetValueToInterfaceWithType_JSON(t *testing.T) {
 	jsonType := schema.Fields()[0].Type()
 
 	raw := []byte(`{"name":"alice","age":30}`)
-	result := parquetValueToInterfaceWithType(
+	result := mustConvertValue(t,
 		pq.ByteArrayValue(raw),
 		jsonType,
 	)
@@ -475,7 +483,7 @@ func TestParquetValueToInterfaceWithType_UnsignedIntegers(t *testing.T) {
 
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
-			result := parquetValueToInterfaceWithType(tt.val, fieldType(tt.bitWidth))
+			result := mustConvertValue(t, tt.val, fieldType(tt.bitWidth))
 			assert.Equal(t, tt.expected, result, tt.name)
 		})
 	}
@@ -503,7 +511,7 @@ func TestParquetValueToInterfaceWithType_StringFamily(t *testing.T) {
 
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
-			result := parquetValueToInterfaceWithType(tt.value, fieldType(tt.node))
+			result := mustConvertValue(t, tt.value, fieldType(tt.node))
 			resultStr, ok := result.(string)
 			require.True(t, ok, "%s should return a string, got %T", tt.name, result)
 			assert.Equal(t, tt.expected, resultStr, tt.name)
@@ -649,7 +657,7 @@ func TestParquetValueToInterfaceWithType_Decimal(t *testing.T) {
 	})
 	decimalType := schema.Fields()[0].Type()
 
-	result := parquetValueToInterfaceWithType(pq.Int64Value(12345), decimalType)
+	result := mustConvertValue(t, pq.Int64Value(12345), decimalType)
 
 	want, err := typeutils.ReformatValue(types.DecimalOf(10, 2), "123.45")
 	require.NoError(t, err)
@@ -708,7 +716,7 @@ func TestParquetValueToInterfaceWithType_ByteArray(t *testing.T) {
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
 			val := pq.ByteArrayValue(tt.data)
-			result := parquetValueToInterfaceWithType(val, pq.ByteArrayType)
+			result := mustConvertValue(t, val, pq.ByteArrayType)
 
 			assert.True(t, tt.checkType(result), tt.description)
 			if tt.expected != "" {
@@ -808,7 +816,7 @@ func TestParquetValueToInterfaceWithType_PhysicalTypes(t *testing.T) {
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
 			val := tt.createValue()
-			result := parquetValueToInterfaceWithType(val, tt.pqType)
+			result := mustConvertValue(t, val, tt.pqType)
 
 			assert.True(t, tt.checkType(result), tt.description)
 			if tt.expected != nil {
@@ -1288,13 +1296,13 @@ func TestParquetValueToInterfaceWithType_Int96StateGate(t *testing.T) {
 	i96[2] = 2460477 // 2024-06-15
 
 	constants.LoadedStateVersion = parquetTypeStateVersion - 1
-	legacy := parquetValueToInterfaceWithType(pq.Int96Value(i96), pq.Int96Type)
+	legacy := mustConvertValue(t, pq.Int96Value(i96), pq.Int96Type)
 	_, isString := legacy.(string)
 	require.True(t, isString, "state < 7 must emit the raw Int96 string, got %T", legacy)
 	assert.Equal(t, pq.Int96Value(i96).String(), legacy, "must match the pre-gate string output")
 
 	constants.LoadedStateVersion = parquetTypeStateVersion
-	gated := parquetValueToInterfaceWithType(pq.Int96Value(i96), pq.Int96Type)
+	gated := mustConvertValue(t, pq.Int96Value(i96), pq.Int96Type)
 	_, isTime := gated.(time.Time)
 	require.True(t, isTime, "state >= 7 must emit time.Time, got %T", gated)
 }
@@ -1312,12 +1320,12 @@ func TestUnsigned32StateGate(t *testing.T) {
 	constants.LoadedStateVersion = parquetTypeStateVersion - 1
 	assert.Equal(t, types.Int32, mapParquetTypeToOlake(u32), "state < 7 must keep the Int32 schema")
 	// Pre-gate builds took the physical path, which widened to int64 and left the sign wrapped.
-	assert.Equal(t, int64(-2147483648), parquetValueToInterfaceWithType(stored, u32),
+	assert.Equal(t, int64(-2147483648), mustConvertValue(t, stored, u32),
 		"state < 7 must keep the signed, widened value pre-gate builds emitted")
 
 	constants.LoadedStateVersion = parquetTypeStateVersion
 	assert.Equal(t, types.Int64, mapParquetTypeToOlake(u32), "state >= 7 must widen to Int64")
-	assert.Equal(t, int64(2147483648), parquetValueToInterfaceWithType(stored, u32),
+	assert.Equal(t, int64(2147483648), mustConvertValue(t, stored, u32),
 		"state >= 7 must reinterpret the bits as unsigned")
 }
 
@@ -1331,15 +1339,15 @@ func TestNativeWidthStateGate(t *testing.T) {
 	f32 := pq.FloatValue(3.14)
 
 	constants.LoadedStateVersion = parquetTypeStateVersion - 1
-	assert.Equal(t, int64(-32768), parquetValueToInterfaceWithType(i32, pq.Int32Type),
+	assert.Equal(t, int64(-32768), mustConvertValue(t, i32, pq.Int32Type),
 		"state < 7 must keep the widened int64")
-	assert.Equal(t, float64(float32(3.14)), parquetValueToInterfaceWithType(f32, pq.FloatType),
+	assert.Equal(t, float64(float32(3.14)), mustConvertValue(t, f32, pq.FloatType),
 		"state < 7 must keep the widened float64")
 
 	constants.LoadedStateVersion = parquetTypeStateVersion
-	assert.Equal(t, int32(-32768), parquetValueToInterfaceWithType(i32, pq.Int32Type),
+	assert.Equal(t, int32(-32768), mustConvertValue(t, i32, pq.Int32Type),
 		"state >= 7 must keep the native int32")
-	assert.Equal(t, float32(3.14), parquetValueToInterfaceWithType(f32, pq.FloatType),
+	assert.Equal(t, float32(3.14), mustConvertValue(t, f32, pq.FloatType),
 		"state >= 7 must keep the native float32")
 }
 
@@ -1487,4 +1495,109 @@ func BenchmarkStreamRecords(b *testing.B) {
 			b.ReportMetric(float64(numRows)*float64(b.N)/b.Elapsed().Seconds(), "rows/s")
 		})
 	}
+}
+
+// TestParquetParser_DecimalOverflowFailsSync pins the fix for decimal values wider than the
+// declared precision: conversion must fail the sync with the column named instead of writing
+// NULL for the value while the sync reports success.
+func TestParquetParser_DecimalOverflowFailsSync(t *testing.T) {
+	writeFile := func(precision int, unscaled ...int64) []byte {
+		schema := pq.NewSchema("test", pq.Group{
+			"id":     pq.Leaf(pq.Int64Type),
+			"amount": pq.Decimal(2, precision, pq.Int64Type),
+		})
+		var buf bytes.Buffer
+		writer := pq.NewWriter(&buf, schema)
+		rows := make([]pq.Row, 0, len(unscaled))
+		for i, value := range unscaled {
+			// Row values follow schema field order: amount, then id.
+			rows = append(rows, pq.Row{pq.Int64Value(value), pq.Int64Value(int64(i + 1))})
+		}
+		_, err := writer.WriteRows(rows)
+		require.NoError(t, err)
+		require.NoError(t, writer.Close())
+		return buf.Bytes()
+	}
+	stream := func(data []byte) ([]map[string]any, error) {
+		parser := NewParquetParser(ParquetConfig{}, types.NewStream("test", "test", nil))
+		var records []map[string]any
+		err := parser.StreamRecords(context.Background(), bytes.NewReader(data),
+			func(_ context.Context, record map[string]any) error {
+				records = append(records, record)
+				return nil
+			})
+		return records, err
+	}
+
+	// 123456.78 carries 8 digits against a precision of 5: the sync must fail, not emit NULL.
+	records, err := stream(writeFile(5, 12345678))
+	require.Error(t, err)
+	require.Contains(t, err.Error(), "amount")
+	require.Contains(t, err.Error(), "does not fit")
+	require.Empty(t, records)
+
+	// A bad value in a later row fails the sync too, after the good row streamed.
+	_, err = stream(writeFile(5, 12345, -12345678))
+	require.Error(t, err)
+	require.Contains(t, err.Error(), "does not fit")
+
+	// The same value under a precision that holds it converts normally.
+	records, err = stream(writeFile(10, 12345678))
+	require.NoError(t, err)
+	require.Len(t, records, 1)
+	require.Equal(t, "123456.78", fmt.Sprintf("%v", records[0]["amount"]))
+}
+
+// TestParquetParser_NestedDecimalConversion covers decimals nested inside groups.
+// Reconstruction renders an INT64-backed decimal as a float64 of its scaled value, which the
+// conversion used to reject and write as NULL for every nested decimal, valid or not. A
+// fitting value must convert exactly, and a value wider than the declared precision must fail
+// the sync.
+func TestParquetParser_NestedDecimalConversion(t *testing.T) {
+	type row struct {
+		ID int64 `parquet:"id"`
+		S  struct {
+			Amount int64 `parquet:"amount"`
+		} `parquet:"s"`
+		Amounts []int64 `parquet:"amounts"`
+	}
+	writeFile := func(precision int, amount int64) []byte {
+		schema := pq.NewSchema("test", pq.Group{
+			"id": pq.Int(64),
+			"s": pq.Group{
+				"amount": pq.Decimal(2, precision, pq.Int64Type),
+			},
+			"amounts": pq.List(pq.Decimal(2, precision, pq.Int64Type)),
+		})
+		var buf bytes.Buffer
+		writer := pq.NewGenericWriter[row](&buf, schema)
+		var r row
+		r.ID = 1
+		r.S.Amount = amount
+		r.Amounts = []int64{amount}
+		_, err := writer.Write([]row{r})
+		require.NoError(t, err)
+		require.NoError(t, writer.Close())
+		return buf.Bytes()
+	}
+	stream := func(data []byte) ([]map[string]any, error) {
+		parser := NewParquetParser(ParquetConfig{}, types.NewStream("test", "test", nil))
+		var records []map[string]any
+		err := parser.StreamRecords(context.Background(), bytes.NewReader(data),
+			func(_ context.Context, record map[string]any) error {
+				records = append(records, record)
+				return nil
+			})
+		return records, err
+	}
+
+	records, err := stream(writeFile(10, 12345))
+	require.NoError(t, err)
+	require.Len(t, records, 1)
+	require.Equal(t, "123.45", fmt.Sprintf("%v", records[0]["s"].(map[string]any)["amount"]))
+	require.Equal(t, "123.45", fmt.Sprintf("%v", records[0]["amounts"].([]any)[0]))
+
+	_, err = stream(writeFile(5, 12345678))
+	require.Error(t, err)
+	require.Contains(t, err.Error(), "does not fit")
 }

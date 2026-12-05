@@ -1195,6 +1195,75 @@ func buildEvolvedParquetFile(t *testing.T, startID int64, vals rowValues, exclud
 	return writeParquetRows(t, pq.NewSchema("s3_parquet_row", group), rows)
 }
 
+// decimalOverflowRow is one row of the file buildDecimalOverflowParquetFile renders.
+type decimalOverflowRow struct {
+	ID     int64 `parquet:"id"`
+	Amount int64 `parquet:"amount"`
+}
+
+// buildDecimalOverflowParquetFile renders a file whose amount column is DECIMAL(5,2) but
+// whose second row holds 123456.78, wider than the declared precision. A sync over it must
+// fail on that value instead of landing a NULL for it. The first row fits, so the failure
+// cannot be read as the file being unreadable.
+func buildDecimalOverflowParquetFile(t *testing.T, startID int64, _ rowValues, _ []string) []byte {
+	t.Helper()
+	schema := pq.NewSchema("s3_decimal_overflow_row", pq.Group{
+		"id":     pq.Int(64),
+		"amount": pq.Decimal(2, 5, pq.Int64Type),
+	})
+
+	var buf bytes.Buffer
+	writer := pq.NewGenericWriter[decimalOverflowRow](&buf, schema)
+	_, err := writer.Write([]decimalOverflowRow{
+		{ID: startID, Amount: 12345},
+		{ID: startID + 1, Amount: 12345678},
+	})
+	require.NoError(t, err, "failed to write parquet rows")
+	require.NoError(t, writer.Close(), "failed to close parquet writer")
+	return buf.Bytes()
+}
+
+// nestedDecimalRow is one row of the file buildNestedDecimalParquetFile renders: a
+// DECIMAL(10,2) inside a struct and the same decimal as a list element.
+type nestedDecimalRow struct {
+	ID int64 `parquet:"id"`
+	S  struct {
+		Amount int64 `parquet:"amount"`
+	} `parquet:"s"`
+	Amounts []int64 `parquet:"amounts"`
+}
+
+// buildNestedDecimalParquetFile renders rowsPerFile rows carrying 123.45 in both nested
+// decimal spots. Reconstruction renders an INT64-backed nested decimal as a float64 of its
+// scaled value, so these rows pin the conversion recovering 123.45 exactly instead of
+// landing NULL.
+func buildNestedDecimalParquetFile(t *testing.T, startID int64, _ rowValues, _ []string) []byte {
+	t.Helper()
+	schema := pq.NewSchema("s3_nested_decimal_row", pq.Group{
+		"id": pq.Int(64),
+		"s": pq.Group{
+			"amount": pq.Decimal(2, 10, pq.Int64Type),
+		},
+		"amounts": pq.List(pq.Decimal(2, 10, pq.Int64Type)),
+	})
+
+	rows := make([]nestedDecimalRow, 0, rowsPerFile)
+	for i := int64(0); i < rowsPerFile; i++ {
+		var row nestedDecimalRow
+		row.ID = startID + i
+		row.S.Amount = 12345
+		row.Amounts = []int64{12345}
+		rows = append(rows, row)
+	}
+
+	var buf bytes.Buffer
+	writer := pq.NewGenericWriter[nestedDecimalRow](&buf, schema)
+	_, err := writer.Write(rows)
+	require.NoError(t, err, "failed to write parquet rows")
+	require.NoError(t, writer.Close(), "failed to close parquet writer")
+	return buf.Bytes()
+}
+
 // decimalToFixedBytes renders the unscaled integer as the 16 byte big-endian two's
 // complement layout a FIXED_LEN_BYTE_ARRAY decimal column carries.
 func decimalToFixedBytes(unscaled int32) [16]byte {

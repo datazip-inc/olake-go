@@ -1,7 +1,10 @@
 package s3
 
 import (
+	"context"
+	"fmt"
 	"testing"
+	"time"
 
 	"github.com/datazip-inc/olake/tests/testutils"
 	"github.com/datazip-inc/olake/tests/testutils/compatibility"
@@ -140,6 +143,85 @@ func TestS3DecimalSync(t *testing.T) {
 			})
 		}
 	}
+}
+
+// TestS3ParquetDecimalCases covers the two Parquet decimal shapes the main seed cannot carry:
+// a value wider than its declared precision, which must fail the sync, and decimals nested in
+// a struct and a list, which must land with their exact value. Each case seeds its own file,
+// discovers its schema from that file and syncs to the Parquet destination, since the committed
+// catalog templates describe only the main seed.
+func TestS3ParquetDecimalCases(t *testing.T) {
+	t.Parallel()
+	ctx := t.Context()
+
+	var variant S3TestVariant
+	for _, v := range S3TestVariants {
+		if v.Name == "Parquet" {
+			variant = v
+		}
+	}
+	require.Equal(t, "parquet", variant.DataFormat, "parquet variant not found")
+
+	cfg := s3TestConfig(t, variant)
+	table := cfg.GetTableName()
+	defer func() {
+		if testutils.KeepTestData() {
+			return
+		}
+		cfg.ExecuteQuery(context.WithoutCancel(ctx), t, cfg, "drop")
+		if err := testutils.DeleteParquetTable(t, cfg.DestinationDB, table); err != nil {
+			t.Logf("cleanup: failed to reset the parquet table: %v", err)
+		}
+	}()
+
+	// seedAndDiscover replaces the stream's files with one file build renders, then points
+	// the catalog at the schema discover reads from it, isolated to this suite's destination.
+	seedAndDiscover := func(build buildFileFn) {
+		t.Helper()
+		cfg.ExecuteQuery(ctx, t, cfg, "create")
+		cfg.ExecuteQuery(ctx, t, cfg, "clean")
+		src := variant.source(t, cfg)
+		variant.putFile(ctx, t, src, src.prefix+"/"+table+"/", "decimal_1", build, 1, seedValues, false, false, nil)
+
+		code, out, err := testutils.RunOlake(ctx, t, cfg, testutils.DiscoverArgs()...)
+		if err != nil || code != 0 {
+			t.Fatal(testutils.RenderOlakeFailure(code, err, out))
+		}
+		require.NoError(t, cfg.IsolateDestinationDB(), "failed to isolate the destination database")
+		require.NoError(t, testutils.UpdateSelectedStreams(cfg, cfg.Namespace, "", "", []string{table}, nil),
+			"failed to select the stream")
+		require.NoError(t, testutils.DeleteParquetTable(t, cfg.DestinationDB, table), "failed to reset the parquet table")
+	}
+
+	// The cases share one stream and destination table, so they run one after another.
+	t.Run("nested decimal lands exactly", func(t *testing.T) {
+		seedAndDiscover(buildNestedDecimalParquetFile)
+		require.NoError(t, testutils.RunSync(ctx, t, cfg, "parquet_s3_destination.json", false), "sync failed")
+
+		spark, err := testutils.SparkSession(ctx, t)
+		require.NoError(t, err, "failed to connect to Spark Connect")
+		view := fmt.Sprintf("`%s_decimal_view_%d`", table, time.Now().UnixNano())
+		require.NoError(t, testutils.CreateParquetView(ctx, t, spark, view, cfg.DestinationDB, table),
+			"failed to open the parquet table")
+
+		df, err := spark.Sql(ctx, fmt.Sprintf("SELECT CAST(s AS STRING) AS s, CAST(amounts AS STRING) AS amounts FROM %s", view))
+		require.NoError(t, err, "failed to query the parquet table")
+		rows, err := df.Collect(ctx)
+		require.NoError(t, err, "failed to collect the parquet rows")
+		require.Equal(t, rowsPerFile, len(rows), "synced row count")
+		for _, row := range rows {
+			require.Containsf(t, row.Value("s"), "123.45", "struct decimal of row %v", row.Values())
+			require.Containsf(t, row.Value("amounts"), "123.45", "list decimal of row %v", row.Values())
+		}
+	})
+
+	t.Run("decimal wider than precision fails the sync", func(t *testing.T) {
+		seedAndDiscover(buildDecimalOverflowParquetFile)
+		err := testutils.RunSync(ctx, t, cfg, "parquet_s3_destination.json", false)
+		require.NotNil(t, err, "sync must fail on a decimal wider than its declared precision")
+		require.Contains(t, err.Error(), "amount", "sync failed, but not on the amount column")
+		require.Contains(t, err.Error(), "does not fit", "sync failed, but not on the precision overflow")
+	})
 }
 
 // TestS3Compatibility runs every source format. Each variant owns its testdata directory, source prefix
