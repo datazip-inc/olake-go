@@ -12,8 +12,10 @@ import (
 	"testing"
 	"time"
 
+	"github.com/datazip-inc/olake/constants"
 	"github.com/datazip-inc/olake/types"
 	"github.com/datazip-inc/olake/utils/errs"
+	"github.com/spf13/viper"
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 )
@@ -399,4 +401,83 @@ func TestRecoverToError(t *testing.T) {
 			}
 		})
 	}
+}
+
+func TestResolveNoPathConfigFolder(t *testing.T) {
+	existingMount := t.TempDir()
+	missingMount := filepath.Join(t.TempDir(), "missing-mount")
+
+	testCases := []struct {
+		name            string
+		envConfigFolder string
+		defaultMountDir string
+		isS3Job         bool
+		expected        string
+	}{
+		{
+			name:            "S3 mode always uses TempDir",
+			envConfigFolder: "s3://bucket/prefix",
+			defaultMountDir: existingMount,
+			isS3Job:         true,
+			expected:        os.TempDir(),
+		},
+		{
+			name:            "NFS mode uses OLAKE_S3_CONFIG_FOLDER when set",
+			envConfigFolder: "/mnt/config/",
+			defaultMountDir: missingMount,
+			expected:        filepath.Clean("/mnt/config"),
+		},
+		{
+			name:            "NFS mode ignores s3 URI in OLAKE_S3_CONFIG_FOLDER and falls back to mount dir",
+			envConfigFolder: "s3://bucket/prefix",
+			defaultMountDir: existingMount,
+			expected:        existingMount,
+		},
+		{
+			name:            "NFS mode uses fixed mount dir when present",
+			defaultMountDir: existingMount,
+			expected:        existingMount,
+		},
+		{
+			name:            "standalone CLI falls back to TempDir when mount dir is absent",
+			defaultMountDir: missingMount,
+			expected:        os.TempDir(),
+		},
+	}
+
+	for _, tc := range testCases {
+		t.Run(tc.name, func(t *testing.T) {
+			got := resolveNoPathConfigFolder(tc.envConfigFolder, tc.defaultMountDir, tc.isS3Job)
+			assert.Equal(t, tc.expected, got)
+		})
+	}
+}
+
+func TestConfigureArtifactPathsWithoutPathFlags(t *testing.T) {
+	mountDir := t.TempDir()
+	prevConfig, prevDest, prevNoSave := configPath, destinationConfigPath, noSave
+	prevFolder := viper.GetString(constants.ConfigFolder)
+	t.Cleanup(func() {
+		configPath, destinationConfigPath, noSave = prevConfig, prevDest, prevNoSave
+		viper.Set(constants.ConfigFolder, prevFolder)
+	})
+
+	configPath = "not-set"
+	destinationConfigPath = "not-set"
+	noSave = false
+
+	t.Setenv(constants.EnvStorageMode, "")
+	t.Setenv(constants.EnvS3ConfigFolder, "")
+	viper.Set(constants.ConfigFolder, os.TempDir())
+
+	// Even if a non-S3 command fails before RunE, CONFIG_FOLDER resolves to the UI mount
+	// directory rather than "." from filepath.Dir("not-set").
+	configureArtifactPaths(errors.New("pre-run failure"), mountDir)
+	assert.Equal(t, mountDir, viper.GetString(constants.ConfigFolder))
+
+	// Explicit OLAKE_S3_CONFIG_FOLDER overrides the default mount path in NFS mode.
+	customDir := filepath.Join(t.TempDir(), "custom-mnt")
+	t.Setenv(constants.EnvS3ConfigFolder, customDir)
+	configureArtifactPaths(nil, mountDir)
+	assert.Equal(t, customDir, viper.GetString(constants.ConfigFolder))
 }
