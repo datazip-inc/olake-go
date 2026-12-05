@@ -8,6 +8,7 @@ import (
 
 	"github.com/datazip-inc/olake/constants"
 	"github.com/datazip-inc/olake/destination/iceberg/proto"
+	"github.com/datazip-inc/olake/utils"
 	"github.com/parquet-go/parquet-go"
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
@@ -405,6 +406,72 @@ func TestTypeSchemaAddTypes(t *testing.T) {
 	found, missing := schema.GetProperty("missing")
 	require.False(t, found)
 	require.Nil(t, missing)
+}
+
+func TestValidateDestinationNames(t *testing.T) {
+	reformat := utils.Reformat
+	identity := func(key string) string { return key }
+
+	t.Run("columns differing only in punctuation collide", func(t *testing.T) {
+		schema := NewTypeSchema()
+		schema.AddTypes("user-id", false, String)
+		schema.AddTypes("user_id", false, Int64)
+		schema.AddTypes("name", false, String)
+
+		err := schema.ValidateDestinationNames(reformat, nil)
+		require.Error(t, err)
+		require.Contains(t, err.Error(), "user-id, user_id")
+		require.Contains(t, err.Error(), `"user_id"`)
+	})
+
+	t.Run("case-only difference collides", func(t *testing.T) {
+		schema := NewTypeSchema()
+		schema.AddTypes("UserID", false, String)
+		schema.AddTypes("userid", false, String)
+
+		require.Error(t, schema.ValidateDestinationNames(reformat, nil))
+	})
+
+	t.Run("source column colliding with a system column is caught", func(t *testing.T) {
+		schema := NewTypeSchema()
+		schema.AddTypes("_olake-id", false, String)
+		schema.AddTypes("_olake_id", true, String)
+
+		err := schema.ValidateDestinationNames(reformat, nil)
+		require.Error(t, err)
+		require.Contains(t, err.Error(), `"_olake_id"`)
+	})
+
+	t.Run("distinct destination names pass", func(t *testing.T) {
+		schema := NewTypeSchema()
+		schema.AddTypes("user_id", false, Int64)
+		schema.AddTypes("user_name", false, String)
+
+		require.NoError(t, schema.ValidateDestinationNames(reformat, nil))
+	})
+
+	t.Run("identity resolver keeps punctuation-distinct columns", func(t *testing.T) {
+		schema := NewTypeSchema()
+		schema.AddTypes("user-id", false, String)
+		schema.AddTypes("user_id", false, Int64)
+
+		require.NoError(t, schema.ValidateDestinationNames(identity, nil))
+	})
+
+	t.Run("unselected colliding columns are skipped", func(t *testing.T) {
+		schema := NewTypeSchema()
+		schema.AddTypes("user-id", false, String)
+		schema.AddTypes("user_id", false, Int64)
+
+		onlyUserID := func(resolved string) bool { return resolved != "user_id" }
+		require.NoError(t, schema.ValidateDestinationNames(reformat, onlyUserID))
+	})
+
+	t.Run("nil schema and nil resolver pass", func(t *testing.T) {
+		var schema *TypeSchema
+		require.NoError(t, schema.ValidateDestinationNames(reformat, nil))
+		require.NoError(t, NewTypeSchema().ValidateDestinationNames(nil, nil))
+	})
 }
 
 func TestTypeSchemaGetType(t *testing.T) {
