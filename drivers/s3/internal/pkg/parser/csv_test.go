@@ -471,3 +471,73 @@ func TestCSVParser_StreamRecords_ColumnMissingFromSchema(t *testing.T) {
 	assert.Nil(t, records[1]["active"], "empty boolean unknown cell is null")
 	assert.Nil(t, records[1]["created"], "empty timestamp unknown cell is null")
 }
+
+func TestCSVParser_StreamRecords_RowParseError(t *testing.T) {
+	tests := []struct {
+		name       string
+		csvData    string
+		hasHeader  bool
+		wantErrSub string
+		wantBefore int
+	}{
+		{
+			name:       "row with extra field fails instead of being skipped",
+			csvData:    "id,name\n1,alice\n2,bob,extra\n3,carol\n",
+			hasHeader:  true,
+			wantErrSub: "wrong number of fields",
+			wantBefore: 1,
+		},
+		{
+			name:       "row with missing field fails instead of being skipped",
+			csvData:    "id,name,city\n1,alice,nyc\n2,bob\n3,carol,la\n",
+			hasHeader:  true,
+			wantErrSub: "wrong number of fields",
+			wantBefore: 1,
+		},
+		{
+			name:       "row with bare quote fails instead of being skipped",
+			csvData:    "id,name\n1,alice\n2,bo\"b\n3,carol\n",
+			hasHeader:  true,
+			wantErrSub: "bare \" in non-quoted-field",
+			wantBefore: 1,
+		},
+		{
+			name:       "headerless ragged row fails instead of being skipped",
+			csvData:    "1,alice\n2,bob,extra\n3,carol\n",
+			hasHeader:  false,
+			wantErrSub: "wrong number of fields",
+			wantBefore: 1,
+		},
+		{
+			name:       "well-formed rows all stream",
+			csvData:    "id,name\n1,alice\n2,bob\n3,carol\n",
+			hasHeader:  true,
+			wantBefore: 3,
+		},
+	}
+
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			config := CSVConfig{
+				Delimiter: ",",
+				HasHeader: tt.hasHeader,
+			}
+			stream := types.NewStream("test", "test", nil)
+			parser := NewCSVParser(config, stream)
+
+			records := []map[string]any{}
+			err := parser.StreamRecords(context.Background(), strings.NewReader(tt.csvData), func(_ context.Context, record map[string]any) error {
+				records = append(records, record)
+				return nil
+			})
+
+			if tt.wantErrSub == "" {
+				require.NoError(t, err)
+			} else {
+				require.Error(t, err)
+				assert.Contains(t, err.Error(), tt.wantErrSub)
+			}
+			assert.Len(t, records, tt.wantBefore, "records emitted before the bad row")
+		})
+	}
+}
