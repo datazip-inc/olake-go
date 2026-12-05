@@ -7,6 +7,7 @@ import (
 	"fmt"
 	"regexp"
 	"slices"
+	"strings"
 	"sync"
 
 	kafkapkg "github.com/datazip-inc/olake/pkg/kafka"
@@ -360,17 +361,16 @@ func parseSASLPlain(jassConfig string) (string, string, error) {
 // buildTLSConfig creates TLS configuration with optional external certificates
 func (k *Kafka) buildTLSConfig() (*tls.Config, error) {
 	tlsConfig := &tls.Config{
-		MinVersion: tls.VersionTLS12,
+		MinVersion:         tls.VersionTLS12,
+		InsecureSkipVerify: k.config.Protocol.TLSSkipVerify,
 	}
 
 	// Apply SSL config if provided
 	if k.config.Protocol.SSL != nil {
-		tlsConfig.InsecureSkipVerify = k.config.Protocol.TLSSkipVerify
-
 		// Load CA certificate if provided
-		if k.config.Protocol.SSL.ServerCA != "" {
+		if ca := strings.TrimSpace(k.config.Protocol.SSL.ServerCA); ca != "" {
 			caCertPool := x509.NewCertPool()
-			if !caCertPool.AppendCertsFromPEM([]byte(k.config.Protocol.SSL.ServerCA)) {
+			if !caCertPool.AppendCertsFromPEM([]byte(ca)) {
 				return nil, fmt.Errorf("failed to parse CA certificate")
 			}
 			tlsConfig.RootCAs = caCertPool
