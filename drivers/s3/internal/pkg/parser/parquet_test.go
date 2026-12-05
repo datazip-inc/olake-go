@@ -4,6 +4,7 @@ import (
 	"bytes"
 	"context"
 	"encoding/base64"
+	"encoding/binary"
 	"fmt"
 	"io"
 	"math/big"
@@ -1487,4 +1488,115 @@ func BenchmarkStreamRecords(b *testing.B) {
 			b.ReportMetric(float64(numRows)*float64(b.N)/b.Elapsed().Seconds(), "rows/s")
 		})
 	}
+}
+
+// duplicateFieldParquetFile writes a valid parquet file with fields aa and ab, then renames ab to
+// aa in the file footer. parquet-go's writer refuses to create duplicate field names, but other
+// writers produce such files and parquet-go's reader accepts them, so the patched footer is how a
+// duplicate-bearing file is built for these tests.
+func duplicateFieldParquetFile(t *testing.T) []byte {
+	t.Helper()
+	type row struct {
+		A1   int64  `parquet:"aa"`
+		A2   string `parquet:"ab"`
+		Name string `parquet:"name"`
+	}
+	var buf bytes.Buffer
+	writer := pq.NewGenericWriter[row](&buf)
+	_, err := writer.Write([]row{{A1: 100, A2: "x", Name: "a"}, {A1: 200, A2: "y", Name: "b"}})
+	require.NoError(t, err)
+	require.NoError(t, writer.Close())
+	return renameFooterField(t, buf.Bytes(), "ab", "aa")
+}
+
+// renameFooterField renames a two-letter field in a parquet file footer by rewriting its thrift
+// string occurrences (schema element and column path) in place. Both names must be two letters so
+// no offsets move.
+func renameFooterField(t *testing.T, data []byte, from, to string) []byte {
+	t.Helper()
+	require.Len(t, from, 2)
+	require.Len(t, to, 2)
+	footerLen := binary.LittleEndian.Uint32(data[len(data)-8 : len(data)-4])
+	footerStart := len(data) - 8 - int(footerLen)
+	patched := bytes.Clone(data)
+	renamed := 0
+	for i := footerStart; i+2 < len(patched); i++ {
+		if patched[i] == 2 && patched[i+1] == from[0] && patched[i+2] == from[1] {
+			patched[i+1] = to[0]
+			patched[i+2] = to[1]
+			renamed++
+		}
+	}
+	require.NotZero(t, renamed, "footer rename found no occurrence of %q", from)
+	return patched
+}
+
+func TestParquetParser_DuplicateFieldNamesRejected(t *testing.T) {
+	dupFile := duplicateFieldParquetFile(t)
+
+	t.Run("InferSchema rejects duplicate top-level fields", func(t *testing.T) {
+		parser := NewParquetParser(ParquetConfig{}, types.NewStream("test", "test", nil))
+		_, err := parser.InferSchema(context.Background(), bytes.NewReader(dupFile))
+		require.Error(t, err)
+		assert.ErrorContains(t, err, `duplicate field name "aa"`)
+	})
+
+	t.Run("StreamRecords rejects duplicate top-level fields and emits nothing", func(t *testing.T) {
+		parser := NewParquetParser(ParquetConfig{}, types.NewStream("test", "test", nil))
+		emitted := 0
+		err := parser.StreamRecords(context.Background(), bytes.NewReader(dupFile), func(_ context.Context, _ map[string]any) error {
+			emitted++
+			return nil
+		})
+		require.Error(t, err)
+		assert.ErrorContains(t, err, `duplicate field name "aa"`)
+		assert.Zero(t, emitted)
+	})
+
+	t.Run("duplicate siblings inside a nested struct are rejected", func(t *testing.T) {
+		type inner struct {
+			X int64 `parquet:"aa"`
+			Y int64 `parquet:"ab"`
+		}
+		type row struct {
+			S    inner  `parquet:"s"`
+			Name string `parquet:"name"`
+		}
+		var buf bytes.Buffer
+		writer := pq.NewGenericWriter[row](&buf)
+		_, err := writer.Write([]row{{S: inner{X: 100, Y: 7}, Name: "a"}})
+		require.NoError(t, err)
+		require.NoError(t, writer.Close())
+		nestedDup := renameFooterField(t, buf.Bytes(), "ab", "aa")
+
+		parser := NewParquetParser(ParquetConfig{}, types.NewStream("test", "test", nil))
+		_, err = parser.InferSchema(context.Background(), bytes.NewReader(nestedDup))
+		require.Error(t, err)
+		assert.ErrorContains(t, err, `duplicate field name "aa" inside "s"`)
+	})
+
+	t.Run("unique field names still parse fully", func(t *testing.T) {
+		type row struct {
+			A1   int64  `parquet:"aa"`
+			A2   string `parquet:"ab"`
+			Name string `parquet:"name"`
+		}
+		var buf bytes.Buffer
+		writer := pq.NewGenericWriter[row](&buf)
+		_, err := writer.Write([]row{{A1: 100, A2: "x", Name: "a"}})
+		require.NoError(t, err)
+		require.NoError(t, writer.Close())
+
+		parser := NewParquetParser(ParquetConfig{}, types.NewStream("test", "test", nil))
+		var records []map[string]any
+		err = parser.StreamRecords(context.Background(), bytes.NewReader(buf.Bytes()), func(_ context.Context, record map[string]any) error {
+			records = append(records, record)
+			return nil
+		})
+		require.NoError(t, err)
+		require.Len(t, records, 1)
+		assert.Equal(t, int64(100), records[0]["aa"])
+		assert.Equal(t, "x", records[0]["ab"])
+		assert.Equal(t, "a", records[0]["name"])
+	})
 }
