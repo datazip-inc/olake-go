@@ -87,7 +87,7 @@ func compareSyncMode(t *testing.T, diag *diagnostics, policies *assertionPolicie
 	case "parquet":
 		referenceMetadata = testutils.ReadParquetMetadata(ctx, t, referenceDB, referenceTable)
 		upgradedMetadata = testutils.ReadParquetMetadata(ctx, t, upgradedDB, upgradedTable)
-		partitionColumns = reference.PartitionColumns()
+		partitionColumns = reference.PartitionColumns(group.destination)
 	}
 	compareDestinationMetadata(t, diag, referenceMetadata, upgradedMetadata, opaquePartitions(partitionColumns, typeOnly), typeOnly)
 }

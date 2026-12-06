@@ -31,7 +31,8 @@ func kafkaJSONTestConfig(t *testing.T, opts ...testutils.TestConfigOption) *test
 	cfg, err := testutils.NewTestConfig(t, constants.Kafka, "topics", ExecuteQueryJSON,
 		append([]testutils.TestConfigOption{testutils.WithDataFormat("json")}, opts...)...)
 	require.NoError(t, err, "failed to build the test config")
-	cfg.PartitionRegex = "/{int_value,identity}"
+	cfg.IcebergPartitionRegex = "/{int_value,identity}"
+	cfg.ParquetPartitionRegex = "/{int_value,null_int_value,}"
 	cfg.ColumnToExclude = "col_excluded"
 	cfg.SkipSchemaEvolution = true
 	cfg.FilterConfig = `{
@@ -91,7 +92,8 @@ func kafkaAvroTestConfig(t *testing.T, opts ...testutils.TestConfigOption) *test
 	cfg, err := testutils.NewTestConfig(t, constants.Kafka, "topics", ExecuteQueryAvro,
 		append([]testutils.TestConfigOption{testutils.WithDataFormat("avro")}, opts...)...)
 	require.NoError(t, err, "failed to build the test config")
-	cfg.PartitionRegex = "/{int64_value,identity}"
+	cfg.IcebergPartitionRegex = "/{int64_value,identity}"
+	cfg.ParquetPartitionRegex = "/{int64_value,null_int64_value,}"
 	cfg.ColumnToExclude = "col_excluded"
 	cfg.SkipSchemaEvolution = true
 	cfg.FilterConfig = `{

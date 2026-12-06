@@ -18,7 +18,8 @@ func s3TestConfig(t *testing.T, variant S3TestVariant, opts ...testutils.TestCon
 	require.NoError(t, err, "failed to build the test config")
 	config.ColumnToExclude = excludedColumn
 	config.CursorField = S3CursorField
-	config.PartitionRegex = S3PartitionRegex
+	config.IcebergPartitionRegex = S3PartitionRegex
+	config.ParquetPartitionRegex = S3ParquetPartitionRegex
 	config.FilterConfig = variant.FilterConfig
 	config.SetExecuteQuery(ExecuteQueryFactory(variant, nil))
 	return config
@@ -94,7 +95,8 @@ func TestS3DecimalSync(t *testing.T) {
 		{
 			name: "partition",
 			configure: func(cfg *integration.TestHandler) {
-				cfg.PartitionRegex = "/{dec64_col, identity}"
+				cfg.IcebergPartitionRegex = "/{dec64_col, identity}"
+				cfg.ParquetPartitionRegex = "/{dec64_col,null_dec64_col,}"
 			},
 		},
 		{

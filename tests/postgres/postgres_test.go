@@ -18,7 +18,8 @@ func postgresTestConfig(t *testing.T, opts ...testutils.TestConfigOption) *testu
 	cfg, err := testutils.NewTestConfig(t, constants.Postgres, "public", ExecuteQuery, opts...)
 	require.NoError(t, err, "failed to build the test config")
 	cfg.CursorField = "col_cursor:col_int"
-	cfg.PartitionRegex = "/{col_bigserial,identity}"
+	cfg.IcebergPartitionRegex = "/{col_bigserial,identity}"
+	cfg.ParquetPartitionRegex = "/{col_bigserial,null_col_bigserial,}"
 	cfg.ColumnToExclude = "excludedcolumn"
 	cfg.FilterConfig = `{
                     "logical_operator": "And",
@@ -118,7 +119,8 @@ func TestPostgresDecimalSync(t *testing.T) {
 		{
 			name: "partition",
 			configure: func(cfg *integration.TestHandler) {
-				cfg.PartitionRegex = "/{col_decimal,identity}"
+				cfg.IcebergPartitionRegex = "/{col_decimal,identity}"
+				cfg.ParquetPartitionRegex = "/{col_decimal,null_col_decimal,}"
 			},
 		},
 		{

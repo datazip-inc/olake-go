@@ -53,11 +53,12 @@ func (th *TestHandler) testAzureBlob(ctx context.Context, t *testing.T) error {
 	th.TestConfig.ExecuteQuery(ctx, t, th.TestConfig, th.Driver, "clean")
 	th.TestConfig.ExecuteQuery(ctx, t, th.TestConfig, th.Driver, seed)
 
-	th.resetCatalog(t)
+	scenario := th.newScenario("parquet")
+	th.resetCatalog(t, scenario.destination)
 	// Only the first table is seeded here, so only it is synced, with no partition regex and no filter.
 	first := th.firstTable()
 	first.Settings = &TableSettings{ColumnToExclude: th.settings(first).ColumnToExclude}
-	if err := th.selectTables(first); err != nil {
+	if err := th.selectTables(scenario.destination, first); err != nil {
 		return fmt.Errorf("failed to clear partition regex and filter config in streams.json: %s", err)
 	}
 	syncMode := testutils.Ternary(th.TestConfig.Driver == string(constants.Kafka), "strict_cdc", "full_refresh").(string)

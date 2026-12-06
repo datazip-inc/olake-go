@@ -223,6 +223,6 @@ var db2FilterCases = []integration.FilterCase{
 func TestDB2FilterSync(t *testing.T) {
 	t.Parallel()
 	cfg := db2SyncConfig(t)
-	base := integration.TableSettings{PartitionRegex: cfg.PartitionRegex, ColumnToExclude: cfg.ColumnToExclude}
+	base := integration.TableSettings{IcebergPartitionRegex: cfg.IcebergPartitionRegex, ParquetPartitionRegex: cfg.ParquetPartitionRegex, ColumnToExclude: cfg.ColumnToExclude}
 	cfg.TestFilterTablesSync(t, integration.FilterTables(base, db2FilterCases, db2FilterRowCount))
 }

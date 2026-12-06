@@ -221,6 +221,6 @@ var mongodbFilterCases = []integration.FilterCase{
 func TestMongodbFilterSync(t *testing.T) {
 	t.Parallel()
 	cfg := mongodbSyncConfig(t)
-	base := integration.TableSettings{PartitionRegex: cfg.PartitionRegex, ColumnToExclude: cfg.ColumnToExclude}
+	base := integration.TableSettings{IcebergPartitionRegex: cfg.IcebergPartitionRegex, ParquetPartitionRegex: cfg.ParquetPartitionRegex, ColumnToExclude: cfg.ColumnToExclude}
 	cfg.TestFilterTablesSync(t, integration.FilterTables(base, mongodbFilterCases, mongodbFilterRowCount))
 }

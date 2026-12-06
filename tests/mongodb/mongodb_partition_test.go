@@ -28,13 +28,22 @@ func v(source, expected any) integration.PartitionValue {
 var mongodbPartitionTables = []integration.PartitionCase{
 	{
 		Key: "t1",
-		Regex: "/{id_int32_edge,identity}/{id_bigint,identity}" +
+		IcebergRegex: "/{id_int32_edge,identity}/{id_bigint,identity}" +
 			"/{id_double,identity}/{id_bool,identity}/{name_varchar,identity}" +
 			"/{id_timestamp,identity}/{id_int64_edge,identity}" +
 			"/{id_double_max,identity}/{id_double_tiny,identity}" +
 			"/{id_double_negzero,identity}/{id_string_empty,identity}" +
 			"/{id_string_special,identity}" +
 			"/{id_date_preepoch,identity}",
+		IcebergPartitions: map[int]int{1: 14},
+		ParquetRegex: "/{id_int32_edge,null_id_int32_edge,}/{id_bigint,null_id_bigint,}" +
+			"/{id_double,null_id_double,}/{id_bool,null_id_bool,}" +
+			"/{name_varchar,null_name_varchar,}/{id_timestamp,null_id_timestamp,}" +
+			"/{id_int64_edge,null_id_int64_edge,}/{id_double_max,null_id_double_max,}" +
+			"/{id_double_tiny,null_id_double_tiny,}/{id_double_negzero,null_id_double_negzero,}" +
+			"/{id_string_empty,null_id_string_empty,}/{id_string_special,null_id_string_special,}" +
+			"/{id_date_preepoch,null_id_date_preepoch,}",
+		ParquetFolders: map[int]int{1: 14},
 		Rows: []integration.PartitionRow{
 			{"id_int32_edge": v(int32(2147483647), int32(2147483647))},
 			{"id_bigint": v(int64(-123456789), int64(-123456789))},
@@ -53,11 +62,17 @@ var mongodbPartitionTables = []integration.PartitionCase{
 	},
 	{
 		Key: "t2",
-		Regex: "/{id_int32_edge,bucket[4]}/{id_bigint,bucket[4]}" +
+		IcebergRegex: "/{id_int32_edge,bucket[4]}/{id_bigint,bucket[4]}" +
 			"/{name_varchar,bucket[8]}/{id_timestamp,bucket[4]}" +
 			"/{id_int64_edge,bucket[8]}/{id_string_empty,bucket[8]}" +
 			"/{id_string_special,bucket[8]}" +
 			"/{id_date_preepoch,bucket[4]}",
+		IcebergPartitions: map[int]int{1: 7},
+		ParquetRegex: "/{id_int32_edge,null_id_int32_edge,}/{id_bigint,null_id_bigint,}" +
+			"/{name_varchar,null_name_varchar,}/{id_timestamp,null_id_timestamp,}" +
+			"/{id_int64_edge,null_id_int64_edge,}/{id_string_empty,null_id_string_empty,}" +
+			"/{id_string_special,null_id_string_special,}/{id_date_preepoch,null_id_date_preepoch,}",
+		ParquetFolders: map[int]int{1: 9},
 		Rows: []integration.PartitionRow{
 			{"id_int32_edge": v(int32(2147483647), int32(2147483647))},
 			{"id_bigint": v(int64(-123456789), int64(-123456789))},
@@ -71,10 +86,16 @@ var mongodbPartitionTables = []integration.PartitionCase{
 	},
 	{
 		Key: "t3",
-		Regex: "/{id_int32_edge,truncate[10]}/{id_bigint,bucket[8]}" +
+		IcebergRegex: "/{id_int32_edge,truncate[10]}/{id_bigint,bucket[8]}" +
 			"/{name_varchar,truncate[3]}/{id_timestamp,year}" +
 			"/{id_int64_edge,truncate[100]}/{id_string_empty,truncate[3]}" +
 			"/{id_string_special,truncate[3]}/{id_date_preepoch,year}",
+		IcebergPartitions: map[int]int{1: 8},
+		ParquetRegex: "/{id_int32_edge,null_id_int32_edge,}/{id_bigint,null_id_bigint,}" +
+			"/{name_varchar,null_name_varchar,}/{id_timestamp,null_id_timestamp,YYYY}" +
+			"/{id_int64_edge,null_id_int64_edge,}/{id_string_empty,null_id_string_empty,}" +
+			"/{id_string_special,null_id_string_special,}/{id_date_preepoch,null_id_date_preepoch,YYYY}",
+		ParquetFolders: map[int]int{1: 9},
 		Rows: []integration.PartitionRow{
 			{"id_int32_edge": v(int32(2147483647), int32(2147483647))},
 			{"id_bigint": v(int64(-123456789), int64(-123456789))},
@@ -88,8 +109,12 @@ var mongodbPartitionTables = []integration.PartitionCase{
 	},
 	{
 		Key: "t4",
-		Regex: "/{id_bigint,truncate[100]}/{id_timestamp,month}" +
+		IcebergRegex: "/{id_bigint,truncate[100]}/{id_timestamp,month}" +
 			"/{id_date_preepoch,month}",
+		IcebergPartitions: map[int]int{1: 4},
+		ParquetRegex: "/{id_bigint,null_id_bigint,}/{id_timestamp,null_id_timestamp,MM}" +
+			"/{id_date_preepoch,null_id_date_preepoch,MM}",
+		ParquetFolders: map[int]int{1: 4},
 		Rows: []integration.PartitionRow{
 			{"id_bigint": v(int64(-123456789), int64(-123456789))},
 			{"id_timestamp": v(time.Date(2024, 2, 29, 23, 59, 59, 999000000, time.UTC), arrow.Timestamp(time.Date(2024, 2, 29, 23, 59, 59, 999000000, time.UTC).UnixMicro()))},
@@ -97,15 +122,21 @@ var mongodbPartitionTables = []integration.PartitionCase{
 		},
 	},
 	{
-		Key:   "t5",
-		Regex: "/{id_timestamp,day}",
+		Key:               "t5",
+		IcebergRegex:      "/{id_timestamp,day}",
+		IcebergPartitions: map[int]int{1: 2},
+		ParquetRegex:      "/{id_timestamp,null_id_timestamp,DD}",
+		ParquetFolders:    map[int]int{1: 2},
 		Rows: []integration.PartitionRow{
 			{"id_timestamp": v(time.Date(2024, 2, 29, 23, 59, 59, 999000000, time.UTC), arrow.Timestamp(time.Date(2024, 2, 29, 23, 59, 59, 999000000, time.UTC).UnixMicro()))},
 		},
 	},
 	{
-		Key:   "t6",
-		Regex: "/{id_timestamp,hour}",
+		Key:               "t6",
+		IcebergRegex:      "/{id_timestamp,hour}",
+		IcebergPartitions: map[int]int{1: 2},
+		ParquetRegex:      "/{id_timestamp,null_id_timestamp,HH}",
+		ParquetFolders:    map[int]int{1: 2},
 		Rows: []integration.PartitionRow{
 			{"id_timestamp": v(time.Date(2024, 2, 29, 23, 59, 59, 999000000, time.UTC), arrow.Timestamp(time.Date(2024, 2, 29, 23, 59, 59, 999000000, time.UTC).UnixMicro()))},
 		},

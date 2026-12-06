@@ -261,7 +261,7 @@ func (f *gtidFailoverTest) assertGTIDCheckpoint(t *testing.T, db *sqlx.DB) failo
 
 func (f *gtidFailoverTest) assertIDs(t *testing.T, want ...int64) {
 	t.Helper()
-	client, err := testutils.NewMinIOClient()
+	client, err := testutils.MinIOClient()
 	require.NoError(t, err)
 	objects, err := testutils.ListParquetObjects(t.Context(), client, f.cfg.DestinationDB, f.table)
 	require.NoError(t, err)

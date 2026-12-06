@@ -858,8 +858,9 @@ var KafkaJSONOperationsTable2 = map[string][]string{"add": {"add_two"}, "update"
 
 // KafkaJSONSettingsTable2 is the second JSON table's own partition regex, filter and excluded column.
 var KafkaJSONSettingsTable2 = integration.TableSettings{
-	PartitionRegex:  "/{string_value,identity}",
-	ColumnToExclude: "col_excluded",
+	IcebergPartitionRegex: "/{string_value,identity}",
+	ParquetPartitionRegex: "/{string_value,null_string_value,}",
+	ColumnToExclude:       "col_excluded",
 	FilterConfig: `{
 			"logical_operator": "And",
 			"conditions": [
@@ -1047,8 +1048,9 @@ var KafkaAvroOperationsTable2 = map[string][]string{"add": {"add_two"}, "update"
 
 // KafkaAvroSettingsTable2 is the second Avro table's own partition regex, filter and excluded column.
 var KafkaAvroSettingsTable2 = integration.TableSettings{
-	PartitionRegex:  "/{string_value,identity}",
-	ColumnToExclude: "col_excluded",
+	IcebergPartitionRegex: "/{string_value,identity}",
+	ParquetPartitionRegex: "/{string_value,null_string_value,}",
+	ColumnToExclude:       "col_excluded",
 	FilterConfig: `{
 			"logical_operator": "And",
 			"conditions": [

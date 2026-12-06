@@ -3,12 +3,14 @@ package testutils
 import (
 	"bytes"
 	"context"
+	"errors"
 	"fmt"
 	"io"
 	"maps"
 	"path"
 	"slices"
 	"strings"
+	"sync"
 	"testing"
 
 	"github.com/apache/spark-connect-go/v35/spark/sql"
@@ -20,8 +22,9 @@ import (
 
 const ParquetTestBucket = "warehouse"
 
-// NewMinIOClient returns a client for the MinIO instance backing the parquet destination in tests.
-func NewMinIOClient() (*minio.Client, error) {
+// MinIOClient is the client for the MinIO instance backing the parquet destination in tests. It is created on
+// first use and every caller gets that same one: it holds no state of a test and is safe to use from parallel tests.
+var MinIOClient = sync.OnceValues(func() (*minio.Client, error) {
 	client, err := minio.New("localhost:9000", &minio.Options{
 		Creds:  credentials.NewStaticV4("admin", "password", ""),
 		Secure: false,
@@ -30,26 +33,29 @@ func NewMinIOClient() (*minio.Client, error) {
 		return nil, fmt.Errorf("failed to create MinIO client: %s", err)
 	}
 	return client, nil
-}
+})
 
-// ListParquetObjects lists the .parquet objects lying directly in a table's folder in MinIO.
+// ListParquetObjects lists a table's .parquet data files in MinIO: the ones in the table folder and the ones in
+// its partition folders. What is staged under _olake_2pc is not a data file and is left out.
 func ListParquetObjects(ctx context.Context, client *minio.Client, parquetDB, tableName string) ([]minio.ObjectInfo, error) {
+	prefix := parquetTablePath(parquetDB, tableName)
 	objects := []minio.ObjectInfo{}
 	for object := range client.ListObjects(ctx, ParquetTestBucket, minio.ListObjectsOptions{
-		Prefix:    parquetTablePath(parquetDB, tableName),
-		Recursive: false,
+		Prefix:    prefix,
+		Recursive: true,
 	}) {
 		if object.Err != nil {
 			return nil, fmt.Errorf("error listing objects: %s", object.Err)
 		}
-		if strings.HasSuffix(object.Key, ".parquet") {
+		// a data file is a .parquet object that is not staged under _olake_2pc
+		if strings.HasSuffix(object.Key, ".parquet") && !strings.HasPrefix(strings.TrimPrefix(object.Key, prefix), parquetStagingPrefix) {
 			objects = append(objects, object)
 		}
 	}
 	return objects, nil
 }
 
-// ParquetColumnKinds reads the footer of every parquet file directly in a table's folder and
+// ParquetColumnKinds reads the footer of every parquet data file of a table, partition folders included, and
 // returns, per file, each column's physical type: BYTE_ARRAY, FIXED_LEN_BYTE_ARRAY(16), INT64
 // and so on. Spark reports every byte column as binary, so a fixed width can only be asserted
 // here.
@@ -98,12 +104,29 @@ const (
 	parquetStagingPrefix = "_olake_2pc/"
 )
 
-// CreateParquetView stands a temp view over a table's parquet files, dropped when the test ends. The
-// error is returned as is: PATH_NOT_FOUND means no files were written, which some callers expect.
+// CreateParquetView stands a temp view over a table's parquet data files, dropped when the test ends. The files
+// are read from the table folder and from every partition folder under it: a partitioned table keeps none in
+// the table folder itself. Spark skips _olake_2pc, as it does any folder whose name starts with "_".
+//
+// The error is returned as is. A table with no data files returns a PATH_NOT_FOUND error, which some callers
+// expect: that is a sync that wrote no rows.
 func CreateParquetView(ctx context.Context, t *testing.T, spark sql.SparkSession, view, parquetDB, tableName string) error {
 	t.Helper()
-	path := fmt.Sprintf("s3a://%s/%s*.parquet", ParquetTestBucket, parquetTablePath(parquetDB, tableName))
-	if _, err := spark.Sql(ctx, fmt.Sprintf("CREATE OR REPLACE TEMP VIEW %s USING parquet OPTIONS (path '%s', datetimeRebaseMode 'CORRECTED', int96RebaseMode 'CORRECTED')", view, path)); err != nil {
+	client, err := MinIOClient()
+	if err != nil {
+		return err
+	}
+	objects, err := ListParquetObjects(ctx, client, parquetDB, tableName)
+	if err != nil {
+		return err
+	}
+	path := fmt.Sprintf("s3a://%s/%s", ParquetTestBucket, parquetTablePath(parquetDB, tableName))
+	if len(objects) == 0 {
+		return fmt.Errorf("[PATH_NOT_FOUND] no parquet data files under %s", path)
+	}
+	// recursiveFileLookup reads the partition folders as plain folders; the writer does not name them column=value.
+	query := fmt.Sprintf("CREATE OR REPLACE TEMPORARY VIEW %s USING parquet OPTIONS (path '%s', recursiveFileLookup 'true', pathGlobFilter '*.parquet', datetimeRebaseMode 'CORRECTED', int96RebaseMode 'CORRECTED')", view, path)
+	if _, err := spark.Sql(ctx, query); err != nil {
 		return err
 	}
 	// t.Context() is canceled before cleanups run, so the drop needs a context that outlives it.
@@ -112,14 +135,15 @@ func CreateParquetView(ctx context.Context, t *testing.T, spark sql.SparkSession
 	return nil
 }
 
-// DeleteParquetFiles deletes only .parquet files directly in the table folder in MinIO
+// DeleteParquetFiles deletes a table's .parquet data files in MinIO, partition folders included. It keeps
+// metadata.json and what is staged under _olake_2pc, so the next sync resumes from the table's state.
 func DeleteParquetFiles(t *testing.T, parquetDB, tableName string) error {
 	t.Helper()
 	parquetPath := parquetTablePath(parquetDB, tableName)
 
-	t.Logf("Cleaning up .parquet files in: s3a://%s/%s", ParquetTestBucket, parquetPath)
+	t.Logf("Cleaning up .parquet data files under: s3a://%s/%s", ParquetTestBucket, parquetPath)
 
-	minioClient, err := NewMinIOClient()
+	minioClient, err := MinIOClient()
 	if err != nil {
 		return err
 	}
@@ -149,7 +173,7 @@ func DeleteParquetTable(t *testing.T, parquetDB, tableName string) error {
 	t.Helper()
 	parquetPath := parquetTablePath(parquetDB, tableName)
 
-	minioClient, err := NewMinIOClient()
+	minioClient, err := MinIOClient()
 	if err != nil {
 		return err
 	}
@@ -202,6 +226,80 @@ func ReadParquetTableObject(ctx context.Context, client *minio.Client, parquetDB
 	return data, nil
 }
 
+// ReadParquetRows reads every row of every data file of a table, in the table folder and its partition
+// folders, each row as column -> value. A null, and a column the row's file does not have, is absent from
+// the row, so files written under different schemas read side by side. A table with no data file has no rows.
+func ReadParquetRows(ctx context.Context, t *testing.T, parquetDB, tableName string) []map[string]any {
+	t.Helper()
+	client, err := MinIOClient()
+	require.NoError(t, err, "failed to create the MinIO client")
+	keys, err := ParquetTableObjects(ctx, client, parquetDB, tableName)
+	require.NoErrorf(t, err, "failed to list the objects of %s/%s", parquetDB, tableName)
+
+	var rows []map[string]any
+	for _, key := range keys {
+		if !strings.HasSuffix(key, ".parquet") || strings.HasPrefix(key, parquetStagingPrefix) {
+			continue
+		}
+		data, err := ReadParquetTableObject(ctx, client, parquetDB, tableName, key)
+		require.NoErrorf(t, err, "failed to read %s/%s/%s", parquetDB, tableName, key)
+		fileRows, err := parquetFileRows(data)
+		require.NoErrorf(t, err, "failed to read the rows of %s/%s/%s", parquetDB, tableName, key)
+		rows = append(rows, fileRows...)
+	}
+	return rows
+}
+
+// parquetFileRows is the pure half of ReadParquetRows: the rows of one parquet file with a flat schema.
+// Byte arrays are returned as strings.
+func parquetFileRows(data []byte) ([]map[string]any, error) {
+	file, err := parquet.OpenFile(bytes.NewReader(data), int64(len(data)))
+	if err != nil {
+		return nil, err
+	}
+	columns := file.Schema().Columns()
+	var rows []map[string]any
+	for _, rowGroup := range file.RowGroups() {
+		reader := rowGroup.Rows()
+		buffer := make([]parquet.Row, 128)
+		for {
+			n, err := reader.ReadRows(buffer)
+			for _, row := range buffer[:n] {
+				values := map[string]any{}
+				for _, value := range row {
+					if value.IsNull() {
+						continue
+					}
+					column := strings.Join(columns[value.Column()], ".")
+					switch value.Kind() {
+					case parquet.Boolean:
+						values[column] = value.Boolean()
+					case parquet.Int32:
+						values[column] = value.Int32()
+					case parquet.Int64:
+						values[column] = value.Int64()
+					case parquet.Float:
+						values[column] = value.Float()
+					case parquet.Double:
+						values[column] = value.Double()
+					default:
+						values[column] = string(value.Bytes())
+					}
+				}
+				rows = append(rows, values)
+			}
+			if err != nil {
+				_ = reader.Close()
+				if errors.Is(err, io.EOF) {
+					break
+				}
+				return nil, err
+			}
+		}
+	}
+	return rows, nil
+}
+
 // parquetObject is one object of a parquet table's folder, by its key relative to that folder.
 type parquetObject struct {
 	key  string
@@ -212,7 +310,7 @@ type parquetObject struct {
 // _olake_2pc, and the footer of every data file.
 func ReadParquetMetadata(ctx context.Context, t *testing.T, parquetDB, tableName string) DestinationMetadata {
 	t.Helper()
-	client, err := NewMinIOClient()
+	client, err := MinIOClient()
 	require.NoError(t, err, "failed to create the MinIO client")
 	keys, err := ParquetTableObjects(ctx, client, parquetDB, tableName)
 	require.NoErrorf(t, err, "failed to list the objects of %s/%s", parquetDB, tableName)

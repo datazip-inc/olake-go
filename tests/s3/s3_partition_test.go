@@ -23,7 +23,7 @@ import (
 var s3ParquetPartitionCases = []integration.PartitionCase{
 	{
 		Key: "t1",
-		Regex: "/{int32_col,identity}/{int64_col,identity}" +
+		IcebergRegex: "/{int32_col,identity}/{int64_col,identity}" +
 			"/{float32_col,identity}/{float_col,identity}" +
 			"/{dec64_col,identity}/{bool_col,identity}/{str_col,identity}" +
 			"/{ts_col,identity}/{dec32_col,bucket[4]}" +
@@ -33,116 +33,213 @@ var s3ParquetPartitionCases = []integration.PartitionCase{
 			"/{str_long_col,bucket[8]}/{ts_far_col,bucket[4]}" +
 			"/{dec38_col,identity}" +
 			"/{int_null_col,identity}/{bool_null_col,identity}",
+		IcebergPartitions: map[int]int{1: 20},
+		// Null rows: {int_null_col,,} names no default, so the writer names their folder itself,
+		// default_int_null_col. The other null columns name a default of their own (null_<column>).
+		// str_long_col is not in the Parquet regex of t1 and t2: its value is 100,000 characters, the Parquet writer
+		// names the folder with the whole value, and the sync fails with "file name too long".
+		ParquetRegex: "/{int32_col,null_int32_col,}/{int64_col,null_int64_col,}" +
+			"/{float32_col,null_float32_col,}/{float_col,null_float_col,}" +
+			"/{dec64_col,null_dec64_col,}/{bool_col,null_bool_col,}" +
+			"/{str_col,null_str_col,}/{ts_col,null_ts_col,}" +
+			"/{dec32_col,null_dec32_col,}/{dec_bytes_col,null_dec_bytes_col,}" +
+			"/{unicode_col,null_unicode_col,}/{float_max_col,null_float_max_col,}" +
+			"/{float_tiny_col,null_float_tiny_col,}/{float32_max_col,null_float32_max_col,}" +
+			"/{str_special_col,null_str_special_col,}" +
+			"/{ts_far_col,null_ts_far_col,}/{dec38_col,null_dec38_col,}" +
+			"/{int_null_col,,}/{bool_null_col,null_bool_null_col,}",
+		ParquetFolders: map[int]int{1: 20},
 	},
 	{
 		Key: "t2",
-		Regex: "/{int32_col,bucket[4]}/{int64_col,bucket[4]}" +
+		IcebergRegex: "/{int32_col,bucket[4]}/{int64_col,bucket[4]}" +
 			"/{dec64_col,bucket[4]}/{str_col,bucket[8]}/{ts_col,bucket[4]}" +
 			"/{unicode_col,bucket[8]}/{str_special_col,bucket[8]}" +
 			"/{str_long_col,truncate[3]}/{ts_far_col,year}" +
 			"/{dec38_col,bucket[4]}",
+		IcebergPartitions: map[int]int{1: 10},
+		ParquetRegex: "/{int32_col,null_int32_col,}/{int64_col,null_int64_col,}" +
+			"/{dec64_col,null_dec64_col,}/{str_col,null_str_col,}" +
+			"/{ts_col,null_ts_col,}/{unicode_col,null_unicode_col,}" +
+			"/{str_special_col,null_str_special_col,}" +
+			"/{ts_far_col,null_ts_far_col,YYYY}/{dec38_col,null_dec38_col,}",
+		ParquetFolders: map[int]int{1: 10},
 	},
 	{
 		Key: "t3",
-		Regex: "/{int32_col,truncate[10]}/{int64_col,bucket[8]}" +
+		IcebergRegex: "/{int32_col,truncate[10]}/{int64_col,bucket[8]}" +
 			"/{dec64_col,truncate[50]}/{str_col,truncate[3]}/{ts_col,year}" +
 			"/{unicode_col,truncate[3]}/{str_special_col,truncate[3]}" +
 			"/{ts_far_col,month}",
+		IcebergPartitions: map[int]int{1: 8},
+		ParquetRegex: "/{int32_col,null_int32_col,}/{int64_col,null_int64_col,}" +
+			"/{dec64_col,null_dec64_col,}/{str_col,null_str_col,}" +
+			"/{ts_col,null_ts_col,YYYY}/{unicode_col,null_unicode_col,}" +
+			"/{str_special_col,null_str_special_col,}/{ts_far_col,null_ts_far_col,MM}",
+		ParquetFolders: map[int]int{1: 7},
 	},
 	{
-		Key:   "t4",
-		Regex: "/{int64_col,truncate[100]}/{ts_col,month}",
+		Key:               "t4",
+		IcebergRegex:      "/{int64_col,truncate[100]}/{ts_col,month}",
+		IcebergPartitions: map[int]int{1: 3},
+		ParquetRegex:      "/{int64_col,null_int64_col,}/{ts_col,null_ts_col,MM}",
+		ParquetFolders:    map[int]int{1: 3},
 	},
 	{
-		Key:   "t5",
-		Regex: "/{ts_col,day}",
+		Key:               "t5",
+		IcebergRegex:      "/{ts_col,day}",
+		IcebergPartitions: map[int]int{1: 2},
+		ParquetRegex:      "/{ts_col,null_ts_col,DD}",
+		ParquetFolders:    map[int]int{1: 2},
 	},
 	{
-		Key:   "t6",
-		Regex: "/{ts_col,hour}",
+		Key:               "t6",
+		IcebergRegex:      "/{ts_col,hour}",
+		IcebergPartitions: map[int]int{1: 2},
+		ParquetRegex:      "/{ts_col,null_ts_col,HH}",
+		ParquetFolders:    map[int]int{1: 2},
 	},
 }
 
 var s3CSVPartitionCases = []integration.PartitionCase{
 	{
 		Key: "t1",
-		Regex: "/{str_col,identity}/{ts_col,identity}/{mixed_col,identity}" +
+		IcebergRegex: "/{str_col,identity}/{ts_col,identity}/{mixed_col,identity}" +
 			"/{bool_col,identity}/{float_col,identity}/{id,identity}",
+		IcebergPartitions: map[int]int{1: 12},
+		ParquetRegex: "/{str_col,null_str_col,}/{ts_col,null_ts_col,}" +
+			"/{mixed_col,null_mixed_col,}/{bool_col,null_bool_col,}" +
+			"/{float_col,null_float_col,}/{id,null_id,}",
+		ParquetFolders: map[int]int{1: 12},
 	},
 	{
-		Key:   "t2",
-		Regex: "/{str_col,bucket[8]}/{ts_col,year}",
+		Key:               "t2",
+		IcebergRegex:      "/{str_col,bucket[8]}/{ts_col,year}",
+		IcebergPartitions: map[int]int{1: 2},
+		ParquetRegex:      "/{str_col,null_str_col,}/{ts_col,null_ts_col,YYYY}",
+		ParquetFolders:    map[int]int{1: 2},
 	},
 	{
-		Key:   "t3",
-		Regex: "/{str_col,truncate[3]}/{ts_col,month}",
+		Key:               "t3",
+		IcebergRegex:      "/{str_col,truncate[3]}/{ts_col,month}",
+		IcebergPartitions: map[int]int{1: 3},
+		ParquetRegex:      "/{str_col,null_str_col,}/{ts_col,null_ts_col,MM}",
+		ParquetFolders:    map[int]int{1: 3},
 	},
 	{
-		Key:   "t4",
-		Regex: "/{ts_col,day}",
+		Key:               "t4",
+		IcebergRegex:      "/{ts_col,day}",
+		IcebergPartitions: map[int]int{1: 2},
+		ParquetRegex:      "/{ts_col,null_ts_col,DD}",
+		ParquetFolders:    map[int]int{1: 2},
 	},
 	{
-		Key:   "t5",
-		Regex: "/{ts_col,hour}",
+		Key:               "t5",
+		IcebergRegex:      "/{ts_col,hour}",
+		IcebergPartitions: map[int]int{1: 2},
+		ParquetRegex:      "/{ts_col,null_ts_col,HH}",
+		ParquetFolders:    map[int]int{1: 2},
 	},
 	{
-		Key:   "t6",
-		Regex: "/{ts_col,bucket[4]}",
+		Key:               "t6",
+		IcebergRegex:      "/{ts_col,bucket[4]}",
+		IcebergPartitions: map[int]int{1: 2},
+		ParquetRegex:      "/{ts_col,null_ts_col,}",
+		ParquetFolders:    map[int]int{1: 2},
 	},
 }
 
 var s3JSONPartitionCases = []integration.PartitionCase{
 	{
 		Key: "t1",
-		Regex: "/{str_col,identity}/{ts_col,identity}/{bool_col,identity}" +
+		IcebergRegex: "/{str_col,identity}/{ts_col,identity}/{bool_col,identity}" +
 			"/{float_col,identity}/{id,identity}",
+		IcebergPartitions: map[int]int{1: 11},
+		ParquetRegex: "/{str_col,null_str_col,}/{ts_col,null_ts_col,}" +
+			"/{bool_col,null_bool_col,}/{float_col,null_float_col,}" +
+			"/{id,null_id,}",
+		ParquetFolders: map[int]int{1: 11},
 	},
 	{
-		Key:   "t2",
-		Regex: "/{str_col,bucket[8]}/{ts_col,year}",
+		Key:               "t2",
+		IcebergRegex:      "/{str_col,bucket[8]}/{ts_col,year}",
+		IcebergPartitions: map[int]int{1: 2},
+		ParquetRegex:      "/{str_col,null_str_col,}/{ts_col,null_ts_col,YYYY}",
+		ParquetFolders:    map[int]int{1: 2},
 	},
 	{
-		Key:   "t3",
-		Regex: "/{str_col,truncate[3]}/{ts_col,month}",
+		Key:               "t3",
+		IcebergRegex:      "/{str_col,truncate[3]}/{ts_col,month}",
+		IcebergPartitions: map[int]int{1: 3},
+		ParquetRegex:      "/{str_col,null_str_col,}/{ts_col,null_ts_col,MM}",
+		ParquetFolders:    map[int]int{1: 3},
 	},
 	{
-		Key:   "t4",
-		Regex: "/{ts_col,day}",
+		Key:               "t4",
+		IcebergRegex:      "/{ts_col,day}",
+		IcebergPartitions: map[int]int{1: 2},
+		ParquetRegex:      "/{ts_col,null_ts_col,DD}",
+		ParquetFolders:    map[int]int{1: 2},
 	},
 	{
-		Key:   "t5",
-		Regex: "/{ts_col,hour}",
+		Key:               "t5",
+		IcebergRegex:      "/{ts_col,hour}",
+		IcebergPartitions: map[int]int{1: 2},
+		ParquetRegex:      "/{ts_col,null_ts_col,HH}",
+		ParquetFolders:    map[int]int{1: 2},
 	},
 	{
-		Key:   "t6",
-		Regex: "/{ts_col,bucket[4]}",
+		Key:               "t6",
+		IcebergRegex:      "/{ts_col,bucket[4]}",
+		IcebergPartitions: map[int]int{1: 2},
+		ParquetRegex:      "/{ts_col,null_ts_col,}",
+		ParquetFolders:    map[int]int{1: 2},
 	},
 }
 
 var s3XMLPartitionCases = []integration.PartitionCase{
 	{
-		Key:   "t1",
-		Regex: "/{str_col,identity}/{ts_col,identity}/{mixed_col,identity}",
+		Key:               "t1",
+		IcebergRegex:      "/{str_col,identity}/{ts_col,identity}/{mixed_col,identity}",
+		IcebergPartitions: map[int]int{1: 5},
+		ParquetRegex: "/{str_col,null_str_col,}/{ts_col,null_ts_col,}" +
+			"/{mixed_col,null_mixed_col,}",
+		ParquetFolders: map[int]int{1: 5},
 	},
 	{
-		Key:   "t2",
-		Regex: "/{str_col,bucket[8]}/{ts_col,year}",
+		Key:               "t2",
+		IcebergRegex:      "/{str_col,bucket[8]}/{ts_col,year}",
+		IcebergPartitions: map[int]int{1: 2},
+		ParquetRegex:      "/{str_col,null_str_col,}/{ts_col,null_ts_col,YYYY}",
+		ParquetFolders:    map[int]int{1: 2},
 	},
 	{
-		Key:   "t3",
-		Regex: "/{str_col,truncate[3]}/{ts_col,month}",
+		Key:               "t3",
+		IcebergRegex:      "/{str_col,truncate[3]}/{ts_col,month}",
+		IcebergPartitions: map[int]int{1: 3},
+		ParquetRegex:      "/{str_col,null_str_col,}/{ts_col,null_ts_col,MM}",
+		ParquetFolders:    map[int]int{1: 3},
 	},
 	{
-		Key:   "t4",
-		Regex: "/{ts_col,day}",
+		Key:               "t4",
+		IcebergRegex:      "/{ts_col,day}",
+		IcebergPartitions: map[int]int{1: 2},
+		ParquetRegex:      "/{ts_col,null_ts_col,DD}",
+		ParquetFolders:    map[int]int{1: 2},
 	},
 	{
-		Key:   "t5",
-		Regex: "/{ts_col,hour}",
+		Key:               "t5",
+		IcebergRegex:      "/{ts_col,hour}",
+		IcebergPartitions: map[int]int{1: 2},
+		ParquetRegex:      "/{ts_col,null_ts_col,HH}",
+		ParquetFolders:    map[int]int{1: 2},
 	},
 	{
-		Key:   "t6",
-		Regex: "/{ts_col,bucket[4]}",
+		Key:               "t6",
+		IcebergRegex:      "/{ts_col,bucket[4]}",
+		IcebergPartitions: map[int]int{1: 2},
+		ParquetRegex:      "/{ts_col,null_ts_col,}",
+		ParquetFolders:    map[int]int{1: 2},
 	},
 }
 

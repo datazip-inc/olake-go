@@ -63,7 +63,8 @@ func (th *TestHandler) testParquetRolling(ctx context.Context, t *testing.T) err
 	// Only the first table gets the bulk seed below, so only it is synced.
 	first := th.firstTable()
 	first.Settings = &TableSettings{ColumnToExclude: th.settings(first).ColumnToExclude}
-	if err := th.selectTables(first); err != nil {
+	scenario := th.newScenario("parquet")
+	if err := th.selectTables(scenario.destination, first); err != nil {
 		return fmt.Errorf("failed to clear partition regex and filter config in the catalog: %s", err)
 	}
 
@@ -129,7 +130,7 @@ func (th *TestHandler) readMinIORolledFiles(t *testing.T, table string) []rolled
 	t.Helper()
 	ctx := t.Context()
 
-	client, err := testutils.NewMinIOClient()
+	client, err := testutils.MinIOClient()
 	require.NoError(t, err)
 	objects, err := testutils.ListParquetObjects(ctx, client, th.TestConfig.DestinationDB, table)
 	require.NoError(t, err, "failed to list rolled parquet files")

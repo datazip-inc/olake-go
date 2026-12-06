@@ -32,7 +32,7 @@ func v(sql string, expected any) integration.PartitionValue {
 var db2PartitionTables = []integration.PartitionCase{
 	{
 		Key: "t1",
-		Regex: "/{col_int,identity}/{col_bigint,identity}/{col_real,identity}" +
+		IcebergRegex: "/{col_int,identity}/{col_bigint,identity}/{col_real,identity}" +
 			"/{col_double,identity}/{col_cursor_decimal,identity}" +
 			"/{col_bool,identity}/{col_varchar,identity}" +
 			"/{col_timestamp,identity}/{col_dec31_0,bucket[4]}" +
@@ -44,6 +44,20 @@ var db2PartitionTables = []integration.PartitionCase{
 			"/{col_null_bigint,identity}/{col_null_decimal,bucket[4]}" +
 			"/{col_null_varchar,truncate[3]}/{col_null_ts,day}" +
 			"/{col_null_double,identity}/{col_null_bool,identity}",
+		IcebergPartitions: map[int]int{1: 29},
+		ParquetRegex: "/{col_int,null_col_int,}/{col_bigint,null_col_bigint,}" +
+			"/{col_real,null_col_real,}/{col_double,null_col_double,}" +
+			"/{col_cursor_decimal,null_col_cursor_decimal,}/{col_bool,null_col_bool,}" +
+			"/{col_varchar,null_col_varchar,}/{col_timestamp,null_col_timestamp,}" +
+			"/{col_dec31_0,null_col_dec31_0,}/{col_smallint_edge,null_col_smallint_edge,}" +
+			"/{col_int_edge,null_col_int_edge,}/{col_bigint_edge,null_col_bigint_edge,}" +
+			"/{col_dec31_31,null_col_dec31_31,}/{col_double_max,null_col_double_max,}" +
+			"/{col_double_tiny,null_col_double_tiny,}/{col_real_max,null_col_real_max,}" +
+			"/{col_varchar_special,null_col_varchar_special,}/{col_varchar_empty,null_col_varchar_empty,}" +
+			"/{col_null_bigint,,}/{col_null_decimal,null_col_null_decimal,}" +
+			"/{col_null_varchar,null_col_null_varchar,}/{col_null_ts,null_col_null_ts,DD}" +
+			"/{col_null_double,null_col_null_double,}/{col_null_bool,null_col_null_bool,}",
+		ParquetFolders: map[int]int{1: 29},
 		Rows: []integration.PartitionRow{
 			{"col_int": v("-1", int32(-1))},
 			{"col_bigint": v("-123456789", int64(-123456789))},
@@ -73,12 +87,20 @@ var db2PartitionTables = []integration.PartitionCase{
 	},
 	{
 		Key: "t2",
-		Regex: "/{col_int,bucket[4]}/{col_bigint,bucket[4]}" +
+		IcebergRegex: "/{col_int,bucket[4]}/{col_bigint,bucket[4]}" +
 			"/{col_cursor_decimal,bucket[4]}/{col_varchar,bucket[8]}" +
 			"/{col_timestamp,bucket[4]}/{col_smallint_edge,bucket[4]}" +
 			"/{col_int_edge,bucket[4]}/{col_bigint_edge,bucket[8]}" +
 			"/{col_dec31_31,bucket[4]}" +
 			"/{col_varchar_special,bucket[8]}/{col_varchar_empty,bucket[8]}",
+		IcebergPartitions: map[int]int{1: 13},
+		ParquetRegex: "/{col_int,null_col_int,}/{col_bigint,null_col_bigint,}" +
+			"/{col_cursor_decimal,null_col_cursor_decimal,}/{col_varchar,null_col_varchar,}" +
+			"/{col_timestamp,null_col_timestamp,}/{col_smallint_edge,null_col_smallint_edge,}" +
+			"/{col_int_edge,null_col_int_edge,}/{col_bigint_edge,null_col_bigint_edge,}" +
+			"/{col_dec31_31,null_col_dec31_31,}/{col_varchar_special,null_col_varchar_special,}" +
+			"/{col_varchar_empty,null_col_varchar_empty,}",
+		ParquetFolders: map[int]int{1: 16},
 		Rows: []integration.PartitionRow{
 			{"col_int": v("-1", int32(-1))},
 			{"col_bigint": v("-123456789", int64(-123456789))},
@@ -95,12 +117,19 @@ var db2PartitionTables = []integration.PartitionCase{
 	},
 	{
 		Key: "t3",
-		Regex: "/{col_int,truncate[10]}/{col_bigint,bucket[8]}" +
+		IcebergRegex: "/{col_int,truncate[10]}/{col_bigint,bucket[8]}" +
 			"/{col_cursor_decimal,truncate[50]}/{col_varchar,truncate[3]}" +
 			"/{col_timestamp,year}/{col_smallint_edge,truncate[10]}" +
 			"/{col_int_edge,truncate[10]}/{col_bigint_edge,truncate[100]}" +
 			"/{col_varchar_special,truncate[3]}" +
 			"/{col_varchar_empty,truncate[3]}",
+		IcebergPartitions: map[int]int{1: 15},
+		ParquetRegex: "/{col_int,null_col_int,}/{col_bigint,null_col_bigint,}" +
+			"/{col_cursor_decimal,null_col_cursor_decimal,}/{col_varchar,null_col_varchar,}" +
+			"/{col_timestamp,null_col_timestamp,YYYY}/{col_smallint_edge,null_col_smallint_edge,}" +
+			"/{col_int_edge,null_col_int_edge,}/{col_bigint_edge,null_col_bigint_edge,}" +
+			"/{col_varchar_special,null_col_varchar_special,}/{col_varchar_empty,null_col_varchar_empty,}",
+		ParquetFolders: map[int]int{1: 15},
 		Rows: []integration.PartitionRow{
 			{"col_int": v("-1", int32(-1))},
 			{"col_bigint": v("-123456789", int64(-123456789))},
@@ -115,23 +144,32 @@ var db2PartitionTables = []integration.PartitionCase{
 		},
 	},
 	{
-		Key:   "t4",
-		Regex: "/{col_bigint,truncate[100]}/{col_timestamp,month}",
+		Key:               "t4",
+		IcebergRegex:      "/{col_bigint,truncate[100]}/{col_timestamp,month}",
+		IcebergPartitions: map[int]int{1: 3},
+		ParquetRegex:      "/{col_bigint,null_col_bigint,}/{col_timestamp,null_col_timestamp,MM}",
+		ParquetFolders:    map[int]int{1: 2},
 		Rows: []integration.PartitionRow{
 			{"col_bigint": v("-123456789", int64(-123456789))},
 			{"col_timestamp": v("TIMESTAMP('2024-01-01-11.00.00.000000')", arrow.Timestamp(time.Date(2024, 1, 1, 11, 0, 0, 0, time.UTC).UnixMicro()))},
 		},
 	},
 	{
-		Key:   "t5",
-		Regex: "/{col_timestamp,day}",
+		Key:               "t5",
+		IcebergRegex:      "/{col_timestamp,day}",
+		IcebergPartitions: map[int]int{1: 2},
+		ParquetRegex:      "/{col_timestamp,null_col_timestamp,DD}",
+		ParquetFolders:    map[int]int{1: 1},
 		Rows: []integration.PartitionRow{
 			{"col_timestamp": v("TIMESTAMP('2024-01-01-11.00.00.000000')", arrow.Timestamp(time.Date(2024, 1, 1, 11, 0, 0, 0, time.UTC).UnixMicro()))},
 		},
 	},
 	{
-		Key:   "t6",
-		Regex: "/{col_timestamp,hour}",
+		Key:               "t6",
+		IcebergRegex:      "/{col_timestamp,hour}",
+		IcebergPartitions: map[int]int{1: 2},
+		ParquetRegex:      "/{col_timestamp,null_col_timestamp,HH}",
+		ParquetFolders:    map[int]int{1: 2},
 		Rows: []integration.PartitionRow{
 			{"col_timestamp": v("TIMESTAMP('2024-01-01-11.00.00.000000')", arrow.Timestamp(time.Date(2024, 1, 1, 11, 0, 0, 0, time.UTC).UnixMicro()))},
 		},

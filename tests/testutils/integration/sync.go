@@ -66,8 +66,8 @@ func (th *TestHandler) TestSync(t *testing.T) {
 	t.Logf("%s sync test cleanup", th.Driver)
 }
 
-// TestCommonSync is the boilerplate every sync suite runs: seed the source, point the catalog at
-// the handler's settings, then full load, CDC and incremental over both Iceberg writers and Parquet.
+// TestCommonSync is the boilerplate every sync suite runs: seed the source, then full load, CDC and
+// incremental over both Iceberg writers and Parquet, each with the catalog rendered for its destination.
 // It leaves the source table in place: dropping it afterwards is the caller's job, as TestSync does.
 func (th *TestHandler) TestCommonSync(t *testing.T) {
 	ctx := t.Context()
@@ -81,11 +81,6 @@ func (th *TestHandler) TestCommonSync(t *testing.T) {
 		th.TestConfig.ExecuteQuery(ctx, t, th.TestConfig, spec.Key, "clean")
 		th.runSourceOperation(ctx, t, spec, testutils.Ternary(len(th.DedupKeys) > 0, testutils.Ternary(th.UpsertAddOp != "", th.UpsertAddOp, "upsert_add"), "add").(string))
 	}
-
-	// 2. Give the catalog this suite's own destination namespace, then enable normalization,
-	// partition regex, filter and column exclusion in the catalog
-	th.resetCatalog(t)
-	t.Logf("Enabled normalization and added partition regex in %s", th.Catalog())
 
 	writerTypes := []struct {
 		name     string
@@ -138,7 +133,8 @@ func (th *TestHandler) IcebergFullLoadAndCDC(
 ) error {
 	t.Log("Starting Iceberg Full load + CDC tests")
 
-	th.resetTable(ctx, t)
+	scenario := th.newScenario("iceberg")
+	th.resetTable(ctx, t, scenario.destination)
 
 	dbTestCases := []syncTestCase{
 		{
@@ -224,7 +220,6 @@ func (th *TestHandler) IcebergFullLoadAndCDC(
 	// Run each test case. t.Fatalf below ends only its own subtest, so stop the loop explicitly:
 	// every case after the first failure is a stateful sync built on state the failed one never
 	// wrote, and it costs a full sync each to learn nothing.
-	scenario := th.newScenario()
 	for _, tc := range testCases {
 		if scenario.runCase(t, tc.name, func(t *testing.T) {
 			// schema evolution
@@ -241,7 +236,6 @@ func (th *TestHandler) IcebergFullLoadAndCDC(
 				t,
 				scenario,
 				tc.useState,
-				"iceberg",
 				tc.operation,
 				tc.opSymbol,
 				tc.expected,
@@ -274,7 +268,8 @@ func (th *TestHandler) ParquetFullLoadAndCDC(
 ) error {
 	t.Log("Starting Parquet Full load + CDC tests")
 
-	th.resetTable(ctx, t)
+	scenario := th.newScenario("parquet")
+	th.resetTable(ctx, t, scenario.destination)
 	for _, spec := range th.tables() {
 		if err := testutils.DeleteParquetTable(t, th.TestConfig.DestinationDB, th.TestConfig.TableName(spec.Key)); err != nil {
 			return fmt.Errorf("failed to reset parquet table: %s", err)
@@ -364,7 +359,6 @@ func (th *TestHandler) ParquetFullLoadAndCDC(
 
 	// Run each test case, stopping at the first failure -- see the same loop in
 	// IcebergFullLoadAndCDC for why continuing only burns syncs.
-	scenario := th.newScenario()
 	for _, tc := range testCases {
 		if scenario.runCase(t, tc.name, func(t *testing.T) {
 			// schema evolution
@@ -387,7 +381,6 @@ func (th *TestHandler) ParquetFullLoadAndCDC(
 				t,
 				scenario,
 				tc.useState,
-				"parquet",
 				tc.operation,
 				tc.opSymbol,
 				tc.expected,
@@ -413,7 +406,8 @@ func (th *TestHandler) IcebergFullLoadAndIncremental(
 ) error {
 	t.Log("Starting Iceberg Full load + Incremental tests")
 
-	th.resetTable(ctx, t)
+	scenario := th.newScenario("iceberg")
+	th.resetTable(ctx, t, scenario.destination)
 
 	// Patch the catalog: set sync_mode = incremental, cursor_field = "id"
 	for _, spec := range th.tables() {
@@ -449,7 +443,6 @@ func (th *TestHandler) IcebergFullLoadAndIncremental(
 
 	// Run each incremental test case, stopping at the first failure -- see the same loop in
 	// IcebergFullLoadAndCDC for why continuing only burns syncs.
-	scenario := th.newScenario()
 	for _, tc := range incrementalTestCases {
 		if scenario.runCase(t, tc.name, func(t *testing.T) {
 			// schema evolution
@@ -470,7 +463,6 @@ func (th *TestHandler) IcebergFullLoadAndIncremental(
 				t,
 				scenario,
 				tc.useState,
-				"iceberg",
 				tc.operation,
 				tc.opSymbol,
 				tc.expected,
@@ -502,7 +494,8 @@ func (th *TestHandler) ParquetFullLoadAndIncremental(
 ) error {
 	t.Log("Starting Parquet Full load + Incremental tests")
 
-	th.resetTable(ctx, t)
+	scenario := th.newScenario("parquet")
+	th.resetTable(ctx, t, scenario.destination)
 	for _, spec := range th.tables() {
 		if err := testutils.DeleteParquetTable(t, th.TestConfig.DestinationDB, th.TestConfig.TableName(spec.Key)); err != nil {
 			return fmt.Errorf("failed to reset parquet table: %s", err)
@@ -543,7 +536,6 @@ func (th *TestHandler) ParquetFullLoadAndIncremental(
 
 	// Run each incremental test case, stopping at the first failure -- see the same loop in
 	// IcebergFullLoadAndCDC for why continuing only burns syncs.
-	scenario := th.newScenario()
 	for _, tc := range incrementalTestCases {
 		if scenario.runCase(t, tc.name, func(t *testing.T) {
 			// schema evolution
@@ -566,7 +558,6 @@ func (th *TestHandler) ParquetFullLoadAndIncremental(
 				t,
 				scenario,
 				tc.useState,
-				"parquet",
 				tc.operation,
 				tc.opSymbol,
 				tc.expected,

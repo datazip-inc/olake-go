@@ -1006,8 +1006,9 @@ var PostgresTypeMapping = map[string]string{
 // column; the first table partitions on an integer one. The filter and excluded column are the first table's, so
 // the shared expected rows still hold.
 var PostgresSettingsTable2 = integration.TableSettings{
-	PartitionRegex:  "/{col_character_varying,identity}",
-	ColumnToExclude: "excludedcolumn",
+	IcebergPartitionRegex: "/{col_character_varying,identity}",
+	ParquetPartitionRegex: "/{col_character_varying,null_col_character_varying,}",
+	ColumnToExclude:       "excludedcolumn",
 	FilterConfig: `{
 			"logical_operator": "And",
 			"conditions": [

@@ -4,6 +4,7 @@ import (
 	"encoding/json"
 	"os"
 	"path/filepath"
+	"reflect"
 	"testing"
 
 	"github.com/datazip-inc/olake/tests/testutils"
@@ -30,13 +31,13 @@ func TestSelectTablesAppliesTestConfigToEachTable(t *testing.T) {
 		t.Fatal(err)
 	}
 	cfg := &testutils.TestConfig{Driver: "postgres", Suite: "s", Namespace: "ns", StreamsV1: true, TestWorkingDir: dir,
-		PartitionRegex: "/{id,identity}", ColumnToExclude: "x"}
+		IcebergPartitionRegex: "/{id,identity}", ParquetPartitionRegex: "/{id,,}", ColumnToExclude: "x"}
 	th := &TestHandler{TestConfig: cfg, Tables: map[string]*TableSpec{
 		"":       {ExpectedData: rowOf("a")},
 		"events": {ExpectedData: rowOf("b")},
 	}}
 
-	if err := th.selectTables(th.tables()...); err != nil {
+	if err := th.selectTables("iceberg", th.tables()...); err != nil {
 		t.Fatal(err)
 	}
 	read, err := cfg.Catalog().Read()
@@ -66,16 +67,31 @@ func TestSelectTablesAppliesTestConfigToEachTable(t *testing.T) {
 	if got := cols("test_table_olake_events_s"); len(got.([]interface{})) != 2 {
 		t.Errorf("the events table has no column x, so it keeps both, got %v", got)
 	}
+
+	// A catalog reset for Parquet writes the Parquet regex: the Parquet writer does not read the Iceberg one.
+	if err := th.selectTables("parquet", th.tables()...); err != nil {
+		t.Fatal(err)
+	}
+	read, err = cfg.Catalog().Read()
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, raw := range read["selected_streams"].(map[string]interface{})["ns"].([]interface{}) {
+		entry := raw.(map[string]interface{})
+		if got := entry["partition_regex"]; got != "/{id,,}" {
+			t.Errorf("%s must use the TestConfig Parquet regex for a Parquet run, got %v", entry["stream_name"], got)
+		}
+	}
 }
 
 func TestTableSettingsInheritOrReplace(t *testing.T) {
-	cfg := &testutils.TestConfig{PartitionRegex: "/{id,identity}", FilterConfig: "f", ColumnToExclude: "x"}
+	cfg := &testutils.TestConfig{IcebergPartitionRegex: "/{id,identity}", ParquetPartitionRegex: "/{id,,}", FilterConfig: "f", ColumnToExclude: "x"}
 	th := &TestHandler{TestConfig: cfg}
-	if got := th.settings(TableSpec{}); got != (TableSettings{PartitionRegex: "/{id,identity}", FilterConfig: "f", ColumnToExclude: "x"}) {
+	if got := th.settings(TableSpec{}); !reflect.DeepEqual(got, TableSettings{IcebergPartitionRegex: "/{id,identity}", ParquetPartitionRegex: "/{id,,}", FilterConfig: "f", ColumnToExclude: "x"}) {
 		t.Fatalf("a table with no Settings inherits the TestConfig, got %+v", got)
 	}
-	own := TableSpec{Settings: &TableSettings{PartitionRegex: "/{k,bucket[4]}"}}
-	if got := th.settings(own); got != (TableSettings{PartitionRegex: "/{k,bucket[4]}"}) {
+	own := TableSpec{Settings: &TableSettings{IcebergPartitionRegex: "/{k,bucket[4]}"}}
+	if got := th.settings(own); !reflect.DeepEqual(got, TableSettings{IcebergPartitionRegex: "/{k,bucket[4]}"}) {
 		t.Fatalf("Settings replaces all three, so the unset fields are empty, got %+v", got)
 	}
 }
@@ -98,13 +114,13 @@ func TestSelectTablesUsesPerTableSettings(t *testing.T) {
 		t.Fatal(err)
 	}
 	cfg := &testutils.TestConfig{Driver: "postgres", Suite: "s", Namespace: "ns", StreamsV1: true, TestWorkingDir: dir,
-		PartitionRegex: "/{id,identity}", ColumnToExclude: "x"}
+		IcebergPartitionRegex: "/{id,identity}", ParquetPartitionRegex: "/{id,,}", ColumnToExclude: "x"}
 	th := &TestHandler{TestConfig: cfg, Tables: map[string]*TableSpec{
 		"": {ExpectedData: rowOf("a")},
 		"events": {ExpectedData: rowOf("b"),
-			Settings: &TableSettings{PartitionRegex: "/{event_id,bucket[4]}", ColumnToExclude: "y"}},
+			Settings: &TableSettings{IcebergPartitionRegex: "/{event_id,bucket[4]}", ColumnToExclude: "y"}},
 	}}
-	if err := th.selectTables(th.tables()...); err != nil {
+	if err := th.selectTables("iceberg", th.tables()...); err != nil {
 		t.Fatal(err)
 	}
 	read, err := cfg.Catalog().Read()

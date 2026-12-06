@@ -43,6 +43,8 @@ const (
 	// S3PartitionRegex partitions the destination table by str_col. Any source column would
 	// do — the test asserts the partition column reached the destination, not the layout.
 	S3PartitionRegex = "/{str_col, identity}"
+	// S3ParquetPartitionRegex is the same partitioning for the Parquet destination, in the Parquet writer's format.
+	S3ParquetPartitionRegex = "/{str_col,null_str_col,}"
 
 	// evolvedColumn is the column the "evolve-schema" operation introduces: it is absent
 	// from the catalog discover built, so the update sync only passes if the pipeline
@@ -1628,10 +1630,13 @@ func s3SettingsTable2(variant S3TestVariant) *integration.TableSettings {
 	// the partition step fails with "expected string for colType "string", got float64". JSON partitions
 	// table 2 on str_col with a bucket transform instead, which also checks the transform is applied.
 	regex := testutils.Ternary(variant.DataFormat == "json", "/{str_col, bucket[4]}", "/{"+column+", identity}").(string)
+	// The Parquet destination has no bucket, so JSON partitions table 2 on str_col as it is there.
+	parquetRegex := testutils.Ternary(variant.DataFormat == "json", "/{str_col,null_str_col,}", "/{"+column+",null_"+column+",}").(string)
 	return &integration.TableSettings{
-		PartitionRegex:  regex,
-		ColumnToExclude: excludedColumn,
-		FilterConfig:    variant.FilterConfig,
+		IcebergPartitionRegex: regex,
+		ParquetPartitionRegex: parquetRegex,
+		ColumnToExclude:       excludedColumn,
+		FilterConfig:          variant.FilterConfig,
 	}
 }
 

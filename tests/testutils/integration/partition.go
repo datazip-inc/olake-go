@@ -25,9 +25,9 @@ type PartitionValue struct {
 // PartitionRow is a seeded row: the columns it sets, over a copy of the base row (row 1, the first table's row).
 type PartitionRow map[string]PartitionValue
 
-// PartitionCase is one partition table of a suite: the table key, the partition regex it is synced with and,
-// optionally, the rows the table holds next to the base rows. A regex may list several fields, such as
-// "/{col_int,bucket[4]}/{col_ts,day}". Iceberg rejects a second time transform (year, month, day or hour) on a column
+// PartitionCase is one partition table of a suite: the table key, the partition regex it is synced with on each
+// destination and, optionally, the rows the table holds next to the base rows. A regex may list several fields,
+// such as "/{col_int,bucket[4]}/{col_ts,day}". Iceberg rejects a second time transform (year, month, day or hour) on a column
 // that already has one.
 //
 // With Rows, every column of the regex must be set by at least one row, so the table has a row in another partition
@@ -40,9 +40,25 @@ type PartitionRow map[string]PartitionValue
 // and SeedDeleteOp, which follow the standard add, insert, update and delete, and sets RowKey on the first table to
 // the unique column the ids are written to.
 type PartitionCase struct {
-	Key   string
-	Regex string
-	Rows  []PartitionRow
+	Key string
+	// IcebergRegex is the regex of the Iceberg runs, "/{column,transform}". Every Iceberg verify checks the table's
+	// partition spec against it and the partition of every row against Iceberg's own transform of the row's value.
+	IcebergRegex string
+	// IcebergPartitions is how many partitions the table's Iceberg data files are spread over after each sync of a
+	// scenario: the key is which sync it is, from 1 (the full load, then the insert, the update and the delete; see
+	// TableSettings.IcebergPartitions), and the value the count after it. A sync with no entry is not checked.
+	// Every Iceberg verify logs the count it found.
+	IcebergPartitions map[int]int
+	// ParquetRegex is the regex of the Parquet runs, in the Parquet writer's own format,
+	// "/{column,default,granularity}" (see TestConfig.IcebergPartitionRegex). The writer has no bucket or truncate, so
+	// a case partitions Parquet on the columns it can, and an empty ParquetRegex leaves the Parquet table
+	// unpartitioned. Every Parquet verify checks the data files lie in the folders it gives.
+	ParquetRegex string
+	// ParquetFolders is how many partition folders the table's Parquet data files are spread over after each sync
+	// of a scenario, keyed as IcebergPartitions is. The Parquet verify passes a table whose rows all land in one
+	// folder, so this is what shows the regex split them. Every Parquet verify logs the count it found.
+	ParquetFolders map[int]int
+	Rows           []PartitionRow
 
 	idKey    func(id int64) any // see PartitionIDKey
 	seedOnly bool               // see PartitionSeedOnly
@@ -77,10 +93,10 @@ func (c PartitionCase) SeedRows() []PartitionRow {
 	return append(slices.Clone(c.Rows), c.Rows[0])
 }
 
-// Columns are the columns the regex partitions on, in order.
+// Columns are the columns the Iceberg regex partitions on, in order.
 func (c PartitionCase) Columns() []string {
 	var columns []string
-	for _, field := range strings.Split(strings.Trim(c.Regex, "/"), "/") {
+	for _, field := range strings.Split(strings.Trim(c.IcebergRegex, "/"), "/") {
 		column, _, _ := strings.Cut(strings.Trim(field, "{}"), ",")
 		columns = append(columns, column)
 	}
@@ -169,7 +185,7 @@ func PartitionKeyColumn(column string) PartitionOption {
 // PartitionTables builds one table per case. Every table is a clone of the first table (same schema, same rows, same
 // default operations) and inherits its expected rows and schemas, so only its partition regex differs; a case with
 // Rows also seeds them (see PartitionCase). A table's Settings replace the partition regex, filter and excluded column
-// together, so base carries the filter and excluded column of the first table; its PartitionRegex is ignored.
+// together, so base carries the filter and excluded column of the first table; its partition regexes are ignored.
 func PartitionTables(base TableSettings, cases []PartitionCase, options ...PartitionOption) map[string]*TableSpec {
 	tables := make(map[string]*TableSpec, len(cases))
 	for _, partitionCase := range cases {
@@ -180,7 +196,10 @@ func PartitionTables(base TableSettings, cases []PartitionCase, options ...Parti
 			panic(fmt.Sprintf("integration.PartitionTables: two cases share the key %q", partitionCase.Key))
 		}
 		settings := base
-		settings.PartitionRegex = partitionCase.Regex
+		settings.IcebergPartitionRegex = partitionCase.IcebergRegex
+		settings.IcebergPartitions = partitionCase.IcebergPartitions
+		settings.ParquetPartitionRegex = partitionCase.ParquetRegex
+		settings.ParquetPartitionFolders = partitionCase.ParquetFolders
 		spec := &TableSpec{Settings: &settings}
 		if len(partitionCase.Rows) > 0 {
 			set := map[string]bool{}
@@ -212,7 +231,9 @@ func PartitionTables(base TableSettings, cases []PartitionCase, options ...Parti
 // TestPartitionTablesSync runs the common sync (full load, CDC and incremental over the legacy and arrow Iceberg
 // writers and Parquet) with the first table plus the given tables, each with its own partition regex. Every
 // Iceberg verify checks the table's partition spec against its regex (the fields, their order and their
-// transforms) and the partition every row landed in against Iceberg's own transform of that row's value. Use
+// transforms) and the partition every row landed in against Iceberg's own transform of that row's value. Every
+// Parquet verify checks the table's data files lie in the folders its Parquet regex gives (see
+// testutils.VerifyParquetPartitions). Use
 // PartitionTables for one table per partition case, or pass tables the caller built itself, for example tables
 // with their own seed operations and expected rows. The first table stays; every other table the handler had is
 // replaced by tables. The handler must come from the driver's sync config, so the first table's expected rows

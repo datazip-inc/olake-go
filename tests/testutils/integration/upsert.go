@@ -29,7 +29,8 @@ func (th *TestHandler) RunUpsertIceberg(t *testing.T, seedOp string, steps []Ups
 	if err := setStreamUpsert(th.TestConfig, th.Namespace, testTable, th.DedupKeys); err != nil {
 		t.Fatalf("failed to set stream upsert: %s", err)
 	}
-	if err := th.selectTables(th.firstTable()); err != nil {
+	scenario := th.newScenario("iceberg")
+	if err := th.selectTables(scenario.destination, th.firstTable()); err != nil {
 		t.Fatalf("failed to update the catalog: %s", err)
 	}
 
@@ -43,7 +44,7 @@ func (th *TestHandler) RunUpsertIceberg(t *testing.T, seedOp string, steps []Ups
 		}
 
 		for _, tc := range steps {
-			if err := th.runSyncAndVerify(ctx, t, th.firstTable(), tc.UseState, "iceberg", tc.Operation, tc.OpSymbol, tc.Expected, true); err != nil {
+			if err := th.runSyncAndVerify(ctx, t, th.firstTable(), tc.UseState, scenario.destination, tc.Operation, tc.OpSymbol, tc.Expected, true); err != nil {
 				return fmt.Errorf("%s: %w", tc.Name, err)
 			}
 		}
@@ -65,7 +66,8 @@ func (th *TestHandler) RunUpsertIcebergExpectFail(t *testing.T, seedOp, wantErr 
 	if err := setStreamUpsert(th.TestConfig, th.Namespace, testTable, th.DedupKeys); err != nil {
 		t.Fatalf("failed to set stream upsert: %s", err)
 	}
-	if err := th.selectTables(th.firstTable()); err != nil {
+	scenario := th.newScenario("iceberg")
+	if err := th.selectTables(scenario.destination, th.firstTable()); err != nil {
 		t.Fatalf("failed to update the catalog: %s", err)
 	}
 
@@ -77,7 +79,7 @@ func (th *TestHandler) RunUpsertIcebergExpectFail(t *testing.T, seedOp, wantErr 
 		if err := os.RemoveAll(th.tableIndexHostDir()); err != nil {
 			return fmt.Errorf("failed to clear table index: %w", err)
 		}
-		return th.runSyncAndVerify(ctx, t, th.firstTable(), false, "iceberg", "", "c", th.firstTable().ExpectedData, true)
+		return th.runSyncAndVerify(ctx, t, th.firstTable(), false, scenario.destination, "", "c", th.firstTable().ExpectedData, true)
 	}); err == nil {
 		t.Fatalf("sync must fail (%s)", wantErr)
 	} else if !strings.Contains(err.Error(), wantErr) {

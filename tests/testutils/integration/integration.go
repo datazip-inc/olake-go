@@ -79,9 +79,30 @@ type TableSpec struct {
 // TableSettings are the per-table stream settings: what the catalog selects the table with and what
 // the verify expects of it.
 type TableSettings struct {
-	PartitionRegex  string
-	FilterConfig    string
-	ColumnToExclude string
+	// IcebergPartitionRegex and ParquetPartitionRegex are the table's partition regex, one per destination: the
+	// two writers read different formats (see TestConfig.IcebergPartitionRegex). Empty leaves the table
+	// unpartitioned on that destination.
+	IcebergPartitionRegex string
+	ParquetPartitionRegex string
+	// IcebergPartitions and ParquetPartitionFolders are how many partitions the table's Iceberg data files, and how
+	// many partition folders its Parquet data files, are spread over after each sync of a scenario. The key is
+	// which sync of the scenario it is, from 1, and the value the count after that sync:
+	//
+	//	key   database drivers       Kafka
+	//	1     full load              insert
+	//	2     insert                 update
+	//	3     update
+	//	4     delete (CDC only)
+	//
+	// A sync with no entry is not checked; every verify logs the count it found. The Iceberg count is of the whole
+	// table, which keeps the data files of every sync; the Parquet count is of the files the sync wrote, the
+	// earlier ones being cleared. The two differ: Iceberg buckets and truncates values and counts months, days and
+	// hours from 1970, where Parquet has a folder per value and per month of the year, day of the month and hour
+	// of the day.
+	IcebergPartitions       map[int]int
+	ParquetPartitionFolders map[int]int
+	FilterConfig            string
+	ColumnToExclude         string
 }
 
 // settings is the effective settings of spec's table.
@@ -90,10 +111,20 @@ func (th *TestHandler) settings(spec TableSpec) TableSettings {
 		return *spec.Settings
 	}
 	return TableSettings{
-		PartitionRegex:  th.TestConfig.PartitionRegex,
-		FilterConfig:    th.TestConfig.FilterConfig,
-		ColumnToExclude: th.TestConfig.ColumnToExclude,
+		IcebergPartitionRegex: th.TestConfig.IcebergPartitionRegex,
+		ParquetPartitionRegex: th.TestConfig.ParquetPartitionRegex,
+		FilterConfig:          th.TestConfig.FilterConfig,
+		ColumnToExclude:       th.TestConfig.ColumnToExclude,
 	}
+}
+
+// partitionRegex is the partition regex of spec's table for a destination type, the same choice
+// destinationFile makes for the destination config: ParquetPartitionRegex for "parquet",
+// IcebergPartitionRegex for "iceberg". It is what the catalog is written with (see selectTables) and
+// what the verify checks the destination against.
+func (th *TestHandler) partitionRegex(destinationType string, spec TableSpec) string {
+	settings := th.settings(spec)
+	return testutils.Ternary(destinationType == "parquet", settings.ParquetPartitionRegex, settings.IcebergPartitionRegex).(string)
 }
 
 // sourceOperations is what to run on this table's source for the scenario's operation.
@@ -295,14 +326,17 @@ func (th *TestHandler) RenderCatalog(prefix string) (testutils.CatalogFiles, err
 }
 
 // resetTable drops, creates and seeds every table, then resets the catalog and drops the tables' Iceberg tables so the
-// scenario starts fresh
-func (th *TestHandler) resetTable(ctx context.Context, t *testing.T) {
-	for _, spec := range th.tables() {
-		th.TestConfig.ExecuteQuery(ctx, t, th.TestConfig, spec.Key, "drop")
-		th.TestConfig.ExecuteQuery(ctx, t, th.TestConfig, spec.Key, "create")
-		th.runSourceOperation(ctx, t, spec, testutils.Ternary(len(th.DedupKeys) > 0, testutils.Ternary(th.UpsertAddOp != "", th.UpsertAddOp, "upsert_add"), "add").(string))
-	}
-	th.resetCatalog(t)
+// scenario starts fresh. destinationType is the destination the scenario syncs to, "iceberg" or "parquet": the
+// catalog is written with the partition regex of that destination.
+func (th *TestHandler) resetTable(ctx context.Context, t *testing.T, destinationType string) {
+	testutils.BatchSourceOperations(ctx, t, func(ctx context.Context) {
+		for _, spec := range th.tables() {
+			th.TestConfig.ExecuteQuery(ctx, t, th.TestConfig, spec.Key, "drop")
+			th.TestConfig.ExecuteQuery(ctx, t, th.TestConfig, spec.Key, "create")
+			th.runSourceOperation(ctx, t, spec, testutils.Ternary(len(th.DedupKeys) > 0, testutils.Ternary(th.UpsertAddOp != "", th.UpsertAddOp, "upsert_add"), "add").(string))
+		}
+	})
+	th.resetCatalog(t, destinationType)
 	// a run that failed part way never reached its closing drop, and the next run would append to that table: with
 	// the old partition spec, and the old data files in the new table's scans
 	th.dropIcebergTables(t)
@@ -312,7 +346,7 @@ func (th *TestHandler) resetTable(ctx context.Context, t *testing.T) {
 // index, so a scenario never inherits another scenario's catalog edits or index entries. Only the
 // handler's tables stay selected: that is how a suite that drives one table of a larger template
 // leaves the others out.
-func (th *TestHandler) resetCatalog(t *testing.T) {
+func (th *TestHandler) resetCatalog(t *testing.T, destinationType string) {
 	t.Helper()
 	_, err := th.RenderCatalog("")
 	require.NoError(t, err, "failed to render the catalog")
@@ -326,7 +360,7 @@ func (th *TestHandler) resetCatalog(t *testing.T) {
 			require.NoError(t, setStreamUpsert(th.TestConfig, th.Namespace, name, th.DedupKeys), "failed to set stream upsert")
 		}
 	}
-	require.NoError(t, th.selectTables(th.tables()...), "failed to enable normalization and partition regex in the catalog")
+	require.NoError(t, th.selectTables(destinationType, th.tables()...), "failed to enable normalization and partition regex in the catalog")
 	require.NoError(t, os.RemoveAll(th.tableIndexHostDir()), "failed to clear table index")
 }
 
@@ -334,13 +368,20 @@ func (th *TestHandler) resetCatalog(t *testing.T) {
 // failed sync ends the scenario, but a table whose verify failed only drops out of the later
 // cases: the others still hold state that sync wrote.
 type scenarioState struct {
-	th         *TestHandler
-	syncFailed bool
-	failed     map[string]bool // table keys whose verify failed
+	th *TestHandler
+	// destination is the destination type the scenario syncs to, "iceberg" or "parquet". The scenario names it
+	// once, when it starts (see newScenario); its table reset, its syncs and its verifies all follow it.
+	destination string
+	syncFailed  bool
+	failed      map[string]bool // table keys whose verify failed
+	// syncs is how many syncs the scenario has run, which is the number of the latest one: a table's partition
+	// counts are keyed by it (see TableSettings.IcebergPartitions)
+	syncs int
 }
 
-func (th *TestHandler) newScenario() *scenarioState {
-	return &scenarioState{th: th, failed: map[string]bool{}}
+// newScenario is the state of a scenario that syncs to destinationType, "iceberg" or "parquet".
+func (th *TestHandler) newScenario(destinationType string) *scenarioState {
+	return &scenarioState{th: th, destination: destinationType, failed: map[string]bool{}}
 }
 
 // active are the tables still being driven.
@@ -378,18 +419,22 @@ func (th *TestHandler) runSyncAndVerifyTables(
 	t *testing.T,
 	scenario *scenarioState,
 	useState bool,
-	destinationType string,
 	operation string,
 	opSymbol string,
 	expected map[string]ExpectedRows,
 	isCDC bool,
 ) error {
+	destinationType := scenario.destination
 	active := scenario.active()
 	if useState && operation != "" {
-		for _, spec := range active {
-			th.runSourceOperation(ctx, t, spec, operation)
-		}
+		// one settle for the whole scenario step, not one per table
+		testutils.BatchSourceOperations(ctx, t, func(ctx context.Context) {
+			for _, spec := range active {
+				th.runSourceOperation(ctx, t, spec, operation)
+			}
+		})
 	}
+	scenario.syncs++
 	if err := testutils.RunSync(ctx, t, th.TestConfig, th.destinationFile(destinationType), useState); err != nil {
 		scenario.syncFailed = true
 		return err
@@ -399,7 +444,7 @@ func (th *TestHandler) runSyncAndVerifyTables(
 	single := len(th.tables()) == 1
 	for _, spec := range active {
 		verify := func(t *testing.T) {
-			th.verifyTable(t, spec, th.TestConfig.TableName(spec.Key), destinationType, operation, opSymbol, expected[spec.Key], isCDC)
+			th.verifyTable(t, spec, th.TestConfig.TableName(spec.Key), destinationType, operation, opSymbol, expected[spec.Key], isCDC, scenario.syncs)
 		}
 		if single {
 			// Inline, so the subtest names of a single-table suite stay as they were. A failed
@@ -440,7 +485,8 @@ func (th *TestHandler) runSyncAndVerify(
 	}
 
 	t.Logf("Sync successful for %s driver", th.TestConfig.Driver)
-	th.verifyTable(t, spec, th.TestConfig.TableName(spec.Key), destinationType, operation, opSymbol, schema, isCDC)
+	// a single sync outside a scenario has no number, so its partition counts are not checked
+	th.verifyTable(t, spec, th.TestConfig.TableName(spec.Key), destinationType, operation, opSymbol, schema, isCDC, 0)
 	return nil
 }
 
@@ -455,6 +501,7 @@ func (th *TestHandler) verifyTable(
 	opSymbol string,
 	schema ExpectedRows,
 	isCDC bool,
+	syncNumber int,
 ) {
 	t.Helper()
 	// Use evolved schema only for CDC "update" operation (where schema evolution is expected)
@@ -473,13 +520,15 @@ func (th *TestHandler) verifyTable(
 
 	switch destinationType {
 	case "iceberg":
-		VerifyIcebergSync(t, testTable, th.TestConfig.DestinationDB, datatypeSchema, th.TypeMapping, th.DefaultCDCColumnsSchema, rows, opSymbol, settings.PartitionRegex, th.TestConfig.Driver, isCDC, settings.ColumnToExclude)
+		partitions := settings.IcebergPartitions[syncNumber]
+		VerifyIcebergSync(t, testTable, th.TestConfig.DestinationDB, datatypeSchema, th.TypeMapping, th.DefaultCDCColumnsSchema, rows, opSymbol, settings.IcebergPartitionRegex, partitions, th.TestConfig.Driver, isCDC, settings.ColumnToExclude)
 	case "parquet":
 		typeMapping := th.TypeMapping
 		if th.ParquetTypeMapping != nil {
 			typeMapping = th.ParquetTypeMapping
 		}
-		VerifyParquetSync(t, testTable, th.TestConfig.DestinationDB, datatypeSchema, typeMapping, th.DefaultCDCColumnsSchema, rows, opSymbol, th.TestConfig.Driver, isCDC, settings.ColumnToExclude)
+		partitionFolders := settings.ParquetPartitionFolders[syncNumber]
+		VerifyParquetSync(t, testTable, th.TestConfig.DestinationDB, datatypeSchema, typeMapping, th.DefaultCDCColumnsSchema, rows, opSymbol, settings.ParquetPartitionRegex, partitionFolders, th.TestConfig.Driver, isCDC, settings.ColumnToExclude)
 	}
 }
 

@@ -16,7 +16,8 @@ func mongodbTestConfig(t *testing.T, opts ...testutils.TestConfigOption) *testut
 	cfg, err := testutils.NewTestConfig(t, constants.MongoDB, "olake_mongodb_test", ExecuteQuery, opts...)
 	require.NoError(t, err, "failed to build the test config")
 	cfg.CursorField = "id_cursor:id_int"
-	cfg.PartitionRegex = "/{_id,identity}"
+	cfg.IcebergPartitionRegex = "/{_id,identity}"
+	cfg.ParquetPartitionRegex = "/{_id,null__id,}"
 	cfg.ColumnToExclude = "excludedColumn"
 	cfg.SkipSchemaEvolution = true
 	cfg.FilterConfig = `{
@@ -125,4 +126,22 @@ func TestMongodbPartitionSync(t *testing.T) {
 	cfg := mongodbSyncConfig(t)
 	cfg.Tables[cfg.Driver].RowKey = mongodbRowKey
 	cfg.TestPartitionTablesSync(t, integration.PartitionTables(MongoSettingsTable2, mongodbPartitionTables))
+}
+
+// TestMongodbConcurrentBackfill backfills a collection of integer-_id documents with --backfill-chunk-size-mb 1, so the
+// collection splits into several chunks read by concurrent threads that all write the one destination table. The documents
+// of the chunks differ in shape (see insertConcurrentBackfillData). See TestHandler.TestConcurrentBackfill.
+func TestMongodbConcurrentBackfill(t *testing.T) {
+	t.Parallel()
+	cfg := mongodbBaseConfig(t, testutils.WithBackfillChunkSizeMB(1))
+	// one collection; the filter and the excluded column of the shared config do not fit these documents
+	for key := range cfg.Tables {
+		if key != cfg.Driver {
+			delete(cfg.Tables, key)
+		}
+	}
+	spec := cfg.Tables[cfg.Driver]
+	spec.Operations = map[string][]string{"add": {"seed_concurrent_backfill"}}
+	spec.Settings = &integration.TableSettings{}
+	cfg.TestConcurrentBackfill(t, concurrentBackfillDocs, concurrentBackfillColumns())
 }

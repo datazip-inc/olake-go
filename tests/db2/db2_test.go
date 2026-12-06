@@ -16,7 +16,8 @@ func db2TestConfig(t *testing.T, opts ...testutils.TestConfigOption) *testutils.
 		append([]testutils.TestConfigOption{testutils.WithImagePlatform("linux/amd64")}, opts...)...)
 	require.NoError(t, err, "failed to build the test config")
 	cfg.CursorField = "COL_CURSOR:COL_TIMESTAMP"
-	cfg.PartitionRegex = "/{id, identity}"
+	cfg.IcebergPartitionRegex = "/{id, identity}"
+	cfg.ParquetPartitionRegex = "/{id,null_id,}"
 	cfg.ColumnToExclude = "EXCLUDEDCOLUMN"
 	cfg.FilterConfig = `{
                     "logical_operator": "And",
@@ -92,7 +93,8 @@ func TestDB2DecimalSync(t *testing.T) {
 		{
 			name: "partition",
 			configure: func(cfg *integration.TestHandler) {
-				cfg.PartitionRegex = "/{col_decimal, identity}"
+				cfg.IcebergPartitionRegex = "/{col_decimal, identity}"
+				cfg.ParquetPartitionRegex = "/{col_decimal,null_col_decimal,}"
 			},
 		},
 		{

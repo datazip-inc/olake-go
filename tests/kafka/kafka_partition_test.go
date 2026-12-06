@@ -120,46 +120,78 @@ func seeded(seed map[string]integration.PartitionValue, cases []integration.Part
 var kafkaJSONPartitionCases = seeded(kafkaJSONSeed, []integration.PartitionCase{
 	{
 		Key: "t1",
-		Regex: "/{int_value,identity}/{float_value,identity}/{boolean,identity}" +
+		IcebergRegex: "/{int_value,identity}/{float_value,identity}/{boolean,identity}" +
 			"/{timestamp_value,identity}/{string_value,identity}" +
 			"/{int_edge,identity}/{int_zero,identity}/{float_max,identity}" +
 			"/{float_tiny,identity}/{float_negzero,identity}" +
 			"/{string_empty,identity}/{string_special,identity}" +
 			"/{ts_far,identity}/{ts_offset,day}",
+		IcebergPartitions: map[int]int{1: 15},
+		ParquetRegex: "/{int_value,null_int_value,}/{float_value,null_float_value,}" +
+			"/{boolean,null_boolean,}/{timestamp_value,null_timestamp_value,}" +
+			"/{string_value,null_string_value,}/{int_edge,null_int_edge,}" +
+			"/{int_zero,null_int_zero,}/{float_max,null_float_max,}" +
+			"/{float_tiny,null_float_tiny,}/{float_negzero,null_float_negzero,}" +
+			"/{string_empty,null_string_empty,}/{string_special,null_string_special,}" +
+			"/{ts_far,null_ts_far,}/{ts_offset,null_ts_offset,DD}",
+		ParquetFolders: map[int]int{1: 15},
 	},
 	{
 		Key: "t2",
-		Regex: "/{int_value,bucket[4]}/{timestamp_value,bucket[4]}" +
+		IcebergRegex: "/{int_value,bucket[4]}/{timestamp_value,bucket[4]}" +
 			"/{string_value,bucket[8]}/{int_edge,bucket[8]}" +
 			"/{int_zero,bucket[8]}/{string_empty,bucket[8]}" +
 			"/{string_special,bucket[8]}/{ts_far,bucket[4]}/{ts_offset,hour}",
+		IcebergPartitions: map[int]int{1: 9},
+		ParquetRegex: "/{int_value,null_int_value,}/{timestamp_value,null_timestamp_value,}" +
+			"/{string_value,null_string_value,}/{int_edge,null_int_edge,}" +
+			"/{int_zero,null_int_zero,}/{string_empty,null_string_empty,}" +
+			"/{string_special,null_string_special,}/{ts_far,null_ts_far,}" +
+			"/{ts_offset,null_ts_offset,HH}",
+		ParquetFolders: map[int]int{1: 10},
 	},
 	{
 		Key: "t3",
-		Regex: "/{int_value,bucket[8]}/{timestamp_value,year}" +
+		IcebergRegex: "/{int_value,bucket[8]}/{timestamp_value,year}" +
 			"/{string_value,truncate[3]}/{int_edge,truncate[100]}" +
 			"/{int_zero,truncate[100]}/{string_empty,truncate[3]}" +
 			"/{string_special,truncate[3]}/{ts_far,year}",
+		IcebergPartitions: map[int]int{1: 8},
+		ParquetRegex: "/{int_value,null_int_value,}/{timestamp_value,null_timestamp_value,YYYY}" +
+			"/{string_value,null_string_value,}/{int_edge,null_int_edge,}" +
+			"/{int_zero,null_int_zero,}/{string_empty,null_string_empty,}" +
+			"/{string_special,null_string_special,}/{ts_far,null_ts_far,YYYY}",
+		ParquetFolders: map[int]int{1: 9},
 	},
 	{
 		Key: "t4",
-		Regex: "/{int_value,truncate[100]}/{timestamp_value,month}" +
+		IcebergRegex: "/{int_value,truncate[100]}/{timestamp_value,month}" +
 			"/{ts_far,month}",
+		IcebergPartitions: map[int]int{1: 4},
+		ParquetRegex: "/{int_value,null_int_value,}/{timestamp_value,null_timestamp_value,MM}" +
+			"/{ts_far,null_ts_far,MM}",
+		ParquetFolders: map[int]int{1: 3},
 	},
 	{
-		Key:   "t5",
-		Regex: "/{timestamp_value,day}",
+		Key:               "t5",
+		IcebergRegex:      "/{timestamp_value,day}",
+		IcebergPartitions: map[int]int{1: 2},
+		ParquetRegex:      "/{timestamp_value,null_timestamp_value,DD}",
+		ParquetFolders:    map[int]int{1: 2},
 	},
 	{
-		Key:   "t6",
-		Regex: "/{timestamp_value,hour}",
+		Key:               "t6",
+		IcebergRegex:      "/{timestamp_value,hour}",
+		IcebergPartitions: map[int]int{1: 2},
+		ParquetRegex:      "/{timestamp_value,null_timestamp_value,HH}",
+		ParquetFolders:    map[int]int{1: 2},
 	},
 })
 
 var kafkaAvroPartitionCases = seeded(kafkaAvroSeed, []integration.PartitionCase{
 	{
 		Key: "t1",
-		Regex: "/{int32_value,identity}/{int64_value,identity}" +
+		IcebergRegex: "/{int32_value,identity}/{int64_value,identity}" +
 			"/{float32_value,identity}/{float64_value,identity}" +
 			"/{boolean,identity}/{timestamp_value,identity}" +
 			"/{string_value,identity}/{int32_edge,identity}" +
@@ -167,32 +199,63 @@ var kafkaAvroPartitionCases = seeded(kafkaAvroSeed, []integration.PartitionCase{
 			"/{float32_tiny,identity}/{float64_max,identity}" +
 			"/{float64_tiny,identity}/{float64_negzero,identity}" +
 			"/{string_empty,identity}/{string_special,identity}",
+		IcebergPartitions: map[int]int{1: 17},
+		ParquetRegex: "/{int32_value,null_int32_value,}/{int64_value,null_int64_value,}" +
+			"/{float32_value,null_float32_value,}/{float64_value,null_float64_value,}" +
+			"/{boolean,null_boolean,}/{timestamp_value,null_timestamp_value,}" +
+			"/{string_value,null_string_value,}/{int32_edge,null_int32_edge,}" +
+			"/{int64_edge,null_int64_edge,}/{float32_max,null_float32_max,}" +
+			"/{float32_tiny,null_float32_tiny,}/{float64_max,null_float64_max,}" +
+			"/{float64_tiny,null_float64_tiny,}/{float64_negzero,null_float64_negzero,}" +
+			"/{string_empty,null_string_empty,}/{string_special,null_string_special,}",
+		ParquetFolders: map[int]int{1: 17},
 	},
 	{
 		Key: "t2",
-		Regex: "/{int32_value,bucket[4]}/{int64_value,bucket[4]}" +
+		IcebergRegex: "/{int32_value,bucket[4]}/{int64_value,bucket[4]}" +
 			"/{timestamp_value,bucket[4]}/{string_value,bucket[8]}" +
 			"/{int32_edge,bucket[4]}/{int64_edge,bucket[8]}" +
 			"/{string_empty,bucket[8]}/{string_special,bucket[8]}",
+		IcebergPartitions: map[int]int{1: 8},
+		ParquetRegex: "/{int32_value,null_int32_value,}/{int64_value,null_int64_value,}" +
+			"/{timestamp_value,null_timestamp_value,}/{string_value,null_string_value,}" +
+			"/{int32_edge,null_int32_edge,}/{int64_edge,null_int64_edge,}" +
+			"/{string_empty,null_string_empty,}/{string_special,null_string_special,}",
+		ParquetFolders: map[int]int{1: 9},
 	},
 	{
 		Key: "t3",
-		Regex: "/{int32_value,truncate[10]}/{int64_value,bucket[8]}" +
+		IcebergRegex: "/{int32_value,truncate[10]}/{int64_value,bucket[8]}" +
 			"/{timestamp_value,year}/{string_value,truncate[3]}" +
 			"/{int32_edge,truncate[10]}/{int64_edge,truncate[100]}" +
 			"/{string_empty,truncate[3]}/{string_special,truncate[3]}",
+		IcebergPartitions: map[int]int{1: 9},
+		ParquetRegex: "/{int32_value,null_int32_value,}/{int64_value,null_int64_value,}" +
+			"/{timestamp_value,null_timestamp_value,YYYY}/{string_value,null_string_value,}" +
+			"/{int32_edge,null_int32_edge,}/{int64_edge,null_int64_edge,}" +
+			"/{string_empty,null_string_empty,}/{string_special,null_string_special,}",
+		ParquetFolders: map[int]int{1: 9},
 	},
 	{
-		Key:   "t4",
-		Regex: "/{int64_value,truncate[100]}/{timestamp_value,month}",
+		Key:               "t4",
+		IcebergRegex:      "/{int64_value,truncate[100]}/{timestamp_value,month}",
+		IcebergPartitions: map[int]int{1: 3},
+		ParquetRegex:      "/{int64_value,null_int64_value,}/{timestamp_value,null_timestamp_value,MM}",
+		ParquetFolders:    map[int]int{1: 3},
 	},
 	{
-		Key:   "t5",
-		Regex: "/{timestamp_value,day}",
+		Key:               "t5",
+		IcebergRegex:      "/{timestamp_value,day}",
+		IcebergPartitions: map[int]int{1: 2},
+		ParquetRegex:      "/{timestamp_value,null_timestamp_value,DD}",
+		ParquetFolders:    map[int]int{1: 2},
 	},
 	{
-		Key:   "t6",
-		Regex: "/{timestamp_value,hour}",
+		Key:               "t6",
+		IcebergRegex:      "/{timestamp_value,hour}",
+		IcebergPartitions: map[int]int{1: 2},
+		ParquetRegex:      "/{timestamp_value,null_timestamp_value,HH}",
+		ParquetFolders:    map[int]int{1: 2},
 	},
 })
 

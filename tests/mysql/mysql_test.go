@@ -16,7 +16,8 @@ func mysqlTestConfig(t *testing.T, opts ...testutils.TestConfigOption) *testutil
 	cfg, err := testutils.NewTestConfig(t, constants.MySQL, "olake_mysql_test", ExecuteQuery, opts...)
 	require.NoError(t, err, "failed to build the test config")
 	cfg.CursorField = "id_cursor:id_smallint"
-	cfg.PartitionRegex = "/{id,identity}"
+	cfg.IcebergPartitionRegex = "/{id,identity}"
+	cfg.ParquetPartitionRegex = "/{id,null_id,}"
 	cfg.ColumnToExclude = "excludedColumn"
 	cfg.FilterConfig = `{
                     "logical_operator": "And",
@@ -96,7 +97,8 @@ func TestMySQLBinarySync(t *testing.T) {
 			name: "partition",
 			configure: func(cfg *integration.TestHandler) {
 				cfg.PrimaryKey = "id_cursor_binary"
-				cfg.PartitionRegex = "/{data_fixed_binary,identity}"
+				cfg.IcebergPartitionRegex = "/{data_fixed_binary,identity}"
+				cfg.ParquetPartitionRegex = "/{data_fixed_binary,null_data_fixed_binary,}"
 				cfg.Tables[cfg.Driver].ExpectedUpdatedData[integration.DefaultRowKey]["_olake_id"] = binaryCursorOlakeID(1)
 			},
 		},
@@ -173,7 +175,8 @@ func TestMySQLDecimalSync(t *testing.T) {
 		{
 			name: "partition",
 			configure: func(cfg *integration.TestHandler) {
-				cfg.PartitionRegex = "/{price_decimal,identity}"
+				cfg.IcebergPartitionRegex = "/{price_decimal,identity}"
+				cfg.ParquetPartitionRegex = "/{price_decimal,null_price_decimal,}"
 			},
 		},
 		{

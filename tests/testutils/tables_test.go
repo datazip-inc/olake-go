@@ -116,3 +116,19 @@ func TestUpdateSelectedStreamsFailsOnAnUnknownStream(t *testing.T) {
 		t.Fatalf("a failed selection must leave the catalog untouched, got %v", got)
 	}
 }
+
+func TestPartitionRegexForPicksTheDestinationsOwn(t *testing.T) {
+	cfg := &TestConfig{IcebergPartitionRegex: "/{id, identity}/{ts,day}", ParquetPartitionRegex: "/{ts,,DD}"}
+	if got := cfg.PartitionRegexFor("parquet"); got != "/{ts,,DD}" {
+		t.Fatalf("parquet regex = %q", got)
+	}
+	if got := cfg.PartitionRegexFor("iceberg"); got != "/{id, identity}/{ts,day}" {
+		t.Fatalf("iceberg regex = %q", got)
+	}
+	if got := cfg.PartitionColumns("parquet"); len(got) != 1 || got[0] != "ts" {
+		t.Fatalf("parquet partition columns = %v", got)
+	}
+	if got := cfg.PartitionColumns("iceberg"); len(got) != 2 || got[0] != "id" || got[1] != "ts" {
+		t.Fatalf("iceberg partition columns = %v", got)
+	}
+}

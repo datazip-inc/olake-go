@@ -109,7 +109,7 @@ func (th *TestHandler) tableIndexHostDir() string {
 
 // runIcebergSync runs one sync against the selected iceberg destination config.
 func (th *TestHandler) runIcebergSync(ctx context.Context, t *testing.T, step string, useState bool) error {
-	if err := testutils.RunSync(ctx, t, th.TestConfig, th.destinationFile("iceberg"), useState); err != nil {
+	if err := testutils.RunSync(ctx, t, th.TestConfig, th.IcebergDestinationFile(), useState); err != nil {
 		return fmt.Errorf("%s failed: %w", step, err)
 	}
 	return nil
@@ -118,7 +118,8 @@ func (th *TestHandler) runIcebergSync(ctx context.Context, t *testing.T, step st
 // prepareTableIndexSync resets source data and configures the catalog for CDC with the given table.
 func (th *TestHandler) prepareTableIndexSync(ctx context.Context, t *testing.T, testTable string) error {
 	t.Helper()
-	th.resetTable(ctx, t)
+	scenario := th.newScenario("iceberg")
+	th.resetTable(ctx, t, scenario.destination)
 
 	if err := updateStreamConfig(th.TestConfig, th.Namespace, testTable, "cdc", ""); err != nil {
 		return fmt.Errorf("failed setting stream mode: %w", err)
@@ -280,18 +281,19 @@ func (th *TestHandler) TestUnchangedToastRecovery(t *testing.T) {
 
 	for _, tc := range testCases {
 		t.Run(tc.updateType, func(t *testing.T) {
+			scenario := th.newScenario("iceberg")
 			require.NoError(t, th.prepareTableIndexSync(ctx, t, testTable))
 			require.NoError(t, setUpdateType(th.TestConfig, th.Namespace, testTable, tc.updateType))
 			defer testutils.DropIcebergTable(t, testTable, th.TestConfig.DestinationDB)
 			// DestinationDB is set once the catalog is rendered for this suite
 			fullTableName := fmt.Sprintf("%s.%s.%s", testutils.IcebergCatalog, th.TestConfig.DestinationDB, testTable)
 
-			require.NoError(t, th.runSyncAndVerify(ctx, t, th.firstTable(), false, "iceberg", "", "r",
+			require.NoError(t, th.runSyncAndVerify(ctx, t, th.firstTable(), false, scenario.destination, "", "r",
 				Row(map[string]interface{}{"col_toast": toastValue}), false))
 
 			// the update does not touch col_toast, so Postgres leaves it out of the change
 			th.TestConfig.ExecuteQuery(ctx, t, th.TestConfig, th.Driver, "evolve-schema")
-			require.NoError(t, th.runSyncAndVerify(ctx, t, th.firstTable(), true, "iceberg", "update", "u",
+			require.NoError(t, th.runSyncAndVerify(ctx, t, th.firstTable(), true, scenario.destination, "update", "u",
 				Row(map[string]interface{}{"col_toast": toastValue}), true))
 
 			require.Greaterf(t, countDeleteFilesByFormat(ctx, t, getSparkSession(ctx, t), fullTableName, 1, tc.deleteFormat), int64(0),
@@ -347,7 +349,8 @@ func (th *TestHandler) TestIcebergPosIncremental(t *testing.T) {
 // testIcebergPosIncrementalInsert full-loads the seed rows in pos mode, then syncs one inserted row incrementally.
 // Incremental reads emit "u" for every row, so the inserted row must land as "u", not be relabelled "c".
 func (th *TestHandler) testIcebergPosIncrementalInsert(ctx context.Context, t *testing.T, testTable string) error {
-	th.resetTable(ctx, t)
+	scenario := th.newScenario("iceberg")
+	th.resetTable(ctx, t, scenario.destination)
 	fullTableName := fmt.Sprintf("%s.%s.%s", testutils.IcebergCatalog, th.TestConfig.DestinationDB, testTable)
 
 	defer testutils.DropIcebergTable(t, testTable, th.TestConfig.DestinationDB)

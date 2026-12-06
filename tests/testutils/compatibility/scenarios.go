@@ -146,7 +146,8 @@ func prepareSourceTable(
 
 	// Stream selection on the discovered catalog. No filter and no column selection: this
 	// suite compares what a sync produces, and either would only narrow both sides equally.
-	require.NoError(t, testutils.UpdateSelectedStreams(cfg, cfg.Namespace, []testutils.StreamSelection{{Name: table, PartitionRegex: cfg.PartitionRegex, ExcludedColumns: policies.seedExcluded}}),
+	// The partition regex is the one of the group's destination: the two writers read different formats.
+	require.NoError(t, testutils.UpdateSelectedStreams(cfg, cfg.Namespace, []testutils.StreamSelection{{Name: table, PartitionRegex: cfg.PartitionRegexFor(group.destination), ExcludedColumns: policies.seedExcluded}}),
 		"failed to select the compatibility stream")
 	if v.kind == syncModeIncremental {
 		require.NoError(t, setIncrementalMode(cfg, table), "failed to patch streams.json for incremental")

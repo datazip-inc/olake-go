@@ -1,9 +1,12 @@
 package integration
 
-import "testing"
+import (
+	"reflect"
+	"testing"
+)
 
 func TestFilterTablesCloneTheFirstTableWithTheirOwnFilter(t *testing.T) {
-	base := TableSettings{ColumnToExclude: "excluded", FilterConfig: "ignored", PartitionRegex: "/{id,identity}"}
+	base := TableSettings{ColumnToExclude: "excluded", FilterConfig: "ignored", IcebergPartitionRegex: "/{id,identity}", ParquetPartitionRegex: "/{id,,}"}
 	tables := FilterTables(base, []FilterCase{
 		{Key: "t1", FilterConfig: "filter one"},
 		{Key: "t2", FilterConfig: "filter two"},
@@ -12,12 +15,12 @@ func TestFilterTablesCloneTheFirstTableWithTheirOwnFilter(t *testing.T) {
 		t.Fatalf("got %d tables, want 2", len(tables))
 	}
 	want := map[string]TableSettings{
-		"t1": {PartitionRegex: "/{id,identity}", ColumnToExclude: "excluded", FilterConfig: "filter one"},
-		"t2": {PartitionRegex: "/{id,identity}", ColumnToExclude: "excluded", FilterConfig: "filter two"},
+		"t1": {IcebergPartitionRegex: "/{id,identity}", ParquetPartitionRegex: "/{id,,}", ColumnToExclude: "excluded", FilterConfig: "filter one"},
+		"t2": {IcebergPartitionRegex: "/{id,identity}", ParquetPartitionRegex: "/{id,,}", ColumnToExclude: "excluded", FilterConfig: "filter two"},
 	}
 	for key, settings := range want {
 		spec := tables[key]
-		if spec == nil || spec.Settings == nil || *spec.Settings != settings {
+		if spec == nil || spec.Settings == nil || !reflect.DeepEqual(*spec.Settings, settings) {
 			t.Fatalf("table %s: got %+v, want settings %+v", key, spec, settings)
 		}
 		if spec.ExpectedData != nil || spec.Operations != nil {

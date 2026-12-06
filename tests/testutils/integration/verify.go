@@ -32,8 +32,9 @@ func requireExpectations(t *testing.T, datatypeSchema, defaultCDCColumnsSchema m
 }
 
 // TODO: Refactor parsing logic into a reusable utility functions
-// verifyIcebergSync verifies that data was correctly synchronized to Iceberg
-func VerifyIcebergSync(t *testing.T, tableName, icebergDB string, datatypeSchema, typeMapping map[string]string, defaultCDCColumnsSchema map[string]string, rows RowExpectation, opSymbol, partitionRegex, driver string, isCDC bool, excludedColumn string) {
+// verifyIcebergSync verifies that data was correctly synchronized to Iceberg. partitions is how many partitions the
+// table's data files must be spread over; 0 leaves the count unchecked.
+func VerifyIcebergSync(t *testing.T, tableName, icebergDB string, datatypeSchema, typeMapping map[string]string, defaultCDCColumnsSchema map[string]string, rows RowExpectation, opSymbol, partitionRegex string, partitions int, driver string, isCDC bool, excludedColumn string) {
 	t.Helper()
 	requireExpectations(t, datatypeSchema, defaultCDCColumnsSchema, rows.Expected, opSymbol, driver, isCDC)
 	ctx := t.Context()
@@ -216,13 +217,41 @@ func VerifyIcebergSync(t *testing.T, tableName, icebergDB string, datatypeSchema
 		t.Log("No partitionRegex provided, skipping partition verification")
 		return
 	}
-	// The table's partition spec must be the regex's: same fields, in order, each with its transform
+	verifyIcebergPartitions(ctx, t, spark, fullTableName, describeRows, partitionRegex, partitions)
+}
+
+// verifyIcebergPartitions checks an Iceberg table's partitioning against its partition regex: the partition spec is
+// the regex's (same fields, in order, each with its transform), every row sits in the partition Iceberg's own
+// transform of its value gives, and the data files are spread over partitions partitions (0 leaves the count
+// unchecked). describeRows is the table's DESCRIBE output, which holds the spec.
+func verifyIcebergPartitions(ctx context.Context, t *testing.T, spark sql.SparkSession, fullTableName string, describeRows []types.Row, partitionRegex string, partitions int) {
+	t.Helper()
 	expected := parseExpectedPartitionFields(t, partitionRegex)
 	actual := extractPartitionFieldsFromRows(describeRows)
 	require.NotEmpty(t, actual, "Partition fields not found in Iceberg metadata")
 	require.Equal(t, expected, actual, "Partition spec does not match the regex '%s'", partitionRegex)
 	t.Logf("Verified partition spec: %v", actual)
 	verifyIcebergPartitionValues(ctx, t, spark, fullTableName, actual)
+	verifyIcebergPartitionCount(ctx, t, spark, fullTableName, partitions)
+}
+
+// verifyIcebergPartitionCount checks how many partitions the table's data files are spread over. The spec and
+// value checks pass when every row lands in one partition, so the count is what shows the rows were split.
+// expected 0 leaves it unchecked; the count found is logged either way, which is where an expected number is read from.
+func verifyIcebergPartitionCount(ctx context.Context, t *testing.T, spark sql.SparkSession, fullTableName string, expected int) {
+	t.Helper()
+	query := "SELECT count(*) AS cnt FROM (SELECT DISTINCT partition FROM " + fullTableName + ".data_files)"
+	df, err := spark.Sql(ctx, query)
+	require.NoErrorf(t, err, "failed to count the partitions of %s: %s", fullTableName, query)
+	counted, err := df.Collect(ctx)
+	require.NoErrorf(t, err, "failed to collect the partition count of %s", fullTableName)
+	require.Len(t, counted, 1, "the partition count of %s returned %d rows", fullTableName, len(counted))
+	found, ok := counted[0].Value("cnt").(int64)
+	require.Truef(t, ok, "the partition count of %s is not int64: %T", fullTableName, counted[0].Value("cnt"))
+	if expected > 0 {
+		require.Equalf(t, int64(expected), found, "%s: the data files are in %d partitions, expected %d", fullTableName, found, expected)
+	}
+	t.Logf("Verified the partition count of %s: %d partitions", fullTableName, found)
 }
 
 // VerifyIcebergNoDuplicates asserts that no duplicate _olake_id values exist for the given
@@ -277,11 +306,17 @@ func VerifyIcebergNoDuplicates(ctx context.Context, t *testing.T, tableName, ice
 		opSymbol, distinct, expectedRowCountByOpType)
 }
 
-// VerifyParquetSync verifies that data was correctly synchronized to Parquet files in MinIO
-func VerifyParquetSync(t *testing.T, tableName, parquetDB string, datatypeSchema, typeMapping map[string]string, defaultCDCColumnsSchema map[string]string, rowExpectation RowExpectation, opSymbol, driver string, isCDC bool, excludedColumn string) {
+// VerifyParquetSync verifies that data was correctly synchronized to Parquet files in MinIO. partitionRegex is the
+// regex the table was synced with, in the Parquet writer's format ("" for an unpartitioned table): the data files
+// must lie in the folders it gives. partitionFolders is how many partition folders they must be spread over; 0
+// leaves the count unchecked.
+func VerifyParquetSync(t *testing.T, tableName, parquetDB string, datatypeSchema, typeMapping map[string]string, defaultCDCColumnsSchema map[string]string, rowExpectation RowExpectation, opSymbol, partitionRegex string, partitionFolders int, driver string, isCDC bool, excludedColumn string) {
 	t.Helper()
 	requireExpectations(t, datatypeSchema, defaultCDCColumnsSchema, rowExpectation.Expected, opSymbol, driver, isCDC)
 	ctx := t.Context()
+
+	// The layout first: it reads the files themselves, so it also holds for a sync whose rows the checks below skip.
+	testutils.VerifyParquetPartitions(ctx, t, parquetDB, tableName, partitionRegex, partitionFolders)
 
 	spark, err := testutils.SparkSession(ctx, t)
 	require.NoError(t, err, "Failed to connect to Spark Connect server")
@@ -626,7 +661,7 @@ func verifyParquetBinaryTypes(ctx context.Context, t *testing.T, parquetDB, tabl
 	for col, typ := range precise {
 		expected[col] = parquetKindOf(typ)
 	}
-	client, err := testutils.NewMinIOClient()
+	client, err := testutils.MinIOClient()
 	require.NoError(t, err)
 	files, err := testutils.ParquetColumnKinds(ctx, client, parquetDB, tableName)
 	require.NoError(t, err, "failed to read the parquet footers of %s/%s", parquetDB, tableName)

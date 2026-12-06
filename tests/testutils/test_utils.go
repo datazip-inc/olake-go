@@ -80,15 +80,25 @@ type TestConfig struct {
 	// once per olake process, so it covers every table of the sync, not one table.
 	DestinationBufferSize int64
 
+	// BackfillChunkSizeMB is the backfill chunk size every `olake sync` of this config runs with, passed as
+	// --backfill-chunk-size-mb. Zero passes no flag, so olake keeps its default (2048 MB).
+	BackfillChunkSizeMB int64
+
 	// Driver shape: the same for every suite this driver runs, so it is declared once here
 	// rather than per test.
-	Namespace       string
-	ExecuteQuery    ExecuteQueryFn `json:"-"`
-	CursorField     string
-	PartitionRegex  string
-	FilterConfig    string
-	ColumnToExclude string
-	PrimaryKey      string
+	Namespace    string
+	ExecuteQuery ExecuteQueryFn `json:"-"`
+	CursorField  string
+	// IcebergPartitionRegex and ParquetPartitionRegex are the suite's partition regex, one per destination,
+	// because the two writers read different formats: Iceberg "/{column,transform}" and Parquet
+	// "/{column,default,granularity}" (see parquet_partition.go). The Parquet writer drops a group in the
+	// Iceberg format without an error, so a suite that partitions names both. Empty leaves that destination
+	// unpartitioned.
+	IcebergPartitionRegex string
+	ParquetPartitionRegex string
+	FilterConfig          string
+	ColumnToExclude       string
+	PrimaryKey            string
 }
 
 type TestConfigOption func(*TestConfig)
@@ -146,6 +156,14 @@ func WithStreamsV1() TestConfigOption {
 func WithDestinationBufferSize(size int64) TestConfigOption {
 	return func(c *TestConfig) {
 		c.DestinationBufferSize = size
+	}
+}
+
+// WithBackfillChunkSizeMB runs every sync of the suite with --backfill-chunk-size-mb set to size, so a small
+// table backfills in several chunks. A size of zero or less leaves olake's default.
+func WithBackfillChunkSizeMB(size int64) TestConfigOption {
+	return func(c *TestConfig) {
+		c.BackfillChunkSizeMB = size
 	}
 }
 
@@ -247,17 +265,23 @@ func (c *TestConfig) TableName(tableKey string) string {
 	return Combine("test_table_olake", tableKey, c.Suite)
 }
 
-// PartitionColumns are the source columns the suite's partition regex names: the first token of
-// each "{column,transform}" group.
-func (c *TestConfig) PartitionColumns() []string {
+// PartitionColumns are the source columns the suite's partition regex for a destination type names:
+// the first token of each "{column,...}" group.
+func (c *TestConfig) PartitionColumns(destinationType string) []string {
 	var columns []string
-	for _, group := range partitionGroup.FindAllStringSubmatch(c.PartitionRegex, -1) {
+	for _, group := range partitionGroup.FindAllStringSubmatch(c.PartitionRegexFor(destinationType), -1) {
 		column, _, _ := strings.Cut(group[1], ",")
 		if column = strings.TrimSpace(column); column != "" {
 			columns = append(columns, column)
 		}
 	}
 	return columns
+}
+
+// PartitionRegexFor is the suite's partition regex for a destination type: ParquetPartitionRegex for
+// "parquet", IcebergPartitionRegex for any other.
+func (c *TestConfig) PartitionRegexFor(destinationType string) string {
+	return Ternary(destinationType == "parquet", c.ParquetPartitionRegex, c.IcebergPartitionRegex).(string)
 }
 
 var partitionGroup = regexp.MustCompile(`\{([^}]*)\}`)

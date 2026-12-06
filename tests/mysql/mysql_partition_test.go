@@ -31,7 +31,7 @@ func v(sql string, expected any) integration.PartitionValue {
 var mysqlPartitionTables = []integration.PartitionCase{
 	{
 		Key: "t1",
-		Regex: "/{id_integer,identity}/{id_bigint,identity}" +
+		IcebergRegex: "/{id_integer,identity}/{id_bigint,identity}" +
 			"/{price_float_max,identity}/{price_double,identity}" +
 			"/{id_cursor_decimal,identity}/{name_varchar,identity}" +
 			"/{created_timestamp,identity}/{data_varbinary,identity}" +
@@ -46,6 +46,23 @@ var mysqlPartitionTables = []integration.PartitionCase{
 			"/{col_null_text,truncate[3]}/{col_null_datetime,day}" +
 			"/{col_null_double,identity}/{col_null_blob,bucket[4]}" +
 			"/{col_null_tinyint,truncate[10]}",
+		IcebergPartitions: map[int]int{1: 28},
+		// Null rows: {col_null_double,,} names no default, so the writer names their folder itself,
+		// default_col_null_double. The other null columns name a default of their own (null_<column>).
+		ParquetRegex: "/{id_integer,null_id_integer,}/{id_bigint,null_id_bigint,}" +
+			"/{price_float_max,null_price_float_max,}/{price_double,null_price_double,}" +
+			"/{id_cursor_decimal,null_id_cursor_decimal,}/{name_varchar,null_name_varchar,}" +
+			"/{created_timestamp,null_created_timestamp,}/{data_varbinary,null_data_varbinary,}" +
+			"/{amount_decimal_9_2,null_amount_decimal_9_2,}/{amount_decimal_38_30,null_amount_decimal_38_30,}" +
+			"/{id_tinyint_edge,null_id_tinyint_edge,}/{id_mediumint_edge,null_id_mediumint_edge,}" +
+			"/{id_int_edge,null_id_int_edge,}/{id_int_unsigned_max,null_id_int_unsigned_max,}" +
+			"/{price_double_negzero,null_price_double_negzero,}/{name_text_empty,null_name_text_empty,}" +
+			"/{col_date_edge,null_col_date_edge,}/{col_datetime_edge,null_col_datetime_edge,}" +
+			"/{col_tinyblob,null_col_tinyblob,}/{col_null_decimal,null_col_null_decimal,}" +
+			"/{col_null_text,null_col_null_text,}/{col_null_datetime,null_col_null_datetime,DD}" +
+			"/{col_null_double,,}/{col_null_blob,null_col_null_blob,}" +
+			"/{col_null_tinyint,null_col_null_tinyint,}",
+		ParquetFolders: map[int]int{1: 30},
 		Rows: []integration.PartitionRow{
 			{"id_integer": v("202", int32(202))},
 			{"id_bigint": v("987654321098765", int64(987654321098765))},
@@ -76,7 +93,7 @@ var mysqlPartitionTables = []integration.PartitionCase{
 	},
 	{
 		Key: "t2",
-		Regex: "/{id_integer,bucket[4]}/{id_bigint,bucket[4]}" +
+		IcebergRegex: "/{id_integer,bucket[4]}/{id_bigint,bucket[4]}" +
 			"/{id_cursor_decimal,bucket[4]}/{name_varchar,bucket[8]}" +
 			"/{created_timestamp,bucket[4]}/{data_varbinary,bucket[4]}" +
 			"/{data_fixed_binary,bucket[4]}/{id_tinyint_edge,bucket[4]}" +
@@ -86,6 +103,18 @@ var mysqlPartitionTables = []integration.PartitionCase{
 			"/{name_text_special,bucket[8]}/{name_text_empty,bucket[8]}" +
 			"/{col_date_edge,year}/{col_datetime_edge,month}" +
 			"/{col_timestamp_edge,day}/{col_tinyblob,bucket[4]}",
+		IcebergPartitions: map[int]int{1: 21},
+		ParquetRegex: "/{id_integer,null_id_integer,}/{id_bigint,null_id_bigint,}" +
+			"/{id_cursor_decimal,null_id_cursor_decimal,}/{name_varchar,null_name_varchar,}" +
+			"/{created_timestamp,null_created_timestamp,}/{data_varbinary,null_data_varbinary,}" +
+			"/{data_fixed_binary,null_data_fixed_binary,}/{id_tinyint_edge,null_id_tinyint_edge,}" +
+			"/{id_int_edge,null_id_int_edge,}/{id_bigint_edge,null_id_bigint_edge,}" +
+			"/{id_int_unsigned_max,null_id_int_unsigned_max,}/{id_bigint_unsigned_max,null_id_bigint_unsigned_max,}" +
+			"/{col_decimal_neg,null_col_decimal_neg,}/{name_text_special,null_name_text_special,}" +
+			"/{name_text_empty,null_name_text_empty,}/{col_date_edge,null_col_date_edge,YYYY}" +
+			"/{col_datetime_edge,null_col_datetime_edge,MM}/{col_timestamp_edge,null_col_timestamp_edge,DD}" +
+			"/{col_tinyblob,null_col_tinyblob,}",
+		ParquetFolders: map[int]int{1: 24},
 		Rows: []integration.PartitionRow{
 			{"id_integer": v("202", int32(202))},
 			{"id_bigint": v("987654321098765", int64(987654321098765))},
@@ -110,7 +139,7 @@ var mysqlPartitionTables = []integration.PartitionCase{
 	},
 	{
 		Key: "t3",
-		Regex: "/{id_integer,truncate[10]}/{id_bigint,bucket[8]}" +
+		IcebergRegex: "/{id_integer,truncate[10]}/{id_bigint,bucket[8]}" +
 			"/{id_cursor_decimal,truncate[50]}/{name_varchar,truncate[3]}" +
 			"/{created_timestamp,year}/{data_varbinary,truncate[2]}" +
 			"/{id_tinyint_edge,truncate[10]}/{id_int_edge,truncate[10]}" +
@@ -119,6 +148,16 @@ var mysqlPartitionTables = []integration.PartitionCase{
 			"/{id_bigint_unsigned_max,truncate[100]}" +
 			"/{name_text_special,truncate[3]}/{name_text_empty,truncate[3]}" +
 			"/{col_timestamp_edge,hour}/{col_tinyblob,truncate[2]}",
+		IcebergPartitions: map[int]int{1: 18},
+		ParquetRegex: "/{id_integer,null_id_integer,}/{id_bigint,null_id_bigint,}" +
+			"/{id_cursor_decimal,null_id_cursor_decimal,}/{name_varchar,null_name_varchar,}" +
+			"/{created_timestamp,null_created_timestamp,YYYY}/{data_varbinary,null_data_varbinary,}" +
+			"/{id_tinyint_edge,null_id_tinyint_edge,}/{id_int_edge,null_id_int_edge,}" +
+			"/{id_bigint_edge,null_id_bigint_edge,}/{id_int_unsigned_max,null_id_int_unsigned_max,}" +
+			"/{id_bigint_unsigned_max,null_id_bigint_unsigned_max,}/{name_text_special,null_name_text_special,}" +
+			"/{name_text_empty,null_name_text_empty,}/{col_timestamp_edge,null_col_timestamp_edge,HH}" +
+			"/{col_tinyblob,null_col_tinyblob,}",
+		ParquetFolders: map[int]int{1: 20},
 		Rows: []integration.PartitionRow{
 			{"id_integer": v("202", int32(202))},
 			{"id_bigint": v("987654321098765", int64(987654321098765))},
@@ -138,16 +177,23 @@ var mysqlPartitionTables = []integration.PartitionCase{
 		},
 	},
 	{
-		Key:   "t4",
-		Regex: "/{id_bigint,truncate[100]}/{created_timestamp,month}",
+		Key:               "t4",
+		IcebergRegex:      "/{id_bigint,truncate[100]}/{created_timestamp,month}",
+		IcebergPartitions: map[int]int{1: 3},
+		ParquetRegex:      "/{id_bigint,null_id_bigint,}/{created_timestamp,null_created_timestamp,MM}",
+		ParquetFolders:    map[int]int{1: 3},
 		Rows: []integration.PartitionRow{
 			{"id_bigint": v("987654321098765", int64(987654321098765))},
 			{"created_timestamp": v("'2024-07-01 15:30:00.573605'", arrow.Timestamp(time.Date(2024, 7, 1, 15, 30, 0, 573605000, time.UTC).UnixNano()/int64(time.Microsecond)))},
 		},
 	},
 	{
-		Key:   "t5",
-		Regex: "/{created_timestamp,day}/{name_text_special,identity}/{id_bigint_unsigned_max,identity}/{data_fixed_binary,identity}",
+		Key:               "t5",
+		IcebergRegex:      "/{created_timestamp,day}/{name_text_special,identity}/{id_bigint_unsigned_max,identity}/{data_fixed_binary,identity}",
+		IcebergPartitions: map[int]int{1: 5},
+		ParquetRegex: "/{created_timestamp,null_created_timestamp,DD}/{name_text_special,null_name_text_special,}" +
+			"/{id_bigint_unsigned_max,null_id_bigint_unsigned_max,}/{data_fixed_binary,null_data_fixed_binary,}",
+		ParquetFolders: map[int]int{1: 4},
 		Rows: []integration.PartitionRow{
 			{"created_timestamp": v("'2024-07-01 15:30:00.573605'", arrow.Timestamp(time.Date(2024, 7, 1, 15, 30, 0, 573605000, time.UTC).UnixNano()/int64(time.Microsecond)))},
 			{"name_text_special": v(`''`, "")},
@@ -156,8 +202,13 @@ var mysqlPartitionTables = []integration.PartitionCase{
 		},
 	},
 	{
-		Key:   "t6",
-		Regex: "/{created_timestamp,hour}/{price_double_max,identity}/{price_double_tiny,identity}/{col_decimal_neg,identity}/{id_bigint_edge,identity}/{col_timestamp_edge,identity}",
+		Key:               "t6",
+		IcebergRegex:      "/{created_timestamp,hour}/{price_double_max,identity}/{price_double_tiny,identity}/{col_decimal_neg,identity}/{id_bigint_edge,identity}/{col_timestamp_edge,identity}",
+		IcebergPartitions: map[int]int{1: 7},
+		ParquetRegex: "/{created_timestamp,null_created_timestamp,HH}/{price_double_max,null_price_double_max,}" +
+			"/{price_double_tiny,null_price_double_tiny,}/{col_decimal_neg,null_col_decimal_neg,}" +
+			"/{id_bigint_edge,null_id_bigint_edge,}/{col_timestamp_edge,null_col_timestamp_edge,}",
+		ParquetFolders: map[int]int{1: 7},
 		Rows: []integration.PartitionRow{
 			{"created_timestamp": v("'2024-07-01 15:30:00.573605'", arrow.Timestamp(time.Date(2024, 7, 1, 15, 30, 0, 573605000, time.UTC).UnixNano()/int64(time.Microsecond)))},
 			{"price_double_max": v("-1.7976931348623157e308", float64(-1.7976931348623157e308))},

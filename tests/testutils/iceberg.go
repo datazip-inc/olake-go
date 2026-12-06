@@ -200,7 +200,7 @@ func readIcebergMetadataFile(ctx context.Context, spark sql.SparkSession, fullTa
 	if !strings.HasPrefix(location, "s3a://") || !found {
 		return metadata, location, fmt.Errorf("%s: metadata location %q is not an s3a path", fullTableName, location)
 	}
-	client, err := NewMinIOClient()
+	client, err := MinIOClient()
 	if err != nil {
 		return metadata, location, err
 	}

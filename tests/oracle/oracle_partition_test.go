@@ -32,7 +32,7 @@ func v(sql string, expected any) integration.PartitionValue {
 var oraclePartitionTables = []integration.PartitionCase{
 	{
 		Key: "t1",
-		Regex: "/{col_smallint,identity}/{col_bigint,identity}" +
+		IcebergRegex: "/{col_smallint,identity}/{col_bigint,identity}" +
 			"/{col_float,identity}/{col_double_precision,identity}" +
 			"/{col_cursor_decimal,identity}/{col_varchar2,identity}" +
 			"/{col_timestamp,identity}/{col_smallint_edge,identity}" +
@@ -44,6 +44,21 @@ var oraclePartitionTables = []integration.PartitionCase{
 			"/{col_null_bigint,identity}/{col_null_decimal,bucket[4]}" +
 			"/{col_null_varchar2,truncate[3]}/{col_null_ts,day}" +
 			"/{col_null_bd,identity}",
+		IcebergPartitions: map[int]int{1: 26},
+		// Null rows: {col_null_bigint,,} names no default, so the writer names their folder itself,
+		// default_col_null_bigint. The other null columns name a default of their own (null_<column>).
+		ParquetRegex: "/{col_smallint,null_col_smallint,}/{col_bigint,null_col_bigint,}" +
+			"/{col_float,null_col_float,}/{col_double_precision,null_col_double_precision,}" +
+			"/{col_cursor_decimal,null_col_cursor_decimal,}/{col_varchar2,null_col_varchar2,}" +
+			"/{col_timestamp,null_col_timestamp,}/{col_smallint_edge,null_col_smallint_edge,}" +
+			"/{col_int_edge,null_col_int_edge,}/{col_bigint_edge,null_col_bigint_edge,}" +
+			"/{col_bd_max,null_col_bd_max,}/{col_bd_tiny,null_col_bd_tiny,}" +
+			"/{col_bf_max,null_col_bf_max,}/{col_tstz_offset,null_col_tstz_offset,}" +
+			"/{col_varchar2_special,null_col_varchar2_special,}/{col_varchar2_empty,null_col_varchar2_empty,}" +
+			"/{col_null_bigint,,}/{col_null_decimal,null_col_null_decimal,}" +
+			"/{col_null_varchar2,null_col_null_varchar2,}/{col_null_ts,null_col_null_ts,DD}" +
+			"/{col_null_bd,null_col_null_bd,}",
+		ParquetFolders: map[int]int{1: 26},
 		Rows: []integration.PartitionRow{
 			{"col_smallint": v("200", int32(200))},
 			{"col_bigint": v("-123456789", int64(-123456789))},
@@ -70,12 +85,20 @@ var oraclePartitionTables = []integration.PartitionCase{
 	},
 	{
 		Key: "t2",
-		Regex: "/{col_smallint,bucket[4]}/{col_bigint,bucket[4]}" +
+		IcebergRegex: "/{col_smallint,bucket[4]}/{col_bigint,bucket[4]}" +
 			"/{col_cursor_decimal,bucket[4]}/{col_varchar2,bucket[8]}" +
 			"/{col_timestamp,bucket[4]}/{col_smallint_edge,bucket[4]}" +
 			"/{col_int_edge,truncate[10]}/{col_bigint_edge,bucket[8]}" +
 			"/{col_tstz_offset,bucket[4]}/{col_varchar2_special,bucket[8]}" +
 			"/{col_varchar2_empty,bucket[8]}",
+		IcebergPartitions: map[int]int{1: 12},
+		ParquetRegex: "/{col_smallint,null_col_smallint,}/{col_bigint,null_col_bigint,}" +
+			"/{col_cursor_decimal,null_col_cursor_decimal,}/{col_varchar2,null_col_varchar2,}" +
+			"/{col_timestamp,null_col_timestamp,}/{col_smallint_edge,null_col_smallint_edge,}" +
+			"/{col_int_edge,null_col_int_edge,}/{col_bigint_edge,null_col_bigint_edge,}" +
+			"/{col_tstz_offset,null_col_tstz_offset,}/{col_varchar2_special,null_col_varchar2_special,}" +
+			"/{col_varchar2_empty,null_col_varchar2_empty,}",
+		ParquetFolders: map[int]int{1: 16},
 		Rows: []integration.PartitionRow{
 			{"col_smallint": v("200", int32(200))},
 			{"col_bigint": v("-123456789", int64(-123456789))},
@@ -92,11 +115,18 @@ var oraclePartitionTables = []integration.PartitionCase{
 	},
 	{
 		Key: "t3",
-		Regex: "/{col_smallint,truncate[10]}/{col_bigint,bucket[8]}" +
+		IcebergRegex: "/{col_smallint,truncate[10]}/{col_bigint,bucket[8]}" +
 			"/{col_cursor_decimal,truncate[50]}/{col_varchar2,truncate[3]}" +
 			"/{col_timestamp,year}/{col_smallint_edge,truncate[10]}" +
 			"/{col_bigint_edge,truncate[100]}/{col_tstz_offset,day}" +
 			"/{col_varchar2_special,truncate[3]}",
+		IcebergPartitions: map[int]int{1: 13},
+		ParquetRegex: "/{col_smallint,null_col_smallint,}/{col_bigint,null_col_bigint,}" +
+			"/{col_cursor_decimal,null_col_cursor_decimal,}/{col_varchar2,null_col_varchar2,}" +
+			"/{col_timestamp,null_col_timestamp,YYYY}/{col_smallint_edge,null_col_smallint_edge,}" +
+			"/{col_bigint_edge,null_col_bigint_edge,}/{col_tstz_offset,null_col_tstz_offset,DD}" +
+			"/{col_varchar2_special,null_col_varchar2_special,}",
+		ParquetFolders: map[int]int{1: 14},
 		Rows: []integration.PartitionRow{
 			{"col_smallint": v("200", int32(200))},
 			{"col_bigint": v("-123456789", int64(-123456789))},
@@ -111,8 +141,12 @@ var oraclePartitionTables = []integration.PartitionCase{
 	},
 	{
 		Key: "t4",
-		Regex: "/{col_bigint,truncate[100]}/{col_timestamp,month}" +
+		IcebergRegex: "/{col_bigint,truncate[100]}/{col_timestamp,month}" +
 			"/{col_tstz_offset,hour}",
+		IcebergPartitions: map[int]int{1: 4},
+		ParquetRegex: "/{col_bigint,null_col_bigint,}/{col_timestamp,null_col_timestamp,MM}" +
+			"/{col_tstz_offset,null_col_tstz_offset,HH}",
+		ParquetFolders: map[int]int{1: 4},
 		Rows: []integration.PartitionRow{
 			{"col_bigint": v("-123456789", int64(-123456789))},
 			{"col_timestamp": v("TIMESTAMP '2024-02-29 23:59:59.999999'", arrow.Timestamp(time.Date(2024, 2, 29, 23, 59, 59, 999999000, time.UTC).UnixMicro()))},
@@ -120,15 +154,21 @@ var oraclePartitionTables = []integration.PartitionCase{
 		},
 	},
 	{
-		Key:   "t5",
-		Regex: "/{col_timestamp,day}",
+		Key:               "t5",
+		IcebergRegex:      "/{col_timestamp,day}",
+		IcebergPartitions: map[int]int{1: 2},
+		ParquetRegex:      "/{col_timestamp,null_col_timestamp,DD}",
+		ParquetFolders:    map[int]int{1: 2},
 		Rows: []integration.PartitionRow{
 			{"col_timestamp": v("TIMESTAMP '2024-02-29 23:59:59.999999'", arrow.Timestamp(time.Date(2024, 2, 29, 23, 59, 59, 999999000, time.UTC).UnixMicro()))},
 		},
 	},
 	{
-		Key:   "t6",
-		Regex: "/{col_timestamp,hour}",
+		Key:               "t6",
+		IcebergRegex:      "/{col_timestamp,hour}",
+		IcebergPartitions: map[int]int{1: 2},
+		ParquetRegex:      "/{col_timestamp,null_col_timestamp,HH}",
+		ParquetFolders:    map[int]int{1: 2},
 		Rows: []integration.PartitionRow{
 			{"col_timestamp": v("TIMESTAMP '2024-02-29 23:59:59.999999'", arrow.Timestamp(time.Date(2024, 2, 29, 23, 59, 59, 999999000, time.UTC).UnixMicro()))},
 		},

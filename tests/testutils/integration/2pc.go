@@ -28,7 +28,8 @@ func (th *TestHandler) Test2PCIntegration(t *testing.T) {
 		if err := th.IsolateDestinationDB(); err != nil {
 			t.Fatalf("failed to isolate the destination database in the catalog: %s", err)
 		}
-		if err := th.selectTables(th.firstTable()); err != nil {
+		scenario := th.newScenario("iceberg")
+		if err := th.selectTables(scenario.destination, th.firstTable()); err != nil {
 			t.Fatalf("failed to enable normalization and partition regex in the catalog: %s", err)
 		}
 		t.Logf("Enabled normalization and added partition regex in %s", th.Catalog())
@@ -81,7 +82,8 @@ func (th *TestHandler) Iceberg2PCCDCRecovery(
 ) error {
 	t.Log("Starting Iceberg 2PC CDC Recovery tests")
 
-	th.resetTable(ctx, t)
+	scenario := th.newScenario("iceberg")
+	th.resetTable(ctx, t, scenario.destination)
 
 	// Drop the Iceberg table before the first sync, so stale rows and the olake_2pc table property
 	// left by a previous run can't leak into this run's recovery timeline.
@@ -144,7 +146,7 @@ func (th *TestHandler) Iceberg2PCCDCRecovery(
 
 			first := th.firstTable()
 			if err := th.runSyncAndVerify(
-				ctx, t, first, tc.useState, "iceberg",
+				ctx, t, first, tc.useState, scenario.destination,
 				tc.operation, tc.opSymbol, tc.expected[first.Key],
 				tc.name != "Full-Refresh",
 			); err != nil {
@@ -179,7 +181,8 @@ func (th *TestHandler) Iceberg2PCIncrementalRecovery(
 ) error {
 	t.Log("Starting Iceberg 2PC Incremental Recovery tests")
 
-	th.resetTable(ctx, t)
+	scenario := th.newScenario("iceberg")
+	th.resetTable(ctx, t, scenario.destination)
 
 	// Drop the Iceberg table before the first sync, so stale rows and the olake_2pc table
 	// property left by a previous run can't leak into this run's recovery timeline.
@@ -248,7 +251,7 @@ func (th *TestHandler) Iceberg2PCIncrementalRecovery(
 
 			first := th.firstTable()
 			if err := th.runSyncAndVerify(
-				ctx, t, first, tc.useState, "iceberg",
+				ctx, t, first, tc.useState, scenario.destination,
 				tc.operation, tc.opSymbol, tc.expected[first.Key],
 				false,
 			); err != nil {

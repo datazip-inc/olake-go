@@ -636,8 +636,9 @@ var OracleTypeMapping = map[string]string{
 // column; the first table partitions on an integer one. The filter and excluded column are the first table's, so
 // the shared expected rows still hold.
 var OracleSettingsTable2 = integration.TableSettings{
-	PartitionRegex:  "/{col_varchar2, identity}",
-	ColumnToExclude: "EXCLUDEDCOLUMN",
+	IcebergPartitionRegex: "/{col_varchar2, identity}",
+	ParquetPartitionRegex: "/{col_varchar2,null_col_varchar2,}",
+	ColumnToExclude:       "EXCLUDEDCOLUMN",
 	FilterConfig: `{
 			"logical_operator": "And",
 			"conditions": [

@@ -32,7 +32,7 @@ func v(sql string, expected any) integration.PartitionValue {
 var mssqlPartitionTables = []integration.PartitionCase{
 	{
 		Key: "t1",
-		Regex: "/{col_int,identity}/{col_bigint,identity}/{col_real,identity}" +
+		IcebergRegex: "/{col_int,identity}/{col_bigint,identity}/{col_real,identity}" +
 			"/{col_float,identity}/{col_cursor_decimal,identity}" +
 			"/{col_bit,identity}/{col_varchar,identity}" +
 			"/{col_datetime2,identity}/{col_decimal_38_0,bucket[4]}" +
@@ -46,6 +46,24 @@ var mssqlPartitionTables = []integration.PartitionCase{
 			"/{col_varchar_empty,identity}/{col_null_bigint,identity}" +
 			"/{col_null_decimal,truncate[50]}/{col_null_nvarchar,bucket[8]}" +
 			"/{col_null_datetime2,day}/{col_null_float,identity}",
+		IcebergPartitions: map[int]int{1: 31},
+		// Null rows: {col_null_bigint,,} names no default, so the writer names their folder itself,
+		// default_col_null_bigint. The other null columns name a default of their own (null_<column>).
+		ParquetRegex: "/{col_int,null_col_int,}/{col_bigint,null_col_bigint,}" +
+			"/{col_real,null_col_real,}/{col_float,null_col_float,}" +
+			"/{col_cursor_decimal,null_col_cursor_decimal,}/{col_bit,null_col_bit,}" +
+			"/{col_varchar,null_col_varchar,}/{col_datetime2,null_col_datetime2,}" +
+			"/{col_decimal_38_0,null_col_decimal_38_0,}/{col_smallint_edge,null_col_smallint_edge,}" +
+			"/{col_int_edge,null_col_int_edge,}/{col_bigint_edge,null_col_bigint_edge,}" +
+			"/{col_tinyint_edge,null_col_tinyint_edge,}/{col_money_edge,null_col_money_edge,}" +
+			"/{col_smallmoney_edge,null_col_smallmoney_edge,}/{col_float_max,null_col_float_max,}" +
+			"/{col_float_tiny,null_col_float_tiny,}/{col_real_max,null_col_real_max,}" +
+			"/{col_datetime_edge,null_col_datetime_edge,}/{col_smalldt_edge,null_col_smalldt_edge,MM}" +
+			"/{col_dto_edge,null_col_dto_edge,}/{col_nvarchar_special,null_col_nvarchar_special,}" +
+			"/{col_varchar_empty,null_col_varchar_empty,}/{col_null_bigint,,}" +
+			"/{col_null_decimal,null_col_null_decimal,}/{col_null_nvarchar,null_col_null_nvarchar,}" +
+			"/{col_null_datetime2,null_col_null_datetime2,DD}/{col_null_float,null_col_null_float,}",
+		ParquetFolders: map[int]int{1: 33},
 		Rows: []integration.PartitionRow{
 			{"col_int": v("-1", int32(-1))},
 			{"col_bigint": v("20", int64(20))},
@@ -79,7 +97,7 @@ var mssqlPartitionTables = []integration.PartitionCase{
 	},
 	{
 		Key: "t2",
-		Regex: "/{col_int,bucket[4]}/{col_bigint,bucket[4]}" +
+		IcebergRegex: "/{col_int,bucket[4]}/{col_bigint,bucket[4]}" +
 			"/{col_cursor_decimal,bucket[4]}/{col_varchar,bucket[8]}" +
 			"/{col_datetime2,bucket[4]}/{col_smallint_edge,bucket[4]}" +
 			"/{col_int_edge,bucket[4]}/{col_bigint_edge,bucket[8]}" +
@@ -87,6 +105,16 @@ var mssqlPartitionTables = []integration.PartitionCase{
 			"/{col_smallmoney_edge,truncate[50]}/{col_datetime_edge,year}" +
 			"/{col_smalldt_edge,day}/{col_dto_edge,bucket[4]}" +
 			"/{col_nvarchar_special,bucket[8]}/{col_varchar_empty,bucket[8]}",
+		IcebergPartitions: map[int]int{1: 16},
+		ParquetRegex: "/{col_int,null_col_int,}/{col_bigint,null_col_bigint,}" +
+			"/{col_cursor_decimal,null_col_cursor_decimal,}/{col_varchar,null_col_varchar,}" +
+			"/{col_datetime2,null_col_datetime2,}/{col_smallint_edge,null_col_smallint_edge,}" +
+			"/{col_int_edge,null_col_int_edge,}/{col_bigint_edge,null_col_bigint_edge,}" +
+			"/{col_tinyint_edge,null_col_tinyint_edge,}/{col_money_edge,null_col_money_edge,}" +
+			"/{col_smallmoney_edge,null_col_smallmoney_edge,}/{col_datetime_edge,null_col_datetime_edge,YYYY}" +
+			"/{col_smalldt_edge,null_col_smalldt_edge,DD}/{col_dto_edge,null_col_dto_edge,}" +
+			"/{col_nvarchar_special,null_col_nvarchar_special,}/{col_varchar_empty,null_col_varchar_empty,}",
+		ParquetFolders: map[int]int{1: 21},
 		Rows: []integration.PartitionRow{
 			{"col_int": v("-1", int32(-1))},
 			{"col_bigint": v("20", int64(20))},
@@ -108,13 +136,22 @@ var mssqlPartitionTables = []integration.PartitionCase{
 	},
 	{
 		Key: "t3",
-		Regex: "/{col_int,truncate[10]}/{col_bigint,bucket[8]}" +
+		IcebergRegex: "/{col_int,truncate[10]}/{col_bigint,bucket[8]}" +
 			"/{col_cursor_decimal,truncate[50]}/{col_varchar,truncate[3]}" +
 			"/{col_datetime2,year}/{col_smallint_edge,truncate[10]}" +
 			"/{col_int_edge,truncate[10]}/{col_bigint_edge,truncate[100]}" +
 			"/{col_money_edge,truncate[50]}/{col_smalldt_edge,hour}" +
 			"/{col_dto_edge,day}/{col_nvarchar_special,truncate[3]}" +
 			"/{col_varchar_empty,truncate[3]}",
+		IcebergPartitions: map[int]int{1: 18},
+		ParquetRegex: "/{col_int,null_col_int,}/{col_bigint,null_col_bigint,}" +
+			"/{col_cursor_decimal,null_col_cursor_decimal,}/{col_varchar,null_col_varchar,}" +
+			"/{col_datetime2,null_col_datetime2,YYYY}/{col_smallint_edge,null_col_smallint_edge,}" +
+			"/{col_int_edge,null_col_int_edge,}/{col_bigint_edge,null_col_bigint_edge,}" +
+			"/{col_money_edge,null_col_money_edge,}/{col_smalldt_edge,null_col_smalldt_edge,HH}" +
+			"/{col_dto_edge,null_col_dto_edge,DD}/{col_nvarchar_special,null_col_nvarchar_special,}" +
+			"/{col_varchar_empty,null_col_varchar_empty,}",
+		ParquetFolders: map[int]int{1: 18},
 		Rows: []integration.PartitionRow{
 			{"col_int": v("-1", int32(-1))},
 			{"col_bigint": v("20", int64(20))},
@@ -133,8 +170,12 @@ var mssqlPartitionTables = []integration.PartitionCase{
 	},
 	{
 		Key: "t4",
-		Regex: "/{col_bigint,truncate[100]}/{col_datetime2,month}" +
+		IcebergRegex: "/{col_bigint,truncate[100]}/{col_datetime2,month}" +
 			"/{col_dto_edge,hour}",
+		IcebergPartitions: map[int]int{1: 3},
+		ParquetRegex: "/{col_bigint,null_col_bigint,}/{col_datetime2,null_col_datetime2,MM}" +
+			"/{col_dto_edge,null_col_dto_edge,HH}",
+		ParquetFolders: map[int]int{1: 4},
 		Rows: []integration.PartitionRow{
 			{"col_bigint": v("20", int64(20))},
 			{"col_datetime2": v("'2024-07-01 15:30:00.573605'", arrow.Timestamp(time.Date(2024, 7, 1, 15, 30, 0, 573605000, time.UTC).UnixNano()/int64(time.Microsecond)))},
@@ -142,15 +183,21 @@ var mssqlPartitionTables = []integration.PartitionCase{
 		},
 	},
 	{
-		Key:   "t5",
-		Regex: "/{col_datetime2,day}",
+		Key:               "t5",
+		IcebergRegex:      "/{col_datetime2,day}",
+		IcebergPartitions: map[int]int{1: 2},
+		ParquetRegex:      "/{col_datetime2,null_col_datetime2,DD}",
+		ParquetFolders:    map[int]int{1: 1},
 		Rows: []integration.PartitionRow{
 			{"col_datetime2": v("'2024-07-01 15:30:00.573605'", arrow.Timestamp(time.Date(2024, 7, 1, 15, 30, 0, 573605000, time.UTC).UnixNano()/int64(time.Microsecond)))},
 		},
 	},
 	{
-		Key:   "t6",
-		Regex: "/{col_datetime2,hour}",
+		Key:               "t6",
+		IcebergRegex:      "/{col_datetime2,hour}",
+		IcebergPartitions: map[int]int{1: 2},
+		ParquetRegex:      "/{col_datetime2,null_col_datetime2,HH}",
+		ParquetFolders:    map[int]int{1: 2},
 		Rows: []integration.PartitionRow{
 			{"col_datetime2": v("'2024-07-01 15:30:00.573605'", arrow.Timestamp(time.Date(2024, 7, 1, 15, 30, 0, 573605000, time.UTC).UnixNano()/int64(time.Microsecond)))},
 		},

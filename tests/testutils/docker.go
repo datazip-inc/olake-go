@@ -248,6 +248,10 @@ func SyncArgs(cfg *TestConfig, useState bool, destinationFile string, flags ...s
 		args = append(args, "--destination-buffer-size", strconv.FormatInt(cfg.DestinationBufferSize, 10))
 	}
 
+	if cfg.BackfillChunkSizeMB > 0 {
+		args = append(args, "--backfill-chunk-size-mb", strconv.FormatInt(cfg.BackfillChunkSizeMB, 10))
+	}
+
 	return append(args, flags...)
 }
 

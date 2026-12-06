@@ -17,7 +17,8 @@ func mssqlTestConfig(t *testing.T, opts ...testutils.TestConfigOption) *testutil
 	cfg.ColumnToExclude = "excludedColumn"
 	cfg.SkipSchemaEvolution = true
 	cfg.CursorField = "id_cursor:col_int"
-	cfg.PartitionRegex = "/{id,identity}"
+	cfg.IcebergPartitionRegex = "/{id,identity}"
+	cfg.ParquetPartitionRegex = "/{id,null_id,}"
 	cfg.FilterConfig = `{
                     "logical_operator": "And",
                     "conditions": [
@@ -93,7 +94,8 @@ func TestMSSQLDecimalSync(t *testing.T) {
 		{
 			name: "partition",
 			configure: func(cfg *integration.TestHandler) {
-				cfg.PartitionRegex = "/{col_decimal,identity}"
+				cfg.IcebergPartitionRegex = "/{col_decimal,identity}"
+				cfg.ParquetPartitionRegex = "/{col_decimal,null_col_decimal,}"
 			},
 		},
 		{

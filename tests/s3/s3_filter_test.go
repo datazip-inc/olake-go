@@ -445,7 +445,7 @@ func TestS3FilterSync(t *testing.T) {
 	for _, variant := range S3TestVariants {
 		t.Run(variant.Name, func(t *testing.T) {
 			t.Parallel()
-			base := integration.TableSettings{PartitionRegex: S3PartitionRegex, ColumnToExclude: excludedColumn}
+			base := integration.TableSettings{IcebergPartitionRegex: S3PartitionRegex, ParquetPartitionRegex: S3ParquetPartitionRegex, ColumnToExclude: excludedColumn}
 			s3SyncConfig(t, variant).TestFilterTablesSync(t, integration.FilterTables(base, s3FilterCases(variant), s3FilterRowCount(variant)))
 		})
 	}

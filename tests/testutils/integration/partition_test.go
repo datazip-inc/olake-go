@@ -7,28 +7,28 @@ import (
 )
 
 func TestPartitionTablesCloneTheFirstTableWithTheirOwnRegex(t *testing.T) {
-	base := TableSettings{ColumnToExclude: "excluded", FilterConfig: "filter", PartitionRegex: "ignored"}
+	base := TableSettings{ColumnToExclude: "excluded", FilterConfig: "filter", IcebergPartitionRegex: "ignored", ParquetPartitionRegex: "ignored"}
 	tables := PartitionTables(base, []PartitionCase{
-		{Key: "p01", Regex: "/{a,identity}"},
-		{Key: "p02", Regex: "/{b,bucket[4]}/{c,day}"},
+		{Key: "p01", IcebergRegex: "/{a,identity}", ParquetRegex: "/{a,,}"},
+		{Key: "p02", IcebergRegex: "/{b,bucket[4]}/{c,day}", ParquetRegex: "/{c,,DD}"},
 	})
 	if len(tables) != 2 {
 		t.Fatalf("got %d tables, want 2", len(tables))
 	}
 	want := map[string]TableSettings{
-		"p01": {PartitionRegex: "/{a,identity}", ColumnToExclude: "excluded", FilterConfig: "filter"},
-		"p02": {PartitionRegex: "/{b,bucket[4]}/{c,day}", ColumnToExclude: "excluded", FilterConfig: "filter"},
+		"p01": {IcebergPartitionRegex: "/{a,identity}", ParquetPartitionRegex: "/{a,,}", ColumnToExclude: "excluded", FilterConfig: "filter"},
+		"p02": {IcebergPartitionRegex: "/{b,bucket[4]}/{c,day}", ParquetPartitionRegex: "/{c,,DD}", ColumnToExclude: "excluded", FilterConfig: "filter"},
 	}
 	for key, settings := range want {
 		spec := tables[key]
-		if spec == nil || spec.Settings == nil || *spec.Settings != settings {
+		if spec == nil || spec.Settings == nil || !reflect.DeepEqual(*spec.Settings, settings) {
 			t.Fatalf("table %s: got %+v, want settings %+v", key, spec, settings)
 		}
 		if spec.ExpectedData != nil || spec.Operations != nil {
 			t.Fatalf("table %s sets rows or operations of its own; it should inherit the first table's", key)
 		}
 	}
-	if base.PartitionRegex != "ignored" {
+	if base.IcebergPartitionRegex != "ignored" || base.ParquetPartitionRegex != "ignored" {
 		t.Fatal("PartitionTables changed the base settings")
 	}
 }
@@ -39,7 +39,7 @@ func TestPartitionTablesRejectsDuplicateKeys(t *testing.T) {
 			t.Fatal("two cases with one key did not panic")
 		}
 	}()
-	PartitionTables(TableSettings{}, []PartitionCase{{Key: "p01", Regex: "/{a,identity}"}, {Key: "p01", Regex: "/{b,identity}"}})
+	PartitionTables(TableSettings{}, []PartitionCase{{Key: "p01", IcebergRegex: "/{a,identity}"}, {Key: "p01", IcebergRegex: "/{b,identity}"}})
 }
 
 func TestPartitionStructNames(t *testing.T) {
@@ -71,8 +71,8 @@ func TestPartitionTransformSQL(t *testing.T) {
 }
 
 var seededCase = PartitionCase{
-	Key:   "s1",
-	Regex: "/{a,identity}/{b,bucket[4]}",
+	Key:          "s1",
+	IcebergRegex: "/{a,identity}/{b,bucket[4]}",
 	Rows: []PartitionRow{
 		{"a": {Source: "1", Expected: 1}},
 		{"b": {Source: "2", Expected: 2}},
@@ -83,7 +83,7 @@ var seededCase = PartitionCase{
 var seededBase = map[string]any{"a": 0, "b": 0, "c": "base"}
 
 func TestPartitionTablesSeedACaseWithRows(t *testing.T) {
-	spec := PartitionTables(TableSettings{}, []PartitionCase{seededCase, {Key: "s2", Regex: "/{a,identity}"}})
+	spec := PartitionTables(TableSettings{}, []PartitionCase{seededCase, {Key: "s2", IcebergRegex: "/{a,identity}"}})
 	if spec["s1"].partition == nil || spec["s1"].Operations["add"][0] != SeedAddOp || spec["s1"].Operations["delete"][1] != SeedDeleteOp {
 		t.Fatalf("a case with rows does not seed: %+v", spec["s1"])
 	}
@@ -98,7 +98,7 @@ func TestPartitionTablesRejectARegexColumnNoRowSets(t *testing.T) {
 			t.Fatal("a regex column without a row did not panic")
 		}
 	}()
-	PartitionTables(TableSettings{}, []PartitionCase{{Key: "s1", Regex: "/{a,identity}/{c,day}", Rows: seededCase.Rows}})
+	PartitionTables(TableSettings{}, []PartitionCase{{Key: "s1", IcebergRegex: "/{a,identity}/{c,day}", Rows: seededCase.Rows}})
 }
 
 func TestPartitionSeededRows(t *testing.T) {
@@ -179,9 +179,25 @@ func TestPartitionSeedOnlyKeepsRowsAndRunsOnlyTheAdd(t *testing.T) {
 }
 
 func TestPartitionNoDeleteAndKeyColumn(t *testing.T) {
-	tables := PartitionTables(TableSettings{}, []PartitionCase{{Key: "k1", Regex: "/{a,identity}/{id,identity}", Rows: seededCase.Rows}}, PartitionNoDelete(), PartitionKeyColumn("id"))
+	tables := PartitionTables(TableSettings{}, []PartitionCase{{Key: "k1", IcebergRegex: "/{a,identity}/{id,identity}", Rows: seededCase.Rows}}, PartitionNoDelete(), PartitionKeyColumn("id"))
 	ops := tables["k1"].Operations
 	if _, ok := ops["delete"]; ok || ops["update"][1] != SeedUpdateOp {
 		t.Fatalf("operations are %v", ops)
+	}
+}
+
+// A case's partition counts reach its table's settings, keyed by which sync of the scenario they follow.
+func TestPartitionTablesCarryThePartitionCounts(t *testing.T) {
+	tables := PartitionTables(TableSettings{}, []PartitionCase{{
+		Key: "p01", IcebergRegex: "/{a,identity}", ParquetRegex: "/{a,,}",
+		IcebergPartitions: map[int]int{1: 3, 2: 5, 3: 6},
+		ParquetFolders:    map[int]int{1: 4, 3: 7, 4: 1},
+	}})
+	settings := *tables["p01"].Settings
+	// a sync with no entry reads as 0, which is not checked
+	for sync, want := range map[int][2]int{1: {3, 4}, 2: {5, 0}, 3: {6, 7}, 4: {0, 1}, 0: {0, 0}} {
+		if iceberg, parquet := settings.IcebergPartitions[sync], settings.ParquetPartitionFolders[sync]; iceberg != want[0] || parquet != want[1] {
+			t.Errorf("sync %d: got %d Iceberg partitions and %d Parquet folders, want %v", sync, iceberg, parquet, want)
+		}
 	}
 }

@@ -15,7 +15,8 @@ func oracleTestConfig(t *testing.T, opts ...testutils.TestConfigOption) *testuti
 	cfg, err := testutils.NewTestConfig(t, constants.Oracle, "MYUSER", ExecuteQuery, opts...)
 	require.NoError(t, err, "failed to build the test config")
 	cfg.CursorField = "COL_CURSOR:COL_SMALLINT"
-	cfg.PartitionRegex = "/{id, identity}"
+	cfg.IcebergPartitionRegex = "/{id, identity}"
+	cfg.ParquetPartitionRegex = "/{id,null_id,}"
 	cfg.ColumnToExclude = "EXCLUDEDCOLUMN"
 	cfg.FilterConfig = `{
                     "logical_operator": "And",
@@ -91,7 +92,8 @@ func TestOracleDecimalSync(t *testing.T) {
 		{
 			name: "partition",
 			configure: func(cfg *integration.TestHandler) {
-				cfg.PartitionRegex = "/{col_decimal, identity}"
+				cfg.IcebergPartitionRegex = "/{col_decimal, identity}"
+				cfg.ParquetPartitionRegex = "/{col_decimal,null_col_decimal,}"
 			},
 		},
 		{
