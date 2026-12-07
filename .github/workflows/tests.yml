@@ -323,7 +323,7 @@ jobs:
   memory-benchmark-tests:
     name: Memory Benchmark Test ${{ matrix.driver }}
     needs: [approve, integration-tests]
-    if: ${{ !cancelled() && github.event_name == 'pull_request' && needs.approve.result == 'success' && contains(fromJSON(needs.approve.outputs.drivers), 'postgres') }}
+    if: contains(fromJSON(needs.approve.outputs.drivers), 'postgres')
     permissions:
       contents: read
       actions: read
