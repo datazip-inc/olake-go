@@ -68,185 +68,211 @@ func certPEM(cert *x509.Certificate) string {
 func TestBuildTLSConfig(t *testing.T) {
 	ca, caKey := issue(t, caTemplate("root"), nil, nil)
 	caPEM := certPEM(ca)
-
-	t.Run("nil config disables tls", func(t *testing.T) {
-		cfg, err := BuildTLSConfig("db.internal", nil)
-		require.NoError(t, err)
-		assert.Nil(t, cfg)
-	})
-
-	t.Run("disable mode disables tls", func(t *testing.T) {
-		cfg, err := BuildTLSConfig("db.internal", &SSLConfig{Mode: SSLModeDisable})
-		require.NoError(t, err)
-		assert.Nil(t, cfg)
-	})
-
-	t.Run("require encrypts without verifying", func(t *testing.T) {
-		cfg, err := BuildTLSConfig("db.internal", &SSLConfig{Mode: SSLModeRequire})
-		require.NoError(t, err)
-		require.NotNil(t, cfg)
-		assert.True(t, cfg.InsecureSkipVerify)
-		assert.Equal(t, uint16(tls.VersionTLS12), cfg.MinVersion)
-		assert.Nil(t, cfg.RootCAs)
-		assert.Nil(t, cfg.VerifyConnection)
-	})
-
-	t.Run("verify-ca checks the chain but not the hostname", func(t *testing.T) {
-		cfg, err := BuildTLSConfig("db.internal", &SSLConfig{Mode: SSLModeVerifyCA, ServerCA: caPEM})
-		require.NoError(t, err)
-		require.NotNil(t, cfg)
-		assert.True(t, cfg.InsecureSkipVerify)
-		assert.Empty(t, cfg.ServerName)
-		assert.NotNil(t, cfg.VerifyConnection)
-	})
-
-	t.Run("verify-full checks the hostname", func(t *testing.T) {
-		cfg, err := BuildTLSConfig("db.internal", &SSLConfig{Mode: SSLModeVerifyFull, ServerCA: caPEM})
-		require.NoError(t, err)
-		require.NotNil(t, cfg)
-		assert.False(t, cfg.InsecureSkipVerify)
-		assert.Equal(t, "db.internal", cfg.ServerName)
-		assert.Nil(t, cfg.VerifyConnection)
-	})
-
-	t.Run("missing server ca", func(t *testing.T) {
-		_, err := BuildTLSConfig("db.internal", &SSLConfig{Mode: SSLModeVerifyCA})
-		require.Error(t, err)
-		assert.Contains(t, err.Error(), "'ssl.server_ca' is required")
-	})
-
-	t.Run("malformed server ca", func(t *testing.T) {
-		_, err := BuildTLSConfig("db.internal", &SSLConfig{Mode: SSLModeVerifyCA, ServerCA: "not a pem block"})
-		require.Error(t, err)
-	})
-
-	t.Run("client certificate is loaded for mutual tls", func(t *testing.T) {
-		clientCert, clientKey := issue(t, leafTemplate("olake-client"), ca, caKey)
-		keyPEM := string(pem.EncodeToMemory(&pem.Block{Type: "RSA PRIVATE KEY", Bytes: x509.MarshalPKCS1PrivateKey(clientKey)}))
-
-		cfg, err := BuildTLSConfig("db.internal", &SSLConfig{
-			Mode:       SSLModeVerifyCA,
-			ServerCA:   caPEM,
-			ClientCert: certPEM(clientCert),
-			ClientKey:  keyPEM,
-		})
-		require.NoError(t, err)
-		require.Len(t, cfg.Certificates, 1)
-	})
-
-	t.Run("client certificate without its key is ignored", func(t *testing.T) {
-		clientCert, _ := issue(t, leafTemplate("olake-client"), ca, caKey)
-
-		cfg, err := BuildTLSConfig("db.internal", &SSLConfig{
-			Mode:       SSLModeVerifyCA,
-			ServerCA:   caPEM,
-			ClientCert: certPEM(clientCert),
-		})
-		require.NoError(t, err)
-		assert.Empty(t, cfg.Certificates)
-	})
-
-	t.Run("malformed client certificate", func(t *testing.T) {
-		_, err := BuildTLSConfig("db.internal", &SSLConfig{
-			Mode:       SSLModeVerifyCA,
-			ServerCA:   caPEM,
-			ClientCert: "not a pem block",
-			ClientKey:  "not a pem block either",
-		})
-		require.Error(t, err)
-		assert.Contains(t, err.Error(), "ssl.client_cert")
-	})
-
-	t.Run("malformed client key", func(t *testing.T) {
-		clientCert, _ := issue(t, leafTemplate("olake-client"), ca, caKey)
-
-		_, err := BuildTLSConfig("db.internal", &SSLConfig{
-			Mode:       SSLModeVerifyCA,
-			ServerCA:   caPEM,
-			ClientCert: certPEM(clientCert),
-			ClientKey:  "not a pem block",
-		})
-		require.Error(t, err)
-		assert.Contains(t, err.Error(), "ssl.client_key")
-	})
-
-	t.Run("client key belonging to another certificate", func(t *testing.T) {
-		clientCert, _ := issue(t, leafTemplate("olake-client"), ca, caKey)
-		_, otherKey := issue(t, leafTemplate("other-client"), ca, caKey)
-		keyPEM := string(pem.EncodeToMemory(&pem.Block{Type: "RSA PRIVATE KEY", Bytes: x509.MarshalPKCS1PrivateKey(otherKey)}))
-
-		_, err := BuildTLSConfig("db.internal", &SSLConfig{
-			Mode:       SSLModeVerifyCA,
-			ServerCA:   caPEM,
-			ClientCert: certPEM(clientCert),
-			ClientKey:  keyPEM,
-		})
-		require.Error(t, err)
-	})
-
-	t.Run("server ca that is not a certificate", func(t *testing.T) {
-		keyPEM := string(pem.EncodeToMemory(&pem.Block{Type: "RSA PRIVATE KEY", Bytes: []byte("nonsense")}))
-
-		_, err := BuildTLSConfig("db.internal", &SSLConfig{Mode: SSLModeVerifyCA, ServerCA: keyPEM})
-		require.Error(t, err)
-		assert.Contains(t, err.Error(), "must contain CERTIFICATE PEM blocks")
-	})
-}
-
-// TestBuildTLSConfigVerifyCA drives the verify-ca callback with synthetic connection states, the
-// closest a unit test gets to a handshake.
-func TestBuildTLSConfigVerifyCA(t *testing.T) {
-	ca, caKey := issue(t, caTemplate("root"), nil, nil)
 	leaf, _ := issue(t, leafTemplate("db.internal"), ca, caKey)
-
 	intermediate, intermediateKey := issue(t, caTemplate("intermediate"), ca, caKey)
 	chainedLeaf, _ := issue(t, leafTemplate("db.internal"), intermediate, intermediateKey)
-
 	otherCA, otherCAKey := issue(t, caTemplate("other root"), nil, nil)
 	foreignLeaf, _ := issue(t, leafTemplate("db.internal"), otherCA, otherCAKey)
+	clientCert, clientKey := issue(t, leafTemplate("olake-client"), ca, caKey)
+	_, otherClientKey := issue(t, leafTemplate("other-client"), ca, caKey)
+	keyPEM := func(key *rsa.PrivateKey) string {
+		return string(pem.EncodeToMemory(&pem.Block{Type: "RSA PRIVATE KEY", Bytes: x509.MarshalPKCS1PrivateKey(key)}))
+	}
+	verifyCA := &SSLConfig{Mode: SSLModeVerifyCA, ServerCA: caPEM}
 
-	cfg, err := BuildTLSConfig("db.internal", &SSLConfig{Mode: SSLModeVerifyCA, ServerCA: certPEM(ca)})
-	require.NoError(t, err)
-	require.NotNil(t, cfg.VerifyConnection)
-
-	tests := []struct {
-		name        string
-		peers       []*x509.Certificate
-		errContains string
+	testCases := []struct {
+		name                 string
+		ssl                  *SSLConfig
+		wantErr              string
+		wantNil              bool
+		wantSkipVerify       bool
+		wantRootCAs          bool
+		wantServerName       string
+		wantVerifyConnection bool
+		wantClientCerts      int
+		// handshake hands peers to VerifyConnection, the closest a unit test gets to a real handshake
+		handshake        bool
+		peers            []*x509.Certificate
+		wantHandshakeErr string
 	}{
 		{
-			name:  "leaf signed by the configured ca",
-			peers: []*x509.Certificate{leaf},
+			name:    "nil config disables tls",
+			ssl:     nil,
+			wantNil: true,
 		},
 		{
-			name:  "leaf reaching the ca through an intermediate",
-			peers: []*x509.Certificate{chainedLeaf, intermediate},
+			name:    "disable mode disables tls",
+			ssl:     &SSLConfig{Mode: SSLModeDisable},
+			wantNil: true,
 		},
 		{
-			name:        "leaf from an unrelated ca",
-			peers:       []*x509.Certificate{foreignLeaf},
-			errContains: "failed to verify server certificate against CA",
+			name:           "require encrypts without verifying",
+			ssl:            &SSLConfig{Mode: SSLModeRequire},
+			wantSkipVerify: true,
 		},
 		{
-			name:        "intermediate present but leaf from an unrelated ca",
-			peers:       []*x509.Certificate{foreignLeaf, intermediate},
-			errContains: "failed to verify server certificate against CA",
+			name:                 "verify-ca checks the chain but not the hostname",
+			ssl:                  verifyCA,
+			wantSkipVerify:       true,
+			wantRootCAs:          true,
+			wantVerifyConnection: true,
 		},
 		{
-			name:        "no certificates offered",
-			errContains: "no server certificate provided",
+			name:           "verify-full checks the hostname",
+			ssl:            &SSLConfig{Mode: SSLModeVerifyFull, ServerCA: caPEM},
+			wantRootCAs:    true,
+			wantServerName: "db.internal",
+		},
+		{
+			name:    "missing server ca",
+			ssl:     &SSLConfig{Mode: SSLModeVerifyCA},
+			wantErr: "'ssl.server_ca' is required",
+		},
+		{
+			name:    "malformed server ca",
+			ssl:     &SSLConfig{Mode: SSLModeVerifyCA, ServerCA: "not a pem block"},
+			wantErr: "'ssl.server_ca' is not a valid PEM encoded block",
+		},
+		{
+			name:    "server ca that is not a certificate",
+			ssl:     &SSLConfig{Mode: SSLModeVerifyCA, ServerCA: string(pem.EncodeToMemory(&pem.Block{Type: "RSA PRIVATE KEY", Bytes: []byte("nonsense")}))},
+			wantErr: "must contain CERTIFICATE PEM blocks",
+		},
+		{
+			name: "client certificate is loaded for mutual tls",
+			ssl: &SSLConfig{
+				Mode:       SSLModeVerifyCA,
+				ServerCA:   caPEM,
+				ClientCert: certPEM(clientCert),
+				ClientKey:  keyPEM(clientKey),
+			},
+			wantSkipVerify:       true,
+			wantRootCAs:          true,
+			wantVerifyConnection: true,
+			wantClientCerts:      1,
+		},
+		{
+			name: "client certificate without its key is ignored",
+			ssl: &SSLConfig{
+				Mode:       SSLModeVerifyCA,
+				ServerCA:   caPEM,
+				ClientCert: certPEM(clientCert),
+			},
+			wantSkipVerify:       true,
+			wantRootCAs:          true,
+			wantVerifyConnection: true,
+		},
+		{
+			name: "malformed client certificate",
+			ssl: &SSLConfig{
+				Mode:       SSLModeVerifyCA,
+				ServerCA:   caPEM,
+				ClientCert: "not a pem block",
+				ClientKey:  "not a pem block either",
+			},
+			wantErr: "ssl.client_cert",
+		},
+		{
+			name: "malformed client key",
+			ssl: &SSLConfig{
+				Mode:       SSLModeVerifyCA,
+				ServerCA:   caPEM,
+				ClientCert: certPEM(clientCert),
+				ClientKey:  "not a pem block",
+			},
+			wantErr: "ssl.client_key",
+		},
+		{
+			name: "client key belonging to another certificate",
+			ssl: &SSLConfig{
+				Mode:       SSLModeVerifyCA,
+				ServerCA:   caPEM,
+				ClientCert: certPEM(clientCert),
+				ClientKey:  keyPEM(otherClientKey),
+			},
+			wantErr: "failed to load client certificate and key",
+		},
+		{
+			name:                 "verify-ca handshake with a leaf signed by the configured ca",
+			ssl:                  verifyCA,
+			wantSkipVerify:       true,
+			wantRootCAs:          true,
+			wantVerifyConnection: true,
+			handshake:            true,
+			peers:                []*x509.Certificate{leaf},
+		},
+		{
+			name:                 "verify-ca handshake with a leaf reaching the ca through an intermediate",
+			ssl:                  verifyCA,
+			wantSkipVerify:       true,
+			wantRootCAs:          true,
+			wantVerifyConnection: true,
+			handshake:            true,
+			peers:                []*x509.Certificate{chainedLeaf, intermediate},
+		},
+		{
+			name:                 "verify-ca handshake with a leaf from an unrelated ca",
+			ssl:                  verifyCA,
+			wantSkipVerify:       true,
+			wantRootCAs:          true,
+			wantVerifyConnection: true,
+			handshake:            true,
+			peers:                []*x509.Certificate{foreignLeaf},
+			wantHandshakeErr:     "failed to verify server certificate against CA",
+		},
+		{
+			name:                 "verify-ca handshake with an intermediate but a leaf from an unrelated ca",
+			ssl:                  verifyCA,
+			wantSkipVerify:       true,
+			wantRootCAs:          true,
+			wantVerifyConnection: true,
+			handshake:            true,
+			peers:                []*x509.Certificate{foreignLeaf, intermediate},
+			wantHandshakeErr:     "failed to verify server certificate against CA",
+		},
+		{
+			name:                 "verify-ca handshake with no certificates offered",
+			ssl:                  verifyCA,
+			wantSkipVerify:       true,
+			wantRootCAs:          true,
+			wantVerifyConnection: true,
+			handshake:            true,
+			wantHandshakeErr:     "no server certificate provided",
 		},
 	}
 
-	for _, tc := range tests {
+	for _, tc := range testCases {
 		t.Run(tc.name, func(t *testing.T) {
-			err := cfg.VerifyConnection(tls.ConnectionState{PeerCertificates: tc.peers})
-			if tc.errContains == "" {
+			cfg, err := BuildTLSConfig("db.internal", tc.ssl)
+			if tc.wantErr != "" {
+				require.Error(t, err)
+				assert.Contains(t, err.Error(), tc.wantErr)
+				return
+			}
+			require.NoError(t, err)
+			if tc.wantNil {
+				assert.Nil(t, cfg)
+				return
+			}
+			require.NotNil(t, cfg)
+			assert.Equal(t, uint16(tls.VersionTLS12), cfg.MinVersion)
+			assert.Equal(t, tc.wantSkipVerify, cfg.InsecureSkipVerify)
+			assert.Equal(t, tc.wantRootCAs, cfg.RootCAs != nil)
+			assert.Equal(t, tc.wantServerName, cfg.ServerName)
+			assert.Equal(t, tc.wantVerifyConnection, cfg.VerifyConnection != nil)
+			assert.Len(t, cfg.Certificates, tc.wantClientCerts)
+			if !tc.handshake {
+				return
+			}
+
+			require.NotNil(t, cfg.VerifyConnection)
+			err = cfg.VerifyConnection(tls.ConnectionState{PeerCertificates: tc.peers})
+			if tc.wantHandshakeErr == "" {
 				assert.NoError(t, err)
 				return
 			}
 			if assert.Error(t, err) {
-				assert.Contains(t, err.Error(), tc.errContains)
+				assert.Contains(t, err.Error(), tc.wantHandshakeErr)
 			}
 		})
 	}

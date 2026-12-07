@@ -4,7 +4,6 @@ import (
 	"fmt"
 	"testing"
 	"time"
-	"unicode/utf8"
 
 	"github.com/datazip-inc/olake/constants"
 	"github.com/stretchr/testify/assert"
@@ -16,18 +15,72 @@ func TestReformat(t *testing.T) {
 		key      string
 		expected string
 	}{
-		{name: "empty", key: "", expected: ""},
-		{name: "lowercases letters", key: "ColumnName", expected: "columnname"},
-		{name: "keeps digits", key: "col_2024", expected: "col_2024"},
-		{name: "replaces spaces and punctuation", key: "order id (usd)", expected: "order_id__usd_"},
-		{name: "replaces every special symbol", key: "a-b.c$d", expected: "a_b_c_d"},
-		{name: "digits only", key: "12345", expected: "12345"},
-		{name: "all special", key: "!@#", expected: "___"},
+		{
+			name:     "empty",
+			key:      "",
+			expected: "",
+		},
+		{
+			name:     "lowercases letters",
+			key:      "ColumnName",
+			expected: "columnname",
+		},
+		{
+			name:     "keeps digits",
+			key:      "col_2024",
+			expected: "col_2024",
+		},
+		{
+			name:     "replaces spaces and punctuation",
+			key:      "order id (usd)",
+			expected: "order_id__usd_",
+		},
+		{
+			name:     "replaces every special symbol",
+			key:      "a-b.c$d",
+			expected: "a_b_c_d",
+		},
+		{
+			name:     "digits only",
+			key:      "12345",
+			expected: "12345",
+		},
+		{
+			name:     "all special",
+			key:      "!@#",
+			expected: "___",
+		},
 		// non-ascii letters are not in the accepted set, and one rune yields one underscore
-		{name: "accented letter", key: "café", expected: "caf_"},
-		{name: "cyrillic", key: "цена", expected: "____"},
-		{name: "emoji", key: "a🙂b", expected: "a_b"},
-		{name: "full width digit", key: "col１", expected: "col_"},
+		{
+			name:     "accented letter",
+			key:      "café",
+			expected: "caf_",
+		},
+		{
+			name:     "accented letter inside a word",
+			key:      "naïve",
+			expected: "na_ve",
+		},
+		{
+			name:     "cyrillic",
+			key:      "цена",
+			expected: "____",
+		},
+		{
+			name:     "emoji",
+			key:      "a🙂b",
+			expected: "a_b",
+		},
+		{
+			name:     "full width digit",
+			key:      "col１",
+			expected: "col_",
+		},
+		{
+			name:     "full width letters",
+			key:      "ＦＵＬＬ",
+			expected: "____",
+		},
 	}
 
 	for _, tc := range tests {
@@ -99,12 +152,6 @@ func TestGetKeysHashBytes(t *testing.T) {
 	}
 }
 
-func TestReformatIsValidUTF8(t *testing.T) {
-	for _, key := range []string{"café", "naïve", "цена", "a🙂b", "ＦＵＬＬ"} {
-		assert.True(t, utf8.ValidString(Reformat(key)), "mangled %q", key)
-	}
-}
-
 func TestGetKeysHash(t *testing.T) {
 	record := map[string]interface{}{
 		"id":      42,
@@ -155,10 +202,30 @@ func TestGetKeysHash(t *testing.T) {
 	})
 }
 
-func TestGetHashOrdersKeys(t *testing.T) {
-	first := map[string]interface{}{"b": 2, "a": 1}
-	second := map[string]interface{}{"a": 1, "b": 2}
-	assert.Equal(t, GetHash(first), GetHash(second))
+func TestGetHash(t *testing.T) {
+	testCases := []struct {
+		name     string
+		record   map[string]interface{}
+		expected string
+	}{
+		{
+			name:     "single column is the value itself",
+			record:   map[string]interface{}{"a": 1},
+			expected: "1",
+		},
+		{
+			// md5 of "1|2|3|4|": values joined in sorted key order, whatever order the map yields
+			name:     "values are hashed in sorted key order",
+			record:   map[string]interface{}{"d": 4, "b": 2, "c": 3, "a": 1},
+			expected: "0504c47dbfa7434aacfb2a50b9aafc0a",
+		},
+	}
+
+	for _, tc := range testCases {
+		t.Run(tc.name, func(t *testing.T) {
+			assert.Equal(t, tc.expected, GetHash(tc.record))
+		})
+	}
 }
 
 func TestIsType(t *testing.T) {

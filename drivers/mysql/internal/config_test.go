@@ -7,6 +7,7 @@ import (
 
 	"github.com/datazip-inc/olake/utils"
 	"github.com/datazip-inc/olake/utils/testutils"
+	"github.com/go-sql-driver/mysql"
 )
 
 func TestConfig_URI(t *testing.T) {
@@ -16,6 +17,8 @@ func TestConfig_URI(t *testing.T) {
 		expectedContains []string
 		notExpected      []string
 		expectError      bool
+		// verify-ca's chain check, read back from the TLS config the URI registered
+		expectVerifyConnection bool
 	}{
 		// Ensures JDBC URL parameters are propagated into the DSN.
 		{
@@ -158,6 +161,7 @@ func TestConfig_URI(t *testing.T) {
 			notExpected: []string{
 				"tls=skip-verify",
 			},
+			expectVerifyConnection: true,
 		},
 		// Uses verify-full (verify-identity) with provided CA and client credentials and keeps TLS config name unique.
 		{
@@ -214,6 +218,15 @@ func TestConfig_URI(t *testing.T) {
 				if strings.Contains(uri, notExpected) {
 					t.Errorf("Expected URI to NOT contain '%s', got: %s", notExpected, uri)
 				}
+			}
+
+			dsn, err := mysql.ParseDSN(uri)
+			if err != nil {
+				t.Errorf("failed to parse generated URI: %s", err)
+				return
+			}
+			if got := dsn.TLS != nil && dsn.TLS.VerifyConnection != nil; got != tt.expectVerifyConnection {
+				t.Errorf("Expected VerifyConnection set = %t, got %t", tt.expectVerifyConnection, got)
 			}
 		})
 	}
