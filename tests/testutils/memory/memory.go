@@ -138,29 +138,31 @@ func (th *TestHandler) runCappedSync(ctx context.Context, t *testing.T, useState
 		t.Name(), peakMiB, 100*float64(peakMiB)/float64(limitMiB), limitMiB, oomKilled, goPeakMiB,
 		testutils.Ternary(goMiB > 0, fmt.Sprintf("%d MiB", goMiB), "unchecked"))
 
+	// The failures name the sync (test, case and phase) and the case field to edit, such as BackfillGoMiB.
+	phase := testutils.Ternary(useState, "Changes", "Backfill").(string)
 	logs, err := exec.Command("docker", "logs", name).CombinedOutput()
 	require.NoErrorf(t, err, "failed to read the logs of the sync container %s", name)
-	require.Falsef(t, oomKilled, "sync of driver %s went over its memory limit of %d MiB: a process in the container was OOM-killed\n%s",
-		th.Driver, limitMiB, logs)
-	require.Falsef(t, running, "sync of driver %s did not finish within %s\n%s", th.Driver, syncTimeout, logs)
+	require.Falsef(t, oomKilled, "sync %s went over its %sMemoryLimitMiB of %d MiB: a process in the container was OOM-killed\n%s",
+		t.Name(), phase, limitMiB, logs)
+	require.Falsef(t, running, "sync %s did not finish within %s\n%s", t.Name(), syncTimeout, logs)
 	if exitCode != 0 {
-		t.Fatal(testutils.RenderOlakeFailure(exitCode, nil, logs))
+		t.Fatalf("sync %s failed: %s", t.Name(), testutils.RenderOlakeFailure(exitCode, nil, logs))
 	}
 	if goMiB > 0 {
 		goBand := testutils.Ternary(th.GoBand > 0, th.GoBand, DefaultGoBand).(float64)
-		require.Greaterf(t, goPeakMiB, 0, "no peak of the Go process of driver %s was read during the sync", th.Driver)
+		require.Greaterf(t, goPeakMiB, 0, "no peak of the Go process of sync %s was read", t.Name())
 		require.LessOrEqualf(t, float64(goPeakMiB), float64(goMiB)*(1+goBand),
-			"memory regression: the Go process of driver %s peaked at %d MiB, more than %.0f%% over its expected %d MiB",
-			th.Driver, goPeakMiB, goBand*100, goMiB)
+			"memory regression: the Go process of sync %s peaked at %d MiB, more than %.0f%% over its %sGoMiB of %d MiB",
+			t.Name(), goPeakMiB, goBand*100, phase, goMiB)
 		require.GreaterOrEqualf(t, float64(goPeakMiB), float64(goMiB)*(1-goBand),
-			"the Go process of driver %s peaked at %d MiB, more than %.0f%% under its expected %d MiB: if memory use went "+
-				"down on purpose, lower the expected peak", th.Driver, goPeakMiB, goBand*100, goMiB)
+			"the Go process of sync %s peaked at %d MiB, more than %.0f%% under its %sGoMiB of %d MiB: if memory use went "+
+				"down on purpose, lower %sGoMiB", t.Name(), goPeakMiB, goBand*100, phase, goMiB, phase)
 	}
 
 	minPeakShare := testutils.Ternary(th.MinPeakShare > 0, th.MinPeakShare, DefaultMinPeakShare).(float64)
 	require.Greaterf(t, float64(peakMiB), minPeakShare*float64(limitMiB),
-		"sync of driver %s peaked at %d MiB, at or under %.0f%% of its %d MiB limit: set the limit to %d MiB",
-		th.Driver, peakMiB, minPeakShare*100, limitMiB, int(math.Ceil(float64(peakMiB)*(1+LimitBuffer))))
+		"sync %s peaked at %d MiB, at or under %.0f%% of its %sMemoryLimitMiB of %d MiB: set %sMemoryLimitMiB to %d MiB",
+		t.Name(), peakMiB, minPeakShare*100, phase, limitMiB, phase, int(math.Ceil(float64(peakMiB)*(1+LimitBuffer))))
 }
 
 // memoryMiB reads the container's working set and the peak resident memory (VmHWM) of its PID 1: the olake
