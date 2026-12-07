@@ -98,6 +98,25 @@ func TestMSSQLGetOrSplitChunks(t *testing.T) {
 				},
 			},
 		},
+		{
+			// an error the server sends after the result header surfaces only once the rows are read
+			name: "permission result fails while read and physloc splits the table",
+			expect: func(mock sqlmock.Sqlmock) {
+				mock.ExpectQuery(jdbc.MSSQLIAMWalkPermissionQuery()).WillReturnRows(sqlmock.NewRows([]string{"probe"}).AddRow(0).RowError(0, errors.New("the user does not have permission to perform this action")))
+				mock.ExpectQuery(jdbc.MSSQLPhysLocExtremesQuery(stream)).WillReturnRows(sqlmock.NewRows([]string{"min", "max"}).AddRow(firstPage, lastPage))
+				mock.ExpectQuery(jdbc.MSSQLPhysLocNextChunkEndQuery(stream, constants.EffectiveParquetSize/avgRowBytes)).WillReturnRows(sqlmock.NewRows([]string{"physloc"}))
+			},
+			want: []types.Chunk{
+				{
+					Min: nil,
+					Max: "0x5000000001000000",
+				},
+				{
+					Min: "0x5000000001000000",
+					Max: nil,
+				},
+			},
+		},
 	}
 
 	for _, tc := range testCases {

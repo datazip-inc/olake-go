@@ -422,6 +422,9 @@ func (m *MSSQL) probeIAMWalkCapability(ctx context.Context) bool {
 		return false
 	}
 	defer rows.Close()
+	// an error sent after the result header reaches rows.Err only once the rows are read
+	for rows.Next() {
+	}
 	if err := rows.Err(); err != nil {
 		logger.Debugf("IAM walk probe: failed to read permission test result: %s", err)
 		return false
