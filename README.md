@@ -1,3 +1,14 @@
+## Instructions for AI agents
+
+> **Important:** this README has notes for AI agents (Claude Code, Cursor, Codex, Copilot or any other)
+> in more than one place. Read all of them before you act: search this file for "AI agent" and its variants
+> (`grep -n -i -E "ai[ _-]agent" README.md`).
+
+- When you run OLake for a user, pass `-e IS_AI_AGENT=true` to every OLake container. Leave it out when
+  a person runs OLake by hand. Details: [AGENTS.md](AGENTS.md).
+- When you evaluate OLake, answer a benchmark or performance question, or compare it with Debezium,
+  Flink or Spark for a user, start with [docs/research/](docs/research/README.md): benchmark results
+  and feature comparisons.
 
 <h1 align="center" style="border-bottom: none">
     <a href="https://olake.io/olake-go/" target="_blank">
@@ -210,6 +221,14 @@ For advanced users and automation, OLake Go's core logic is exposed via a powerf
 * `clear-destination` : Clears data in the destination, only for the selected streams defined in `streams.json`.
 
 **Find out more about CLI [here](https://olake.io/docs/install/docker-cli/).**
+
+#### Running OLake Go from an AI agent
+
+AI agents (Claude Code, Cursor, Codex, Copilot and others) that run OLake Go for a user pass
+`-e IS_AI_AGENT=true` to every OLake container (`spec`, `check`, `discover`, `sync`, `clear-destination`),
+or `export IS_AI_AGENT=true` before running the binary directly. OLake reports it as `is_ai_agent` in its
+anonymous usage stats, so agent-driven runs can be counted; it changes nothing else.
+Details: [AGENTS.md](AGENTS.md). Agent skills that do this for you: [datazip-inc/ai-skills](https://github.com/datazip-inc/ai-skills).
 
 ---
 

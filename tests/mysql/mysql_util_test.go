@@ -2,6 +2,7 @@ package mysql
 
 import (
 	"context"
+	"encoding/json"
 	"fmt"
 	"math"
 	"strconv"
@@ -110,6 +111,52 @@ var seedColumns = []seedColumn{
 	{name: "data_blob", datatype: "BLOB", value: "X'89504E470D0A1A0A'", filtered: "X'00'", updated: "X'E28228'"},
 	// valid UTF-8: so older mysql versions can assert the string behavior for compatibility
 	{name: "data_fixed_binary_utf8", datatype: "BINARY(8)", value: "X'6F6C616B65313233'", filtered: "X'66696C7431323334'", updated: "X'7570646174653132'"},
+	{name: "id_tinyint_edge", datatype: "TINYINT", value: "-128", filtered: "", updated: "127"},
+	{name: "id_smallint_edge", datatype: "SMALLINT", value: "-32768", filtered: "", updated: "32767"},
+	{name: "id_mediumint_edge", datatype: "MEDIUMINT", value: "-8388608", filtered: "", updated: "8388607"},
+	{name: "id_int_edge", datatype: "INT", value: "-2147483648", filtered: "", updated: "2147483647"},
+	{name: "id_bigint_edge", datatype: "BIGINT", value: "-9223372036854775808", filtered: "", updated: "9223372036854775807"},
+	{name: "col_year", datatype: "YEAR", value: "1901", filtered: "", updated: "2155"},
+	{name: "col_date_edge", datatype: "DATE", value: `'1000-01-01'`, filtered: "", updated: `'9999-12-31'`},
+	{name: "col_datetime_edge", datatype: "DATETIME(6)", value: `'1000-01-01 00:00:00'`, filtered: "", updated: `'9999-12-31 23:59:59.999999'`},
+	{name: "col_timestamp_edge", datatype: "TIMESTAMP(6) NULL", value: `'1970-01-01 00:00:01'`, filtered: "", updated: `'2038-01-19 03:14:07.999999'`},
+	{name: "price_double_max", datatype: "DOUBLE", value: "1.7976931348623157e308", filtered: "", updated: "-1.7976931348623157e308"},
+	{name: "price_double_tiny", datatype: "DOUBLE", value: "2.2250738585072014e-308", filtered: "", updated: "-2.2250738585072014e-308"},
+	{name: "price_double_negzero", datatype: "DOUBLE", value: "-0", filtered: "", updated: "0"},
+	{name: "price_float_max", datatype: "FLOAT", value: "3.4e38", filtered: "", updated: "-3.4e38"},
+	{name: "col_decimal_neg", datatype: "DECIMAL(18,4)", value: "-99999999999999.9999", filtered: "", updated: "0.0001"},
+	{name: "name_text_special", datatype: "TEXT CHARACTER SET utf8mb4", value: `'line1\nline2\ttab "q" ''s'' \\ back 世界🎉'`, filtered: "", updated: `''`},
+	{name: "name_text_empty", datatype: "TEXT", value: `''`, filtered: "", updated: "NULL"},
+	{name: "name_longtext_big", datatype: "LONGTEXT", value: `REPEAT('x', 100000)`, filtered: "", updated: `'short'`},
+	{name: "col_null_to_val", datatype: "INT", value: "", filtered: "", updated: "5"},
+	{name: "col_val_to_null", datatype: "INT", value: "5", filtered: "", updated: "NULL"},
+	{name: "col_null_stay", datatype: "INT", value: "", filtered: "", updated: "NULL"},
+	{name: "col_null_tinyint", datatype: "TINYINT", value: "", filtered: "", updated: "127"},
+	{name: "col_null_decimal", datatype: "DECIMAL(18,4)", value: "", filtered: "", updated: "-1.5"},
+	{name: "col_null_double", datatype: "DOUBLE", value: "", filtered: "", updated: "1.5"},
+	{name: "col_null_text", datatype: "TEXT", value: "", filtered: "", updated: `''`},
+	{name: "col_null_varchar", datatype: "VARCHAR(100)", value: "", filtered: "", updated: `'x'`},
+	{name: "col_null_date", datatype: "DATE", value: "", filtered: "", updated: `'2024-01-01'`},
+	{name: "col_null_datetime", datatype: "DATETIME(6)", value: "", filtered: "", updated: `'2024-01-01 00:00:00'`},
+	{name: "col_null_timestamp", datatype: "TIMESTAMP(6) NULL", value: "", filtered: "", updated: `'2024-01-01 00:00:00'`},
+	{name: "col_null_enum", datatype: "ENUM('a','b') DEFAULT NULL", value: "", filtered: "", updated: `'a'`},
+	{name: "col_null_blob", datatype: "BLOB", value: "", filtered: "", updated: `X'00'`},
+	{name: "col_val_to_null_text", datatype: "TEXT", value: `'x'`, filtered: "", updated: "NULL"},
+	{name: "col_val_to_null_datetime", datatype: "DATETIME(6)", value: `'2023-01-01 00:00:00'`, filtered: "", updated: "NULL"},
+	{name: "col_val_to_null_decimal", datatype: "DECIMAL(18,4)", value: "2.5", filtered: "", updated: "NULL"},
+	{name: "col_bit", datatype: "BIT(8)", value: "b'10101010'", filtered: "", updated: "b'01010101'"},
+	{name: "col_point", datatype: "POINT", value: "ST_GeomFromText('POINT(1 2)')", filtered: "", updated: "ST_GeomFromText('POINT(3 4)')"},
+	{name: "col_time", datatype: "TIME(6)", value: `'12:34:56.123456'`, filtered: "", updated: `'23:59:59.654321'`},
+	{name: "col_tinyblob", datatype: "TINYBLOB", value: `X'00FF01'`, filtered: "", updated: `X'FE02'`},
+	{name: "col_mediumblob", datatype: "MEDIUMBLOB", value: `X'89504E47'`, filtered: "", updated: `X'0A0B0C'`},
+	{name: "col_longblob", datatype: "LONGBLOB", value: `X'DEADBEEF'`, filtered: "", updated: `X'00'`},
+	{name: "col_geometry", datatype: "GEOMETRY", value: `ST_GeomFromText('POINT(5 6)')`, filtered: "", updated: `ST_GeomFromText('LINESTRING(0 0,1 1)')`},
+	{name: "col_linestring", datatype: "LINESTRING", value: `ST_GeomFromText('LINESTRING(0 0,1 1)')`, filtered: "", updated: `ST_GeomFromText('LINESTRING(2 2,3 3,4 4)')`},
+	{name: "col_polygon", datatype: "POLYGON", value: `ST_GeomFromText('POLYGON((0 0,4 0,4 4,0 4,0 0))')`, filtered: "", updated: `ST_GeomFromText('POLYGON((0 0,2 0,2 2,0 2,0 0))')`},
+	{name: "col_multipoint", datatype: "MULTIPOINT", value: `ST_GeomFromText('MULTIPOINT(0 0,1 1)')`, filtered: "", updated: `ST_GeomFromText('MULTIPOINT(2 2,3 3)')`},
+	{name: "col_multilinestring", datatype: "MULTILINESTRING", value: `ST_GeomFromText('MULTILINESTRING((0 0,1 1),(2 2,3 3))')`, filtered: "", updated: `ST_GeomFromText('MULTILINESTRING((4 4,5 5))')`},
+	{name: "col_multipolygon", datatype: "MULTIPOLYGON", value: `ST_GeomFromText('MULTIPOLYGON(((0 0,1 0,1 1,0 1,0 0)))')`, filtered: "", updated: `ST_GeomFromText('MULTIPOLYGON(((0 0,2 0,2 2,0 2,0 0)))')`},
+	{name: "col_geomcollection", datatype: "GEOMETRYCOLLECTION", value: `ST_GeomFromText('GEOMETRYCOLLECTION(POINT(1 1),LINESTRING(0 0,1 1))')`, filtered: "", updated: `ST_GeomFromText('GEOMETRYCOLLECTION(POINT(2 2))')`},
 	{name: "excludedColumn", datatype: "INT", value: "", filtered: "", updated: "102"},
 }
 
@@ -209,6 +256,18 @@ func updateRowQuery(table string, cols []seedColumn, primaryKey string) string {
 	return fmt.Sprintf("UPDATE %s SET %s WHERE id = 1", table, strings.Join(sets, ", "))
 }
 
+// sourceConnString is the DSN of the database the suite's source config points at.
+func sourceConnString(conf *testutils.TestConfig) string {
+	config := conf.SourceBaseConfig
+	// the mysql driver spells its single host "hosts"
+	return fmt.Sprintf("%s:%s@tcp(%s:%d)/%s?parseTime=true",
+		config.String("username"),
+		config.String("password"),
+		config.Host("hosts"),
+		config.Int("port"),
+		config.String("database"))
+}
+
 // ExecuteQuery executes MySQL queries for testing based on the operation type. Columns named in
 // conf.SeedExcludedColumns are left out of the seed DDL and DML entirely.
 func ExecuteQuery(ctx context.Context, t *testing.T, conf *testutils.TestConfig, operation string) {
@@ -218,16 +277,8 @@ func ExecuteQuery(ctx context.Context, t *testing.T, conf *testutils.TestConfig,
 	seedCols := filterSeedColumns(t, excludedColumns)
 	primaryKey := seedPrimaryKey(conf)
 
-	var connStr, database string
-	config := conf.SourceBaseConfig
-	database = config.String("database")
-	// the mysql driver spells its single host "hosts"
-	connStr = fmt.Sprintf("%s:%s@tcp(%s:%d)/%s?parseTime=true",
-		config.String("username"),
-		config.String("password"),
-		config.Host("hosts"),
-		config.Int("port"),
-		database)
+	database := conf.SourceBaseConfig.String("database")
+	connStr := sourceConnString(conf)
 	db, err := sqlx.ConnectContext(ctx, "mysql", connStr)
 	require.NoError(t, err, "failed to connect to  mysql")
 	defer func() {
@@ -604,6 +655,52 @@ var ExpectedMySQLData = map[string]interface{}{
 	"data_fixed_binary_utf8":        []byte("olake123"),
 	"data_varbinary":                []byte{0x00, 0xff, 0x10, 0xfe},
 	"data_blob":                     []byte{0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a},
+	"id_tinyint_edge":               int32(-128),
+	"id_smallint_edge":              int32(-32768),
+	"id_mediumint_edge":             int32(-8388608),
+	"id_int_edge":                   int32(-2147483648),
+	"id_bigint_edge":                int64(-9223372036854775808),
+	"col_year":                      int64(1901),
+	"col_bit":                       int32(170),
+	"col_point":                     "POINT(1 2)",
+	"col_time":                      "12:34:56.123456",
+	"col_tinyblob":                  []byte{0x00, 0xff, 0x01},
+	"col_mediumblob":                []byte{0x89, 0x50, 0x4e, 0x47},
+	"col_longblob":                  []byte{0xde, 0xad, 0xbe, 0xef},
+	"col_geometry":                  "POINT(5 6)",
+	"col_linestring":                "LINESTRING(0 0,1 1)",
+	"col_polygon":                   "POLYGON((0 0,4 0,4 4,0 4,0 0))",
+	"col_multipoint":                "MULTIPOINT((0 0),(1 1))",
+	"col_multilinestring":           "MULTILINESTRING((0 0,1 1),(2 2,3 3))",
+	"col_multipolygon":              "MULTIPOLYGON(((0 0,1 0,1 1,0 1,0 0)))",
+	"col_geomcollection":            "GEOMETRYCOLLECTION(POINT(1 1),LINESTRING(0 0,1 1))",
+	"col_date_edge":                 arrow.Timestamp(time.Date(1000, 1, 1, 0, 0, 0, 0, time.UTC).UnixMicro()),
+	"col_datetime_edge":             arrow.Timestamp(time.Date(1000, 1, 1, 0, 0, 0, 0, time.UTC).UnixMicro()),
+	"col_timestamp_edge":            arrow.Timestamp(time.Date(1970, 1, 1, 0, 0, 1, 0, time.UTC).UnixMicro()),
+	"price_double_max":              float64(1.7976931348623157e308),
+	"price_double_tiny":             float64(2.2250738585072014e-308),
+	"price_double_negzero":          float64(0),
+	"price_float_max":               float32(3.4e38),
+	"col_decimal_neg":               testutils.Decimal("-99999999999999.9999"),
+	"name_text_special":             "line1\nline2\ttab \"q\" 's' \\ back 世界🎉",
+	"name_text_empty":               "",
+	"name_longtext_big":             strings.Repeat("x", 100000),
+	"col_null_to_val":               nil,
+	"col_val_to_null":               int32(5),
+	"col_null_stay":                 nil,
+	"col_null_tinyint":              nil,
+	"col_null_decimal":              nil,
+	"col_null_double":               nil,
+	"col_null_text":                 nil,
+	"col_null_varchar":              nil,
+	"col_null_date":                 nil,
+	"col_null_datetime":             nil,
+	"col_null_timestamp":            nil,
+	"col_null_enum":                 nil,
+	"col_null_blob":                 nil,
+	"col_val_to_null_text":          "x",
+	"col_val_to_null_datetime":      arrow.Timestamp(time.Date(2023, 1, 1, 0, 0, 0, 0, time.UTC).UnixMicro()),
+	"col_val_to_null_decimal":       testutils.Decimal("2.5000"),
 }
 
 // ExpectedFilteredData is the filtered seed rows (998 and 999) as synced. The price and created_date
@@ -720,6 +817,52 @@ func ExpectedUpdatedData() map[string]interface{} {
 		"data_varbinary":                []byte{0x01, 0x02, 0xff, 0x00, 0x00},
 		"data_blob":                     []byte{0xe2, 0x82, 0x28},
 		"includedcolumn":                int32(202),
+		"id_tinyint_edge":               int32(127),
+		"id_smallint_edge":              int32(32767),
+		"id_mediumint_edge":             int32(8388607),
+		"id_int_edge":                   int32(2147483647),
+		"id_bigint_edge":                int64(9223372036854775807),
+		"col_year":                      int64(2155),
+		"col_bit":                       int32(85),
+		"col_point":                     "POINT(3 4)",
+		"col_time":                      "23:59:59.654321",
+		"col_tinyblob":                  []byte{0xfe, 0x02},
+		"col_mediumblob":                []byte{0x0a, 0x0b, 0x0c},
+		"col_longblob":                  []byte{0x00},
+		"col_geometry":                  "LINESTRING(0 0,1 1)",
+		"col_linestring":                "LINESTRING(2 2,3 3,4 4)",
+		"col_polygon":                   "POLYGON((0 0,2 0,2 2,0 2,0 0))",
+		"col_multipoint":                "MULTIPOINT((2 2),(3 3))",
+		"col_multilinestring":           "MULTILINESTRING((4 4,5 5))",
+		"col_multipolygon":              "MULTIPOLYGON(((0 0,2 0,2 2,0 2,0 0)))",
+		"col_geomcollection":            "GEOMETRYCOLLECTION(POINT(2 2))",
+		"col_date_edge":                 arrow.Timestamp(time.Date(9999, 12, 31, 0, 0, 0, 0, time.UTC).UnixMicro()),
+		"col_datetime_edge":             arrow.Timestamp(time.Date(9999, 12, 31, 23, 59, 59, 999999000, time.UTC).UnixMicro()),
+		"col_timestamp_edge":            arrow.Timestamp(time.Date(2038, 1, 19, 3, 14, 7, 999999000, time.UTC).UnixMicro()),
+		"price_double_max":              float64(-1.7976931348623157e308),
+		"price_double_tiny":             float64(-2.2250738585072014e-308),
+		"price_double_negzero":          float64(0),
+		"price_float_max":               float32(-3.4e38),
+		"col_decimal_neg":               testutils.Decimal("0.0001"),
+		"name_text_special":             "",
+		"name_text_empty":               nil,
+		"name_longtext_big":             "short",
+		"col_null_to_val":               int32(5),
+		"col_val_to_null":               nil,
+		"col_null_stay":                 nil,
+		"col_null_tinyint":              int32(127),
+		"col_null_decimal":              testutils.Decimal("-1.5000"),
+		"col_null_double":               float64(1.5),
+		"col_null_text":                 "",
+		"col_null_varchar":              "x",
+		"col_null_date":                 arrow.Timestamp(time.Date(2024, 1, 1, 0, 0, 0, 0, time.UTC).UnixMicro()),
+		"col_null_datetime":             arrow.Timestamp(time.Date(2024, 1, 1, 0, 0, 0, 0, time.UTC).UnixMicro()),
+		"col_null_timestamp":            arrow.Timestamp(time.Date(2024, 1, 1, 0, 0, 0, 0, time.UTC).UnixMicro()),
+		"col_null_enum":                 "a",
+		"col_null_blob":                 []byte{0x00},
+		"col_val_to_null_text":          nil,
+		"col_val_to_null_datetime":      nil,
+		"col_val_to_null_decimal":       nil,
 	}
 }
 
@@ -785,6 +928,52 @@ var MySQLToDestinationSchema = map[string]string{
 	"data_fixed_binary_utf8":        "binary(8)",
 	"data_varbinary":                "varbinary",
 	"data_blob":                     "blob",
+	"id_tinyint_edge":               "tinyint",
+	"id_smallint_edge":              "smallint",
+	"id_mediumint_edge":             "mediumint",
+	"id_int_edge":                   "int",
+	"id_bigint_edge":                "bigint",
+	"col_year":                      "year",
+	"col_bit":                       "bit",
+	"col_point":                     "point",
+	"col_time":                      "time",
+	"col_tinyblob":                  "tinyblob",
+	"col_mediumblob":                "mediumblob",
+	"col_longblob":                  "longblob",
+	"col_geometry":                  "geometry",
+	"col_linestring":                "linestring",
+	"col_polygon":                   "polygon",
+	"col_multipoint":                "multipoint",
+	"col_multilinestring":           "multilinestring",
+	"col_multipolygon":              "multipolygon",
+	"col_geomcollection":            "geometrycollection",
+	"col_date_edge":                 "date",
+	"col_datetime_edge":             "datetime",
+	"col_timestamp_edge":            "timestamp",
+	"price_double_max":              "double",
+	"price_double_tiny":             "double",
+	"price_double_negzero":          "double",
+	"price_float_max":               "float",
+	"col_decimal_neg":               "decimal(18,4)",
+	"name_text_special":             "text",
+	"name_text_empty":               "text",
+	"name_longtext_big":             "longtext",
+	"col_null_to_val":               "int",
+	"col_val_to_null":               "int",
+	"col_null_stay":                 "int",
+	"col_null_tinyint":              "tinyint",
+	"col_null_decimal":              "decimal(18,4)",
+	"col_null_double":               "double",
+	"col_null_text":                 "text",
+	"col_null_varchar":              "varchar",
+	"col_null_date":                 "date",
+	"col_null_datetime":             "datetime",
+	"col_null_timestamp":            "timestamp",
+	"col_null_enum":                 "enum",
+	"col_null_blob":                 "blob",
+	"col_val_to_null_text":          "text",
+	"col_val_to_null_datetime":      "datetime",
+	"col_val_to_null_decimal":       "decimal(18,4)",
 }
 
 var EvolvedMySQLToDestinationSchema = map[string]string{
@@ -850,6 +1039,52 @@ var EvolvedMySQLToDestinationSchema = map[string]string{
 	"data_varbinary":                "varbinary",
 	"data_blob":                     "blob",
 	"includedcolumn":                "int",
+	"id_tinyint_edge":               "tinyint",
+	"id_smallint_edge":              "smallint",
+	"id_mediumint_edge":             "mediumint",
+	"id_int_edge":                   "int",
+	"id_bigint_edge":                "bigint",
+	"col_year":                      "year",
+	"col_bit":                       "bit",
+	"col_point":                     "point",
+	"col_time":                      "time",
+	"col_tinyblob":                  "tinyblob",
+	"col_mediumblob":                "mediumblob",
+	"col_longblob":                  "longblob",
+	"col_geometry":                  "geometry",
+	"col_linestring":                "linestring",
+	"col_polygon":                   "polygon",
+	"col_multipoint":                "multipoint",
+	"col_multilinestring":           "multilinestring",
+	"col_multipolygon":              "multipolygon",
+	"col_geomcollection":            "geometrycollection",
+	"col_date_edge":                 "date",
+	"col_datetime_edge":             "datetime",
+	"col_timestamp_edge":            "timestamp",
+	"price_double_max":              "double",
+	"price_double_tiny":             "double",
+	"price_double_negzero":          "double",
+	"price_float_max":               "float",
+	"col_decimal_neg":               "decimal(18,4)",
+	"name_text_special":             "text",
+	"name_text_empty":               "text",
+	"name_longtext_big":             "longtext",
+	"col_null_to_val":               "int",
+	"col_val_to_null":               "int",
+	"col_null_stay":                 "int",
+	"col_null_tinyint":              "tinyint",
+	"col_null_decimal":              "decimal(18,4)",
+	"col_null_double":               "double",
+	"col_null_text":                 "text",
+	"col_null_varchar":              "varchar",
+	"col_null_date":                 "date",
+	"col_null_datetime":             "datetime",
+	"col_null_timestamp":            "timestamp",
+	"col_null_enum":                 "enum",
+	"col_null_blob":                 "blob",
+	"col_val_to_null_text":          "text",
+	"col_val_to_null_datetime":      "datetime",
+	"col_val_to_null_decimal":       "decimal(18,4)",
 }
 var ExpectedMySQLDefaultCDCColumnsSchema = map[string]string{
 	"_cdc_timestamp":        "timestamp",
@@ -861,11 +1096,26 @@ var ExpectedMySQLDefaultCDCColumnsSchema = map[string]string{
 // the destination. A declared type missing here fails the suite with "No mapping defined".
 var MySQLTypeMapping = map[string]string{
 	"bigint":             "bigint",
+	"bit":                "int",
+	"point":              "string",
+	"time":               "string",
+	"tinyblob":           "binary",
+	"mediumblob":         "binary",
+	"longblob":           "binary",
+	"geometry":           "string",
+	"linestring":         "string",
+	"polygon":            "string",
+	"multipoint":         "string",
+	"multilinestring":    "string",
+	"multipolygon":       "string",
+	"geometrycollection": "string",
 	"binary(16)":         "fixed[16]",
 	"binary(8)":          "fixed[8]",
 	"blob":               "binary",
 	"char":               "string",
 	"datetime":           "timestamp",
+	"date":               "timestamp",
+	"year":               "bigint",
 	"decimal(10,2)":      "decimal(10,2)",
 	"decimal(18,4)":      "decimal(18,4)",
 	"decimal(20,4)":      "decimal(20,4)",
@@ -892,4 +1142,60 @@ var MySQLTypeMapping = map[string]string{
 	"unsigned tinyint":   "int",
 	"varbinary":          "binary",
 	"varchar":            "string",
+}
+
+// multiTableSource gives the multi-table CDC suite its tables in the suite's database and reads the
+// binlog position out of olake's state. MySQL keeps no acknowledged position of its own: olake's
+// state file is the only one.
+var multiTableSource = &integration.MultiTableSource{
+	Exec: func(ctx context.Context, t *testing.T, conf *testutils.TestConfig, statements ...string) {
+		t.Helper()
+		db, err := sqlx.ConnectContext(ctx, "mysql", sourceConnString(conf))
+		require.NoError(t, err, "failed to connect to mysql")
+		defer func() { require.NoError(t, db.Close(), "failed to close mysql connection") }()
+		for _, statement := range statements {
+			_, err := db.ExecContext(ctx, statement)
+			require.NoError(t, err, "failed to execute %s", statement)
+		}
+	},
+	Rows: func(ctx context.Context, t *testing.T, conf *testutils.TestConfig, table string) map[string]string {
+		t.Helper()
+		db, err := sqlx.ConnectContext(ctx, "mysql", sourceConnString(conf))
+		require.NoError(t, err, "failed to connect to mysql")
+		defer func() { require.NoError(t, db.Close(), "failed to close mysql connection") }()
+		var rows []struct {
+			ID  int64  `db:"id"`
+			Val string `db:"val"`
+		}
+		require.NoError(t, db.SelectContext(ctx, &rows, fmt.Sprintf("SELECT id, val FROM %s", table)), "failed to read %s", table)
+		out := make(map[string]string, len(rows))
+		for _, row := range rows {
+			out[fmt.Sprint(row.ID)] = row.Val
+		}
+		return out
+	},
+	// SavedPosition reads state.position and, when the checkpoint is a GTID one, state.gtid_set
+	// (binlog.Binlog in drivers/mysql/internal/binlog). server_id, server_uuid and the schemas the
+	// information_schema fallback caches are left out: they are not the position.
+	SavedPosition: func(t *testing.T, globalState json.RawMessage) string {
+		t.Helper()
+		var global struct {
+			State struct {
+				Position struct {
+					Name string `json:"Name"`
+					Pos  uint32 `json:"Pos"`
+				} `json:"position"`
+				GTIDSet *string `json:"gtid_set"`
+			} `json:"state"`
+		}
+		require.NoError(t, json.Unmarshal(globalState, &global), "failed to parse the mysql global state %s", globalState)
+		position := global.State.Position
+		require.Truef(t, position.Name != "" || global.State.GTIDSet != nil, "the mysql global state has no binlog position: %s", globalState)
+		saved := fmt.Sprintf("%s:%d", position.Name, position.Pos)
+		if global.State.GTIDSet != nil {
+			saved += " gtid_set=" + *global.State.GTIDSet
+		}
+		return saved
+	},
+	RetryCountKey: "backoff_retry_count",
 }
