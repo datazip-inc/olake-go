@@ -1338,11 +1338,9 @@ func makeParquetRow(id int64, vals rowValues) parquetRow {
 		Int32Col: vals.Int32,
 		Int64Col: vals.Int64,
 
-		//nolint:gosec // G115: storing the unsigned bit pattern in the signed physical type is the point
-		Uint8Col: int32(vals.Uint8),
-		//nolint:gosec // G115: as above
+		Uint8Col:  int32(vals.Uint8),
 		Uint16Col: int32(vals.Uint16),
-		//nolint:gosec // G115: as above
+		//nolint:gosec // G115: storing the unsigned bit pattern in the signed physical type is the point
 		Uint32Col: int32(vals.Uint32),
 		//nolint:gosec // G115: as above
 		Uint64Col: int64(vals.Uint64),

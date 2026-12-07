@@ -162,10 +162,9 @@ func BuildTLSConfig(host string, sc *SSLConfig) (*tls.Config, error) {
 	}
 
 	// For 'require' mode: encrypt connection but skip server identity verification.
-	// #nosec G402 -- required by SSL mode semantics
 	if sc.Mode == SSLModeRequire {
 		return &tls.Config{
-			InsecureSkipVerify: true, // #nosec G402
+			InsecureSkipVerify: true, // #nosec G402 -- required by SSL mode semantics
 			MinVersion:         tls.VersionTLS12,
 		}, nil
 	}

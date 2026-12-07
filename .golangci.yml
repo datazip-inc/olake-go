@@ -12,13 +12,6 @@ linters:
     #   - github.com/sirupsen/logrus: "logging is allowed only by logutils.Log"
     dupl:
       threshold: 100
-    errorlint:
-      # %s error formatting is house style; flip to %w codebase-wide before enabling this
-      errorf: false
-      # err == sentinel and err.(*T) are spread across the codebase; moving them to
-      # errors.Is/errors.As is one codebase-wide sweep, to be picked up later in one go
-      comparison: false
-      asserts: false
     exhaustive:
       default-signifies-exhaustive: false
     funlen:
@@ -99,7 +92,7 @@ linters:
     - lll
     - misspell
     # - nakedret
-    # - nolintlint
+    - nolintlint
     - staticcheck
     # - unconvert
     # - unparam
@@ -143,10 +136,6 @@ linters:
       - internal/cache
       - internal/renameio
       - internal/robustio
-      # v1 skipped these by default (issues.exclude-dirs-use-default), v2 needs them spelled out
-      - third_party$
-      - builtin$
-      - examples$
 
 formatters:
   enable:
