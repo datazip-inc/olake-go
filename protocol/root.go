@@ -6,6 +6,7 @@ import (
 	"os"
 	"os/signal"
 	"path/filepath"
+	"strings"
 	"syscall"
 
 	"github.com/datazip-inc/olake/constants"
@@ -68,33 +69,11 @@ var RootCmd = &cobra.Command{
 		viper.SetDefault(constants.DifferencePath, filepath.Join(os.TempDir(), "difference_streams.json"))
 		viper.SetDefault(constants.DifferenceAvailableStreamsPath, filepath.Join(os.TempDir(), "difference_available_streams.json"))
 		viper.SetDefault(constants.DifferenceSelectedStreamsPath, filepath.Join(os.TempDir(), "difference_selected_streams.json"))
-		// An S3 job without --config or --destination (spec) has no folder to derive: filepath.Dir("not-set")
-		// would give ".", so keep the TempDir defaults, where ResolveS3Paths downloads the telemetry files.
-		noPathFlag := configPath == "not-set" && destinationConfigPath == "not-set"
-		if s3Err == nil && !noSave && !(s3.IsS3Job() && noPathFlag) {
-			configFolder := utils.Ternary(configPath == "not-set", filepath.Dir(destinationConfigPath), filepath.Dir(configPath)).(string)
-			streamsPathEnv := utils.Ternary(streamsPath == "", filepath.Join(configFolder, "streams.json"), streamsPath).(string)
-			streamsDir := filepath.Dir(streamsPathEnv)
-			availableStreamsPathEnv := utils.Ternary(availableStreamsPath == "", filepath.Join(streamsDir, "available_streams.json"), availableStreamsPath).(string)
-			selectedStreamsPathEnv := utils.Ternary(selectedStreamsPath == "", filepath.Join(streamsDir, "selected_streams.json"), selectedStreamsPath).(string)
-			diffBaseDir := configFolder
-			switch {
-			case streamsPath != "":
-				diffBaseDir = filepath.Dir(streamsPath)
-			case availableStreamsPath != "":
-				diffBaseDir = filepath.Dir(availableStreamsPath)
-			}
-			differencePathEnv := filepath.Join(diffBaseDir, "difference_streams.json")
-			statePathEnv := utils.Ternary(statePath == "", filepath.Join(configFolder, "state.json"), statePath).(string)
-			viper.Set(constants.ConfigFolder, configFolder)
-			viper.Set(constants.StatePath, statePathEnv)
-			viper.Set(constants.StreamsPath, streamsPathEnv)
-			viper.Set(constants.DifferencePath, differencePathEnv)
-			viper.Set(constants.DifferenceAvailableStreamsPath, filepath.Join(diffBaseDir, "difference_available_streams.json"))
-			viper.Set(constants.DifferenceSelectedStreamsPath, filepath.Join(diffBaseDir, "difference_selected_streams.json"))
-			viper.Set(constants.AvailableStreamsPath, availableStreamsPathEnv)
-			viper.Set(constants.SelectedStreamsPath, selectedStreamsPathEnv)
-		}
+		// Commands without --config or --destination (such as spec) cannot derive CONFIG_FOLDER
+		// from a flag path (filepath.Dir("not-set") would return "."). Use TempDir in S3 mode
+		// (where ResolveS3Paths downloads telemetry files), OLAKE_S3_CONFIG_FOLDER or the fixed
+		// /mnt/config mount in NFS mode, and TempDir otherwise.
+		configureArtifactPaths(s3Err, defaultNFSMountConfigDir)
 
 		if encryptionKey != "" {
 			viper.Set(constants.EncryptionKey, encryptionKey)
@@ -210,6 +189,9 @@ func init() {
 }
 
 const (
+	// defaultNFSMountConfigDir is the fixed mount path used by the UI in NFS mode for telemetry files.
+	defaultNFSMountConfigDir = "/mnt/config"
+
 	// Codes for conditions the CLI detects itself, before any connector is reached.
 	codeFlagMissing                  = "config.flag_missing"
 	codeConflictingCatalogFlags      = "config.conflicting_catalog_flags"
@@ -227,6 +209,57 @@ const (
 	// recovered panic as an internal error
 	codePanicRecovered = "sync.panic_recovered"
 )
+
+// configureArtifactPaths derives CONFIG_FOLDER and artifact file paths from CLI flags and execution mode.
+func configureArtifactPaths(s3Err error, defaultMountDir string) {
+	noPathFlag := configPath == "not-set" && destinationConfigPath == "not-set"
+	if !noSave && noPathFlag {
+		viper.Set(constants.ConfigFolder, resolveNoPathConfigFolder(os.Getenv(constants.EnvS3ConfigFolder), defaultMountDir, s3.IsS3Job()))
+		return
+	}
+	if s3Err != nil || noSave || noPathFlag {
+		return
+	}
+
+	configFolder := utils.Ternary(configPath == "not-set", filepath.Dir(destinationConfigPath), filepath.Dir(configPath)).(string)
+	streamsPathEnv := utils.Ternary(streamsPath == "", filepath.Join(configFolder, "streams.json"), streamsPath).(string)
+	streamsDir := filepath.Dir(streamsPathEnv)
+	availableStreamsPathEnv := utils.Ternary(availableStreamsPath == "", filepath.Join(streamsDir, "available_streams.json"), availableStreamsPath).(string)
+	selectedStreamsPathEnv := utils.Ternary(selectedStreamsPath == "", filepath.Join(streamsDir, "selected_streams.json"), selectedStreamsPath).(string)
+	diffBaseDir := configFolder
+	switch {
+	case streamsPath != "":
+		diffBaseDir = filepath.Dir(streamsPath)
+	case availableStreamsPath != "":
+		diffBaseDir = filepath.Dir(availableStreamsPath)
+	}
+	differencePathEnv := filepath.Join(diffBaseDir, "difference_streams.json")
+	statePathEnv := utils.Ternary(statePath == "", filepath.Join(configFolder, "state.json"), statePath).(string)
+	viper.Set(constants.ConfigFolder, configFolder)
+	viper.Set(constants.StatePath, statePathEnv)
+	viper.Set(constants.StreamsPath, streamsPathEnv)
+	viper.Set(constants.DifferencePath, differencePathEnv)
+	viper.Set(constants.DifferenceAvailableStreamsPath, filepath.Join(diffBaseDir, "difference_available_streams.json"))
+	viper.Set(constants.DifferenceSelectedStreamsPath, filepath.Join(diffBaseDir, "difference_selected_streams.json"))
+	viper.Set(constants.AvailableStreamsPath, availableStreamsPathEnv)
+	viper.Set(constants.SelectedStreamsPath, selectedStreamsPathEnv)
+}
+
+// resolveNoPathConfigFolder selects CONFIG_FOLDER when neither --config nor --destination is set.
+func resolveNoPathConfigFolder(envConfigFolder, defaultMountDir string, isS3Job bool) string {
+	if isS3Job {
+		return os.TempDir()
+	}
+	if trimmed := strings.TrimSpace(envConfigFolder); trimmed != "" && !strings.HasPrefix(trimmed, "s3://") {
+		return filepath.Clean(trimmed)
+	}
+	if defaultMountDir != "" {
+		if info, err := os.Stat(defaultMountDir); err == nil && info.IsDir() {
+			return defaultMountDir
+		}
+	}
+	return os.TempDir()
+}
 
 // validateCatalogFlags rejects --streams combined with --available-streams/--selected-streams,
 // requires --available-streams and --selected-streams
