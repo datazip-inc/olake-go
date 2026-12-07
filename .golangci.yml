@@ -131,11 +131,6 @@ linters:
       - linters:
           - gocritic
         text: "unnecessaryDefer:"
-    paths: &exclude-paths
-      - test/testdata_etc
-      - internal/cache
-      - internal/renameio
-      - internal/robustio
 
 formatters:
   enable:
@@ -152,4 +147,3 @@ formatters:
         - github.com/golangci/golangci-lint
   exclusions:
     generated: lax
-    paths: *exclude-paths
