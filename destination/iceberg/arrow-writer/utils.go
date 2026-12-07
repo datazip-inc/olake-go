@@ -33,8 +33,8 @@ const (
 )
 
 var (
-	targetDataFileSize   = int64(512*1024*1024) / constants.SizeScale // 512 MB
-	targetDeleteFileSize = int64(64*1024*1024) / constants.SizeScale  // 64 MB
+	targetDataFileSize   = constants.SizeFromEnv(constants.ArrowDataFileSizeTestEnv, int64(512*1024*1024))  // 512 MB
+	targetDeleteFileSize = constants.SizeFromEnv(constants.ArrowDeleteFileSizeTestEnv, int64(64*1024*1024)) // 64 MB
 )
 
 func getDefaultWriterProps() []parquet.WriterProperty {

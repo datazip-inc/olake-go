@@ -20,10 +20,6 @@ const (
 	// maxThreads is the source's max_threads every memory limit is measured with.
 	maxThreads = 2
 
-	// scaleEnv mirrors constants.MemoryTestEnv in olake: under it a sync runs constants.MemoryTestScale times
-	// smaller chunks, batches and arrow files.
-	scaleEnv = "OLAKE_MEMORY_TEST"
-
 	// LimitBuffer is the headroom over the peak in the limit suggested when the peak share check fails: a peak
 	// at about 83% of its limit.
 	LimitBuffer = 0.20
@@ -34,6 +30,16 @@ const (
 	// case sets GoBand.
 	DefaultGoBand = 0.20
 )
+
+// testSizesMB are the sizes, in MB, every sync runs with in place of their defaults: the seeded tables and
+// the memory limits are measured at these. Each env var mirrors one of the *TestEnv constants in olake.
+var testSizesMB = map[string]int{
+	"OLAKE_TEST_EFFECTIVE_PARQUET_SIZE_MB":   256, // default 2 GB
+	"OLAKE_TEST_MAX_DESTINATION_BATCH_MB":    128, // default 1 GB
+	"OLAKE_TEST_ARROW_DATA_FILE_SIZE_MB":     64,  // default 512 MB
+	"OLAKE_TEST_ARROW_DELETE_FILE_SIZE_MB":   8,   // default 64 MB
+	"OLAKE_TEST_UNAVAILABLE_VALUES_CACHE_MB": 16,  // default 128 MB
+}
 
 // TestHandler is one memory case: syncs of the table the driver has seeded, each in a container capped
 // at a hardcoded limit.
@@ -100,7 +106,10 @@ func (th *TestHandler) runCappedSync(ctx context.Context, t *testing.T, useState
 	limit := fmt.Sprintf("%dm", limitMiB)
 	// --memory and --memory-swap are used to cap the container's memory usage.
 	flags := []string{"--add-host", "host.docker.internal:host-gateway", "--name", name, "--rm=false", "-d",
-		"--memory", limit, "--memory-swap", limit, "-e", scaleEnv + "=true"}
+		"--memory", limit, "--memory-swap", limit}
+	for env, sizeMB := range testSizesMB {
+		flags = append(flags, "-e", fmt.Sprintf("%s=%d", env, sizeMB))
+	}
 	destination := testutils.Ternary(th.UseArrowWriter, icebergArrowDestinationFile, icebergDestinationFile).(string)
 	syncArgs := testutils.SyncArgs(th.TestConfig, useState, destination)
 	// --rm=false keeps the stopped container for the reads below; removing it frees the name for the next sync.
