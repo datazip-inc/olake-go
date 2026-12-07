@@ -48,7 +48,7 @@ type Kafka struct {
 	schemaRegistryClient *kafkapkg.SchemaRegistryClient
 	adminClient          *kadm.Client
 	topicPattern         *regexp2.Regexp
-	// mo: how readers join the consumer group; set only by MO's pod mode, the zero value keeps the default
+	// mo-olake: how readers join the consumer group; set only by MO's pod mode, the zero value keeps the default
 	membership kafkapkg.GroupMembership
 }
 
@@ -145,7 +145,7 @@ func (k *Kafka) Setup(ctx context.Context) error {
 func (k *Kafka) Close() error {
 	if k.readerManager != nil {
 		if k.membership.KeepMembers {
-			// mo: keep every static member in the group; only close this process's readers
+			// mo-olake: keep every static member in the group; only close this process's readers
 			k.readerManager.ReleaseReaders()
 		} else if err := k.readerManager.RemoveExistingConsumers(context.Background(), k.client); err != nil {
 			logger.Warnf("failed to remove existing consumers during close: %s", err)

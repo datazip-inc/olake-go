@@ -70,7 +70,7 @@ func (k *Kafka) PreCDC(ctx context.Context, streams []types.StreamInterface) err
 	})
 
 	// remove stale consumers before creating new readers
-	// mo: unless existing static members must stay in the group (MO's pod mode)
+	// mo-olake: unless existing static members must stay in the group (MO's pod mode)
 	if !k.membership.KeepMembers {
 		if err := k.readerManager.RemoveExistingConsumers(ctx, k.client); err != nil {
 			return fmt.Errorf("failed to remove existing consumers: %w", err)

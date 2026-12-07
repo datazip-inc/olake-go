@@ -26,7 +26,7 @@ func NewReaderManager(config ReaderConfig) *ReaderManager {
 
 // CreateReaders creates Kafka readers based on the provided streams and configuration
 func (r *ReaderManager) CreateReaders(ctx context.Context, streams []types.StreamInterface) error {
-	// mo: kept members must be rejoined under their own ids, a random id would join as a new member and rebalance the group
+	// mo-olake: kept members must be rejoined under their own ids, a random id would join as a new member and rebalance the group
 	if r.config.Membership.KeepMembers && r.config.Membership.InstanceID == nil {
 		return fmt.Errorf("group membership: KeepMembers requires InstanceID, readers must rejoin the existing static members")
 	}
@@ -82,7 +82,7 @@ func (r *ReaderManager) CreateReaders(ctx context.Context, streams []types.Strea
 		return err
 	}
 
-	// mo: MO's master joins the static members for its pods and does not read itself
+	// mo-olake: MO's master joins the static members for its pods and does not read itself
 	if r.config.Membership.ReleaseAfterJoin {
 		// static members send no LeaveGroup on close, so each static member keeps its assignment until the session timeout
 		r.ReleaseReaders()
@@ -109,7 +109,7 @@ func (r *ReaderManager) readerInstanceID(readerIndex int, seen map[string]struct
 }
 
 // StaticMemberAssignments returns the assigned partitions of every static member in the consumer group, keyed by instance id.
-// mo: MO's master saves them for its pods; getReaderAssignedPartitions uses it too.
+// mo-olake: MO's master saves them for its pods; getReaderAssignedPartitions uses it too.
 func (r *ReaderManager) StaticMemberAssignments(ctx context.Context) (map[string][]types.PartitionKey, error) {
 	describeGroupResp, describeGroupRespErr := r.config.AdminClient.DescribeGroups(ctx, r.config.ConsumerGroupID)
 	if describeGroupRespErr != nil {
@@ -458,7 +458,7 @@ func (r *ReaderManager) waitForPartitionAssignment(ctx context.Context) error {
 	for {
 		select {
 		case <-joinCtx.Done():
-			// mo: a broker whose group.max.session.timeout.ms is below the session timeout refuses the join
+			// mo-olake: a broker whose group.max.session.timeout.ms is below the session timeout refuses the join
 			if r.config.Membership.SessionTimeout > 0 {
 				return fmt.Errorf("consumer group did not stabilize within 2m (session timeout %s, check the broker's group.max.session.timeout.ms): %w", r.config.Membership.SessionTimeout, joinCtx.Err())
 			}
