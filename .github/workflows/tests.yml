@@ -432,6 +432,23 @@ jobs:
           run-id: ${{ steps.last_run.outputs.id }}
           github-token: ${{ github.token }}
 
+      # Every run writes to the same Glue databases and S3 prefix. Tables left by an earlier run keep
+      # its olake_2pc metadata, which makes this run skip the chunks it committed. So start empty.
+      - name: Clear Destination
+        timeout-minutes: 5
+        run: &clear-performance-destination |
+          set -euo pipefail
+          prefix="performance_${{ matrix.driver }}"
+          databases=$(aws glue get-databases \
+            --query "DatabaseList[?starts_with(Name, '${prefix}')].Name" \
+            --output text)
+          for db in $databases; do
+            echo "Deleting Glue database: $db"
+            aws glue delete-database --name "$db"
+          done
+          aws s3 rm "s3://dz-stag-github-actions/${prefix}/" --recursive
+          echo "Destination cleared for ${prefix}"
+
       - name: Run Performance Tests
         run: make test.performance.${{ matrix.driver }}
 
@@ -446,6 +463,8 @@ jobs:
    
       - name: Sleep server
         if: always() && matrix.driver != 'oracle'
+        continue-on-error: true
+        timeout-minutes: 5
         run: |
           mkdir -p ~/.ssh
           echo "${{ secrets.TESTING_SERVER_SSH_KEY }}" | base64 --decode > ~/.ssh/key.pem
@@ -453,27 +472,17 @@ jobs:
           ssh -o StrictHostKeyChecking=no -o ConnectTimeout=30 -i ~/.ssh/key.pem ${{ secrets.TESTING_SERVER_SSH_USER_HOST }} "/usr/local/bin/sleep-off ${{ matrix.instance_id }}"
           rm -f ~/.ssh/key.pem
 
-      - name: Cleanup
+      - name: Cleanup Destination
         if: always()
+        # Best effort: once the performance tests pass, a failure here must not fail the job.
+        # The next run clears the same prefix before it tests.
+        continue-on-error: true
+        timeout-minutes: 5
+        run: *clear-performance-destination
+
+      - name: Cleanup VPN
+        if: always() && matrix.driver != 'oracle'
+        continue-on-error: true
         run: |
-          # Delete all Glue databases matching prefix
-          for db in $(aws glue get-databases \
-            --query "DatabaseList[?starts_with(Name, 'performance_${{ matrix.driver }}')].Name" \
-            --output text); do
-            echo "Deleting Glue database: $db"
-            aws glue delete-database --name "$db" \
-            || echo "Failed to delete Glue database: $db"
-          done
-
-          # Delete corresponding S3 path
-          aws s3 rm s3://dz-stag-github-actions/performance_${{ matrix.driver }}/ --recursive \
-          || { echo "Failed to delete S3 bucket: performance_${{ matrix.driver }}"; \
-          aws s3 ls s3://dz-stag-github-actions/performance_${{ matrix.driver }} || true; }
-
-          echo "Catalog cleanup completed"
-
-          if [[ "${{ matrix.driver }}" != "oracle" ]]; then
-              sudo pkill -f "openvpn.*client.ovpn" || true
-              sudo rm -rf /etc/openvpn/client/ /var/log/openvpn-client.log || true
-              echo "VPN cleanup completed"
-          fi
+          sudo pkill -f "openvpn.*client.ovpn" || true
+          sudo rm -rf /etc/openvpn/client/ /var/log/openvpn-client.log || true
