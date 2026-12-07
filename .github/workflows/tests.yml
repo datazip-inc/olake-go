@@ -329,7 +329,8 @@ jobs:
   performance-tests:
     name: Performance Test
     needs: approve
-    if: github.head_ref == 'staging' && github.base_ref == 'master'
+    # TEMP (revert before merge): run on this test branch too.
+    if: (github.head_ref == 'staging' && github.base_ref == 'master') || github.head_ref == 'chore/pt_cleanup'
     environment: Performance Testing
     permissions:
       actions: read
@@ -478,7 +479,20 @@ jobs:
         # The next run clears the same prefix before it tests.
         continue-on-error: true
         timeout-minutes: 5
-        run: *clear-performance-destination
+        # TEMP (revert before merge): force a failure after the real cleanup to check the job still passes.
+        run: |
+          set -euo pipefail
+          prefix="performance_${{ matrix.driver }}"
+          databases=$(aws glue get-databases \
+            --query "DatabaseList[?starts_with(Name, '${prefix}')].Name" \
+            --output text)
+          for db in $databases; do
+            echo "Deleting Glue database: $db"
+            aws glue delete-database --name "$db"
+          done
+          aws s3 rm "s3://dz-stag-github-actions/${prefix}/" --recursive
+          echo "Forced cleanup failure for testing"
+          exit 1
 
       - name: Cleanup VPN
         if: always() && matrix.driver != 'oracle'
