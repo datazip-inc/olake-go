@@ -34,6 +34,19 @@ func NewCSVParser(config CSVConfig, stream *types.Stream) *CSVParser {
 	}
 }
 
+func skipCSVRows(reader *csv.Reader, count int) error {
+	// Report preambles can have a different number of fields on each row.
+	reader.FieldsPerRecord = -1
+	for i := 0; i < count; i++ {
+		if _, err := reader.Read(); err != nil {
+			return fmt.Errorf("failed to skip row %d: %w", i, err)
+		}
+	}
+	// Let the header or first data record establish the expected width.
+	reader.FieldsPerRecord = 0
+	return nil
+}
+
 // InferSchema reads the first few rows of a CSV file to infer the schema
 // Uses small samples to avoid loading entire file into memory
 func (p *CSVParser) InferSchema(_ context.Context, reader io.Reader) (_ *types.Stream, err error) {
@@ -48,12 +61,8 @@ func (p *CSVParser) InferSchema(_ context.Context, reader io.Reader) (_ *types.S
 		csvReader.LazyQuotes = true
 	}
 
-	// Skip rows if configured
-	for i := 0; i < p.config.SkipRows; i++ {
-		_, err := csvReader.Read()
-		if err != nil {
-			return nil, fmt.Errorf("failed to skip row %d: %w", i, err)
-		}
+	if err := skipCSVRows(csvReader, p.config.SkipRows); err != nil {
+		return nil, err
 	}
 
 	var headers []string
@@ -110,12 +119,8 @@ func (p *CSVParser) StreamRecords(ctx context.Context, reader io.Reader, callbac
 		csvReader.LazyQuotes = true
 	}
 
-	// Skip rows if configured
-	for i := 0; i < p.config.SkipRows; i++ {
-		_, err := csvReader.Read()
-		if err != nil {
-			return fmt.Errorf("failed to skip row %d: %w", i, err)
-		}
+	if err := skipCSVRows(csvReader, p.config.SkipRows); err != nil {
+		return err
 	}
 
 	var headers []string
