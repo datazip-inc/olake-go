@@ -23,7 +23,7 @@ jobs:
   unit-tests:
     name: Run Unit Tests
     needs: gate
-    if: ${{ false && !cancelled() && needs.gate.outputs.skip != 'true' }}
+    if: ${{ !cancelled() && needs.gate.outputs.skip != 'true' }}
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v7
@@ -76,7 +76,7 @@ jobs:
   java-unit-tests:
     name: Run Java Unit Tests
     needs: gate
-    if: ${{ false && !cancelled() && needs.gate.outputs.skip != 'true' }}
+    if: ${{ !cancelled() && needs.gate.outputs.skip != 'true' }}
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v7
