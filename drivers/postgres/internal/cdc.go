@@ -337,7 +337,7 @@ func validateReplicationSlot(ctx context.Context, conn *sqlx.DB, slotName string
 	}
 
 	logger.Debugf("replication slot[%s] with pluginType[%s] found", slotName, slot.Plugin)
-	if slot.Plugin != "pgoutput" {
+	if !strings.EqualFold(strings.TrimSpace(slot.Plugin), "pgoutput") {
 		return errs.Precondition(errs.CDCPreconditionFailed, codeSlotPluginUnsupported,
 			fmt.Errorf("only pgoutput slots are supported, recreate the slot with pgoutput instead of %s", slot.Plugin))
 	}

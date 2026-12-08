@@ -249,6 +249,17 @@ func TestPostgresCheckReplicationSlot(t *testing.T) {
 			wantCurrent: "exists", wantOK: true,
 		},
 		{
+			// A case-insensitive filesystem loads pgoutput for "PGOutput", and the slot keeps that spelling.
+			name: "pgoutput slot whose plugin name differs in case",
+			cdc:  &CDC{ReplicationSlot: slot, Publication: "olake_pub"},
+			expect: func(mock sqlmock.Sqlmock) {
+				mock.ExpectQuery(slotExistsQuery).WithArgs(slot).WillReturnRows(boolRow("exists", true))
+				mock.ExpectQuery(slotInfoQuery).WillReturnRows(slotRow("logical", "PGOutput"))
+			},
+			wantCurrent: "exists",
+			wantOK:      true,
+		},
+		{
 			name: "wal2json slot",
 			cdc:  &CDC{ReplicationSlot: slot},
 			expect: func(mock sqlmock.Sqlmock) {
