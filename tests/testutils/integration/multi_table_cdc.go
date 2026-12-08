@@ -287,7 +287,7 @@ func (m *multiTableRun) dropSourceTables(ctx context.Context, t *testing.T) {
 // narrow tables declare exactly what discover would.
 func (m *multiTableRun) olakeColumns() (map[string]interface{}, error) {
 	th := m.th
-	template, err := th.RenderCatalog("multi_table_template_")
+	template, err := th.TestConfig.RenderCatalog("multi_table_template_", th.catalogTables(false)...)
 	if err != nil {
 		return nil, err
 	}

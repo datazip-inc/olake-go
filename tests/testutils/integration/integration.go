@@ -172,8 +172,8 @@ func (th *TestHandler) validateTables() error {
 			return fmt.Errorf("table %q has no ExpectedData", key)
 		}
 	}
-	// The driver's table is the first table: its stream is in the committed templates, and every
-	// other table is a clone of it (see RenderCatalog), so the source tables must share its schema.
+	// The driver's table is the first table. Every table's stream is rendered from the same
+	// committed template (see RenderCatalog), so the source tables must share its schema.
 	if _, ok := th.Tables[th.Driver]; !ok {
 		return fmt.Errorf("the first table must be keyed by the driver name %q", th.Driver)
 	}
@@ -245,29 +245,31 @@ func (th *TestHandler) dropIcebergTables(t *testing.T) {
 	t.Logf("Dropped Iceberg tables: %s", strings.Join(names, ", "))
 }
 
-// RenderCatalog renders the catalog templates, which hold the first table's stream (keyed by the
-// driver name), then adds a clone of that stream for every other table. Source tables share one
-// schema, so adding a table needs no template change.
-func (th *TestHandler) RenderCatalog(prefix string) (testutils.CatalogFiles, error) {
-	catalog, err := th.TestConfig.RenderCatalog(prefix)
-	if err != nil {
-		return catalog, err
-	}
-	// CloneStream keeps the letter case of each name field it renames (Oracle and DB2 spell the stream
-	// name in upper case and the destination table in lower case), so it gets the plain table names.
-	base := th.TestConfig.TableName(th.Driver)
-	return catalog, catalog.Edit(func(doc map[string]interface{}) error {
-		for _, spec := range th.tables() {
-			name := th.TestConfig.TableName(spec.Key)
-			if spec.Key == th.Driver || testutils.AvailableStreamEntry(doc, th.Namespace, testutils.NormalizeStreamName(th.Driver, name)) != nil {
-				continue
+// catalogTables lists the handler's tables for a render. withSettings fills
+// each table's placeholders with what the suite sets: its partition regex and filter, normalization
+// on, and the suite's primary key and dedup keys when it has them. Without it they render the
+// template's defaults.
+func (th *TestHandler) catalogTables(withSettings bool) []testutils.CatalogTable {
+	var list []testutils.CatalogTable
+	for _, spec := range th.tables() {
+		table := testutils.CatalogTable{Key: spec.Key}
+		if withSettings {
+			settings := th.settings(spec)
+			normalized, upsert := true, false
+			table.PartitionRegex = settings.PartitionRegex
+			table.FilterConfig = settings.FilterConfig
+			table.Normalization = &normalized
+			if th.TestConfig.PrimaryKey != "" {
+				table.PrimaryKey = []string{th.TestConfig.PrimaryKey}
 			}
-			if err := testutils.CloneStream(doc, th.Namespace, base, name); err != nil {
-				return err
+			if len(th.DedupKeys) > 0 {
+				table.AppendMode = &upsert
+				table.DedupKeys = th.DedupKeys
 			}
 		}
-		return nil
-	})
+		list = append(list, table)
+	}
+	return list
 }
 
 // resetTable drops, creates and seeds every table, then resets the catalog so the scenario starts fresh
@@ -286,7 +288,7 @@ func (th *TestHandler) resetTable(ctx context.Context, t *testing.T) {
 // leaves the others out.
 func (th *TestHandler) resetCatalog(t *testing.T) {
 	t.Helper()
-	_, err := th.RenderCatalog("")
+	_, err := th.TestConfig.RenderCatalog("", th.catalogTables(true)...)
 	require.NoError(t, err, "failed to render the catalog")
 	require.NoError(t, th.IsolateDestinationDB(), "failed to isolate the destination database in the catalog")
 	for _, spec := range th.tables() {
