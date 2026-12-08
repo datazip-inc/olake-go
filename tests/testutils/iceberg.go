@@ -103,7 +103,8 @@ func DropIcebergTable(t *testing.T, tableName, icebergDB string) {
 	}
 
 	fullTableName := fmt.Sprintf("%s.%s.%s", IcebergCatalog, icebergDB, tableName)
-	dropQuery := fmt.Sprintf("DROP TABLE IF EXISTS %s", fullTableName)
+	// PURGE deletes the table's committed files too; a plain DROP leaves them in the bucket.
+	dropQuery := fmt.Sprintf("DROP TABLE IF EXISTS %s PURGE", fullTableName)
 	t.Logf("Dropping Iceberg table: %s", dropQuery)
 
 	_, err = spark.Sql(ctx, dropQuery)
