@@ -180,8 +180,9 @@ func (th *TestHandler) multiTableCDC(ctx context.Context, t *testing.T, updateTy
 
 			require.NotNil(t, err, "the sync must fail when %s cannot commit", failTable)
 			require.Containsf(t, err.Error(), injectedCommitFailure, "the sync failed, but not on the injected commit failure")
-			require.Containsf(t, err.Error(), retryLogLine, "the sync did not retry once after a 1 s wait")
-			require.NotContainsf(t, err.Error(), "retry attempt[2]", "the sync retried more than once")
+			require.Containsf(t, err.Error(), fmt.Sprintf(retryLogFormat, retryWaitSeconds),
+				"the sync did not retry once after a %d s wait", retryWaitSeconds)
+			require.NotContainsf(t, err.Error(), fmt.Sprintf(retryLogFormat, 2*retryWaitSeconds), "the sync retried more than once")
 			m.requirePositionUnchanged(ctx, t, stateBefore, ackBefore)
 			require.Equal(t, failTableBefore, m.destinationRows(ctx, t, failTable), "%s took rows from a commit that failed", failTable)
 			m.requireMatchesSource(ctx, t, without(m.tables, failTable)...)
@@ -359,21 +360,23 @@ func multiTableCatalogDoc(namespace, destinationDB, updateType string, tables []
 	}
 }
 
-// retryWaitEnv sets the failure step's retry wait to 1 s instead of olake's default 60 s.
-const retryWaitEnv = "OLAKE_TEST_RETRY_WAIT_SECONDS=1"
+// retryWaitSeconds replaces olake's default 60 s wait before the failure step's retry. olake
+// doubles the wait before each later retry (utils.RetryOnBackoff).
+const retryWaitSeconds = 1
 
-// retryLogLine is what olake logs before that retry.
-const retryLogLine = "retry attempt[1], retrying after 1.00 seconds"
+// retryLogFormat is olake's line for retry attempt n after an n-second wait, which holds for
+// attempts 1 and 2 only while retryWaitSeconds is 1.
+const retryLogFormat = "retry attempt[%[1]d], retrying after %[1]d.00 seconds"
 
 // setSourceConfig sets max_threads, which bounds how many writers close at once at the end of a CDC
-// run, and the retries: retryCount > 0 sets their count and a 1 s wait, 0 restores the driver
-// defaults. Every step sets both, so no step runs with a value an earlier step left behind.
+// run, and the retries: retryCount > 0 sets their count and a retryWaitSeconds wait, 0 restores the
+// driver defaults. Every step sets both, so no step runs with a value an earlier step left behind.
 func (m *multiTableRun) setSourceConfig(t *testing.T, maxThreads, retryCount int) {
 	t.Helper()
 	m.th.ContainerEnv = nil
 	if retryCount > 0 {
 		require.NotEmpty(t, m.source.RetryCountKey, "the driver must set MultiTableSource.RetryCountKey to tune the failure step's retries")
-		m.th.ContainerEnv = []string{retryWaitEnv}
+		m.th.ContainerEnv = []string{fmt.Sprintf("OLAKE_TEST_RETRY_WAIT_SECONDS=%d", retryWaitSeconds)}
 	}
 	require.NoError(t, testutils.EditJSONFile(m.th.GetFilePath("source.json"), func(doc map[string]interface{}) error {
 		doc["max_threads"] = maxThreads
