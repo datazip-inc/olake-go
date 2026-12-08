@@ -33,7 +33,7 @@ func requireExpectations(t *testing.T, datatypeSchema, defaultCDCColumnsSchema m
 
 // TODO: Refactor parsing logic into a reusable utility functions
 // verifyIcebergSync verifies that data was correctly synchronized to Iceberg
-func VerifyIcebergSync(t *testing.T, tableName, icebergDB string, datatypeSchema, typeMapping map[string]string, defaultCDCColumnsSchema map[string]string, schema map[string]interface{}, opSymbol, partitionRegex, driver string, isCDC bool, excludedColumn string) {
+func VerifyIcebergSync(t *testing.T, tableName, icebergDB string, datatypeSchema, typeMapping map[string]string, defaultCDCColumnsSchema map[string]string, schema map[string]interface{}, opSymbol, partitionRegex, driver string, isCDC bool, excludedColumns []string) {
 	t.Helper()
 	requireExpectations(t, datatypeSchema, defaultCDCColumnsSchema, schema, opSymbol, driver, isCDC)
 	ctx := t.Context()
@@ -154,9 +154,9 @@ func VerifyIcebergSync(t *testing.T, tableName, icebergDB string, datatypeSchema
 
 	icebergSchema, describeRows := testutils.DescribeSchema(ctx, t, spark, fullTableName)
 
-	if excludedColumn != "" {
-		_, ok := icebergSchema[testutils.Reformat(excludedColumn)]
-		require.Falsef(t, ok, "Excluded column %q should not exist in Iceberg schema", excludedColumn)
+	for _, column := range excludedColumns {
+		_, ok := icebergSchema[testutils.Reformat(column)]
+		require.Falsef(t, ok, "Excluded column %q should not exist in Iceberg schema", column)
 	}
 
 	require.NotEmpty(t, typeMapping, "the %s suite declares no type mapping; set Test.TypeMapping", driver)
@@ -249,7 +249,7 @@ func VerifyIcebergNoDuplicates(ctx context.Context, t *testing.T, tableName, ice
 }
 
 // VerifyParquetSync verifies that data was correctly synchronized to Parquet files in MinIO
-func VerifyParquetSync(t *testing.T, tableName, parquetDB string, datatypeSchema, typeMapping map[string]string, defaultCDCColumnsSchema map[string]string, schema map[string]interface{}, opSymbol, driver string, isCDC bool, excludedColumn string) {
+func VerifyParquetSync(t *testing.T, tableName, parquetDB string, datatypeSchema, typeMapping map[string]string, defaultCDCColumnsSchema map[string]string, schema map[string]interface{}, opSymbol, driver string, isCDC bool, excludedColumns []string) {
 	t.Helper()
 	requireExpectations(t, datatypeSchema, defaultCDCColumnsSchema, schema, opSymbol, driver, isCDC)
 	ctx := t.Context()
@@ -353,9 +353,9 @@ func VerifyParquetSync(t *testing.T, tableName, parquetDB string, datatypeSchema
 	t.Logf("Verified Parquet synced data with respect to data synced from source[%s] found equal", driver)
 
 	parquetSchema, _ := testutils.DescribeSchema(ctx, t, spark, viewName)
-	if excludedColumn != "" {
-		_, ok := parquetSchema[testutils.Reformat(excludedColumn)]
-		require.Falsef(t, ok, "Excluded column %q should not exist in Parquet schema", excludedColumn)
+	for _, column := range excludedColumns {
+		_, ok := parquetSchema[testutils.Reformat(column)]
+		require.Falsef(t, ok, "Excluded column %q should not exist in Parquet schema", column)
 	}
 
 	require.NotEmpty(t, typeMapping, "the %s suite declares no type mapping; set Test.TypeMapping", driver)

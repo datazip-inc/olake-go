@@ -55,11 +55,7 @@ func (th *TestHandler) testAzureBlob(ctx context.Context, t *testing.T) error {
 
 	th.resetCatalog(t)
 	// This sync runs with no partition regex and no filter.
-	specs := th.tables()
-	for i := range specs {
-		specs[i].Settings = &TableSettings{ColumnToExclude: th.settings(specs[i]).ColumnToExclude}
-	}
-	if err := th.selectTables(specs...); err != nil {
+	if err := th.selectTablesWith(th.tables(), true); err != nil {
 		return fmt.Errorf("failed to clear partition regex and filter config in streams.json: %s", err)
 	}
 	syncMode := testutils.Ternary(th.TestConfig.Driver == string(constants.Kafka), "strict_cdc", "full_refresh").(string)

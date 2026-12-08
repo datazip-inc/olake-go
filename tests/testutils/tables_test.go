@@ -63,8 +63,8 @@ func selectedByName(t *testing.T, cfg *TestConfig, namespace string) map[string]
 func TestUpdateSelectedStreamsKeepsEveryRequestedStreamWithItsOwnSettings(t *testing.T) {
 	cfg := twoStreamCatalog(t, "ns")
 	err := UpdateSelectedStreams(cfg, "ns", []StreamSelection{
-		{Name: "t_a", PartitionRegex: "/{id,identity}", ExcludedColumns: []string{"skip_a"}},
-		{Name: "t_b", PartitionRegex: "", FilterConfig: `{"logical_operator":"And","conditions":[]}`},
+		{Name: "t_a", StreamSettings: StreamSettings{PartitionRegex: "/{id,identity}", ExcludedColumns: []string{"skip_a"}}},
+		{Name: "t_b", StreamSettings: StreamSettings{FilterConfig: `{"logical_operator":"And","conditions":[]}`}},
 	})
 	if err != nil {
 		t.Fatal(err)

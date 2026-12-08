@@ -29,7 +29,7 @@ func (th *TestHandler) RunUpsertIceberg(t *testing.T, seedOp string, steps []Ups
 	if err := setStreamUpsert(th.TestConfig, th.Namespace, testTable, th.DedupKeys); err != nil {
 		t.Fatalf("failed to set stream upsert: %s", err)
 	}
-	if err := th.selectTables(th.tables()...); err != nil {
+	if err := th.selectTablesWith(th.tables(), false); err != nil {
 		t.Fatalf("failed to update the catalog: %s", err)
 	}
 
@@ -66,7 +66,7 @@ func (th *TestHandler) RunUpsertIcebergExpectFail(t *testing.T, seedOp, wantErr 
 	if err := setStreamUpsert(th.TestConfig, th.Namespace, testTable, th.DedupKeys); err != nil {
 		t.Fatalf("failed to set stream upsert: %s", err)
 	}
-	if err := th.selectTables(th.tables()...); err != nil {
+	if err := th.selectTablesWith(th.tables(), false); err != nil {
 		t.Fatalf("failed to update the catalog: %s", err)
 	}
 

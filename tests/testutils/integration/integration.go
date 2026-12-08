@@ -53,54 +53,31 @@ type TableSpec struct {
 	ExpectedCDCUpdatedData           map[string]interface{} // expected row after the CDC update when CDC leaves columns out; nil means use ExpectedUpdatedData
 	DestinationDataTypeSchema        map[string]string
 	UpdatedDestinationDataTypeSchema map[string]string
-	// Operations replaces, for this table only, the source operations a scenario runs. The key is the
-	// operation the scenario would run ("add", "insert", "update", "delete", "evolve-schema", ...); the
-	// value is the operations to run instead, in order, as the driver's ExecuteQuery names them. An empty
-	// list runs none. A table with no entry runs the scenario's operation. When a replacement changes
-	// what the table holds, set that table's Expected* rows to match.
-	Operations map[string][]string
-	// Settings is this table's partition regex, filter and excluded column. Nil inherits the
-	// TestConfig's; non-nil replaces all three, so an empty field means "none" for this table.
-	Settings *TableSettings
-}
-
-// TableSettings are the per-table stream settings: what the catalog selects the table with and what
-// the verify expects of it.
-type TableSettings struct {
-	PartitionRegex  string
-	FilterConfig    string
-	ColumnToExclude string
+	// Settings is this table's partition regex, filter and excluded columns: what the catalog selects
+	// the table with and what the verify expects of it. Nil inherits the TestConfig's; non-nil replaces
+	// all three, so an empty field means "none" for this table.
+	Settings *testutils.StreamSettings
 }
 
 // settings is the effective settings of spec's table.
-func (th *TestHandler) settings(spec TableSpec) TableSettings {
+func (th *TestHandler) settings(spec TableSpec) testutils.StreamSettings {
 	if spec.Settings != nil {
 		return *spec.Settings
 	}
-	return TableSettings{
-		PartitionRegex:  th.TestConfig.PartitionRegex,
-		FilterConfig:    th.TestConfig.FilterConfig,
-		ColumnToExclude: th.TestConfig.ColumnToExclude,
+	settings := testutils.StreamSettings{
+		PartitionRegex: th.TestConfig.PartitionRegex,
+		FilterConfig:   th.TestConfig.FilterConfig,
 	}
+	if th.TestConfig.ColumnToExclude != "" {
+		settings.ExcludedColumns = []string{th.TestConfig.ColumnToExclude}
+	}
+	return settings
 }
 
-// sourceOperations is what to run on this table's source for the scenario's operation.
-func (spec TableSpec) sourceOperations(operation string) []string {
-	if replacement, ok := spec.Operations[operation]; ok {
-		return replacement
-	}
-	return []string{operation}
-}
-
-// runSourceOperation runs the scenario's operation on spec's source table, or the operations the
-// spec replaces it with.
+// runSourceOperation runs the scenario's operation on spec's source table.
 func (th *TestHandler) runSourceOperation(ctx context.Context, t *testing.T, spec TableSpec, operation string) {
 	t.Helper()
-	for _, op := range spec.sourceOperations(operation) {
-		if op != "" {
-			th.TestConfig.ExecuteQuery(ctx, t, th.TestConfig, spec.Key, op)
-		}
-	}
+	th.TestConfig.ExecuteQuery(ctx, t, th.TestConfig, spec.Key, operation)
 }
 
 // ExpectedData is every table's ExpectedData.
@@ -120,10 +97,9 @@ func (th *TestHandler) ExpectedCDCUpdatedData() map[string]map[string]interface{
 	})
 }
 
-// rows picks one expected row per table, keyed by TableSpec.Key, reading the field pick names. A
-// table that leaves that field unset holds the first table's (see inheritFrom), so leaving it unset
-// does not mean "expect no row". An entry is nil only when the first table leaves the field unset
-// too; verify accepts a nil row only for a delete ("d") and fails any other op.
+// rows picks one expected row per table, keyed by TableSpec.Key, reading the field pick names. An
+// entry is nil when the table leaves that field unset; verify accepts a nil row only for a delete
+// ("d") and fails any other op.
 func (th *TestHandler) rows(pick func(TableSpec) map[string]interface{}) map[string]map[string]interface{} {
 	rows := map[string]map[string]interface{}{}
 	for _, spec := range th.tables() {
@@ -160,15 +136,12 @@ func (th *TestHandler) validateTables() error {
 	if len(th.Tables) == 0 {
 		return fmt.Errorf("a handler needs at least one table")
 	}
-	base := th.Tables[th.Driver]
 	for _, key := range slices.Sorted(maps.Keys(th.Tables)) {
 		spec := th.Tables[key]
 		if !tableKeyPattern.MatchString(key) {
 			return fmt.Errorf("table key %q must hold only lowercase letters, digits and underscores", key)
 		}
-		// A table inherits unset expected rows from the first table, so only the first one must set them.
-		inherits := key != th.Driver && base != nil && base.ExpectedData != nil
-		if spec == nil || (spec.ExpectedData == nil && !inherits) {
+		if spec == nil || spec.ExpectedData == nil {
 			return fmt.Errorf("table %q has no ExpectedData", key)
 		}
 	}
@@ -197,7 +170,6 @@ func (th *TestHandler) tables() []TableSpec {
 		panic("integration.TestHandler has no Tables: build it with integration.NewHandler(t, cfg, map[string]*TableSpec{...}), or list its Tables")
 	}
 	specs := make([]TableSpec, 0, len(th.Tables))
-	base := th.Tables[th.Driver]
 	for _, key := range slices.Sorted(maps.Keys(th.Tables)) {
 		entry := th.Tables[key]
 		if entry == nil {
@@ -205,32 +177,9 @@ func (th *TestHandler) tables() []TableSpec {
 		}
 		spec := *entry
 		spec.Key = key
-		if base != nil && key != th.Driver {
-			spec.inheritFrom(base)
-		}
 		specs = append(specs, spec)
 	}
 	return specs
-}
-
-// inheritFrom fills the expected rows and datatype schemas the spec leaves unset from the first table's, so
-// a table that differs only in its settings follows whatever a suite sets on the first table.
-func (spec *TableSpec) inheritFrom(base *TableSpec) {
-	if spec.ExpectedData == nil {
-		spec.ExpectedData = base.ExpectedData
-	}
-	if spec.ExpectedUpdatedData == nil {
-		spec.ExpectedUpdatedData = base.ExpectedUpdatedData
-	}
-	if spec.ExpectedCDCUpdatedData == nil {
-		spec.ExpectedCDCUpdatedData = base.ExpectedCDCUpdatedData
-	}
-	if spec.DestinationDataTypeSchema == nil {
-		spec.DestinationDataTypeSchema = base.DestinationDataTypeSchema
-	}
-	if spec.UpdatedDestinationDataTypeSchema == nil {
-		spec.UpdatedDestinationDataTypeSchema = base.UpdatedDestinationDataTypeSchema
-	}
 }
 
 // dropIcebergTables drops the Iceberg table of every table the handler drives.
@@ -300,7 +249,7 @@ func (th *TestHandler) resetCatalog(t *testing.T) {
 			require.NoError(t, setStreamUpsert(th.TestConfig, th.Namespace, name, th.DedupKeys), "failed to set stream upsert")
 		}
 	}
-	require.NoError(t, th.selectTables(th.tables()...), "failed to enable normalization and partition regex in the catalog")
+	require.NoError(t, th.selectTablesWith(th.tables(), false), "failed to enable normalization and partition regex in the catalog")
 	require.NoError(t, os.RemoveAll(th.tableIndexHostDir()), "failed to clear table index")
 }
 
@@ -415,13 +364,13 @@ func (th *TestHandler) verifyTable(
 
 	switch destinationType {
 	case "iceberg":
-		VerifyIcebergSync(t, testTable, th.TestConfig.DestinationDB, datatypeSchema, th.TypeMapping, th.DefaultCDCColumnsSchema, schema, opSymbol, settings.PartitionRegex, th.TestConfig.Driver, isCDC, settings.ColumnToExclude)
+		VerifyIcebergSync(t, testTable, th.TestConfig.DestinationDB, datatypeSchema, th.TypeMapping, th.DefaultCDCColumnsSchema, schema, opSymbol, settings.PartitionRegex, th.TestConfig.Driver, isCDC, settings.ExcludedColumns)
 	case "parquet":
 		typeMapping := th.TypeMapping
 		if th.ParquetTypeMapping != nil {
 			typeMapping = th.ParquetTypeMapping
 		}
-		VerifyParquetSync(t, testTable, th.TestConfig.DestinationDB, datatypeSchema, typeMapping, th.DefaultCDCColumnsSchema, schema, opSymbol, th.TestConfig.Driver, isCDC, settings.ColumnToExclude)
+		VerifyParquetSync(t, testTable, th.TestConfig.DestinationDB, datatypeSchema, typeMapping, th.DefaultCDCColumnsSchema, schema, opSymbol, th.TestConfig.Driver, isCDC, settings.ExcludedColumns)
 	}
 }
 

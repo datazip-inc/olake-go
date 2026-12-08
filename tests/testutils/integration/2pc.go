@@ -26,7 +26,7 @@ func (th *TestHandler) Test2PCIntegration(t *testing.T) {
 		if err := th.IsolateDestinationDB(); err != nil {
 			t.Fatalf("failed to isolate the destination database in the catalog: %s", err)
 		}
-		if err := th.selectTables(th.tables()...); err != nil {
+		if err := th.selectTablesWith(th.tables(), false); err != nil {
 			t.Fatalf("failed to enable normalization and partition regex in the catalog: %s", err)
 		}
 		t.Logf("Enabled normalization and added partition regex in %s", th.Catalog())

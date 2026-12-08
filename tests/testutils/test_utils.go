@@ -76,11 +76,6 @@ type TestConfig struct {
 	// available_streams.json + selected_streams.json. Remove with streams v1 support.
 	StreamsV1 bool
 
-	// DestinationBufferSize is the batch size every `olake sync` of this config runs with, passed as
-	// --destination-buffer-size. Zero passes no flag, so olake keeps its default. The flag is read
-	// once per olake process, so it covers every table of the sync, not one table.
-	DestinationBufferSize int64
-
 	// Driver shape: the same for every suite this driver runs, so it is declared once here
 	// rather than per test.
 	Namespace       string
@@ -139,14 +134,6 @@ func WithDataFormat(dataFormat string) TestConfigOption {
 func WithStreamsV1() TestConfigOption {
 	return func(c *TestConfig) {
 		c.StreamsV1 = true
-	}
-}
-
-// WithDestinationBufferSize runs every sync of the suite with --destination-buffer-size set to size,
-// for all of the suite's tables. A size of zero or less leaves olake's default.
-func WithDestinationBufferSize(size int64) TestConfigOption {
-	return func(c *TestConfig) {
-		c.DestinationBufferSize = size
 	}
 }
 
@@ -540,13 +527,19 @@ func (c *TestConfig) IsolateDestinationDB() error {
 	})
 }
 
-// StreamSelection is one table's entry for UpdateSelectedStreams: the stream to keep selected, with the
-// settings that apply to that stream alone.
-type StreamSelection struct {
-	Name            string
+// StreamSettings are the settings one stream is selected with: its partition regex, its filter config
+// and the columns left out of it. Empty fields mean none.
+type StreamSettings struct {
 	PartitionRegex  string
 	FilterConfig    string
 	ExcludedColumns []string
+}
+
+// StreamSelection is one table's entry for UpdateSelectedStreams: the stream to keep selected, with the
+// settings that apply to that stream alone.
+type StreamSelection struct {
+	Name string
+	StreamSettings
 }
 
 // UpdateSelectedStreams rewrites selected_streams so only the given streams stay selected, with
