@@ -2,47 +2,48 @@ package constants
 
 import (
 	"testing"
-	"time"
 
 	"github.com/stretchr/testify/assert"
 )
 
-func TestRetryWait(t *testing.T) {
+func TestSizeFromEnv(t *testing.T) {
+	const sizeEnv = "OLAKE_TEST_SIZE_MB"
+	const defaultBytes = int64(64) * 1024 * 1024
 	testCases := []struct {
 		name string
 		env  string
-		want time.Duration
+		want int64
 	}{
 		{
 			name: "unset keeps the default",
 			env:  "",
-			want: DefaultRetryTimeout,
+			want: defaultBytes,
 		},
 		{
-			name: "whole seconds",
+			name: "whole MB",
 			env:  "1",
-			want: time.Second,
+			want: 1024 * 1024,
 		},
 		{
 			name: "zero keeps the default",
 			env:  "0",
-			want: DefaultRetryTimeout,
+			want: defaultBytes,
 		},
 		{
 			name: "negative keeps the default",
 			env:  "-5",
-			want: DefaultRetryTimeout,
+			want: defaultBytes,
 		},
 		{
-			name: "duration string keeps the default",
-			env:  "1s",
-			want: DefaultRetryTimeout,
+			name: "unit suffix keeps the default",
+			env:  "1MB",
+			want: defaultBytes,
 		},
 	}
 	for _, tc := range testCases {
 		t.Run(tc.name, func(t *testing.T) {
-			t.Setenv(RetryWaitTestEnv, tc.env)
-			assert.Equal(t, tc.want, RetryWait())
+			t.Setenv(sizeEnv, tc.env)
+			assert.Equal(t, tc.want, SizeFromEnv(sizeEnv, defaultBytes))
 		})
 	}
 }

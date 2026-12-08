@@ -1,6 +1,7 @@
 package constants
 
 import (
+	"cmp"
 	"fmt"
 	"os"
 	"strconv"
@@ -97,23 +98,17 @@ const (
 	UnavailableValue = "__olake_unavailable_value__"
 )
 
-// SizeFromEnv is the size in MB the env var sets, in bytes, or defaultBytes when it is not a positive integer.
-func SizeFromEnv(env string, defaultBytes int64) int64 {
-	if value := os.Getenv(env); value != "" {
-		if sizeMB, err := strconv.ParseInt(value, 10, 64); err == nil && sizeMB > 0 {
-			return sizeMB * 1024 * 1024
-		}
+// intFromEnv is the positive integer the env var sets, or 0 when it sets none.
+func intFromEnv(env string) int64 {
+	if value, err := strconv.ParseInt(os.Getenv(env), 10, 64); err == nil && value > 0 {
+		return value
 	}
-	return defaultBytes
+	return 0
 }
 
-// RetryWait is the wait before a sync's first retry: the whole seconds RetryWaitTestEnv sets, or
-// DefaultRetryTimeout when it is not a positive integer.
-func RetryWait() time.Duration {
-	if seconds, err := strconv.ParseInt(os.Getenv(RetryWaitTestEnv), 10, 64); err == nil && seconds > 0 {
-		return time.Duration(seconds) * time.Second
-	}
-	return DefaultRetryTimeout
+// SizeFromEnv is the size in MB the env var sets, in bytes, or defaultBytes when it is not a positive integer.
+func SizeFromEnv(env string, defaultBytes int64) int64 {
+	return cmp.Or(intFromEnv(env)*1024*1024, defaultBytes)
 }
 
 var (
@@ -121,6 +116,9 @@ var (
 	EffectiveParquetSize = SizeFromEnv(EffectiveParquetSizeTestEnv, int64(256)*1024*1024*int64(8))
 	// MaxDestinationBatchBytes is the maximum source bytes held in a writer thread buffer before flush.
 	MaxDestinationBatchBytes = SizeFromEnv(MaxDestinationBatchTestEnv, int64(1)*1024*1024*1024) // 1 GB
+	// RetryWait is the wait before a sync's first retry: the whole seconds RetryWaitTestEnv sets, or
+	// DefaultRetryTimeout when it is not a positive integer.
+	RetryWait = cmp.Or(time.Duration(intFromEnv(RetryWaitTestEnv))*time.Second, DefaultRetryTimeout)
 )
 
 // DriverType identifies a source/destination driver.
