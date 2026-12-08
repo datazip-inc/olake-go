@@ -323,6 +323,49 @@ jobs:
           OLAKE_PRE_BUILT_IMAGE: olakego/source-${{ matrix.driver }}:local
         run: make test.compatibility.${{ matrix.driver }} COMPATIBILITY_BASELINE="${{ inputs.baseline }}"
 
+  memory-benchmark-tests:
+    name: Memory Benchmark Test ${{ matrix.driver }}
+    needs: [approve, integration-tests]
+    if: contains(fromJSON(needs.approve.outputs.drivers), 'postgres')
+    permissions:
+      contents: read
+      actions: read
+    runs-on: ubuntu-latest
+    environment: ${{ needs.approve.outputs.attempt != github.run_attempt && !(github.head_ref == 'staging' && github.base_ref == 'master') && 'integration_tests' || '' }}
+    timeout-minutes: 45
+    strategy:
+      fail-fast: false
+      matrix:
+        driver: [postgres]
+    steps:
+      - *checkout
+      - *data-dirs
+      - *driver-deps
+      - *containers
+      - *buildx
+      - *jar
+
+      - name: Restore driver image
+        id: image
+        background: true
+        timeout-minutes: 20
+        env:
+          GH_TOKEN: ${{ github.token }}
+          DRIVERS: ${{ matrix.driver }}
+        run: .github/scripts/restore-driver-images.sh
+
+      - *go
+      - *go-caches
+      - *test-build
+      - *wait-background
+      - *wait-ready
+      - *catalog
+
+      - name: Run memory benchmark tests
+        env:
+          OLAKE_PRE_BUILT_IMAGE: olakego/source-${{ matrix.driver }}:local
+        run: make test.memory.${{ matrix.driver }}
+
   # Benchmarks against the remote instances, so it shares this run's preflight but none of its
   # stack: no local containers, and the approval is its own environment (which is also where its AWS
   # and VPN secrets live). Runs only on PRs from staging into master, which also keep the history.
