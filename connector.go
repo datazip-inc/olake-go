@@ -1,6 +1,7 @@
 package olake
 
 import (
+	"io"
 	"os"
 
 	_ "github.com/datazip-inc/olake/destination/iceberg" // registering iceberg destination
@@ -19,6 +20,15 @@ func RegisterDriver(driver abstract.DriverInterface) {
 	if err != nil {
 		protocol.ReportFailure(err)
 		logger.Fatal(err)
+	}
+
+	// os.Exit skips deferred calls, so a driver's deferred Close in main never runs; close here.
+	// after a failure the driver's work may still be running elsewhere (MO pods), and
+	// the next run cleans up (Kafka removes old group members in PreCDC).
+	if closer, ok := driver.(io.Closer); ok {
+		if err := closer.Close(); err != nil {
+			logger.Warnf("failed to close driver: %s", err)
+		}
 	}
 
 	os.Exit(0)
