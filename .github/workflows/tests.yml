@@ -339,6 +339,9 @@ jobs:
     # Not ubuntu-latest: its x64 machines vary in CPU speed, which swings the RPS this job gates on.
     runs-on: ubuntu-24.04-arm
     timeout-minutes: 60
+    env:
+      # The benchmark copies its olake logs, stats samples, state and catalog here; uploaded below.
+      OLAKE_PERF_DEBUG_DIR: ${{ github.workspace }}/perf-debug
     concurrency:
       group: performance-tests-${{ matrix.driver }}
       cancel-in-progress: true
@@ -450,8 +453,33 @@ jobs:
           aws s3 rm "s3://dz-stag-github-actions/${prefix}/" --recursive
           echo "Destination cleared for ${prefix}"
 
+      - name: Record runner details
+        run: |
+          mkdir -p "$OLAKE_PERF_DEBUG_DIR"
+          { uname -a; echo "nproc: $(nproc)"; lscpu; free -m; df -h /; } | tee "$OLAKE_PERF_DEBUG_DIR/runner.txt"
+
+      - name: Start Resource Sampler
+        run: |
+          nohup .github/scripts/perf-sampler.sh "$OLAKE_PERF_DEBUG_DIR/runner" 5 > /dev/null 2>&1 &
+          echo $! > "$RUNNER_TEMP/perf-sampler.pid"
+
       - name: Run Performance Tests
         run: make test.performance.${{ matrix.driver }}
+
+      - name: Stop Resource Sampler
+        if: always()
+        continue-on-error: true
+        run: kill "$(cat "$RUNNER_TEMP/perf-sampler.pid")" || true
+
+      - name: Upload Debug Output
+        if: always()
+        uses: actions/upload-artifact@v7
+        continue-on-error: true
+        with:
+          name: performance_debug_${{ matrix.driver }}_attempt_${{ github.run_attempt }}
+          path: ${{ env.OLAKE_PERF_DEBUG_DIR }}
+          if-no-files-found: ignore
+          retention-days: 14
 
       - name: Upload Benchmarks History
         uses: actions/upload-artifact@v7
