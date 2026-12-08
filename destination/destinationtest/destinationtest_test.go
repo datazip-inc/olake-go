@@ -3,9 +3,14 @@ package destinationtest
 // Keep third-party imports to testify: go mod tidy follows this file's imports into the go.sum
 // of every module whose tests import the package.
 import (
+	"context"
+	"net"
 	"net/http"
+	"os"
+	"path/filepath"
 	"strings"
 	"testing"
+	"time"
 
 	"github.com/stretchr/testify/require"
 
@@ -27,6 +32,8 @@ func TestHandlerDestination(t *testing.T) {
 		// wantErr is why Open must refuse the kind once the test binary already uses first.
 		wantErr string
 		first   testhandler.DestinationKind
+		// belowJar runs the test from a folder below a built writer jar, which the config must name.
+		belowJar bool
 	}{
 		{
 			name:   "parquet on minio passes the writer's own check",
@@ -70,6 +77,33 @@ func TestHandlerDestination(t *testing.T) {
 					 UNION ALL SELECT property_key FROM iceberg_namespace_properties WHERE namespace = '`+database+`'`)
 				require.NoError(t, err)
 				return rows
+			},
+		},
+		{
+			name: "iceberg through the shared writer JVM, which listens at its address",
+			kind: IcebergJVM,
+			prefix: func(database string) string {
+				return "iceberg_jdbc/" + database
+			},
+			write: func(t *testing.T, _ *testhandler.Destination) {
+				conn, err := net.DialTimeout("tcp", IcebergJVMAddr(), 10*time.Second)
+				require.NoError(t, err)
+				require.NoError(t, conn.Close())
+			},
+		},
+		{
+			name: "iceberg hands the writer the jar built above the working directory",
+			kind: IcebergJDBC,
+			prefix: func(database string) string {
+				return "iceberg_jdbc/" + database
+			},
+			belowJar: true,
+		},
+		{
+			name: "a rest namespace the test never created drops without error",
+			kind: IcebergREST,
+			prefix: func(database string) string {
+				return "iceberg_rest/" + database
 			},
 		},
 		{
@@ -148,8 +182,22 @@ func TestHandlerDestination(t *testing.T) {
 			}
 			var dest *testhandler.Destination
 			t.Run("test", func(t *testing.T) {
+				jar := ""
+				if tc.belowJar {
+					root := t.TempDir()
+					jar = filepath.Join(root, "olake-iceberg-java-writer.jar")
+					require.NoError(t, os.WriteFile(jar, nil, 0o600))
+					work := filepath.Join(root, "drivers", "s3")
+					require.NoError(t, os.MkdirAll(work, 0o750))
+					t.Chdir(work)
+				}
 				dest = testhandler.New(t).Destination(tc.kind)
-				tc.write(t, dest)
+				if tc.belowJar {
+					require.Equal(t, jar, dest.Config.WriterConfig.(map[string]any)["sink_jar_path"])
+				}
+				if tc.write != nil {
+					tc.write(t, dest)
+				}
 				// Stands in for a data file a writer left under the test's database.
 				require.NoError(t, putObject(t.Context(), tc.prefix(dest.Database)+"/users/data/part.parquet", "data"))
 				require.NotEmpty(t, objects(t, tc.prefix(dest.Database)))
@@ -170,4 +218,46 @@ func objects(t *testing.T, prefix string) []string {
 	keys, err := listObjects(t.Context(), client, prefix)
 	require.NoError(t, err)
 	return keys
+}
+
+func TestIcebergKindDrop(t *testing.T) {
+	testCases := []struct {
+		name string
+		kind testhandler.DestinationKind
+		// awsProfile names a profile the AWS config files lack, so the bucket client cannot be built.
+		awsProfile string
+		canceled   bool
+		wantErr    string
+	}{
+		{
+			name:     "a drop cut short by its context reports the failure",
+			kind:     IcebergREST,
+			canceled: true,
+			wantErr:  context.Canceled.Error(),
+		},
+		{
+			name:       "a drop that cannot build its bucket client reports the failure",
+			kind:       IcebergREST,
+			awsProfile: "olake-absent-profile",
+			wantErr:    "failed to load AWS config",
+		},
+	}
+	for _, tc := range testCases {
+		t.Run(tc.name, func(t *testing.T) {
+			// The handler's own cleanup drops the database once more, with a live context and the real config.
+			database := testhandler.New(t).Destination(tc.kind).Database
+			if tc.awsProfile != "" {
+				absent := filepath.Join(t.TempDir(), "absent")
+				t.Setenv("AWS_CONFIG_FILE", absent)
+				t.Setenv("AWS_SHARED_CREDENTIALS_FILE", absent)
+				t.Setenv("AWS_PROFILE", tc.awsProfile)
+			}
+			ctx, cancel := context.WithCancel(t.Context())
+			defer cancel()
+			if tc.canceled {
+				cancel()
+			}
+			require.ErrorContains(t, tc.kind.Drop(ctx, database), tc.wantErr)
+		})
+	}
 }

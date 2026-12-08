@@ -2,7 +2,11 @@ package iceberg
 
 import (
 	"context"
+	"errors"
 	"maps"
+	"math"
+	"slices"
+	"strconv"
 	"testing"
 	"time"
 
@@ -13,6 +17,7 @@ import (
 	"github.com/datazip-inc/olake/constants"
 	"github.com/datazip-inc/olake/destination"
 	"github.com/datazip-inc/olake/destination/destinationtest"
+	"github.com/datazip-inc/olake/destination/iceberg/internal"
 	"github.com/datazip-inc/olake/destination/iceberg/proto"
 	"github.com/datazip-inc/olake/types"
 	"github.com/datazip-inc/olake/utils/testutils/testhandler"
@@ -270,15 +275,106 @@ var olakeColumns = map[string]string{
 	constants.CdcTimestamp:   "timestamptz",
 }
 
+// memoryIndex is a stream index held in memory, which a test reads back after the writer synced it.
+type memoryIndex struct {
+	rows       map[string]types.RowLocation
+	snapshotID int64
+	truncated  bool
+	// failing names the method that fails: LastCommittedSnapshot or Commit.
+	failing string
+}
+
+var errIndexUnavailable = errors.New("stream index unavailable")
+
+func (m *memoryIndex) Lookup(key string) (types.RowLocation, bool, error) {
+	loc, found := m.rows[key]
+	return loc, found, nil
+}
+
+func (m *memoryIndex) Commit(batch *types.StreamIndexThread, snapshotID *int64) error {
+	if m.failing == "Commit" {
+		return errIndexUnavailable
+	}
+	if snapshotID != nil {
+		m.snapshotID = *snapshotID
+	}
+	return batch.Range(func(key string, loc types.RowLocation) error {
+		m.rows[key] = loc
+		return nil
+	})
+}
+
+func (m *memoryIndex) LastCommittedSnapshot() (int64, error) {
+	if m.failing == "LastCommittedSnapshot" {
+		return 0, errIndexUnavailable
+	}
+	return m.snapshotID, nil
+}
+
+func (m *memoryIndex) Truncate() error {
+	m.rows, m.truncated = map[string]types.RowLocation{}, true
+	return nil
+}
+
+func (m *memoryIndex) Close() error {
+	return nil
+}
+
+// commitUsers commits a users row for each id to the stream's table, as the backfill thread threadID does.
+func commitUsers(t *testing.T, stream *types.ConfiguredStream, threadID string, ids ...int64) {
+	t.Helper()
+	writer, _, _ := openUsersTable(t, stream, threadID)
+	records := make([]types.RawRecord, 0, len(ids))
+	for _, id := range ids {
+		records = append(records, types.RawRecord{
+			Data:         map[string]any{"id": id, "name": "user " + strconv.FormatInt(id, 10)},
+			OlakeColumns: map[string]any{constants.OlakeID: strconv.FormatInt(id, 10), constants.OpType: "r", constants.OlakeTimestamp: time.Now().UTC()},
+		})
+	}
+	_, flattened, _, err := writer.FlattenAndCleanData(t.Context(), records)
+	require.NoError(t, err)
+	require.NoError(t, writer.Write(t.Context(), flattened))
+	require.NoError(t, writer.Close(t.Context(), nil))
+}
+
 func TestIcebergSetup(t *testing.T) {
 	testCases := []struct {
 		name           string
 		normalization  bool
 		partitionRegex string
+		// updateType is the stream's update_type; empty keeps the default.
+		updateType string
+		canceled   bool
+		// committed are the ids of the rows a backfill thread committed to the table before Setup.
+		committed []int64
+		// index is the stream index the thread syncs; nil syncs without one.
+		index *memoryIndex
 		// want is the table's schema besides the olake columns, as the writer reports it back.
-		want    map[string]string
-		wantErr string
+		want map[string]string
+		// wantIndexed are the ids the stream index holds after Setup, each at its own row of one data file.
+		wantIndexed []string
+		wantRebuilt bool
+		wantErr     string
 	}{
+		{
+			name:          "leaves a stream index that is at the table's snapshot as it is",
+			normalization: true,
+			index: &memoryIndex{
+				rows: map[string]types.RowLocation{},
+			},
+			want: map[string]string{"id": "long", "name": "string"},
+		},
+		{
+			name:          "rebuilds a stream index that has not indexed the table's rows",
+			normalization: true,
+			committed:     []int64{1, 2},
+			index: &memoryIndex{
+				rows: map[string]types.RowLocation{},
+			},
+			want:        map[string]string{"id": "long", "name": "string"},
+			wantIndexed: []string{"1", "2"},
+			wantRebuilt: true,
+		},
 		{
 			name: "creates a table that keeps each record in one data column",
 			want: map[string]string{constants.StringifiedData: "string"},
@@ -305,6 +401,18 @@ func TestIcebergSetup(t *testing.T) {
 			partitionRegex: "/id/day",
 			wantErr:        "failed to parse partition regex",
 		},
+		{
+			name:          "a canceled setup fails",
+			normalization: true,
+			canceled:      true,
+			wantErr:       "failed to load or create table",
+		},
+		{
+			name:          "a stream of an update type the writer does not know fails",
+			normalization: true,
+			updateType:    "unknown",
+			wantErr:       "failed to load or create table",
+		},
 	}
 	for _, tc := range testCases {
 		t.Run(tc.name, func(t *testing.T) {
@@ -322,9 +430,25 @@ func TestIcebergSetup(t *testing.T) {
 			configured.StreamMetadata.DestinationDatabase = dest.Database
 			configured.StreamMetadata.Normalization = &tc.normalization
 			configured.StreamMetadata.PartitionRegex = tc.partitionRegex
+			if tc.updateType != "" {
+				configured.StreamMetadata.UpdateType = &tc.updateType
+			}
+			if len(tc.committed) > 0 {
+				commitUsers(t, configured, dest.Database+"_backfill", tc.committed...)
+			}
+			options := &destination.Options{ThreadID: dest.Database, Backfill: true}
+			if tc.index != nil {
+				options.TableIndex = tc.index
+			}
+
+			ctx, cancel := context.WithCancel(t.Context())
+			defer cancel()
+			if tc.canceled {
+				cancel()
+			}
 
 			i := &Iceberg{config: &Config{}, server: sharedJVM(t)}
-			got, _, err := i.Setup(t.Context(), configured, nil, &destination.Options{ThreadID: dest.Database, Backfill: true})
+			got, _, err := i.Setup(ctx, configured, nil, options)
 			if tc.wantErr != "" {
 				require.ErrorContains(t, err, tc.wantErr)
 				return
@@ -335,6 +459,22 @@ func TestIcebergSetup(t *testing.T) {
 			want := maps.Clone(olakeColumns)
 			maps.Copy(want, tc.want)
 			require.Equal(t, want, got)
+			if tc.index == nil {
+				return
+			}
+			require.Equal(t, tc.wantRebuilt, tc.index.truncated)
+			require.Equal(t, tc.wantRebuilt, tc.index.snapshotID != 0)
+			require.ElementsMatch(t, tc.wantIndexed, slices.Collect(maps.Keys(tc.index.rows)))
+			files := map[string]bool{}
+			var positions, wantPositions []int64
+			for _, loc := range tc.index.rows {
+				files[loc.FilePath] = true
+				positions = append(positions, loc.Position)
+				wantPositions = append(wantPositions, int64(len(wantPositions)))
+			}
+			require.ElementsMatch(t, wantPositions, positions)
+			require.LessOrEqual(t, len(files), 1)
+			require.NotContains(t, files, "")
 		})
 	}
 }
@@ -345,13 +485,17 @@ func TestIcebergFlattenAndCleanData(t *testing.T) {
 		normalization bool
 		// schema is the table's schema the writer thread holds.
 		schema map[string]string
-		// filter is the stream's filter config, which the batch is filtered with.
-		filter      *types.FilterConfig
-		records     []types.RawRecord
-		wantChange  bool
-		wantRecords []map[string]any
-		wantSchema  map[string]string
-		wantErr     string
+		// filter is the stream's filter config, which the batch is filtered with; legacyFilter is
+		// the filter text older catalogs hold.
+		filter       *types.FilterConfig
+		legacyFilter string
+		// partitionInfo are the table's partition fields, read from the raw record without normalization.
+		partitionInfo []internal.PartitionInfo
+		records       []types.RawRecord
+		wantChange    bool
+		wantRecords   []map[string]any
+		wantSchema    map[string]string
+		wantErr       string
 	}{
 		{
 			name:          "a batch that fits the table needs no change and drops its nulls",
@@ -492,16 +636,83 @@ func TestIcebergFlattenAndCleanData(t *testing.T) {
 			},
 			wantSchema: map[string]string{constants.StringifiedData: "string", constants.OpType: "string"},
 		},
+		{
+			name:   "without normalization a record keeps its partition columns beside its JSON text",
+			schema: map[string]string{constants.StringifiedData: "string", constants.OpType: "string", "created_at": "string"},
+			partitionInfo: []internal.PartitionInfo{
+				{
+					Field:       constants.OlakeTimestamp,
+					SchemaField: constants.OlakeTimestamp,
+					Transform:   "day",
+				},
+				{
+					Field:       "Created At",
+					SchemaField: "created_at",
+					Transform:   "identity",
+				},
+			},
+			records: []types.RawRecord{
+				{
+					Data:         map[string]any{"id": 1, "Created At": "2024-03-05"},
+					OlakeColumns: map[string]any{constants.OpType: "c"},
+				},
+			},
+			wantRecords: []map[string]any{
+				{constants.StringifiedData: `{"Created At":"2024-03-05","id":1}`, constants.OpType: "c", "created_at": "2024-03-05"},
+			},
+			wantSchema: map[string]string{constants.StringifiedData: "string", constants.OpType: "string", "created_at": "string"},
+		},
+		{
+			name:   "without normalization a record that is no JSON fails",
+			schema: map[string]string{constants.StringifiedData: "string", constants.OpType: "string"},
+			records: []types.RawRecord{
+				{
+					Data:         map[string]any{"price": math.Inf(1)},
+					OlakeColumns: map[string]any{constants.OpType: "c"},
+				},
+			},
+			wantErr: "failed to pre-shape raw records",
+		},
+		{
+			name:          "a filter that does not parse fails",
+			normalization: true,
+			schema:        map[string]string{"id": "long"},
+			legacyFilter:  "id >",
+			records: []types.RawRecord{
+				{Data: map[string]any{"id": int64(1)}},
+			},
+			wantErr: "failed to parse stream filter",
+		},
+		{
+			name:          "a filter on a column the batch does not have fails",
+			normalization: true,
+			schema:        map[string]string{"id": "long"},
+			filter: &types.FilterConfig{
+				Conditions: []types.FilterCondition{
+					{
+						Column:   "region",
+						Operator: ">",
+						Value:    float64(1),
+					},
+				},
+			},
+			records: []types.RawRecord{
+				{Data: map[string]any{"id": int64(1)}},
+			},
+			wantErr: "failed to filter records",
+		},
 	}
 	for _, tc := range testCases {
 		t.Run(tc.name, func(t *testing.T) {
 			stream := types.NewStream("users", "public", nil).Wrap(0)
 			stream.StreamMetadata.Normalization = &tc.normalization
 			stream.StreamMetadata.FilterConfig = tc.filter
+			stream.StreamMetadata.Filter = tc.legacyFilter
 			i := &Iceberg{
-				options: &destination.Options{ApplyFilter: tc.filter != nil},
-				stream:  stream,
-				schema:  tc.schema,
+				options:       &destination.Options{ApplyFilter: tc.filter != nil || tc.legacyFilter != ""},
+				stream:        stream,
+				schema:        tc.schema,
+				partitionInfo: tc.partitionInfo,
 			}
 
 			change, records, schema, err := i.FlattenAndCleanData(t.Context(), tc.records)
@@ -612,8 +823,9 @@ func TestIcebergEvolveSchema(t *testing.T) {
 		normalization bool
 		// batch are the columns of the records' schema that differ from the table's.
 		batch map[string]string
-		// notAColumnMap hands EvolveSchema a table schema that is no column map.
-		notAColumnMap bool
+		// notAColumnMap and batchNotAColumnMap hand EvolveSchema a table or batch schema that is no column map.
+		notAColumnMap      bool
+		batchNotAColumnMap bool
 		// want are the columns of the evolved schema that differ from the table's.
 		want    map[string]string
 		wantErr string
@@ -672,6 +884,12 @@ func TestIcebergEvolveSchema(t *testing.T) {
 			notAColumnMap: true,
 			wantErr:       "failed to convert globalSchema",
 		},
+		{
+			name:               "a batch schema that is no column map fails",
+			normalization:      true,
+			batchNotAColumnMap: true,
+			wantErr:            "failed to convert newSchemaMap",
+		},
 	}
 	for _, tc := range testCases {
 		t.Run(tc.name, func(t *testing.T) {
@@ -679,12 +897,15 @@ func TestIcebergEvolveSchema(t *testing.T) {
 			dest := testhandler.New(t).Destination(destinationtest.IcebergJVM)
 			i, table, _ := openUsersTable(t, usersStream(dest.Database, tc.normalization, columns), dest.Database)
 			t.Cleanup(func() { _ = i.Close(context.Background(), nil) })
-			var global any = table
+			var global, batch any = table, withColumns(table, tc.batch)
 			if tc.notAColumnMap {
 				global = []string{"id"}
 			}
+			if tc.batchNotAColumnMap {
+				batch = []string{"id"}
+			}
 
-			got, err := i.EvolveSchema(t.Context(), global, withColumns(table, tc.batch))
+			got, err := i.EvolveSchema(t.Context(), global, batch)
 			if tc.wantErr != "" {
 				require.ErrorContains(t, err, tc.wantErr)
 				return
@@ -703,9 +924,11 @@ func TestIcebergDropStreams(t *testing.T) {
 		// created makes the table before the drop.
 		created bool
 		// dropped hands DropStreams the users stream; otherwise it gets none.
-		dropped bool
+		dropped  bool
+		canceled bool
 		// want are the user columns of the table made again after the drop.
-		want map[string]string
+		want    map[string]string
+		wantErr string
 	}{
 		{
 			name:    "drops the table of each stream",
@@ -723,6 +946,12 @@ func TestIcebergDropStreams(t *testing.T) {
 			dropped: true,
 			want:    map[string]string{"id": "long", "name": "string"},
 		},
+		{
+			name:     "a canceled drop fails",
+			dropped:  true,
+			canceled: true,
+			wantErr:  "failed to drop table",
+		},
 	}
 	for _, tc := range testCases {
 		t.Run(tc.name, func(t *testing.T) {
@@ -737,7 +966,17 @@ func TestIcebergDropStreams(t *testing.T) {
 				streams = append(streams, usersStream(dest.Database, true, usersColumns))
 			}
 
-			err := (&Iceberg{config: &Config{}, server: sharedJVM(t)}).DropStreams(t.Context(), streams)
+			ctx, cancel := context.WithCancel(t.Context())
+			defer cancel()
+			if tc.canceled {
+				cancel()
+			}
+
+			err := (&Iceberg{config: &Config{}, server: sharedJVM(t)}).DropStreams(ctx, streams)
+			if tc.wantErr != "" {
+				require.ErrorContains(t, err, tc.wantErr)
+				return
+			}
 			require.NoError(t, err)
 			reopened, table, _ := openUsersTable(t, usersStream(dest.Database, true, usersColumns), dest.Database+"_reopen")
 			t.Cleanup(func() { _ = reopened.Close(context.Background(), nil) })
@@ -811,6 +1050,217 @@ func TestIcebergClose(t *testing.T) {
 			reopened, _, state := openUsersTable(t, stream, dest.Database+"_reader")
 			t.Cleanup(func() { _ = reopened.Close(context.Background(), nil) })
 			require.Equal(t, tc.wantState(thread), *state)
+		})
+	}
+}
+
+// userChange is a change stream record of the users row id, synced with op.
+func userChange(id int64, op string) types.RawRecord {
+	return types.RawRecord{
+		Data: map[string]any{"id": id, "name": "user " + strconv.FormatInt(id, 10)},
+		OlakeColumns: map[string]any{
+			constants.OlakeID:        strconv.FormatInt(id, 10),
+			constants.OpType:         op,
+			constants.OlakeTimestamp: time.Date(2024, 3, 5, 7, 8, 9, 0, time.UTC),
+		},
+	}
+}
+
+func TestIcebergWrite(t *testing.T) {
+	testCases := []struct {
+		name       string
+		updateType string
+		dedupKeys  []string
+		// committed are the ids a backfill committed before the change stream's batch.
+		committed []int64
+		records   []types.RawRecord
+		// wantOps are the ops the batch's records carry once written.
+		wantOps []string
+		// failing names the stream index method that fails once the table is open.
+		failing string
+		// wantMoved are the ids the batch wrote, in its order, each at its own row of one new data file.
+		wantMoved   []string
+		wantIndexed []string
+		wantErr     string
+	}{
+		{
+			name:        "an update and an insert move their rows to the file the batch writes",
+			updateType:  "pos",
+			committed:   []int64{1, 2},
+			records:     []types.RawRecord{userChange(1, "u"), userChange(3, "c")},
+			wantOps:     []string{"u", "c"},
+			wantMoved:   []string{"1", "3"},
+			wantIndexed: []string{"1", "2", "3"},
+		},
+		{
+			name:        "an update deleted by a deletion vector moves its row to the file the batch writes",
+			updateType:  "dv",
+			committed:   []int64{1, 2},
+			records:     []types.RawRecord{userChange(1, "u")},
+			wantOps:     []string{"u"},
+			wantMoved:   []string{"1"},
+			wantIndexed: []string{"1", "2"},
+		},
+		{
+			name:        "an update of a row the table lacks is stored as an insert when the stream dedups",
+			updateType:  "pos",
+			dedupKeys:   []string{"id"},
+			committed:   []int64{1},
+			records:     []types.RawRecord{userChange(9, "u")},
+			wantOps:     []string{"c"},
+			wantMoved:   []string{"9"},
+			wantIndexed: []string{"1", "9"},
+		},
+		{
+			name:        "an update of a row the table lacks stays an update when the stream does not dedup",
+			updateType:  "pos",
+			committed:   []int64{1},
+			records:     []types.RawRecord{userChange(9, "u")},
+			wantOps:     []string{"u"},
+			wantMoved:   []string{"9"},
+			wantIndexed: []string{"1", "9"},
+		},
+		{
+			name:        "an empty batch moves no row",
+			updateType:  "pos",
+			committed:   []int64{1},
+			wantIndexed: []string{"1"},
+		},
+		{
+			name:       "a stream index that cannot report its checkpoint fails the commit",
+			updateType: "pos",
+			committed:  []int64{1},
+			records:    []types.RawRecord{userChange(1, "u")},
+			failing:    "LastCommittedSnapshot",
+			wantErr:    "failed to get last committed snapshot ID",
+		},
+		{
+			name:       "a stream index that cannot take the batch's rows fails the commit",
+			updateType: "pos",
+			committed:  []int64{1},
+			records:    []types.RawRecord{userChange(1, "u")},
+			failing:    "Commit",
+			wantErr:    "failed to apply stream index",
+		},
+	}
+	for _, tc := range testCases {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+			dest := testhandler.New(t).Destination(destinationtest.IcebergJVM)
+			stream := usersStream(dest.Database, true, usersColumns)
+			stream.StreamMetadata.UpdateType = &tc.updateType
+			stream.StreamMetadata.DedupKeys = tc.dedupKeys
+			commitUsers(t, stream, dest.Database+"_backfill", tc.committed...)
+			index := &memoryIndex{rows: map[string]types.RowLocation{}}
+			i := &Iceberg{config: &Config{}, server: sharedJVM(t)}
+			_, _, err := i.Setup(t.Context(), stream, nil, &destination.Options{ThreadID: dest.Database + "_cdc", TableIndex: index})
+			require.NoError(t, err)
+			committed := maps.Clone(index.rows)
+			index.failing = tc.failing
+			_, records, _, err := i.FlattenAndCleanData(t.Context(), tc.records)
+			require.NoError(t, err)
+
+			require.NoError(t, i.Write(t.Context(), records))
+			err = i.Close(t.Context(), nil)
+			if tc.wantErr != "" {
+				require.ErrorContains(t, err, tc.wantErr)
+				return
+			}
+			require.NoError(t, err)
+			var ops []string
+			for _, record := range records {
+				ops = append(ops, record.OlakeColumns[constants.OpType].(string))
+			}
+			require.Equal(t, tc.wantOps, ops)
+			require.ElementsMatch(t, tc.wantIndexed, slices.Collect(maps.Keys(index.rows)))
+			for id, location := range committed {
+				if !slices.Contains(tc.wantMoved, id) {
+					require.Equal(t, location, index.rows[id], "row %s the batch did not write", id)
+				}
+			}
+			for position, id := range tc.wantMoved {
+				location := index.rows[id]
+				require.Equal(t, types.RowLocation{FilePath: index.rows[tc.wantMoved[0]].FilePath, Position: int64(position)}, location, "row %s", id)
+				for _, previous := range committed {
+					require.NotEqual(t, previous.FilePath, location.FilePath, "row %s", id)
+				}
+			}
+		})
+	}
+}
+
+func TestIcebergRecoverUnavailableValues(t *testing.T) {
+	testCases := []struct {
+		name    string
+		records []types.RawRecord
+		want    int
+	}{
+		{
+			name:    "a writer without a stream index keeps every record as it is",
+			records: []types.RawRecord{userChange(1, "u"), userChange(2, "u")},
+			want:    2,
+		},
+	}
+	for _, tc := range testCases {
+		t.Run(tc.name, func(t *testing.T) {
+			got, err := (&Iceberg{}).RecoverUnavailableValues(t.Context(), tc.records)
+			require.NoError(t, err)
+			require.Equal(t, tc.want, got)
+		})
+	}
+}
+
+func TestIcebergType(t *testing.T) {
+	testCases := []struct {
+		name string
+		want string
+	}{
+		{
+			name: "is the iceberg destination",
+			want: "ICEBERG",
+		},
+	}
+	for _, tc := range testCases {
+		t.Run(tc.name, func(t *testing.T) {
+			require.Equal(t, tc.want, (&Iceberg{}).Type())
+		})
+	}
+}
+
+func TestIcebergSpec(t *testing.T) {
+	testCases := []struct {
+		name string
+		want any
+	}{
+		{
+			name: "is the writer's config",
+			want: Config{},
+		},
+	}
+	for _, tc := range testCases {
+		t.Run(tc.name, func(t *testing.T) {
+			require.Equal(t, tc.want, (&Iceberg{}).Spec())
+		})
+	}
+}
+
+// TestNewWriterPool covers the Iceberg writer the pool makes; a valid config would start a JVM on the shared port.
+func TestNewWriterPool(t *testing.T) {
+	testCases := []struct {
+		name    string
+		config  map[string]any
+		wantErr string
+	}{
+		{
+			name:    "a config without an S3 path starts no writer",
+			config:  map[string]any{},
+			wantErr: "s3_path is required",
+		},
+	}
+	for _, tc := range testCases {
+		t.Run(tc.name, func(t *testing.T) {
+			_, err := destination.NewWriterPool(t.Context(), &types.WriterConfig{Type: types.Iceberg, WriterConfig: tc.config}, nil, 0)
+			require.ErrorContains(t, err, tc.wantErr)
 		})
 	}
 }

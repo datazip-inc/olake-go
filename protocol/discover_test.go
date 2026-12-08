@@ -136,6 +136,68 @@ func TestDiscoverCmd(t *testing.T) {
 			},
 			wantStreams: []string{"db.a"},
 		},
+		{
+			name: "a difference run whose old catalog does not exist fails",
+			args: []string{
+				"--available-streams", "available_streams.json", "--selected-streams", "selected_streams.json",
+				"--difference-available-streams", "new_available_streams.json", "--difference-selected-streams", "new_selected_streams.json",
+			},
+			newCatalog: repartitioned,
+			setupErr:   notToConnect,
+			wantErr:    "failed to read old catalog",
+		},
+		{
+			name: "a difference run whose new catalog does not exist fails",
+			args: []string{
+				"--available-streams", "available_streams.json", "--selected-streams", "selected_streams.json",
+				"--difference-available-streams", "new_available_streams.json", "--difference-selected-streams", "new_selected_streams.json",
+			},
+			catalog:  unpartitioned,
+			setupErr: notToConnect,
+			wantErr:  "failed to read new catalog",
+		},
+		{
+			name:        "an available streams file without its selected streams file fails before connecting",
+			args:        []string{"--config", "config.json", "--available-streams", "available_streams.json"},
+			setupErr:    notToConnect,
+			wantErr:     "--available-streams and --selected-streams must be passed",
+			wantErrCode: "config.incomplete_catalog_flag_pair",
+		},
+		{
+			name:        "a difference available streams file without its selected streams file fails before connecting",
+			args:        []string{"--config", "config.json", "--difference-available-streams", "new_available_streams.json"},
+			setupErr:    notToConnect,
+			wantErr:     "--difference-available-streams and --difference-selected-streams must be passed together",
+			wantErrCode: "config.incomplete_difference_flag_pair",
+		},
+		{
+			name:        "a destination config that does not exist fails before connecting",
+			args:        []string{"--config", "config.json", "--destination", "missing_destination.json"},
+			setupErr:    notToConnect,
+			wantErr:     "missing_destination.json",
+			wantErrCode: "config.file_unreadable",
+		},
+		{
+			name:        "an empty --config fails before connecting",
+			args:        []string{"--config", ""},
+			setupErr:    notToConnect,
+			wantErr:     "--config not passed",
+			wantErrCode: "config.flag_missing",
+		},
+		{
+			name:        "a saved catalog that does not exist fails before connecting",
+			args:        []string{"--config", "config.json", "--available-streams", "available_streams.json", "--selected-streams", "selected_streams.json"},
+			setupErr:    notToConnect,
+			wantErr:     "available_streams.json",
+			wantErrCode: "config.file_unreadable",
+		},
+		{
+			name:        "converting a streams file that does not exist fails",
+			args:        []string{"--convert-streams", "--streams", "streams.json"},
+			setupErr:    notToConnect,
+			wantErr:     "streams.json",
+			wantErrCode: "config.file_unreadable",
+		},
 	}
 
 	for _, tc := range testCases {

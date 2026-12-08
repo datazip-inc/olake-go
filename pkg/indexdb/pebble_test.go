@@ -280,6 +280,14 @@ func TestOpen(t *testing.T) {
 			},
 			wantErr: "failed to create stream index directory",
 		},
+		{
+			name: "an index with a corrupt next file id is refused",
+			seed: func(t *testing.T, base string, stream types.StreamInterface) {
+				seedPebbleIndexForTest(t, stream, map[string]types.RowLocation{"k1": {FilePath: "s3://lake/users/a.parquet", Position: 1}}, nil)
+				overwritePebbleKeyForTest(t, base, stream, append([]byte{prefixMeta}, metaNextFileID...), []byte{})
+			},
+			wantErr: "corrupt stream index counter next_file_id",
+		},
 	}
 
 	for _, tc := range testCases {
@@ -316,6 +324,9 @@ func TestDrop(t *testing.T) {
 		seedKept     map[string]types.RowLocation
 		wantDropped  []string
 		wantKeptRows map[string]types.RowLocation
+		// indexDirIsFile points the index folder at a file, so the index path cannot be walked
+		indexDirIsFile bool
+		wantErr        string
 	}{
 		{
 			name: "dropped index opens empty",
@@ -341,11 +352,21 @@ func TestDrop(t *testing.T) {
 			name:        "stream that never had an index",
 			wantDropped: []string{"k1"},
 		},
+		{
+			name:           "an index folder that cannot be walked is reported",
+			indexDirIsFile: true,
+			wantErr:        "failed to remove stream index for stream[public.users]",
+		},
 	}
 
 	for _, tc := range testCases {
 		t.Run(tc.name, func(t *testing.T) {
-			useIndexDirForPebbleTest(t)
+			base := useIndexDirForPebbleTest(t)
+			if tc.indexDirIsFile {
+				file := filepath.Join(base, "not-a-folder")
+				require.NoError(t, os.WriteFile(file, nil, 0o600))
+				t.Setenv(constants.IndexDBDir, file)
+			}
 			if tc.seedDropped != nil {
 				seedPebbleIndexForTest(t, dropped, tc.seedDropped, new(int64(5)))
 			}
@@ -353,7 +374,13 @@ func TestDrop(t *testing.T) {
 				seedPebbleIndexForTest(t, kept, tc.seedKept, new(int64(6)))
 			}
 
-			require.NoError(t, Drop(dropped))
+			err := Drop(dropped)
+
+			if tc.wantErr != "" {
+				require.ErrorContains(t, err, tc.wantErr)
+				return
+			}
+			require.NoError(t, err)
 
 			droppedIndex := openPebbleIndexForTest(t, dropped)
 			t.Cleanup(func() { require.NoError(t, droppedIndex.Close()) })
@@ -508,6 +535,8 @@ func TestPebbleIndexCommit(t *testing.T) {
 		name         string
 		seedRows     map[string]types.RowLocation
 		seedSnapshot *int64
+		// rawFilePaths overwrite the file id stored for a path
+		rawFilePaths map[string][]byte
 		rows         map[string]types.RowLocation
 		snapshotID   *int64
 		wantErr      string
@@ -606,14 +635,26 @@ func TestPebbleIndexCommit(t *testing.T) {
 				"k3": {FilePath: "s3://lake/users/c.parquet", Position: 3},
 			},
 		},
+		{
+			name:         "a corrupt file id for a known file fails the commit",
+			seedRows:     map[string]types.RowLocation{"k1": {FilePath: "s3://lake/users/a.parquet", Position: 1}},
+			rawFilePaths: map[string][]byte{"s3://lake/users/a.parquet": {1, 2, 3}},
+			rows:         map[string]types.RowLocation{"k2": {FilePath: "s3://lake/users/a.parquet", Position: 2}},
+			wantErr:      "corrupt file id for s3://lake/users/a.parquet: expected 8 bytes, got 3",
+			wantRows:     map[string]types.RowLocation{"k1": {FilePath: "s3://lake/users/a.parquet", Position: 1}},
+			wantMissing:  []string{"k2"},
+		},
 	}
 
 	for _, tc := range testCases {
 		t.Run(tc.name, func(t *testing.T) {
-			useIndexDirForPebbleTest(t)
+			base := useIndexDirForPebbleTest(t)
 			stream := newStreamForPebbleTest("public", "users")
 			if tc.seedRows != nil || tc.seedSnapshot != nil {
 				seedPebbleIndexForTest(t, stream, tc.seedRows, tc.seedSnapshot)
+			}
+			for path, value := range tc.rawFilePaths {
+				overwritePebbleKeyForTest(t, base, stream, append([]byte{prefixFileByPath}, path...), value)
 			}
 			index := openPebbleIndexForTest(t, stream)
 			t.Cleanup(func() { require.NoError(t, index.Close()) })

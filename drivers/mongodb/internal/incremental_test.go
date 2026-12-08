@@ -2,6 +2,7 @@ package driver
 
 import (
 	"context"
+	"errors"
 	"sync"
 	"testing"
 	"time"
@@ -42,11 +43,15 @@ func incrementalEventsStream(t *testing.T, syncMode types.SyncMode, cursorField 
 
 func TestMongoStreamIncrementalChanges(t *testing.T) {
 	testutils.UseStateFile(t)
+	errUnwritable := errors.New("destination is unwritable")
 	testCases := []struct {
 		name        string
 		cursorField string
 		state       map[string]any
+		callbackErr error
+		canceled    bool
 		wantIDs     []int32
+		wantErr     string
 	}{
 		{
 			name:        "reads only the documents past the cursor",
@@ -88,16 +93,55 @@ func TestMongoStreamIncrementalChanges(t *testing.T) {
 				"seq": int64(3),
 			},
 		},
+		{
+			name:        "without a saved cursor no document is past it",
+			cursorField: "seq",
+		},
+		{
+			name:        "documents past the primary cursor are read when no secondary cursor was saved",
+			cursorField: "updated_at:seq",
+			state: map[string]any{
+				"updated_at": "2024-01-02T00:00:00.000000000Z",
+			},
+			wantIDs: []int32{2},
+		},
+		{
+			name:        "a document the destination cannot take fails the read",
+			cursorField: "seq",
+			state: map[string]any{
+				"seq": int64(2),
+			},
+			callbackErr: errUnwritable,
+			wantErr:     "destination is unwritable",
+		},
+		{
+			name:        "a canceled read fails",
+			cursorField: "seq",
+			state: map[string]any{
+				"seq": int64(1),
+			},
+			canceled: true,
+			wantErr:  "failed to execute incremental query",
+		},
 	}
 	for _, tc := range testCases {
 		t.Run(tc.name, func(t *testing.T) {
 			m, stream := incrementalEventsStream(t, types.INCREMENTAL, tc.cursorField, tc.state)
+			ctx, cancel := context.WithCancel(t.Context())
+			defer cancel()
+			if tc.canceled {
+				cancel()
+			}
 
 			var gotIDs []int32
-			err := m.StreamIncrementalChanges(t.Context(), stream, func(_ context.Context, record map[string]any, _ int64) error {
+			err := m.StreamIncrementalChanges(ctx, stream, func(_ context.Context, record map[string]any, _ int64) error {
 				gotIDs = append(gotIDs, record["_id"].(int32))
-				return nil
+				return tc.callbackErr
 			})
+			if tc.wantErr != "" {
+				require.ErrorContains(t, err, tc.wantErr)
+				return
+			}
 			require.NoError(t, err)
 			require.ElementsMatch(t, tc.wantIDs, gotIDs)
 		})
@@ -109,8 +153,10 @@ func TestMongoFetchMaxCursorValues(t *testing.T) {
 		name          string
 		cursorField   string
 		empty         bool
+		canceled      bool
 		wantPrimary   any
 		wantSecondary any
+		wantErr       string
 	}{
 		{
 			name:        "returns the largest value of the cursor",
@@ -128,6 +174,16 @@ func TestMongoFetchMaxCursorValues(t *testing.T) {
 			cursorField: "seq",
 			empty:       true,
 		},
+		{
+			name:        "cursors that no document holds have no largest value",
+			cursorField: "absent:missing",
+		},
+		{
+			name:        "a canceled read fails",
+			cursorField: "seq",
+			canceled:    true,
+			wantErr:     "failed to execute find max cursor values",
+		},
 	}
 	for _, tc := range testCases {
 		t.Run(tc.name, func(t *testing.T) {
@@ -137,7 +193,17 @@ func TestMongoFetchMaxCursorValues(t *testing.T) {
 				require.NoError(t, err)
 			}
 
-			gotPrimary, gotSecondary, err := m.FetchMaxCursorValues(t.Context(), stream)
+			ctx, cancel := context.WithCancel(t.Context())
+			defer cancel()
+			if tc.canceled {
+				cancel()
+			}
+
+			gotPrimary, gotSecondary, err := m.FetchMaxCursorValues(ctx, stream)
+			if tc.wantErr != "" {
+				require.ErrorContains(t, err, tc.wantErr)
+				return
+			}
 			require.NoError(t, err)
 			require.Equal(t, tc.wantPrimary, gotPrimary)
 			require.Equal(t, tc.wantSecondary, gotSecondary)

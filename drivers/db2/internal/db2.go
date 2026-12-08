@@ -74,6 +74,7 @@ func (d *DB2) Setup(ctx context.Context) error {
 	// Verify connection
 	ctx, cancel := context.WithTimeout(ctx, 30*time.Second)
 	defer cancel()
+	// TODO: go_ibm_db's connect ignores ctx, so a server that never answers (ssl against a plain port) hangs Setup past 30s
 	if err := client.PingContext(ctx); err != nil {
 		return fmt.Errorf("failed to ping db2: %w", err)
 	}

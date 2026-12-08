@@ -14,6 +14,7 @@ import (
 	"github.com/datazip-inc/olake/drivers/abstract"
 	"github.com/datazip-inc/olake/drivers/mysql/internal/binlog"
 	"github.com/datazip-inc/olake/types"
+	"github.com/datazip-inc/olake/utils"
 	"github.com/datazip-inc/olake/utils/testutils"
 	"github.com/datazip-inc/olake/utils/testutils/testhandler"
 	"github.com/go-mysql-org/go-mysql/mysql"
@@ -22,6 +23,10 @@ import (
 
 func TestMySQL_StreamChanges(t *testing.T) {
 	testutils.UseStateFile(t)
+	resumable := MySQLGlobalState{
+		ServerID: 1001,
+		State:    binlog.Binlog{Position: mysql.Position{Name: "mysql-bin.000001", Pos: 200}},
+	}
 	testCases := []struct {
 		name string
 		// metadataPos is the offset an unrelated server's checkpoint claims in our binlog file, which can be
@@ -29,7 +34,85 @@ func TestMySQL_StreamChanges(t *testing.T) {
 		metadataPos uint32
 		statements  []string
 		want        []abstract.CDCChange
+		// global is the saved source state of a case that fails before reading the binlog, with its metadata and config.
+		global   *types.GlobalState
+		metadata map[string]any
+		config   *Config
+		wantErr  string
 	}{
+		{
+			name:    "a missing source state fails",
+			wantErr: "invalid global state; state is missing",
+		},
+		{
+			name: "a source state that does not decode fails",
+			global: &types.GlobalState{
+				State: "not a state",
+			},
+			wantErr: "failed to unmarshal global state",
+		},
+		{
+			name: "a source state without a server id fails",
+			global: &types.GlobalState{
+				State: MySQLGlobalState{},
+			},
+			wantErr: "invalid global state; server_id is missing",
+		},
+		{
+			name: "metadata that is not text fails",
+			global: &types.GlobalState{
+				State: resumable,
+			},
+			metadata: map[string]any{
+				"orders": 42,
+			},
+			wantErr: "failed to typecast raw metadata state of type[int] to string",
+		},
+		{
+			name: "metadata that does not decode fails",
+			global: &types.GlobalState{
+				State: resumable,
+			},
+			metadata: map[string]any{
+				"orders": "{",
+			},
+			wantErr: "failed to unmarshal metadata state",
+		},
+		{
+			name: "a port outside the TCP range fails before the binlog is read",
+			global: &types.GlobalState{
+				State: resumable,
+			},
+			config: &Config{
+				Port: 70000,
+			},
+			wantErr: "invalid mysql port: 70000",
+		},
+		{
+			// The port is checked after the metadata, so failing on it shows the stream without metadata was passed over.
+			name: "a stream without saved metadata goes on to read the binlog",
+			global: &types.GlobalState{
+				State: resumable,
+			},
+			metadata: map[string]any{
+				"orders": nil,
+			},
+			config: &Config{
+				Port: 70000,
+			},
+			wantErr: "invalid mysql port: 70000",
+		},
+		{
+			name: "a TLS config that cannot be built fails before the binlog is read",
+			global: &types.GlobalState{
+				State: resumable,
+			},
+			config: &Config{
+				Port:             3306,
+				SSLConfiguration: &utils.SSLConfig{Mode: utils.SSLModeVerifyCA},
+			},
+			wantErr: "failed to build TLS config for binlog",
+		},
 		{
 			name:        "metadata behind",
 			metadataPos: 100,
@@ -74,6 +157,12 @@ func TestMySQL_StreamChanges(t *testing.T) {
 	}
 	for _, tc := range testCases {
 		t.Run(tc.name, func(t *testing.T) {
+			if tc.wantErr != "" {
+				m := &MySQL{config: tc.config, state: &types.State{RWMutex: &sync.RWMutex{}, Global: tc.global}}
+				_, err := m.StreamChanges(context.Background(), 0, tc.metadata, nil)
+				require.ErrorContains(t, err, tc.wantErr)
+				return
+			}
 			if tc.metadataPos != 0 {
 				state := MySQLGlobalState{
 					ServerID: 1001,

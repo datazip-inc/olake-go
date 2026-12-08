@@ -4,14 +4,101 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
+	"strings"
 	"testing"
 
 	"github.com/DATA-DOG/go-sqlmock"
 	"github.com/datazip-inc/olake/pkg/jdbc"
 	"github.com/datazip-inc/olake/types"
+	"github.com/datazip-inc/olake/utils"
+	"github.com/datazip-inc/olake/utils/testutils/sshtest"
+	"github.com/datazip-inc/olake/utils/testutils/testhandler"
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 )
+
+func TestDB2Setup(t *testing.T) {
+	bastion := sshtest.Bastion(t)
+
+	testCases := []struct {
+		name string
+		// configure turns the config of the shared database into the case's
+		configure func(config *Config)
+		// wantSchema is the connection's default schema, which a successful setup reads back
+		wantSchema string
+		wantErr    string
+	}{
+		{
+			name:       "valid credentials connect, with the user's schema as the default",
+			configure:  func(*Config) {},
+			wantSchema: "DB2INST1",
+		},
+		{
+			name: "jdbc url params reach the connection",
+			configure: func(config *Config) {
+				config.JDBCURLParams = map[string]string{"CurrentSchema": "OLAKE_PARAM"}
+			},
+			wantSchema: "OLAKE_PARAM",
+		},
+		{
+			name: "an ssh bastion tunnels the connection",
+			configure: func(config *Config) {
+				config.SSHConfig = bastion
+			},
+			wantSchema: "DB2INST1",
+		},
+		{
+			name: "a tunnel to a port the server does not listen on fails the ping",
+			configure: func(config *Config) {
+				config.SSHConfig = bastion
+				config.Port = 1
+			},
+			wantErr: "failed to ping db2",
+		},
+		{
+			name: "a wrong password fails the ping",
+			configure: func(config *Config) {
+				config.Password = "not-" + config.Password
+			},
+			wantErr: "failed to ping db2",
+		},
+		{
+			name: "an unreachable ssh bastion fails before connecting",
+			configure: func(config *Config) {
+				config.SSHConfig = &utils.SSHConfig{Host: testhandler.Host, Port: 1, Username: "olake", Password: "olake"}
+			},
+			wantErr: "failed to setup SSH connection",
+		},
+		{
+			name: "an invalid config fails before connecting",
+			configure: func(config *Config) {
+				config.Port = 0
+			},
+			wantErr: "invalid port number",
+		},
+	}
+
+	for _, tc := range testCases {
+		t.Run(tc.name, func(t *testing.T) {
+			config := testConfig(testhandler.New(t))
+			tc.configure(config)
+			driver := &DB2{config: config}
+			t.Cleanup(driver.CloseConnection)
+
+			err := driver.Setup(t.Context())
+
+			if tc.wantErr != "" {
+				require.ErrorContains(t, err, tc.wantErr)
+				assert.Nil(t, driver.client)
+				return
+			}
+			require.NoError(t, err)
+			var schema string
+			require.NoError(t, driver.client.QueryRowContext(t.Context(), "SELECT CURRENT SCHEMA FROM SYSIBM.SYSDUMMY1").Scan(&schema))
+			assert.Equal(t, tc.wantSchema, strings.TrimSpace(schema))
+		})
+	}
+}
 
 func TestDB2GetStreamNames(t *testing.T) {
 	listingErr := errors.New("SQL30081N: a communication error has been detected")
@@ -51,6 +138,13 @@ func TestDB2GetStreamNames(t *testing.T) {
 			},
 			wantErr: "error iterating over table rows",
 		},
+		{
+			name: "a table row without a schema fails discover",
+			expect: func(mock sqlmock.Sqlmock) {
+				mock.ExpectQuery(jdbc.DB2DiscoveryQuery()).WillReturnRows(sqlmock.NewRows([]string{"table_schema", "table_name"}).AddRow(nil, "ORDERS"))
+			},
+			wantErr: "failed to scan table row",
+		},
 	}
 
 	for _, tc := range testCases {
@@ -81,6 +175,8 @@ func TestDB2ProduceSchema(t *testing.T) {
 		name   string
 		ctx    context.Context
 		expect func(mock sqlmock.Sqlmock)
+		// statements create the table on the DB2 server instead, in the test's own schema
+		statements []string
 		// wantFields adds the columns the stream should have, each with its OLake type
 		wantFields      func(want *types.Stream)
 		wantPrimaryKeys []string
@@ -128,29 +224,91 @@ func TestDB2ProduceSchema(t *testing.T) {
 			wantCause: columnsErr,
 		},
 		{
+			name: "a column row without a name fails the schema",
+			ctx:  t.Context(),
+			expect: func(mock sqlmock.Sqlmock) {
+				mock.ExpectQuery(jdbc.DB2TableSchemaAndPrimaryKeysQuery()).WithArgs("SALES", "ORDERS").WillReturnRows(sqlmock.NewRows(columnFields).
+					AddRow(nil, "INTEGER", 4, 0, "N", nil))
+			},
+			wantErr: "failed to scan column",
+		},
+		{
 			name:      "a canceled discover reports the cancellation",
 			ctx:       canceled,
 			expect:    func(sqlmock.Sqlmock) {},
 			wantErr:   "failed to produce schema",
 			wantCause: context.Canceled,
 		},
+		{
+			name: "every DB2 column type the catalog reports maps to its OLake type",
+			ctx:  t.Context(),
+			statements: []string{
+				`CREATE TABLE "%[1]s".ORDERS (ID INTEGER NOT NULL PRIMARY KEY,
+					C_SMALLINT SMALLINT, C_BIGINT BIGINT, C_REAL REAL, C_DOUBLE DOUBLE, C_FLOAT FLOAT,
+					C_DECIMAL DECIMAL(10, 2), C_NUMERIC NUMERIC(5, 0), C_DECFLOAT DECFLOAT(16), C_BOOLEAN BOOLEAN NOT NULL,
+					C_CHAR CHAR(5), C_VARCHAR VARCHAR(20), C_LONG_VARCHAR LONG VARCHAR, C_CLOB CLOB(1K),
+					C_GRAPHIC GRAPHIC(3), C_VARGRAPHIC VARGRAPHIC(10), C_LONG_VARGRAPHIC LONG VARGRAPHIC, C_DBCLOB DBCLOB(1K),
+					C_BINARY BINARY(2), C_VARBINARY VARBINARY(8), C_BLOB BLOB(64), C_XML XML,
+					C_DATE DATE, C_TIME TIME, C_TIMESTAMP TIMESTAMP)`,
+			},
+			wantFields: func(want *types.Stream) {
+				want.UpsertField("ID", types.Int32, false, false)
+				want.UpsertField("C_SMALLINT", types.Int32, true, false)
+				want.UpsertField("C_BIGINT", types.Int64, true, false)
+				want.UpsertField("C_REAL", types.Float32, true, false)
+				want.UpsertField("C_DOUBLE", types.Float64, true, false)
+				want.UpsertField("C_FLOAT", types.Float64, true, false)
+				want.UpsertField("C_DECIMAL", types.NumericOf(10, 2), true, false)
+				want.UpsertField("C_NUMERIC", types.NumericOf(5, 0), true, false)
+				want.UpsertField("C_DECFLOAT", types.String, true, false)
+				want.UpsertField("C_BOOLEAN", types.Bool, false, false)
+				want.UpsertField("C_CHAR", types.String, true, false)
+				want.UpsertField("C_VARCHAR", types.String, true, false)
+				want.UpsertField("C_LONG_VARCHAR", types.String, true, false)
+				want.UpsertField("C_CLOB", types.String, true, false)
+				want.UpsertField("C_GRAPHIC", types.String, true, false)
+				want.UpsertField("C_VARGRAPHIC", types.String, true, false)
+				want.UpsertField("C_LONG_VARGRAPHIC", types.String, true, false)
+				want.UpsertField("C_DBCLOB", types.String, true, false)
+				want.UpsertField("C_BINARY", types.String, true, false)
+				want.UpsertField("C_VARBINARY", types.String, true, false)
+				want.UpsertField("C_BLOB", types.String, true, false)
+				want.UpsertField("C_XML", types.String, true, false)
+				want.UpsertField("C_DATE", types.Timestamp, true, false)
+				want.UpsertField("C_TIME", types.String, true, false)
+				want.UpsertField("C_TIMESTAMP", types.Timestamp, true, false)
+			},
+			wantPrimaryKeys: []string{"ID"},
+		},
 	}
 
 	for _, tc := range testCases {
 		t.Run(tc.name, func(t *testing.T) {
-			driver, mock := newStrictMockDB2(t)
-			tc.expect(mock)
+			var driver *DB2
+			id := streamID
+			if tc.statements != nil {
+				var schema string
+				driver, schema = testDB2(t)
+				execInSchema(t, driver, schema, tc.statements...)
+				id = types.StreamID{Namespace: schema, Name: streamID.Name}
+			} else {
+				var mock sqlmock.Sqlmock
+				driver, mock = newStrictMockDB2(t)
+				tc.expect(mock)
+			}
 
-			stream, err := driver.ProduceSchema(tc.ctx, streamID)
+			stream, err := driver.ProduceSchema(tc.ctx, id)
 
 			if tc.wantErr != "" {
 				require.ErrorContains(t, err, tc.wantErr)
-				require.ErrorIs(t, err, tc.wantCause)
+				if tc.wantCause != nil {
+					require.ErrorIs(t, err, tc.wantCause)
+				}
 				assert.Nil(t, stream)
 				return
 			}
 			require.NoError(t, err)
-			want := types.NewStream(streamID.Name, streamID.Namespace, &driver.config.Database)
+			want := types.NewStream(id.Name, id.Namespace, &driver.config.Database)
 			tc.wantFields(want)
 			wantSchema, err := json.Marshal(want.Schema)
 			require.NoError(t, err)

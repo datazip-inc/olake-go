@@ -569,6 +569,7 @@ func reformatID(v interface{}) (interface{}, error) {
 	case int32, int64, float64:
 		return t, nil
 	default:
+		// TODO: a date, bool, binData or object bound turns into text, so its chunk reads string _ids a string chunk already read
 		// fallback
 		return utils.ConvertToString(v), nil
 	}

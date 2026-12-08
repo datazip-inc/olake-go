@@ -18,6 +18,7 @@ import (
 	"github.com/datazip-inc/olake/drivers/mysql/internal/binlog"
 	"github.com/datazip-inc/olake/pkg/jdbc"
 	"github.com/datazip-inc/olake/types"
+	"github.com/datazip-inc/olake/utils"
 	"github.com/datazip-inc/olake/utils/testutils/testhandler"
 	"github.com/datazip-inc/olake/utils/typeutils"
 )
@@ -697,6 +698,21 @@ func TestMySQLSetup(t *testing.T) {
 				config.Host = ""
 			},
 			wantErr: "failed to validate config",
+		},
+		{
+			name: "a cdc config whose wait is not a number fails",
+			configure: func(config *Config) {
+				config.UpdateMethod = map[string]any{"initial_wait_time": "ten minutes"}
+			},
+			wantErr: "error unmarshalling from object",
+		},
+		{
+			// Nothing listens on port 1, so the bastion refuses the connection.
+			name: "a bastion that refuses the connection fails before the database is reached",
+			configure: func(config *Config) {
+				config.SSHConfig = &utils.SSHConfig{Host: testhandler.Host, Port: 1, Username: "olake", Password: "olake"}
+			},
+			wantErr: "failed to setup SSH connection",
 		},
 	}
 	for _, tc := range testCases {

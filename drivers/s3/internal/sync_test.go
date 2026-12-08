@@ -8,10 +8,17 @@ import (
 	"slices"
 	"sync"
 	"testing"
+	"time"
 
-	"github.com/datazip-inc/olake/types"
+	pq "github.com/parquet-go/parquet-go"
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
+
+	"github.com/datazip-inc/olake/constants"
+	"github.com/datazip-inc/olake/destination"
+	"github.com/datazip-inc/olake/drivers/s3/internal/pkg/parser"
+	"github.com/datazip-inc/olake/types"
+	"github.com/datazip-inc/olake/utils/testutils"
 )
 
 // TestGroupFilesIntoChunks tests the 2GB chunking logic
@@ -450,6 +457,25 @@ func TestCDCNotSupported(t *testing.T) {
 	})
 }
 
+// parquetUser is a row of the Parquet objects the tests read: one column per Go type the parser emits.
+type parquetUser struct {
+	ID      int32     `parquet:"id"`
+	Name    string    `parquet:"name"`
+	Score   float32   `parquet:"score"`
+	Created time.Time `parquet:"created,timestamp(millisecond)"`
+}
+
+// parquetObject encodes rows as the body of a Parquet object.
+func parquetObject(t *testing.T, rows ...parquetUser) []byte {
+	t.Helper()
+	var body bytes.Buffer
+	writer := pq.NewGenericWriter[parquetUser](&body)
+	_, err := writer.Write(rows)
+	require.NoError(t, err)
+	require.NoError(t, writer.Close())
+	return body.Bytes()
+}
+
 func TestS3ChunkIterator(t *testing.T) {
 	var zipped bytes.Buffer
 	writer := gzip.NewWriter(&zipped)
@@ -464,17 +490,31 @@ func TestS3ChunkIterator(t *testing.T) {
 		}
 		return restored
 	}
+	created := time.Date(2024, 1, 2, 3, 4, 5, 0, time.UTC)
+	alice := parquetObject(t, parquetUser{ID: 1, Name: "alice", Score: 1.5, Created: created})
+	parquetInMemory := func(config *Config) {
+		config.Parquet = &parser.ParquetConfig{StreamingEnabled: false}
+	}
+	xmlRows := func(config *Config) {
+		config.XML = &parser.XMLConfig{RowIdentifier: "user"}
+	}
 	testCases := []struct {
 		name        string
 		format      FileFormat
 		compression CompressionType
-		objects     map[string][]byte
+		// configure sets the format's options before Setup.
+		configure func(config *Config)
+		objects   map[string][]byte
 		// files are the chunk's files, by key below the test's folder.
 		files []string
 		// chunk makes the chunk's Min of the files' keys; unset, it is the keys as a fresh backfill makes it.
-		chunk   func(keys []string) any
-		want    []map[string]any
-		wantErr string
+		chunk         func(keys []string) any
+		normalization bool
+		canceled      bool
+		want          []map[string]any
+		// wantBytes is each record's data size, the sum of its values' sizes, before the cursor column is added.
+		wantBytes []int64
+		wantErr   string
 	}{
 		{
 			name:   "reads every record of the chunk's files in order",
@@ -489,14 +529,16 @@ func TestS3ChunkIterator(t *testing.T) {
 				{"id": float64(2), "name": nil},
 				{"id": float64(3), "name": "carol"},
 			},
+			wantBytes: []int64{13, 8, 13},
 		},
 		{
-			name:    "reads a chunk a resumed sync restored from state",
-			format:  FormatCSV,
-			objects: map[string][]byte{"users/a.csv": []byte("id,name\n1,alice\n")},
-			files:   []string{"users/a.csv"},
-			chunk:   restoredFromState,
-			want:    []map[string]any{{"id": float64(1), "name": "alice"}},
+			name:      "reads a chunk a resumed sync restored from state",
+			format:    FormatCSV,
+			objects:   map[string][]byte{"users/a.csv": []byte("id,name\n1,alice\n")},
+			files:     []string{"users/a.csv"},
+			chunk:     restoredFromState,
+			want:      []map[string]any{{"id": float64(1), "name": "alice"}},
+			wantBytes: []int64{13},
 		},
 		{
 			name:        "decompresses a gzip file",
@@ -505,13 +547,109 @@ func TestS3ChunkIterator(t *testing.T) {
 			objects:     map[string][]byte{"users/a.csv.gz": zipped.Bytes()},
 			files:       []string{"users/a.csv.gz"},
 			want:        []map[string]any{{"id": float64(1), "name": "alice"}},
+			wantBytes:   []int64{13},
 		},
 		{
-			name:    "skips a file deleted after discovery",
+			name:      "skips a file deleted after discovery",
+			format:    FormatCSV,
+			objects:   map[string][]byte{"users/a.csv": []byte("id,name\n1,alice\n")},
+			files:     []string{"users/gone.csv", "users/a.csv"},
+			want:      []map[string]any{{"id": float64(1), "name": "alice"}},
+			wantBytes: []int64{13},
+		},
+		{
+			name:   "reads a JSON lines file with nested values",
+			format: FormatJSON,
+			objects: map[string][]byte{
+				"users/a.jsonl": []byte(`{"id":1,"name":"alice","tags":["a","bc"],"address":{"city":"paris"},"active":true}` + "\n"),
+			},
+			files: []string{"users/a.jsonl"},
+			want: []map[string]any{
+				{"id": float64(1), "name": "alice", "tags": []any{"a", "bc"}, "address": map[string]any{"city": "paris"}, "active": true},
+			},
+			wantBytes: []int64{22},
+		},
+		{
+			name:      "reads a Parquet file through ranged reads",
+			format:    FormatParquet,
+			objects:   map[string][]byte{"users/a.parquet": alice},
+			files:     []string{"users/a.parquet"},
+			want:      []map[string]any{{"id": int32(1), "name": "alice", "score": float32(1.5), "created": created}},
+			wantBytes: []int64{21},
+		},
+		{
+			name:      "reads a Parquet file whole when streaming is off",
+			format:    FormatParquet,
+			configure: parquetInMemory,
+			objects:   map[string][]byte{"users/a.parquet": alice},
+			files:     []string{"users/a.parquet"},
+			want:      []map[string]any{{"id": int32(1), "name": "alice", "score": float32(1.5), "created": created}},
+			wantBytes: []int64{21},
+		},
+		{
+			name:      "skips a Parquet file deleted after discovery",
+			format:    FormatParquet,
+			objects:   map[string][]byte{"users/a.parquet": alice},
+			files:     []string{"users/gone.parquet", "users/a.parquet"},
+			want:      []map[string]any{{"id": int32(1), "name": "alice", "score": float32(1.5), "created": created}},
+			wantBytes: []int64{21},
+		},
+		{
+			name:          "reads a record per row element of an XML file when normalization is on",
+			format:        FormatXML,
+			configure:     xmlRows,
+			objects:       map[string][]byte{"users/a.xml": []byte(`<user id="1"><name>alice</name></user>`)},
+			files:         []string{"users/a.xml"},
+			normalization: true,
+			want:          []map[string]any{{"_id": "1", "name": "alice"}},
+			wantBytes:     []int64{6},
+		},
+		{
+			name:      "reads an XML file as one record when normalization is off",
+			format:    FormatXML,
+			configure: xmlRows,
+			objects:   map[string][]byte{"users/a.xml": []byte(`<user id="1"><name>alice</name></user>`)},
+			files:     []string{"users/a.xml"},
+			want:      []map[string]any{{"user": map[string]any{"_id": "1", "name": "alice"}}},
+			wantBytes: []int64{6},
+		},
+		{
+			name:     "a canceled sync fails instead of skipping the file",
+			format:   FormatCSV,
+			objects:  map[string][]byte{"users/a.csv": []byte("id,name\n1,alice\n")},
+			files:    []string{"users/a.csv"},
+			canceled: true,
+			wantErr:  "failed to get reader",
+		},
+		{
+			name:      "a canceled sync fails a Parquet file read whole instead of skipping it",
+			format:    FormatParquet,
+			configure: parquetInMemory,
+			objects:   map[string][]byte{"users/a.parquet": alice},
+			files:     []string{"users/a.parquet"},
+			canceled:  true,
+			wantErr:   "failed to get reader",
+		},
+		{
+			name:        "a gzip file that is not gzip fails",
+			format:      FormatCSV,
+			compression: CompressionGzip,
+			objects: map[string][]byte{
+				"users/a.csv":    []byte("id\n1\n"),
+				"users/b.csv.gz": []byte("id\n2\n"),
+			},
+			files:   []string{"users/a.csv", "users/b.csv.gz"},
+			wantErr: "failed to get reader",
+		},
+		{
+			name:    "a restored chunk holding a key that is not text fails",
 			format:  FormatCSV,
-			objects: map[string][]byte{"users/a.csv": []byte("id,name\n1,alice\n")},
-			files:   []string{"users/gone.csv", "users/a.csv"},
-			want:    []map[string]any{{"id": float64(1), "name": "alice"}},
+			objects: map[string][]byte{"users/a.csv": []byte("id\n1\n")},
+			files:   []string{"users/a.csv"},
+			chunk: func(keys []string) any {
+				return []any{keys[0], 5}
+			},
+			wantErr: "invalid file key type in chunk",
 		},
 		{
 			name:    "a chunk that holds no file keys fails",
@@ -539,12 +677,17 @@ func TestS3ChunkIterator(t *testing.T) {
 			t.Parallel()
 			config, lastModified := sourceFolder(t, tc.format, tc.objects)
 			config.Compression = tc.compression
+			if tc.configure != nil {
+				tc.configure(config)
+			}
 			s := &S3{config: config}
 			require.NoError(t, s.Setup(t.Context()))
 			_, err := s.GetStreamNames(t.Context())
 			require.NoError(t, err)
 			stream, err := s.ProduceSchema(t.Context(), types.StreamID{Namespace: "s3", Name: "users"})
 			require.NoError(t, err)
+			configured := stream.Wrap(0)
+			configured.StreamMetadata.Normalization = &tc.normalization
 			keys := make([]string, len(tc.files))
 			for i, file := range tc.files {
 				keys[i] = config.PathPrefix + "/" + file
@@ -553,11 +696,241 @@ func TestS3ChunkIterator(t *testing.T) {
 			if tc.chunk != nil {
 				chunk.Min = tc.chunk(keys)
 			}
+			ctx := t.Context()
+			if tc.canceled {
+				var cancel context.CancelFunc
+				ctx, cancel = context.WithCancel(ctx)
+				cancel()
+			}
 
 			var got []map[string]any
-			err = s.ChunkIterator(t.Context(), stream.Wrap(0), chunk, func(_ context.Context, record map[string]any, _ int64) error {
+			var gotBytes []int64
+			err = s.ChunkIterator(ctx, configured, chunk, func(_ context.Context, record map[string]any, recordBytes int64) error {
 				// Each record carries the last-modified time of a file of the chunk, the cursor of an incremental sync.
 				assert.Contains(t, slices.Collect(maps.Values(lastModified)), record[lastModifiedField])
+				delete(record, lastModifiedField)
+				got = append(got, record)
+				gotBytes = append(gotBytes, recordBytes)
+				return nil
+			})
+			if tc.wantErr != "" {
+				require.ErrorContains(t, err, tc.wantErr)
+				return
+			}
+			require.NoError(t, err)
+			require.Equal(t, tc.want, got)
+			require.Equal(t, tc.wantBytes, gotBytes)
+		})
+	}
+}
+
+// chunkTestDestination is the fake destination TestS3GetOrSplitChunks builds its WriterPool on.
+const chunkTestDestination types.DestinationType = "s3-chunk-test"
+
+// checkOnlyWriter passes the pool's destination check; chunking writes nothing.
+type checkOnlyWriter struct{ destination.Writer }
+
+func (checkOnlyWriter) Check(context.Context) error { return nil }
+
+func TestS3GetOrSplitChunks(t *testing.T) {
+	destination.RegisteredWriters[chunkTestDestination] = func(any) (destination.Writer, func(context.Context), error) {
+		return checkOnlyWriter{}, nil, nil
+	}
+	t.Cleanup(func() { delete(destination.RegisteredWriters, chunkTestDestination) })
+	target := constants.EffectiveParquetSize
+	testCases := []struct {
+		name string
+		// files are the stream's files as discovery found them.
+		files []FileObject
+		want  []types.Chunk
+	}{
+		{
+			name: "groups a stream's small files into one chunk",
+			files: []FileObject{
+				{FileKey: "users/a.csv", Size: 1024},
+				{FileKey: "users/b.csv", Size: 2048},
+			},
+			want: []types.Chunk{
+				{Min: []string{"users/a.csv", "users/b.csv"}, Max: int64(3072)},
+			},
+		},
+		{
+			name: "starts a new chunk before the files pass the chunk target size",
+			files: []FileObject{
+				{FileKey: "users/a.csv", Size: target / 2},
+				{FileKey: "users/b.csv", Size: target/2 + 1},
+			},
+			want: []types.Chunk{
+				{Min: []string{"users/a.csv"}, Max: target / 2},
+				{Min: []string{"users/b.csv"}, Max: target/2 + 1},
+			},
+		},
+		{
+			name: "gives a file of the chunk target size a chunk of its own",
+			files: []FileObject{
+				{FileKey: "users/a.csv", Size: 10},
+				{FileKey: "users/big.csv", Size: target},
+				{FileKey: "users/b.csv", Size: 20},
+			},
+			want: []types.Chunk{
+				{Min: []string{"users/a.csv"}, Max: int64(10)},
+				{Min: []string{"users/big.csv"}, Max: target},
+				{Min: []string{"users/b.csv"}, Max: int64(20)},
+			},
+		},
+		{
+			name:  "a stream without files has no chunks",
+			files: nil,
+			want:  []types.Chunk{},
+		},
+	}
+	for _, tc := range testCases {
+		t.Run(tc.name, func(t *testing.T) {
+			pool, err := destination.NewWriterPool(t.Context(), &types.WriterConfig{Type: chunkTestDestination}, nil, 1)
+			require.NoError(t, err)
+			s := &S3{discoveredFiles: map[string][]FileObject{"users": tc.files}}
+
+			chunks, err := s.GetOrSplitChunks(t.Context(), pool, types.NewStream("users", "s3", nil).Wrap(0))
+			require.NoError(t, err)
+			require.ElementsMatch(t, tc.want, chunks.Array())
+			// The pool counts files, not rows: an S3 stream's row count is unknown until its files are read.
+			require.Equal(t, int64(len(tc.files)), pool.GetStats().TotalRecordsToSync.Load())
+		})
+	}
+}
+
+// unconfiguredStream is a stream that is not the catalog's *types.ConfiguredStream.
+type unconfiguredStream struct{ types.StreamInterface }
+
+func TestS3StreamIncrementalChanges(t *testing.T) {
+	testutils.UseStateFile(t)
+	users := map[string][]byte{
+		"users/a.csv": []byte("id,name\n1,alice\n"),
+		"users/b.csv": []byte("id,name\n2,bob\n"),
+	}
+	beforeEveryFile := func([]string) any {
+		return "2000-01-01T00:00:00Z"
+	}
+	testCases := []struct {
+		name    string
+		objects map[string][]byte
+		// stream renames the discovered stream to one discovery found no files for.
+		stream      string
+		cursorField string
+		// cursor is the cursor state holds, given the files' last-modified times; unset, state holds none.
+		cursor func(lastModified []string) any
+		// wrap hands the driver something other than the catalog's configured stream.
+		wrap     func(stream *types.ConfiguredStream) types.StreamInterface
+		canceled bool
+		want     []map[string]any
+		wantErr  string
+	}{
+		{
+			name:        "reads the files modified after the cursor",
+			objects:     users,
+			cursorField: lastModifiedField,
+			cursor:      beforeEveryFile,
+			want: []map[string]any{
+				{"id": float64(1), "name": "alice"},
+				{"id": float64(2), "name": "bob"},
+			},
+		},
+		{
+			name:        "reads nothing when no file is newer than the cursor",
+			objects:     users,
+			cursorField: lastModifiedField,
+			cursor: func(lastModified []string) any {
+				return slices.Max(lastModified)
+			},
+		},
+		{
+			name:    "reads nothing for a stream without a cursor field",
+			objects: users,
+			cursor:  beforeEveryFile,
+		},
+		{
+			name:        "reads nothing while state holds no cursor",
+			objects:     users,
+			cursorField: lastModifiedField,
+		},
+		{
+			name:        "reads nothing for a cursor that is not a timestamp",
+			objects:     users,
+			cursorField: lastModifiedField,
+			cursor: func([]string) any {
+				return float64(5)
+			},
+		},
+		{
+			name:        "reads nothing for a stream that is not a configured stream",
+			objects:     users,
+			cursorField: lastModifiedField,
+			cursor:      beforeEveryFile,
+			wrap: func(stream *types.ConfiguredStream) types.StreamInterface {
+				return unconfiguredStream{stream}
+			},
+		},
+		{
+			name:        "reads nothing for a stream discovery found no files for",
+			objects:     users,
+			stream:      "orders",
+			cursorField: lastModifiedField,
+			cursor:      beforeEveryFile,
+		},
+		{
+			name:        "a canceled sync stops before reading a file",
+			objects:     users,
+			cursorField: lastModifiedField,
+			cursor:      beforeEveryFile,
+			canceled:    true,
+			wantErr:     "context canceled",
+		},
+		{
+			name: "a file that does not parse fails the sync",
+			objects: map[string][]byte{
+				"users/a.csv": []byte("id\n1\n"),
+				"users/b.csv": []byte("id\nx\n"),
+			},
+			cursorField: lastModifiedField,
+			cursor:      beforeEveryFile,
+			wantErr:     "failed to process incremental file",
+		},
+	}
+	for _, tc := range testCases {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+			config, lastModified := sourceFolder(t, FormatCSV, tc.objects)
+			s := &S3{config: config}
+			require.NoError(t, s.Setup(t.Context()))
+			_, err := s.GetStreamNames(t.Context())
+			require.NoError(t, err)
+			stream, err := s.ProduceSchema(t.Context(), types.StreamID{Namespace: "s3", Name: "users"})
+			require.NoError(t, err)
+			if tc.stream != "" {
+				stream.Name = tc.stream
+			}
+			configured := stream.Wrap(0)
+			configured.StreamMetadata.CursorField = tc.cursorField
+			state := &types.State{RWMutex: &sync.RWMutex{}, Type: types.StreamType}
+			times := slices.Collect(maps.Values(lastModified))
+			if tc.cursor != nil {
+				state.SetCursor(configured, lastModifiedField, tc.cursor(times))
+			}
+			s.SetupState(state)
+			var input types.StreamInterface = configured
+			if tc.wrap != nil {
+				input = tc.wrap(configured)
+			}
+			ctx := t.Context()
+			if tc.canceled {
+				var cancel context.CancelFunc
+				ctx, cancel = context.WithCancel(ctx)
+				cancel()
+			}
+
+			var got []map[string]any
+			err = s.StreamIncrementalChanges(ctx, input, func(_ context.Context, record map[string]any, _ int64) error {
+				assert.Contains(t, times, record[lastModifiedField])
 				delete(record, lastModifiedField)
 				got = append(got, record)
 				return nil

@@ -4,6 +4,7 @@ import (
 	"context"
 	"encoding/base64"
 	"encoding/json"
+	"errors"
 	"slices"
 	"sync"
 	"testing"
@@ -186,7 +187,12 @@ func TestKafkaStreamChanges(t *testing.T) {
 		framed     [][]byte
 		// metadata is what the destination committed for the stream, handed to StreamChanges.
 		metadata any
-		want     []abstract.CDCChange
+		// callbackErr is what the destination returns for every change.
+		callbackErr error
+		canceled    bool
+		// canceledMidStream cancels the sync as the first change reaches the destination.
+		canceledMidStream bool
+		want              []abstract.CDCChange
 		// wantCommitted is the offset the consumer group has committed once the sync ends.
 		wantCommitted int64
 		wantErr       string
@@ -330,6 +336,82 @@ func TestKafkaStreamChanges(t *testing.T) {
 			wantCommitted: 1,
 		},
 		{
+			name:      "a tombstone of a field upsert appends a row of its key",
+			messages:  [][]byte{nil},
+			keys:      [][]byte{userKey},
+			dedupKeys: []string{"id"},
+			want: []abstract.CDCChange{
+				{
+					Kind:         "create",
+					Data:         map[string]any{Partition: int32(0), Offset: int64(0), Key: storedUserKey},
+					ExtraColumns: map[string]any{constants.OlakeID: storedUserKey},
+				},
+			},
+			wantCommitted: 1,
+		},
+		{
+			name:          "skips a keyed message of an upsert whose value is not JSON",
+			messages:      [][]byte{[]byte("not json")},
+			keys:          [][]byte{userKey},
+			dedupKeys:     []string{Key},
+			wantCommitted: 1,
+		},
+		{
+			name:          "skips a message whose registered schema is not a record",
+			schemaType:    "AVRO",
+			schema:        `{"type":"enum","name":"color","symbols":["RED","GREEN"]}`,
+			framed:        [][]byte{[]byte(`"RED"`)},
+			wantCommitted: 1,
+		},
+		{
+			name:        "a message the destination cannot write stops the stream",
+			messages:    [][]byte{alice},
+			callbackErr: errors.New("destination rejected the change"),
+			wantErr:     "destination rejected the change",
+		},
+		{
+			name:        "an upsert the destination cannot write stops the stream",
+			messages:    [][]byte{alice},
+			dedupKeys:   []string{"id"},
+			callbackErr: errors.New("destination rejected the change"),
+			wantErr:     "destination rejected the change",
+		},
+		{
+			name:        "a delete the destination cannot write stops the stream",
+			messages:    [][]byte{nil},
+			keys:        [][]byte{userKey},
+			dedupKeys:   []string{Key},
+			callbackErr: errors.New("destination rejected the change"),
+			wantErr:     "destination rejected the change",
+		},
+		{
+			name:        "a tombstone row the destination cannot write stops the stream",
+			messages:    [][]byte{nil},
+			keys:        [][]byte{userKey},
+			dedupKeys:   []string{"id"},
+			callbackErr: errors.New("destination rejected the change"),
+			wantErr:     "destination rejected the change",
+		},
+		{
+			name:        "an unkeyed row of a key upsert the destination cannot write stops the stream",
+			messages:    [][]byte{alice},
+			dedupKeys:   []string{Key},
+			callbackErr: errors.New("destination rejected the change"),
+			wantErr:     "destination rejected the change",
+		},
+		{
+			name:              "stops reading once the sync is canceled",
+			messages:          [][]byte{alice, bob},
+			canceledMidStream: true,
+			wantErr:           context.Canceled.Error(),
+		},
+		{
+			name:     "fails when the broker cannot be asked which partitions the reader holds",
+			messages: [][]byte{alice},
+			canceled: true,
+			wantErr:  "get assigned partitions failed",
+		},
+		{
 			name:     "reads a framed message without a schema registry as the JSON after its header",
 			messages: [][]byte{append([]byte{0, 0, 0, 0, 1}, alice...)},
 			want: []abstract.CDCChange{
@@ -368,12 +450,21 @@ func TestKafkaStreamChanges(t *testing.T) {
 				metadataStates = map[string]any{stream.ID(): tc.metadata}
 			}
 
+			ctx, cancel := context.WithCancel(t.Context())
+			defer cancel()
+			if tc.canceled {
+				cancel()
+			}
+
 			var got []abstract.CDCChange
-			_, err := k.StreamChanges(t.Context(), 0, metadataStates, func(_ context.Context, change abstract.CDCChange) error {
+			_, err := k.StreamChanges(ctx, 0, metadataStates, func(_ context.Context, change abstract.CDCChange) error {
 				// the broker stamps the time it appended the message
 				delete(change.Data, KafkaTimestamp)
 				got = append(got, abstract.CDCChange{Kind: change.Kind, Data: change.Data, ExtraColumns: change.ExtraColumns})
-				return nil
+				if tc.canceledMidStream {
+					cancel()
+				}
+				return tc.callbackErr
 			})
 			if tc.wantErr != "" {
 				require.ErrorContains(t, err, tc.wantErr)
@@ -386,6 +477,131 @@ func TestKafkaStreamChanges(t *testing.T) {
 			require.NoError(t, err)
 			committed, _ := offsets.Lookup(topic, 0)
 			require.Equal(t, tc.wantCommitted, committed.At)
+		})
+	}
+}
+
+func TestKafkaChangeStreamConfig(t *testing.T) {
+	testCases := []struct {
+		name           string
+		wantSequential bool
+		wantParallel   bool
+		wantConcurrent bool
+	}{
+		{
+			name:         "reads the partitions through parallel change streams",
+			wantParallel: true,
+		},
+	}
+	for _, tc := range testCases {
+		t.Run(tc.name, func(t *testing.T) {
+			sequential, parallel, concurrent := (&Kafka{}).ChangeStreamConfig()
+			require.Equal(t, tc.wantSequential, sequential)
+			require.Equal(t, tc.wantParallel, parallel)
+			require.Equal(t, tc.wantConcurrent, concurrent)
+		})
+	}
+}
+
+func TestKafkaPreCDC(t *testing.T) {
+	testutils.UseStateFile(t)
+	testCases := []struct {
+		name string
+		// noStreams starts CDC without any stream.
+		noStreams bool
+		// savedGroup stores the test's consumer group in the global state, with none in the config.
+		savedGroup bool
+		canceled   bool
+		wantErr    string
+	}{
+		{
+			name:      "fails without streams",
+			noStreams: true,
+			wantErr:   "no valid streams found for CDC",
+		},
+		{
+			name:       "resumes with the consumer group the state saved",
+			savedGroup: true,
+		},
+		{
+			name:     "fails when the broker cannot be asked for the group's consumers",
+			canceled: true,
+			wantErr:  "failed to remove existing consumers",
+		},
+	}
+	for _, tc := range testCases {
+		t.Run(tc.name, func(t *testing.T) {
+			h := testhandler.New(t)
+			config := testConfig(h)
+			topic := h.Database(kafkatest.Source)
+			k := &Kafka{config: config}
+			require.NoError(t, k.Setup(t.Context()))
+			t.Cleanup(func() { _ = k.Close() })
+			require.NoError(t, k.client.ProduceSync(t.Context(), &kgo.Record{Topic: topic, Value: []byte(`{"id":1}`)}).FirstErr())
+			state := &types.State{RWMutex: &sync.RWMutex{}, Type: types.GlobalType}
+			k.SetupState(state)
+			if tc.savedGroup {
+				state.SetGlobal(map[string]any{"consumer_group_id": config.ConsumerGroupID})
+				config.ConsumerGroupID = ""
+			}
+			var streams []types.StreamInterface
+			if !tc.noStreams {
+				streams = []types.StreamInterface{types.NewStream(topic, "topics", nil).Wrap(0)}
+			}
+
+			ctx, cancel := context.WithCancel(t.Context())
+			defer cancel()
+			if tc.canceled {
+				cancel()
+			}
+
+			err := k.PreCDC(ctx, streams)
+			if tc.wantErr != "" {
+				require.ErrorContains(t, err, tc.wantErr)
+				return
+			}
+			require.NoError(t, err)
+			require.Equal(t, topic, k.consumerGroupID)
+		})
+	}
+}
+
+func TestKafkaPostCDC(t *testing.T) {
+	testCases := []struct {
+		name     string
+		canceled bool
+		wantErr  error
+	}{
+		{
+			name: "commits nothing when the reader read nothing",
+		},
+		{
+			name:     "fails once the sync is canceled",
+			canceled: true,
+			wantErr:  context.Canceled,
+		},
+	}
+	for _, tc := range testCases {
+		t.Run(tc.name, func(t *testing.T) {
+			h := testhandler.New(t)
+			k := &Kafka{config: testConfig(h)}
+			require.NoError(t, k.Setup(t.Context()))
+			t.Cleanup(func() { _ = k.Close() })
+			topic := h.Database(kafkatest.Source)
+			require.NoError(t, k.client.ProduceSync(t.Context(), &kgo.Record{Topic: topic, Value: []byte(`{"id":1}`)}).FirstErr())
+			k.SetupState(&types.State{RWMutex: &sync.RWMutex{}, Type: types.GlobalType})
+			require.NoError(t, k.PreCDC(t.Context(), []types.StreamInterface{types.NewStream(topic, "topics", nil).Wrap(0)}))
+			ctx, cancel := context.WithCancel(t.Context())
+			defer cancel()
+			if tc.canceled {
+				cancel()
+			}
+
+			require.ErrorIs(t, k.PostCDC(ctx, 0), tc.wantErr)
+			offsets, err := kadm.NewClient(k.client).FetchOffsets(t.Context(), topic)
+			require.NoError(t, err)
+			_, committed := offsets.Lookup(topic, 0)
+			require.False(t, committed)
 		})
 	}
 }

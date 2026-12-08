@@ -4,6 +4,9 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
+	"io"
+	"net/http"
+	"net/http/httptest"
 	"os"
 	"os/exec"
 	"path/filepath"
@@ -419,6 +422,9 @@ func TestStatsLogger(t *testing.T) {
 		syncedRecords int64
 		bytesRead     int64
 		wantEstimate  bool
+		// storageMode is OLAKE_STORAGE_MODE for the run; wantLogged is a line the log must hold
+		storageMode string
+		wantLogged  string
 	}{
 		{
 			name:          "progress with records left has an estimate",
@@ -444,11 +450,22 @@ func TestStatsLogger(t *testing.T) {
 			bytesRead:     512,
 			wantEstimate:  false,
 		},
+		{
+			name:          "an S3 job keeps the local stats when their upload fails",
+			threads:       2,
+			recordsToSync: 100,
+			syncedRecords: 40,
+			bytesRead:     1024,
+			wantEstimate:  true,
+			storageMode:   constants.StorageModeS3,
+			wantLogged:    "failed to upload stats.json: s3 storage not initialized",
+		},
 	}
 
 	for _, tc := range testCases {
 		t.Run(tc.name, func(t *testing.T) {
 			configFolder, stdout := initLoggerForTest(t, true)
+			t.Setenv(constants.EnvStorageMode, tc.storageMode)
 			ctx, cancel := context.WithCancel(context.Background())
 			defer cancel()
 
@@ -466,6 +483,7 @@ func TestStatsLogger(t *testing.T) {
 				return strings.Contains(stdout(), "Monitoring stopped")
 			}, 5*time.Second, 20*time.Millisecond)
 
+			assert.Contains(t, stdout(), tc.wantLogged)
 			assert.Equal(t, float64(tc.threads), stats["Writer Threads"])
 			assert.Equal(t, float64(tc.syncedRecords), stats["Synced Records"])
 			assert.Equal(t, float64(tc.bytesRead), stats["Bytes Read"])
@@ -530,6 +548,290 @@ func TestSetupAndStartProcess(t *testing.T) {
 				assert.ErrorContains(t, err, tc.wantErrContains)
 			default:
 				require.NoError(t, err)
+			}
+		})
+	}
+}
+
+// printedForTest returns what write prints to os.Stdout.
+func printedForTest(t *testing.T, write func()) string {
+	t.Helper()
+	stdoutPath := filepath.Join(t.TempDir(), "printed.txt")
+	stdout, err := os.Create(stdoutPath)
+	require.NoError(t, err)
+	previousStdout := os.Stdout
+	os.Stdout = stdout
+	write()
+	os.Stdout = previousStdout
+	require.NoError(t, stdout.Close())
+	data, err := os.ReadFile(stdoutPath)
+	require.NoError(t, err)
+	return string(data)
+}
+
+func TestLogRequest(t *testing.T) {
+	testCases := []struct {
+		name         string
+		method       string
+		target       string
+		body         string
+		wantContains []string
+	}{
+		{
+			name:         "prints the request line, host and body",
+			method:       http.MethodPost,
+			target:       "http://catalog.internal/v1/namespaces",
+			body:         `{"namespace":["olake"]}`,
+			wantContains: []string{"POST /v1/namespaces HTTP/1.1", "Host: catalog.internal", `{"namespace":["olake"]}`},
+		},
+		{
+			name:         "a request without a body",
+			method:       http.MethodGet,
+			target:       "http://catalog.internal/v1/config",
+			wantContains: []string{"GET /v1/config HTTP/1.1", "Host: catalog.internal"},
+		},
+	}
+
+	for _, tc := range testCases {
+		t.Run(tc.name, func(t *testing.T) {
+			req, err := http.NewRequest(tc.method, tc.target, strings.NewReader(tc.body))
+			require.NoError(t, err)
+
+			printed := printedForTest(t, func() { LogRequest(req) })
+
+			for _, want := range tc.wantContains {
+				assert.Contains(t, printed, want)
+			}
+		})
+	}
+}
+
+func TestLogResponse(t *testing.T) {
+	testCases := []struct {
+		name         string
+		status       int
+		body         string
+		wantContains []string
+	}{
+		{
+			name:         "prints the status line and body",
+			status:       http.StatusOK,
+			body:         `{"defaults":{}}`,
+			wantContains: []string{"HTTP/1.1 200 OK", `{"defaults":{}}`},
+		},
+		{
+			name:         "an error status",
+			status:       http.StatusServiceUnavailable,
+			body:         "catalog restarting",
+			wantContains: []string{"HTTP/1.1 503 Service Unavailable", "catalog restarting"},
+		},
+	}
+
+	for _, tc := range testCases {
+		t.Run(tc.name, func(t *testing.T) {
+			recorder := httptest.NewRecorder()
+			recorder.WriteHeader(tc.status)
+			_, err := io.WriteString(recorder, tc.body)
+			require.NoError(t, err)
+
+			printed := printedForTest(t, func() { LogResponse(recorder.Result()) })
+
+			for _, want := range tc.wantContains {
+				assert.Contains(t, printed, want)
+			}
+		})
+	}
+}
+
+func TestFileLogger(t *testing.T) {
+	testCases := []struct {
+		name         string
+		configFolder bool
+		wantErr      string
+	}{
+		{
+			name:         "writes the content as JSON in the config folder",
+			configFolder: true,
+		},
+		{
+			name:    "no config folder",
+			wantErr: "config folder is not set",
+		},
+	}
+
+	for _, tc := range testCases {
+		t.Run(tc.name, func(t *testing.T) {
+			folder := ""
+			if tc.configFolder {
+				folder = t.TempDir()
+			}
+			previousFolder := viper.Get(constants.ConfigFolder)
+			viper.Set(constants.ConfigFolder, folder)
+			t.Cleanup(func() { viper.Set(constants.ConfigFolder, previousFolder) })
+
+			err := FileLogger(map[string]int{"Synced Records": 40}, "stats", ".json")
+
+			if tc.wantErr != "" {
+				require.EqualError(t, err, tc.wantErr)
+				return
+			}
+			require.NoError(t, err)
+			written, err := os.ReadFile(filepath.Join(folder, "stats.json"))
+			require.NoError(t, err)
+			assert.JSONEq(t, `{"Synced Records":40}`, string(written))
+		})
+	}
+}
+
+func TestFileLoggerWithPath(t *testing.T) {
+	testCases := []struct {
+		name     string
+		content  any
+		previous string
+		file     string
+		want     string
+		wantErr  string
+	}{
+		{
+			name:     "replaces what the file held",
+			content:  map[string]string{"state": "new"},
+			previous: `{"state":"older and longer"}`,
+			file:     "state.json",
+			want:     `{"state":"new"}`,
+		},
+		{
+			name:    "no path",
+			content: map[string]string{"state": "new"},
+			wantErr: "path is not set",
+		},
+		{
+			name:    "content that has no JSON form",
+			content: make(chan int),
+			file:    "state.json",
+			wantErr: "failed to marshal content",
+		},
+		{
+			name:    "a folder that does not exist",
+			content: map[string]string{"state": "new"},
+			file:    filepath.Join("missing", "state.json"),
+			wantErr: "failed to create or open file",
+		},
+	}
+
+	for _, tc := range testCases {
+		t.Run(tc.name, func(t *testing.T) {
+			path := ""
+			if tc.file != "" {
+				path = filepath.Join(t.TempDir(), tc.file)
+			}
+			if tc.previous != "" {
+				require.NoError(t, os.WriteFile(path, []byte(tc.previous), 0o600))
+			}
+
+			err := FileLoggerWithPath(tc.content, path)
+
+			if tc.wantErr != "" {
+				require.ErrorContains(t, err, tc.wantErr)
+				return
+			}
+			require.NoError(t, err)
+			written, err := os.ReadFile(path)
+			require.NoError(t, err)
+			assert.Equal(t, tc.want, string(written))
+		})
+	}
+}
+
+func TestFormatBytes(t *testing.T) {
+	testCases := []struct {
+		name  string
+		bytes int64
+		want  string
+	}{
+		{
+			name:  "under a kilobyte stays in bytes",
+			bytes: 1023,
+			want:  "1023 B",
+		},
+		{
+			name:  "exactly a kilobyte",
+			bytes: 1024,
+			want:  "1.00 KB",
+		},
+		{
+			name:  "a fraction of a megabyte",
+			bytes: 1536 * 1024,
+			want:  "1.50 MB",
+		},
+		{
+			name:  "gigabytes",
+			bytes: 5 * 1024 * 1024 * 1024,
+			want:  "5.00 GB",
+		},
+		{
+			name:  "terabytes",
+			bytes: 2 * 1024 * 1024 * 1024 * 1024,
+			want:  "2.00 TB",
+		},
+	}
+
+	for _, tc := range testCases {
+		t.Run(tc.name, func(t *testing.T) {
+			assert.Equal(t, tc.want, FormatBytes(tc.bytes))
+		})
+	}
+}
+
+func TestProcessOutputReaderStartReading(t *testing.T) {
+	testCases := []struct {
+		name    string
+		isError bool
+		lines   []string
+		// wantLevels is each line's log level, in order
+		wantLevels []string
+	}{
+		{
+			name:       "plain output logs as info",
+			lines:      []string{"catalog loaded", "Server started on port 50051"},
+			wantLevels: []string{"info", "info"},
+		},
+		{
+			name:       "an exception and its stack trace log as errors, and the next line as info again",
+			lines:      []string{"java.lang.IllegalStateException: boom", "\tat io.olake.Writer.flush(Writer.java:42)", "retrying"},
+			wantLevels: []string{"error", "error", "info"},
+		},
+		{
+			name:       "an error reader logs every line as an error",
+			isError:    true,
+			lines:      []string{"picked up JAVA_TOOL_OPTIONS"},
+			wantLevels: []string{"error"},
+		},
+	}
+
+	for _, tc := range testCases {
+		t.Run(tc.name, func(t *testing.T) {
+			_, stdout := initLoggerForTest(t, true)
+			reader, writer, err := NewProcessLogger("iceberg-writer", tc.isError)
+			require.NoError(t, err)
+
+			reader.StartReading()
+			_, err = io.WriteString(writer, strings.Join(tc.lines, "\n")+"\n")
+			require.NoError(t, err)
+			require.NoError(t, writer.Close())
+
+			var entries []map[string]any
+			require.Eventually(t, func() bool {
+				output := stdout()
+				if strings.Count(output, "\n") < len(tc.lines) {
+					return false
+				}
+				entries = jsonLogLinesForTest(t, output)
+				return true
+			}, 5*time.Second, 10*time.Millisecond)
+			require.Len(t, entries, len(tc.lines))
+			for i, entry := range entries {
+				assert.Equal(t, tc.wantLevels[i], entry["level"], tc.lines[i])
+				assert.Equal(t, "iceberg-writer "+tc.lines[i], entry["message"])
 			}
 		})
 	}

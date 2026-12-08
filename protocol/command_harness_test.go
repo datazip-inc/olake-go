@@ -228,7 +228,8 @@ func resetCLIFlags(t *testing.T, root *cobra.Command) {
 	}
 }
 
-// testLogFile returns the olake.log under testLogDir and its size, "" before the first log line.
+// testLogFile returns the newest olake.log under testLogDir and its size, "" before the first log
+// line. The newest is the one the logger writes: TestRootCmd's root hook restarts it in a new file.
 func testLogFile(t *testing.T) (string, int64) {
 	t.Helper()
 	logFiles, err := filepath.Glob(filepath.Join(testLogDir, "logs", "*", "olake.log"))
@@ -236,9 +237,10 @@ func testLogFile(t *testing.T) (string, int64) {
 	if len(logFiles) == 0 {
 		return "", 0
 	}
-	info, err := os.Stat(logFiles[0])
+	newest := logFiles[len(logFiles)-1]
+	info, err := os.Stat(newest)
 	require.NoError(t, err)
-	return logFiles[0], info.Size()
+	return newest, info.Size()
 }
 
 // loggedMessages returns the JSON messages logged past offset, where testLogFile left off.

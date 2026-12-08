@@ -9,6 +9,7 @@ import (
 	"github.com/DATA-DOG/go-sqlmock"
 	"github.com/datazip-inc/olake/pkg/jdbc"
 	"github.com/datazip-inc/olake/types"
+	"github.com/datazip-inc/olake/utils/testutils/testhandler"
 	"github.com/jmoiron/sqlx"
 	mssql "github.com/microsoft/go-mssqldb"
 	"github.com/stretchr/testify/assert"
@@ -297,4 +298,45 @@ func TestMSSQLCheckDBOwner(t *testing.T) {
 		require.ErrorIs(t, err, sql.ErrConnDone)
 		assert.False(t, ok)
 	})
+}
+
+func TestMSSQLPrerequisites(t *testing.T) {
+	testCases := []struct {
+		name         string
+		updateMethod any
+		// wantDatabaseCDC is the database CDC check Setup recorded, nil when it recorded none.
+		wantDatabaseCDC *types.PrerequisiteResult
+	}{
+		{
+			name:         "standard replication records no checks",
+			updateMethod: map[string]any{"type": "Standalone"},
+		},
+		{
+			name: "a config without an update method records that the database has no CDC, without failing",
+			wantDatabaseCDC: &types.PrerequisiteResult{
+				Name:   prerequisiteDatabaseCDC,
+				Passed: false,
+			},
+		},
+	}
+	for _, tc := range testCases {
+		t.Run(tc.name, func(t *testing.T) {
+			config := testConfig(testhandler.New(t))
+			config.UpdateMethod = tc.updateMethod
+			m := &MSSQL{config: config}
+			require.NoError(t, m.Setup(t.Context()))
+			t.Cleanup(func() { _ = m.Close() })
+
+			var gotDatabaseCDC *types.PrerequisiteResult
+			for _, check := range m.Prerequisites() {
+				if check.Name == prerequisiteDatabaseCDC {
+					gotDatabaseCDC = &types.PrerequisiteResult{Name: check.Name, Passed: check.Passed}
+				}
+			}
+			require.Equal(t, tc.wantDatabaseCDC, gotDatabaseCDC)
+			if tc.wantDatabaseCDC == nil {
+				require.Empty(t, m.Prerequisites())
+			}
+		})
+	}
 }

@@ -145,6 +145,18 @@ func TestOracleStreamIncrementalChanges(t *testing.T) {
 			},
 			wantErr: readErr.Error(),
 		},
+		{
+			name: "a value its column's type cannot hold fails the read",
+			expect: func(t *testing.T, mock sqlmock.Sqlmock) {
+				query, args := incrementalQuery(t)
+				mock.ExpectQuery(typeLookup).WillReturnRows(sqlmock.NewRows([]string{"data_type"}).AddRow("NUMBER"))
+				mock.ExpectQuery(query).WithArgs(oracleSQLMockArgs(args)...).WillReturnRows(sqlmock.NewRowsWithColumnDefinition(
+					sqlmock.NewColumn("ID").OfType("NUMBER", int64(0)).WithPrecisionAndScale(10, 0),
+					sqlmock.NewColumn("UPDATED").OfType("NUMBER", int64(0)).WithPrecisionAndScale(18, 0),
+				).AddRow(int64(1), "not a number"))
+			},
+			wantErr: "failed to scan record",
+		},
 	}
 
 	for _, tc := range testCases {

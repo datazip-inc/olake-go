@@ -5,7 +5,9 @@ import (
 	"maps"
 	"slices"
 	"testing"
+	"time"
 
+	"github.com/datazip-inc/olake/drivers/s3/internal/pkg/parser"
 	"github.com/datazip-inc/olake/types"
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
@@ -478,11 +480,21 @@ func TestS3GetStreamNames(t *testing.T) {
 }
 
 func TestS3ProduceSchema(t *testing.T) {
+	alice := parquetObject(t, parquetUser{ID: 1, Name: "alice", Score: 1.5, Created: time.Date(2024, 1, 2, 3, 4, 5, 0, time.UTC)})
+	parquetColumns := map[string][]types.DataType{
+		"id":              {types.Int32},
+		"name":            {types.String},
+		"score":           {types.Float32},
+		"created":         {types.TimestampMilli},
+		lastModifiedField: {types.String},
+	}
 	testCases := []struct {
-		name    string
-		format  FileFormat
-		objects map[string][]byte
-		stream  string
+		name   string
+		format FileFormat
+		// configure sets the format's options before Setup.
+		configure func(config *Config)
+		objects   map[string][]byte
+		stream    string
 		// wantColumns holds each column's types, Null among them when the column is nullable.
 		wantColumns map[string][]types.DataType
 		wantErr     string
@@ -525,11 +537,55 @@ func TestS3ProduceSchema(t *testing.T) {
 			stream:  "users",
 			wantErr: "failed to infer schema",
 		},
+		{
+			name:        "infers a Parquet stream's columns from the file's schema through ranged reads",
+			format:      FormatParquet,
+			objects:     map[string][]byte{"users/a.parquet": alice},
+			stream:      "users",
+			wantColumns: parquetColumns,
+		},
+		{
+			name:   "infers a Parquet stream's columns from the file read whole when streaming is off",
+			format: FormatParquet,
+			configure: func(config *Config) {
+				config.Parquet = &parser.ParquetConfig{StreamingEnabled: false}
+			},
+			objects:     map[string][]byte{"users/a.parquet": alice},
+			stream:      "users",
+			wantColumns: parquetColumns,
+		},
+		{
+			name:   "infers an XML stream's columns from its row elements, attributes prefixed",
+			format: FormatXML,
+			configure: func(config *Config) {
+				config.XML = &parser.XMLConfig{RowIdentifier: "user"}
+			},
+			objects: map[string][]byte{"users/a.xml": []byte(`<users><user id="1"><name>alice</name></user><user id="2"><name>bob</name></user></users>`)},
+			stream:  "users",
+			wantColumns: map[string][]types.DataType{
+				"_id":             {types.String},
+				"name":            {types.String},
+				lastModifiedField: {types.String},
+			},
+		},
+		{
+			name:   "a gzip file that is not gzip fails",
+			format: FormatCSV,
+			configure: func(config *Config) {
+				config.Compression = CompressionGzip
+			},
+			objects: map[string][]byte{"users/a.csv.gz": []byte("id\n1\n")},
+			stream:  "users",
+			wantErr: "failed to get file reader",
+		},
 	}
 	for _, tc := range testCases {
 		t.Run(tc.name, func(t *testing.T) {
 			t.Parallel()
 			config, _ := sourceFolder(t, tc.format, tc.objects)
+			if tc.configure != nil {
+				tc.configure(config)
+			}
 			s := &S3{config: config}
 			require.NoError(t, s.Setup(t.Context()))
 			_, err := s.GetStreamNames(t.Context())

@@ -4,10 +4,12 @@ import (
 	"context"
 	"database/sql"
 	"errors"
+	"fmt"
 	"math"
 	"reflect"
 	"regexp"
 	"strconv"
+	"sync"
 	"testing"
 
 	"github.com/DATA-DOG/go-sqlmock"
@@ -15,6 +17,7 @@ import (
 	"github.com/datazip-inc/olake/destination"
 	"github.com/datazip-inc/olake/pkg/jdbc"
 	"github.com/datazip-inc/olake/types"
+	"github.com/datazip-inc/olake/utils/testutils"
 	"github.com/jmoiron/sqlx"
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
@@ -443,4 +446,194 @@ func assertChunksEqual(t *testing.T, chunks *types.Set[types.Chunk], expected []
 
 func validNullInt64(value int64) sql.NullInt64 {
 	return sql.NullInt64{Int64: value, Valid: true}
+}
+
+func TestMySQLChunkIterator(t *testing.T) {
+	testutils.UseStateFile(t)
+	items := []string{
+		`CREATE TABLE items (id int PRIMARY KEY, seq int)`,
+		`INSERT INTO items VALUES (1, 50), (2, 40), (3, 30), (4, 20), (5, 10)`,
+	}
+	blobs := `CREATE TABLE blobs (id int PRIMARY KEY, code varchar(10), name varchar(10), data varbinary(10), amount decimal(5,2))`
+	testCases := []struct {
+		name        string
+		statements  []string
+		table       string
+		chunkColumn string
+		chunk       types.Chunk
+		filter      string
+		// cursorField syncs the stream incrementally on it, from the cursor values a previous sync saved.
+		cursorField string
+		cursor      map[string]any
+		canceled    bool
+		// want maps the id of each row read to the bytes it was sized at.
+		want map[string]int64
+		// wantValues holds the text of some converted values of the row with id 1.
+		wantValues map[string]string
+		wantErr    string
+	}{
+		{
+			name: "sizes fixed-width values by their storage width",
+			statements: []string{
+				`CREATE TABLE widths (id int PRIMARY KEY, tiny tinyint, small smallint, medium mediumint, big bigint unsigned,
+					ratio float, score double, born date, alarm time, stamp timestamp NULL, created datetime, made year)`,
+				`INSERT INTO widths VALUES (1, 7, 300, 70000, 5000000000, 1.5, 2.5, '2024-01-02', '03:04:05',
+					'2024-01-02 03:04:05', '2024-01-02 03:04:05', 2024)`,
+			},
+			table: "widths",
+			chunk: types.Chunk{Min: "1", Max: nil},
+			// 4 int, 1 tinyint, 2 smallint, 3 mediumint, 8 bigint, 4 float, 8 double, 3 date, 6 time,
+			// 7 timestamp, 8 datetime, 1 year.
+			want: map[string]int64{"1": 55},
+		},
+		{
+			name: "sizes variable-width values by their length",
+			statements: []string{
+				blobs,
+				`INSERT INTO blobs VALUES (1, 'abc', 'héllo', 0x010203, 123.45)`,
+			},
+			table: "blobs",
+			chunk: types.Chunk{Min: "1", Max: nil},
+			// 4 int, 3 varchar, 6 for the utf8mb4 bytes of héllo, 3 varbinary, 6 for the decimal's text 123.45
+			want: map[string]int64{"1": 22},
+		},
+		{
+			name: "a null value adds no bytes",
+			statements: []string{
+				blobs,
+				`INSERT INTO blobs VALUES (1, NULL, NULL, NULL, NULL)`,
+			},
+			table: "blobs",
+			chunk: types.Chunk{Min: "1", Max: nil},
+			want:  map[string]int64{"1": 4},
+		},
+		{
+			name: "reads an unsigned decimal with every digit of its declared precision",
+			statements: []string{
+				`CREATE TABLE prices (id int PRIMARY KEY, amount decimal(10,2) unsigned, net decimal(10,2))`,
+				`INSERT INTO prices VALUES (1, 12345678.90, -12345678.90)`,
+			},
+			table: "prices",
+			chunk: types.Chunk{Min: "1", Max: nil},
+			// 4 int, then each decimal's text
+			want: map[string]int64{"1": 27},
+			wantValues: map[string]string{
+				"amount": "12345678.90",
+				"net":    "-12345678.90",
+			},
+		},
+		{
+			name:       "reads from its lower bound up to before its upper bound",
+			statements: items,
+			table:      "items",
+			chunk:      types.Chunk{Min: "2", Max: "4"},
+			want:       map[string]int64{"2": 8, "3": 8},
+		},
+		{
+			name:       "reads every row from the lower bound of the last chunk",
+			statements: items,
+			table:      "items",
+			chunk:      types.Chunk{Min: "4", Max: nil},
+			want:       map[string]int64{"4": 8, "5": 8},
+		},
+		{
+			name:        "bounds the chunk on the chunk column that replaces the key",
+			statements:  items,
+			table:       "items",
+			chunkColumn: "seq",
+			chunk:       types.Chunk{Min: "20", Max: "40"},
+			want:        map[string]int64{"3": 8, "4": 8},
+		},
+		{
+			name: "reads a table without a key from its row offset",
+			statements: []string{
+				`CREATE TABLE logs (id int)`,
+				`INSERT INTO logs VALUES (1), (2), (3)`,
+			},
+			table: "logs",
+			chunk: types.Chunk{Min: "1", Max: nil},
+			want:  map[string]int64{"2": 4, "3": 4},
+		},
+		{
+			name:        "an incremental stream reads only the rows up to its saved cursor",
+			statements:  items,
+			table:       "items",
+			chunk:       types.Chunk{Min: "1", Max: nil},
+			cursorField: "seq",
+			cursor: map[string]any{
+				"seq": int64(30),
+			},
+			want: map[string]int64{"3": 8, "4": 8, "5": 8},
+		},
+		{
+			name:       "fails on a filter it cannot parse",
+			statements: items,
+			table:      "items",
+			chunk:      types.Chunk{Min: "1", Max: nil},
+			filter:     "id >",
+			wantErr:    "failed to parse filter during chunk iteration",
+		},
+		{
+			name:        "fails on an incremental cursor missing from the schema",
+			statements:  items,
+			table:       "items",
+			chunk:       types.Chunk{Min: "1", Max: nil},
+			cursorField: "missing",
+			wantErr:     "failed to set threshold filter",
+		},
+		{
+			name:       "fails when the server cannot be asked",
+			statements: items,
+			table:      "items",
+			chunk:      types.Chunk{Min: "1", Max: nil},
+			canceled:   true,
+			wantErr:    "failed to load column types of",
+		},
+	}
+	for _, tc := range testCases {
+		t.Run(tc.name, func(t *testing.T) {
+			m := standardSource(t, tc.statements...)
+			stream, err := m.ProduceSchema(t.Context(), types.StreamID{Namespace: m.config.Database, Name: tc.table})
+			require.NoError(t, err)
+			configured := stream.Wrap(0)
+			configured.StreamMetadata.ChunkColumn = tc.chunkColumn
+			configured.StreamMetadata.Filter = tc.filter
+			state := &types.State{RWMutex: &sync.RWMutex{}, Type: types.StreamType}
+			if tc.cursorField != "" {
+				configured.StreamMetadata.SyncMode = types.INCREMENTAL
+				configured.StreamMetadata.CursorField = tc.cursorField
+			}
+			for cursor, value := range tc.cursor {
+				state.SetCursor(configured, cursor, value)
+			}
+			m.SetupState(state)
+			ctx, cancel := context.WithCancel(t.Context())
+			defer cancel()
+			if tc.canceled {
+				cancel()
+			}
+
+			got := map[string]int64{}
+			gotValues := map[string]string{}
+			err = m.ChunkIterator(ctx, configured, tc.chunk, func(_ context.Context, record map[string]any, sourceBytes int64) error {
+				id := fmt.Sprint(record["id"])
+				got[id] = sourceBytes
+				for column := range tc.wantValues {
+					if id == "1" {
+						gotValues[column] = fmt.Sprint(record[column])
+					}
+				}
+				return nil
+			})
+			if tc.wantErr != "" {
+				require.ErrorContains(t, err, tc.wantErr)
+				return
+			}
+			require.NoError(t, err)
+			require.Equal(t, tc.want, got)
+			if tc.wantValues != nil {
+				require.Equal(t, tc.wantValues, gotValues)
+			}
+		})
+	}
 }

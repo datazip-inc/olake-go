@@ -2,6 +2,7 @@ package driver
 
 import (
 	"context"
+	"errors"
 	"fmt"
 	"testing"
 	"time"
@@ -159,12 +160,15 @@ func TestMongoChunkIterator(t *testing.T) {
 	// wholeCollection is a chunk read back from state, where JSON turned its bounds into floats.
 	wholeCollection := types.Chunk{Min: float64(1), Max: nil}
 	normalized := true
+	errUnwritable := errors.New("destination is unwritable")
 
 	testCases := []struct {
 		name         string
 		chunk        types.Chunk
 		filter       string
 		filterConfig *types.FilterConfig
+		canceled     bool
+		callbackErr  error
 		wantIDs      []int32
 		wantErr      string
 	}{
@@ -240,6 +244,82 @@ func TestMongoChunkIterator(t *testing.T) {
 			filter:  "qty >> 2",
 			wantErr: "failed to parse filter during chunk iteration",
 		},
+		{
+			name: "a chunk from null to a timestamp reads every number id",
+			chunk: types.Chunk{
+				Min: nil,
+				Max: primitive.Timestamp{T: 1},
+			},
+			wantIDs: []int32{1, 2, 3, 4},
+		},
+		{
+			name: "a chunk from an object to binary data reads no number id",
+			chunk: types.Chunk{
+				Min: map[string]any{"a": int32(1)},
+				Max: primitive.Binary{Data: []byte{1}},
+			},
+		},
+		{
+			name: "a chunk from a boolean to a date reads no number id",
+			chunk: types.Chunk{
+				Min: true,
+				Max: day(1),
+			},
+		},
+		{
+			name: "a chunk bound of a type an _id cannot hold fails",
+			chunk: types.Chunk{
+				Min: float64(1),
+				Max: []string{"a"},
+			},
+			wantErr: "failed to build filter for chunk",
+		},
+		{
+			name:    "a legacy filter with a fraction compares as a number",
+			chunk:   wholeCollection,
+			filter:  "qty > 2.5",
+			wantIDs: []int32{3, 4},
+		},
+		{
+			name:  "a filter config text that is not a date compares as text",
+			chunk: wholeCollection,
+			filterConfig: &types.FilterConfig{
+				Conditions: []types.FilterCondition{
+					{
+						Column:   "name",
+						Operator: "=",
+						Value:    "b",
+					},
+				},
+			},
+			wantIDs: []int32{2},
+		},
+		{
+			name:  "a filter config column the server takes for an operator fails",
+			chunk: wholeCollection,
+			filterConfig: &types.FilterConfig{
+				Conditions: []types.FilterCondition{
+					{
+						Column:   "$qty",
+						Operator: ">",
+						Value:    float64(1),
+					},
+				},
+			},
+			wantErr: "failed to create cursor",
+		},
+		{
+			name:        "a document the destination cannot take fails the read",
+			chunk:       wholeCollection,
+			callbackErr: errUnwritable,
+			wantErr:     "failed to send message to writer",
+		},
+		{
+			name:     "a canceled read fails",
+			chunk:    wholeCollection,
+			canceled: true,
+			wantErr:  "failed to check if _id is ObjectID",
+		},
 	}
 	for _, tc := range testCases {
 		t.Run(tc.name, func(t *testing.T) {
@@ -251,10 +331,16 @@ func TestMongoChunkIterator(t *testing.T) {
 				stream.StreamMetadata.FilterConfig = tc.filterConfig
 			}
 
+			ctx, cancel := context.WithCancel(t.Context())
+			defer cancel()
+			if tc.canceled {
+				cancel()
+			}
+
 			var gotIDs []int32
-			err := m.ChunkIterator(t.Context(), stream, tc.chunk, func(_ context.Context, record map[string]any, _ int64) error {
+			err := m.ChunkIterator(ctx, stream, tc.chunk, func(_ context.Context, record map[string]any, _ int64) error {
 				gotIDs = append(gotIDs, record["_id"].(int32))
-				return nil
+				return tc.callbackErr
 			})
 			if tc.wantErr != "" {
 				require.ErrorContains(t, err, tc.wantErr)

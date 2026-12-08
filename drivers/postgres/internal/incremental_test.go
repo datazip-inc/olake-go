@@ -2,6 +2,7 @@ package driver
 
 import (
 	"context"
+	"errors"
 	"sync"
 	"testing"
 	"time"
@@ -43,9 +44,11 @@ func TestPostgresStreamIncrementalChanges(t *testing.T) {
 		name        string
 		cursorField string
 		// state holds the cursor values a previous sync saved.
-		state   map[string]any
-		wantIDs []int32
-		wantErr string
+		state       map[string]any
+		callbackErr error
+		canceled    bool
+		wantIDs     []int32
+		wantErr     string
 	}{
 		{
 			name:        "reads only the rows past the cursor",
@@ -95,6 +98,24 @@ func TestPostgresStreamIncrementalChanges(t *testing.T) {
 			},
 			wantErr: "cursor field missing not found in schema",
 		},
+		{
+			name:        "fails when a row cannot be written",
+			cursorField: "seq",
+			state: map[string]any{
+				"seq": int64(1),
+			},
+			callbackErr: errors.New("destination rejected the record"),
+			wantErr:     "process error",
+		},
+		{
+			name:        "fails when the server cannot be asked",
+			cursorField: "seq",
+			state: map[string]any{
+				"seq": int64(1),
+			},
+			canceled: true,
+			wantErr:  "failed to execute incremental query",
+		},
 	}
 	for _, tc := range testCases {
 		t.Run(tc.name, func(t *testing.T) {
@@ -104,11 +125,16 @@ func TestPostgresStreamIncrementalChanges(t *testing.T) {
 				state.SetCursor(stream, cursor, value)
 			}
 			p.SetupState(state)
+			ctx, cancel := context.WithCancel(t.Context())
+			defer cancel()
+			if tc.canceled {
+				cancel()
+			}
 
 			var gotIDs []int32
-			err := p.StreamIncrementalChanges(t.Context(), stream, func(_ context.Context, record map[string]any, _ int64) error {
+			err := p.StreamIncrementalChanges(ctx, stream, func(_ context.Context, record map[string]any, _ int64) error {
 				gotIDs = append(gotIDs, record["id"].(int32))
-				return nil
+				return tc.callbackErr
 			})
 			if tc.wantErr != "" {
 				require.ErrorContains(t, err, tc.wantErr)

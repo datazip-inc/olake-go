@@ -2,6 +2,7 @@ package binlog
 
 import (
 	"context"
+	"errors"
 	"testing"
 
 	"github.com/DATA-DOG/go-sqlmock"
@@ -550,15 +551,109 @@ func TestChangeFilterFilterRowsEvent(t *testing.T) {
 		}
 	}
 
+	// varcharTable is two VARCHAR(16) columns a and b under FULL metadata, with the binlog collation of each.
+	varcharTable := func(a, b uint64) *replication.TableMapEvent {
+		return &replication.TableMapEvent{
+			Schema:        []byte("shop"),
+			Table:         []byte("orders"),
+			ColumnCount:   2,
+			ColumnType:    []byte{mysql.MYSQL_TYPE_VARCHAR, mysql.MYSQL_TYPE_VARCHAR},
+			ColumnMeta:    []uint16{16, 16},
+			ColumnName:    [][]byte{[]byte("a"), []byte("b")},
+			ColumnCharset: []uint64{a, b},
+		}
+	}
+	// typeNameConverter hands back the SQL type each value was converted as.
+	typeNameConverter := func(_ interface{}, columnType string) (interface{}, error) {
+		return columnType, nil
+	}
+	errUnconvertible := errors.New("value does not fit its column")
+	errUnwritable := errors.New("destination rejected the record")
+
 	testCases := []struct {
 		name     string
 		tableMap *replication.TableMapEvent
 		row      []interface{}
 		// status answers the position read that anchors an information_schema load; nil when the binlog names the columns.
-		status  *sqlmock.Rows
-		want    []map[string]interface{}
-		wantErr error
+		status *sqlmock.Rows
+		// eventType is the type in the event header; zero means a write.
+		eventType replication.EventType
+		// converter stands in for the driver's; nil means identityConverter.
+		converter   func(value interface{}, columnType string) (interface{}, error)
+		callbackErr error
+		want        []map[string]interface{}
+		// wantBytes, when set, is the on-disk size of the row the change carries.
+		wantBytes int64
+		wantErr   error
 	}{
+		{
+			name:      "an event that is not a row write, update or delete delivers nothing",
+			tableMap:  collatedTable(binaryCollationID, latin1SwedishCI),
+			row:       []interface{}{string([]byte{0x10, 0x20}), []byte{0xE9}},
+			eventType: replication.TABLE_MAP_EVENT,
+		},
+		{
+			name:      "a value the converter rejects fails the event",
+			tableMap:  collatedTable(binaryCollationID, latin1SwedishCI),
+			row:       []interface{}{string([]byte{0x10, 0x20}), []byte{0xE9}},
+			converter: func(interface{}, string) (interface{}, error) { return nil, errUnconvertible },
+			wantErr:   errUnconvertible,
+		},
+		{
+			name:        "a change the callback rejects fails the event",
+			tableMap:    collatedTable(binaryCollationID, latin1SwedishCI),
+			row:         []interface{}{string([]byte{0x10, 0x20}), []byte{0xE9}},
+			callbackErr: errUnwritable,
+			want:        []map[string]interface{}{{"code": []byte{0x10, 0x20}, "note": "é"}},
+			wantErr:     errUnwritable,
+		},
+		{
+			name: "names each binlog column type for the converter and sizes the row by its values",
+			tableMap: &replication.TableMapEvent{
+				Schema:      []byte("shop"),
+				Table:       []byte("orders"),
+				ColumnCount: 8,
+				ColumnType: []byte{
+					mysql.MYSQL_TYPE_DECIMAL,
+					mysql.MYSQL_TYPE_NULL,
+					mysql.MYSQL_TYPE_ENUM,
+					mysql.MYSQL_TYPE_SET,
+					mysql.MYSQL_TYPE_TINY_BLOB,
+					mysql.MYSQL_TYPE_MEDIUM_BLOB,
+					mysql.MYSQL_TYPE_LONG_BLOB,
+					0xF0,
+				},
+				ColumnMeta:       make([]uint16, 8),
+				ColumnName:       [][]byte{[]byte("a"), []byte("b"), []byte("c"), []byte("d"), []byte("e"), []byte("f"), []byte("g"), []byte("h")},
+				SignednessBitmap: []byte{0x00},
+			},
+			row:       []interface{}{1.5, nil, int64(1), int64(2), []byte("t"), []byte("m"), []byte("l"), "x"},
+			converter: typeNameConverter,
+			want: []map[string]interface{}{{
+				"a": "DECIMAL",
+				"b": "NULL",
+				"c": "ENUM",
+				"d": "SET",
+				"e": "TINYBLOB",
+				"f": "MEDIUMBLOB",
+				"g": "LONGBLOB",
+				"h": "UNKNOWN_TYPE: 240",
+			}},
+			// none is fixed-width: 3 for the text of 1.5, nothing for the null, 1 for every other value
+			wantBytes: 9,
+		},
+		{
+			name:     "utf16 and utf16le text decodes to UTF-8",
+			tableMap: varcharTable(54, 56),
+			row:      []interface{}{[]byte{0x00, 0x61, 0x00, 0xE9}, []byte{0x61, 0x00, 0xE9, 0x00}},
+			want:     []map[string]interface{}{{"a": "aé", "b": "aé"}},
+		},
+		{
+			name:     "an empty value and a collation the parser does not know pass through as text",
+			tableMap: varcharTable(utf8mb4GeneralCI, 9999),
+			row:      []interface{}{[]byte{}, []byte("raw")},
+			want:     []map[string]interface{}{{"a": "", "b": "raw"}},
+		},
 		{
 			name:     "binlog collations pick binary bytes and charset decoding",
 			tableMap: collatedTable(binaryCollationID, latin1SwedishCI),
@@ -600,16 +695,26 @@ func TestChangeFilterFilterRowsEvent(t *testing.T) {
 				mock.ExpectQuery("SELECT @@version").WillReturnRows(sqlmock.NewRows([]string{"@@version"}).AddRow("8.4.2"))
 				mock.ExpectQuery(jdbc.MySQLMasterStatusQueryNew()).WillReturnRows(tc.status)
 			}
-			filter := NewChangeFilter(client, Binlog{}, false, identityConverter, types.NewStream("orders", "shop", nil).Wrap(0))
+			converter := tc.converter
+			if converter == nil {
+				converter = identityConverter
+			}
+			eventType := tc.eventType
+			if eventType == replication.UNKNOWN_EVENT {
+				eventType = replication.WRITE_ROWS_EVENTv2
+			}
+			filter := NewChangeFilter(client, Binlog{}, false, converter, types.NewStream("orders", "shop", nil).Wrap(0))
 
 			var got []map[string]interface{}
+			var gotBytes int64
 			err := filter.FilterRowsEvent(context.Background(),
 				&replication.RowsEvent{Table: tc.tableMap, Rows: [][]interface{}{tc.row}},
-				&replication.BinlogEvent{Header: &replication.EventHeader{EventType: replication.WRITE_ROWS_EVENTv2}},
+				&replication.BinlogEvent{Header: &replication.EventHeader{EventType: eventType}},
 				mysql.Position{Name: "binlog.000003", Pos: 300},
 				func(_ context.Context, change abstract.CDCChange) error {
 					got = append(got, change.Data)
-					return nil
+					gotBytes += change.Bytes
+					return tc.callbackErr
 				})
 			if tc.wantErr != nil {
 				require.ErrorIs(t, err, tc.wantErr)
@@ -617,6 +722,9 @@ func TestChangeFilterFilterRowsEvent(t *testing.T) {
 				require.NoError(t, err)
 			}
 			require.Equal(t, tc.want, got)
+			if tc.wantBytes != 0 {
+				require.Equal(t, tc.wantBytes, gotBytes)
+			}
 		})
 	}
 }

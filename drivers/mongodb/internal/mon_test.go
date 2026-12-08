@@ -2,7 +2,9 @@ package driver
 
 import (
 	"context"
+	"encoding/json"
 	"maps"
+	"math"
 	"slices"
 	"testing"
 	"time"
@@ -10,9 +12,11 @@ import (
 	"github.com/stretchr/testify/require"
 	"go.mongodb.org/mongo-driver/bson"
 	"go.mongodb.org/mongo-driver/bson/primitive"
+	"go.mongodb.org/mongo-driver/mongo"
 
 	"github.com/datazip-inc/olake/constants"
 	"github.com/datazip-inc/olake/types"
+	"github.com/datazip-inc/olake/utils"
 	"github.com/datazip-inc/olake/utils/testutils/testhandler"
 )
 
@@ -20,7 +24,11 @@ func TestMongoGetStreamNames(t *testing.T) {
 	testCases := []struct {
 		name        string
 		collections []string
-		want        []string
+		// views are made on the first collection.
+		views    []string
+		canceled bool
+		want     []string
+		wantErr  string
 	}{
 		{
 			name:        "lists the collections of the configured database",
@@ -29,6 +37,17 @@ func TestMongoGetStreamNames(t *testing.T) {
 		},
 		{
 			name: "a database without collections has no streams",
+		},
+		{
+			name:        "views and the system collection that holds them are not streams",
+			collections: []string{"users"},
+			views:       []string{"active_users"},
+			want:        []string{"users"},
+		},
+		{
+			name:     "a canceled discover fails",
+			canceled: true,
+			wantErr:  "context canceled",
 		},
 	}
 	for _, tc := range testCases {
@@ -40,8 +59,20 @@ func TestMongoGetStreamNames(t *testing.T) {
 			for _, collection := range tc.collections {
 				require.NoError(t, m.client.Database(config.Database).CreateCollection(t.Context(), collection))
 			}
+			for _, view := range tc.views {
+				require.NoError(t, m.client.Database(config.Database).CreateView(t.Context(), view, tc.collections[0], mongo.Pipeline{}))
+			}
+			ctx, cancel := context.WithCancel(t.Context())
+			defer cancel()
+			if tc.canceled {
+				cancel()
+			}
 
-			got, err := m.GetStreamNames(t.Context())
+			got, err := m.GetStreamNames(ctx)
+			if tc.wantErr != "" {
+				require.ErrorContains(t, err, tc.wantErr)
+				return
+			}
 			require.NoError(t, err)
 			want := make([]types.StreamID, 0, len(tc.want))
 			for _, name := range tc.want {
@@ -60,6 +91,8 @@ func TestMongoProduceSampledSchema(t *testing.T) {
 		limit    int
 		cdc      bool
 		canceled bool
+		// stateVersion, when set, is the state version the documents are read for.
+		stateVersion int
 		// wantColumns holds each column's types, Null among them when the column is nullable.
 		wantColumns   map[string][]types.DataType
 		wantSyncModes []types.SyncMode
@@ -139,9 +172,52 @@ func TestMongoProduceSampledSchema(t *testing.T) {
 			canceled: true,
 			wantErr:  "failed to produce schema",
 		},
+		{
+			name: "a BSON timestamp field is an integer",
+			docs: []any{
+				bson.D{{Key: "_id", Value: int32(1)}, {Key: "ts", Value: primitive.Timestamp{T: 1700000000, I: 1}}},
+			},
+			limit: 10,
+			wantColumns: map[string][]types.DataType{
+				"_id": {types.Int32},
+				"ts":  {types.Int32},
+			},
+			wantSyncModes: []types.SyncMode{types.FULLREFRESH, types.INCREMENTAL},
+		},
+		{
+			name: "a NaN or infinite double reads as null",
+			docs: []any{
+				bson.D{{Key: "_id", Value: int32(1)}, {Key: "score", Value: math.NaN()}, {Key: "ratio", Value: math.Inf(1)}},
+			},
+			limit: 10,
+			wantColumns: map[string][]types.DataType{
+				"_id":   {types.Int32},
+				"score": {types.Null},
+				"ratio": {types.Null},
+			},
+			wantSyncModes: []types.SyncMode{types.FULLREFRESH, types.INCREMENTAL},
+		},
+		{
+			name: "a date read for a state before version 5 is a timestamp",
+			docs: []any{
+				bson.D{{Key: "_id", Value: int32(1)}, {Key: "created", Value: createdAt}},
+			},
+			limit:        10,
+			stateVersion: 4,
+			wantColumns: map[string][]types.DataType{
+				"_id":     {types.Int32},
+				"created": {types.Timestamp},
+			},
+			wantSyncModes: []types.SyncMode{types.FULLREFRESH, types.INCREMENTAL},
+		},
 	}
 	for _, tc := range testCases {
 		t.Run(tc.name, func(t *testing.T) {
+			if tc.stateVersion != 0 {
+				loaded := constants.LoadedStateVersion
+				constants.LoadedStateVersion = tc.stateVersion
+				t.Cleanup(func() { constants.LoadedStateVersion = loaded })
+			}
 			m := setupTestMongo(t, "things", tc.docs)
 			m.CDCSupport = tc.cdc
 			ctx, cancel := context.WithCancel(t.Context())
@@ -168,6 +244,162 @@ func TestMongoProduceSampledSchema(t *testing.T) {
 			})
 			require.ElementsMatch(t, wantCursorFields, stream.AvailableCursorFields.Array())
 			require.ElementsMatch(t, tc.wantSyncModes, stream.SupportedSyncModes.Array())
+		})
+	}
+}
+
+func TestMongoSetup(t *testing.T) {
+	testCases := []struct {
+		name       string
+		editConfig func(config *Config)
+		wantCDC    bool
+		// wantChecks are the names of the prerequisite checks Setup ran.
+		wantChecks []string
+		wantErr    string
+	}{
+		{
+			name:       "a config without an update method keeps change streams and reports their checks",
+			wantCDC:    true,
+			wantChecks: []string{"change_streams", "oplog_retention"},
+		},
+		{
+			name: "a standalone config runs no change stream check",
+			editConfig: func(config *Config) {
+				config.UpdateMethod = map[string]any{"type": constants.UpdateMethodStandalone}
+			},
+		},
+		{
+			name: "a cdc config whose change streams open keeps them",
+			editConfig: func(config *Config) {
+				config.UpdateMethod = map[string]any{"type": constants.UpdateMethodCDC}
+			},
+			wantCDC:    true,
+			wantChecks: []string{"change_streams", "oplog_retention"},
+		},
+		{
+			name: "a config without hosts fails",
+			editConfig: func(config *Config) {
+				config.Hosts = nil
+			},
+			wantErr: "failed to validate config",
+		},
+		{
+			// Nothing listens on port 1.
+			name: "an SSH host that refuses the connection fails",
+			editConfig: func(config *Config) {
+				config.SSHConfig = &utils.SSHConfig{Host: testhandler.Host, Port: 1, Username: "olake", Password: "olake"}
+			},
+			wantErr: "failed to setup SSH connection",
+		},
+		{
+			name: "a server CA that is not a certificate fails",
+			editConfig: func(config *Config) {
+				config.SSLConfiguration = &utils.SSLConfig{Mode: utils.SSLModeVerifyCA, ServerCA: "not a certificate"}
+			},
+			wantErr: "failed to build tls config",
+		},
+		{
+			name: "a TLS connection to a server without TLS fails",
+			editConfig: func(config *Config) {
+				config.SSLConfiguration = &utils.SSLConfig{Mode: utils.SSLModeRequire}
+				config.AdditionalParams["serverSelectionTimeoutMS"] = "500"
+			},
+			wantErr: "failed to connect to MongoDB",
+		},
+		{
+			name: "connection options that do not parse fail",
+			editConfig: func(config *Config) {
+				config.AdditionalParams["maxPoolSize"] = "many"
+			},
+			wantErr: "error parsing uri",
+		},
+	}
+	for _, tc := range testCases {
+		t.Run(tc.name, func(t *testing.T) {
+			m := &Mongo{config: testConfig(testhandler.New(t))}
+			if tc.editConfig != nil {
+				tc.editConfig(m.config)
+			}
+			t.Cleanup(func() { _ = m.Close(context.Background()) })
+
+			err := m.Setup(t.Context())
+			if tc.wantErr != "" {
+				require.ErrorContains(t, err, tc.wantErr)
+				return
+			}
+			require.NoError(t, err)
+			require.Equal(t, tc.wantCDC, m.CDCSupported())
+			var gotChecks []string
+			for _, check := range m.Prerequisites() {
+				gotChecks = append(gotChecks, check.Name)
+			}
+			require.ElementsMatch(t, tc.wantChecks, gotChecks)
+		})
+	}
+}
+
+func TestMongoSSHDialerDialContext(t *testing.T) {
+	testCases := []struct {
+		name    string
+		dialer  *MongoSSHDialer
+		wantErr string
+	}{
+		{
+			name:    "a dialer without an SSH client fails",
+			dialer:  &MongoSSHDialer{},
+			wantErr: "SSH client is not initialized",
+		},
+	}
+	for _, tc := range testCases {
+		t.Run(tc.name, func(t *testing.T) {
+			conn, err := tc.dialer.DialContext(t.Context(), "tcp", "127.0.0.1:27017")
+			require.ErrorContains(t, err, tc.wantErr)
+			require.Nil(t, conn)
+		})
+	}
+}
+
+func TestMongoGetConfigRef(t *testing.T) {
+	testCases := []struct {
+		name   string
+		config string
+		want   *Config
+	}{
+		{
+			name:   "the config read into the reference is the source's config",
+			config: `{"hosts": ["mongo.example.com:27017"], "database": "shop"}`,
+			want: &Config{
+				Hosts:    []string{"mongo.example.com:27017"},
+				Database: "shop",
+			},
+		},
+	}
+	for _, tc := range testCases {
+		t.Run(tc.name, func(t *testing.T) {
+			m := &Mongo{}
+			require.NoError(t, json.Unmarshal([]byte(tc.config), m.GetConfigRef()))
+			require.Equal(t, tc.want, m.config)
+		})
+	}
+}
+
+func TestMongoMaxConnections(t *testing.T) {
+	testCases := []struct {
+		name   string
+		config *Config
+		want   int
+	}{
+		{
+			name: "a source opens as many connections as its threads",
+			config: &Config{
+				MaxThreads: 7,
+			},
+			want: 7,
+		},
+	}
+	for _, tc := range testCases {
+		t.Run(tc.name, func(t *testing.T) {
+			require.Equal(t, tc.want, (&Mongo{config: tc.config}).MaxConnections())
 		})
 	}
 }

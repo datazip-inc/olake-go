@@ -2,6 +2,7 @@ package jdbc
 
 import (
 	"context"
+	"database/sql"
 	"database/sql/driver"
 	"encoding/json"
 	"errors"
@@ -814,6 +815,236 @@ func TestGetMaxCursorValues(t *testing.T) {
 			require.NoError(t, err)
 			assert.Equal(t, tc.wantPrimary, primary)
 			assert.Equal(t, tc.wantSecondary, secondary)
+		})
+	}
+}
+
+func TestMysqlChunkScanQuery(t *testing.T) {
+	orders := types.NewStream("orders", "shop", nil).Wrap(0)
+	testCases := []struct {
+		name          string
+		filterColumns []string
+		chunk         types.Chunk
+		extraFilter   string
+		want          string
+	}{
+		{
+			name:          "a single column reads [min, max)",
+			filterColumns: []string{"id"},
+			chunk:         types.Chunk{Min: 10, Max: 20},
+			want:          "SELECT * FROM `shop`.`orders` WHERE (((`id` >= '10'))) AND (((`id` < '20')))",
+		},
+		{
+			name:          "the first chunk has no lower bound",
+			filterColumns: []string{"id"},
+			chunk:         types.Chunk{Max: 20},
+			want:          "SELECT * FROM `shop`.`orders` WHERE ((`id` < '20'))",
+		},
+		{
+			name:          "the last chunk has no upper bound",
+			filterColumns: []string{"id"},
+			chunk:         types.Chunk{Min: 10},
+			want:          "SELECT * FROM `shop`.`orders` WHERE ((`id` >= '10'))",
+		},
+		{
+			name:          "a composite key compares column by column",
+			filterColumns: []string{"tenant", "id"},
+			chunk:         types.Chunk{Min: "1,2", Max: "3,4"},
+			want: "SELECT * FROM `shop`.`orders` WHERE (((`tenant` > '1') OR (`tenant` = '1' AND `id` >= '2'))) AND " +
+				"(((`tenant` < '3') OR (`tenant` = '3' AND `id` < '4')))",
+		},
+		{
+			name:          "a filter narrows the chunk",
+			filterColumns: []string{"id"},
+			chunk:         types.Chunk{Min: 10, Max: 20},
+			extraFilter:   "status = 'paid'",
+			want:          "SELECT * FROM `shop`.`orders` WHERE ((((`id` >= '10'))) AND (((`id` < '20')))) AND (status = 'paid')",
+		},
+		{
+			name:          "a quote in a boundary value is escaped",
+			filterColumns: []string{"name"},
+			chunk:         types.Chunk{Min: "O'Brien"},
+			want:          "SELECT * FROM `shop`.`orders` WHERE ((`name` >= 'O''Brien'))",
+		},
+	}
+
+	for _, tc := range testCases {
+		t.Run(tc.name, func(t *testing.T) {
+			assert.Equal(t, tc.want, MysqlChunkScanQuery(orders, tc.filterColumns, tc.chunk, tc.extraFilter))
+		})
+	}
+}
+
+func TestPostgresPartitionPages(t *testing.T) {
+	testCases := []struct {
+		name         string
+		stream       types.StreamInterface
+		wantContains []string
+	}{
+		{
+			name:   "sizes the leaf partitions under the stream's table",
+			stream: types.NewStream("events", "analytics", nil).Wrap(0),
+			wantContains: []string{
+				"WITH RECURSIVE partition_tree",
+				"WHERE n.nspname = 'analytics'",
+				"AND c.relname = 'events'",
+				"JOIN partition_tree pt ON pt.oid = i.inhparent",
+				"pg_relation_size(oid) AS heap_bytes",
+				"pg_table_size(oid) AS table_bytes",
+				"WHERE NOT EXISTS (",
+				"SELECT 1 FROM pg_inherits WHERE inhparent = partition_tree.oid",
+				"ORDER BY heap_bytes DESC",
+			},
+		},
+	}
+
+	for _, tc := range testCases {
+		t.Run(tc.name, func(t *testing.T) {
+			query := PostgresPartitionPages(tc.stream)
+			for _, want := range tc.wantContains {
+				assert.Contains(t, query, want)
+			}
+		})
+	}
+}
+
+func TestMySQLVersion(t *testing.T) {
+	errDown := errors.New("connection reset")
+	testCases := []struct {
+		name       string
+		version    string
+		queryErr   error
+		wantFlavor string
+		wantMajor  int
+		wantMinor  int
+		wantErr    string
+	}{
+		{
+			name:       "MySQL",
+			version:    "8.0.36",
+			wantFlavor: "MySQL",
+			wantMajor:  8,
+			wantMinor:  0,
+		},
+		{
+			name:       "MariaDB names itself in the version",
+			version:    "10.11.6-MariaDB-log",
+			wantFlavor: "MariaDB",
+			wantMajor:  10,
+			wantMinor:  11,
+		},
+		{
+			name:    "a version without a minor part",
+			version: "8",
+			wantErr: "invalid version format",
+		},
+		{
+			name:    "a major part that is not a number",
+			version: "v8.0",
+			wantErr: "invalid major version",
+		},
+		{
+			name:    "a minor part that is not a number",
+			version: "8.x.1",
+			wantErr: "invalid minor version",
+		},
+		{
+			name:     "the query fails",
+			queryErr: errDown,
+			wantErr:  "failed to get MySQL version: " + errDown.Error(),
+		},
+	}
+
+	for _, tc := range testCases {
+		t.Run(tc.name, func(t *testing.T) {
+			db, mock := newSQLXMockForCursorTest(t)
+			expect := mock.ExpectQuery("SELECT @@version")
+			if tc.queryErr != nil {
+				expect.WillReturnError(tc.queryErr)
+			} else {
+				expect.WillReturnRows(sqlmock.NewRows([]string{"@@version"}).AddRow(tc.version))
+			}
+
+			flavor, major, minor, err := MySQLVersion(context.Background(), db)
+
+			require.NoError(t, mock.ExpectationsWereMet())
+			if tc.wantErr != "" {
+				require.ErrorContains(t, err, tc.wantErr)
+				return
+			}
+			require.NoError(t, err)
+			assert.Equal(t, tc.wantFlavor, flavor)
+			assert.Equal(t, tc.wantMajor, major)
+			assert.Equal(t, tc.wantMinor, minor)
+		})
+	}
+}
+
+func TestWithIsolation(t *testing.T) {
+	errBegin := errors.New("too many connections")
+	errWork := errors.New("snapshot read failed")
+	errCommit := errors.New("commit failed")
+	testCases := []struct {
+		name      string
+		beginErr  error
+		workErr   error
+		commitErr error
+		wantRan   bool
+		wantErr   string
+	}{
+		{
+			name:    "commits when the work succeeds",
+			wantRan: true,
+		},
+		{
+			name:    "rolls back and returns the work's error",
+			workErr: errWork,
+			wantRan: true,
+			wantErr: errWork.Error(),
+		},
+		{
+			name:      "returns a failed commit",
+			commitErr: errCommit,
+			wantRan:   true,
+			wantErr:   errCommit.Error(),
+		},
+		{
+			name:     "a transaction that cannot begin runs no work",
+			beginErr: errBegin,
+			wantErr:  "failed to begin transaction: " + errBegin.Error(),
+		},
+	}
+
+	for _, tc := range testCases {
+		t.Run(tc.name, func(t *testing.T) {
+			db, mock := newSQLXMockForCursorTest(t)
+			switch {
+			case tc.beginErr != nil:
+				mock.ExpectBegin().WillReturnError(tc.beginErr)
+			case tc.workErr != nil:
+				mock.ExpectBegin()
+				mock.ExpectRollback()
+			case tc.commitErr != nil:
+				mock.ExpectBegin()
+				mock.ExpectCommit().WillReturnError(tc.commitErr)
+			default:
+				mock.ExpectBegin()
+				mock.ExpectCommit()
+			}
+
+			ran := false
+			err := WithIsolation(context.Background(), db, true, func(tx *sql.Tx) error {
+				ran = tx != nil
+				return tc.workErr
+			})
+
+			assert.Equal(t, tc.wantRan, ran)
+			require.NoError(t, mock.ExpectationsWereMet())
+			if tc.wantErr != "" {
+				require.EqualError(t, err, tc.wantErr)
+				return
+			}
+			require.NoError(t, err)
 		})
 	}
 }

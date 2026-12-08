@@ -1,10 +1,12 @@
 package driver
 
 import (
+	"context"
 	"database/sql/driver"
 	"errors"
 	"fmt"
 	"testing"
+	"time"
 
 	"github.com/DATA-DOG/go-sqlmock"
 	"github.com/datazip-inc/olake/constants"
@@ -21,6 +23,109 @@ func db2SQLMockArgs(args []any) []driver.Value {
 		values = append(values, arg)
 	}
 	return values
+}
+
+func TestDB2StreamIncrementalChanges(t *testing.T) {
+	orders := []string{
+		`CREATE TABLE "%[1]s".ORDERS (ID INTEGER NOT NULL PRIMARY KEY, UPDATED INTEGER, CREATED INTEGER, UPDATED_AT TIMESTAMP)`,
+		`INSERT INTO "%[1]s".ORDERS VALUES
+			(1, 10, 1, '2023-12-31-23.59.59.999999'), (2, 30, 2, '2024-01-01-10.00.00.000000'),
+			(3, NULL, 5, '2024-01-01-10.00.00.000001'), (4, NULL, 1, NULL)`,
+	}
+	// order is a row as the read hands it over: INTEGER counts 4 bytes, TIMESTAMP 10, NULL nothing
+	order := func(id int32, updated, created, updatedAt any) db2ReadRow {
+		bytes := int64(4)
+		for _, value := range []any{updated, created} {
+			if value != nil {
+				bytes += 4
+			}
+		}
+		if updatedAt != nil {
+			bytes += 10
+		}
+		return db2ReadRow{
+			Record: map[string]any{"ID": id, "UPDATED": updated, "CREATED": created, "UPDATED_AT": updatedAt},
+			Bytes:  bytes,
+		}
+	}
+	errStop := errors.New("destination refused the record")
+
+	testCases := []struct {
+		name        string
+		cursorField string
+		// cursor is the state the last sync saved
+		cursor   map[string]any
+		stopWith error
+		wantRows []db2ReadRow
+		wantErr  string
+	}{
+		{
+			name:        "only rows past the saved cursor are read",
+			cursorField: "UPDATED",
+			cursor:      map[string]any{"UPDATED": 20},
+			wantRows: []db2ReadRow{
+				order(2, int32(30), int32(2), time.Date(2024, 1, 1, 10, 0, 0, 0, time.UTC)),
+			},
+		},
+		{
+			name:        "rows without a primary cursor are read past the secondary one",
+			cursorField: "UPDATED:CREATED",
+			cursor:      map[string]any{"UPDATED": 20, "CREATED": 3},
+			wantRows: []db2ReadRow{
+				order(2, int32(30), int32(2), time.Date(2024, 1, 1, 10, 0, 0, 0, time.UTC)),
+				order(3, nil, int32(5), time.Date(2024, 1, 1, 10, 0, 0, 1000, time.UTC)),
+			},
+		},
+		{
+			name:        "a timestamp cursor compares to the microsecond",
+			cursorField: "UPDATED_AT",
+			cursor:      map[string]any{"UPDATED_AT": "2024-01-01T10:00:00Z"},
+			wantRows: []db2ReadRow{
+				order(3, nil, int32(5), time.Date(2024, 1, 1, 10, 0, 0, 1000, time.UTC)),
+			},
+		},
+		{
+			name:        "a record the handler refuses stops the read with its error",
+			cursorField: "UPDATED",
+			cursor:      map[string]any{"UPDATED": 0},
+			stopWith:    errStop,
+			wantErr:     errStop.Error(),
+		},
+		{
+			name:        "a cursor the schema lacks fails to build the query",
+			cursorField: "MISSING",
+			cursor:      map[string]any{"MISSING": 20},
+			wantErr:     "failed to build incremental query",
+		},
+	}
+
+	for _, tc := range testCases {
+		t.Run(tc.name, func(t *testing.T) {
+			driver, schema := testDB2(t)
+			execInSchema(t, driver, schema, orders...)
+			discovered, err := driver.ProduceSchema(t.Context(), types.StreamID{Namespace: schema, Name: "ORDERS"})
+			require.NoError(t, err)
+			discovered.SyncMode = types.INCREMENTAL
+			discovered.CursorField = tc.cursorField
+			driver.SetupState(db2CursorState(schema, "ORDERS", tc.cursor))
+
+			var rows []db2ReadRow
+			err = driver.StreamIncrementalChanges(t.Context(), discovered.Wrap(0), func(_ context.Context, record map[string]any, bytes int64) error {
+				if tc.stopWith != nil {
+					return tc.stopWith
+				}
+				rows = append(rows, db2ReadRow{Record: record, Bytes: bytes})
+				return nil
+			})
+
+			if tc.wantErr != "" {
+				require.ErrorContains(t, err, tc.wantErr)
+				return
+			}
+			require.NoError(t, err)
+			assert.ElementsMatch(t, tc.wantRows, rows)
+		})
+	}
 }
 
 func TestDB2FetchMaxCursorValues(t *testing.T) {

@@ -4,6 +4,7 @@ import (
 	"context"
 	"fmt"
 	"strings"
+	"sync"
 	"testing"
 
 	"github.com/stretchr/testify/assert"
@@ -260,6 +261,137 @@ func TestPostgresGetOrSplitChunks(t *testing.T) {
 				require.Equal(t, 1, reads, "row %s read by more than one chunk", key)
 			}
 			require.Equal(t, tc.wantRows, len(seen), "distinct rows read")
+		})
+	}
+}
+
+func TestPostgresChunkIterator(t *testing.T) {
+	wholeTable := types.Chunk{Min: "'(0,0)'", Max: "'(4294967295,0)'"}
+	blobs := `CREATE TABLE blobs (id int PRIMARY KEY, payload bytea, doc jsonb, note text)`
+	items := []string{
+		`CREATE TABLE items (id int PRIMARY KEY)`,
+		`INSERT INTO items SELECT generate_series(1, 5)`,
+	}
+	testCases := []struct {
+		name        string
+		statements  []string
+		table       string
+		chunkColumn string
+		chunk       types.Chunk
+		filter      string
+		// cursorField syncs the stream incrementally on it.
+		cursorField string
+		// want maps the id of each row read to the bytes it was sized at.
+		want    map[string]int64
+		wantErr string
+	}{
+		{
+			name: "sizes fixed-width values by their storage width",
+			statements: []string{
+				`CREATE TABLE widths (id int2 PRIMARY KEY, ratio real, active bool, born date, wakes time, token uuid, owner oid)`,
+				`INSERT INTO widths VALUES (1, 1.5, true, '2024-01-02', '03:04:05', 'a0eebc99-9c0b-4ef8-bb6d-6bb9bd380a11', 42)`,
+			},
+			table: "widths",
+			chunk: wholeTable,
+			// 2 int2, 4 real, 1 bool, 4 date, 8 time, 16 uuid, 4 oid.
+			want: map[string]int64{"1": 39},
+		},
+		{
+			name: "sizes a numeric by its base-10000 digit groups",
+			statements: []string{
+				`CREATE TABLE amounts (id int PRIMARY KEY, amount numeric(12, 4))`,
+				`INSERT INTO amounts VALUES (1, 12345.6789)`,
+			},
+			table: "amounts",
+			chunk: wholeTable,
+			// 4 int, then a 3-byte header and 2 bytes for each of the groups 1, 2345 and 6789.
+			want: map[string]int64{"1": 13},
+		},
+		{
+			name: "sizes variable-width values by their length",
+			statements: []string{
+				blobs,
+				`INSERT INTO blobs VALUES (1, '\x010203', '{"a":1}', 'abc')`,
+			},
+			table: "blobs",
+			chunk: wholeTable,
+			// 4 int, 3 bytea, 8 for the jsonb text {"a": 1}, 3 text.
+			want: map[string]int64{"1": 18},
+		},
+		{
+			name: "a null value adds no bytes",
+			statements: []string{
+				blobs,
+				`INSERT INTO blobs VALUES (1, NULL, NULL, NULL)`,
+			},
+			table: "blobs",
+			chunk: wholeTable,
+			want:  map[string]int64{"1": 4},
+		},
+		{
+			name:        "reads from its lower bound up to before its upper bound",
+			statements:  items,
+			table:       "items",
+			chunkColumn: "id",
+			chunk:       types.Chunk{Min: int64(2), Max: int64(4)},
+			want:        map[string]int64{"2": 4, "3": 4},
+		},
+		{
+			name:        "reads every row past the lower bound of the last chunk",
+			statements:  items,
+			table:       "items",
+			chunkColumn: "id",
+			chunk:       types.Chunk{Min: int64(4), Max: nil},
+			want:        map[string]int64{"4": 4, "5": 4},
+		},
+		{
+			name:       "fails on a filter it cannot parse",
+			statements: items,
+			table:      "items",
+			chunk:      wholeTable,
+			filter:     "id >",
+			wantErr:    "failed to parse filter during chunk iteration",
+		},
+		{
+			name:        "fails on an incremental cursor missing from the schema",
+			statements:  items,
+			table:       "items",
+			chunk:       wholeTable,
+			cursorField: "missing",
+			wantErr:     "failed to set threshold filter",
+		},
+	}
+	for _, tc := range testCases {
+		t.Run(tc.name, func(t *testing.T) {
+			p := &Postgres{config: testConfig(testhandler.New(t))}
+			require.NoError(t, p.Setup(t.Context()))
+			t.Cleanup(p.CloseConnection)
+			for _, statement := range tc.statements {
+				_, err := p.client.ExecContext(t.Context(), statement)
+				require.NoError(t, err)
+			}
+			schema, err := p.ProduceSchema(t.Context(), types.StreamID{Namespace: "public", Name: tc.table})
+			require.NoError(t, err)
+			stream := schema.Wrap(0)
+			stream.StreamMetadata.ChunkColumn = tc.chunkColumn
+			stream.StreamMetadata.Filter = tc.filter
+			if tc.cursorField != "" {
+				stream.StreamMetadata.SyncMode = types.INCREMENTAL
+				stream.StreamMetadata.CursorField = tc.cursorField
+			}
+			p.SetupState(&types.State{RWMutex: &sync.RWMutex{}, Type: types.GlobalType})
+
+			got := map[string]int64{}
+			err = p.ChunkIterator(t.Context(), stream, tc.chunk, func(_ context.Context, record map[string]any, sourceBytes int64) error {
+				got[fmt.Sprint(record["id"])] = sourceBytes
+				return nil
+			})
+			if tc.wantErr != "" {
+				require.ErrorContains(t, err, tc.wantErr)
+				return
+			}
+			require.NoError(t, err)
+			require.Equal(t, tc.want, got)
 		})
 	}
 }
