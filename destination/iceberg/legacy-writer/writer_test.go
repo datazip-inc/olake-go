@@ -2,8 +2,10 @@ package legacywriter
 
 import (
 	"fmt"
+	"strings"
 	"testing"
 	"time"
+	"unsafe"
 
 	"github.com/datazip-inc/olake/constants"
 	"github.com/datazip-inc/olake/destination/iceberg/proto"
@@ -23,6 +25,7 @@ func decimalValue(t *testing.T, dataType types.DataType, text string) typeutils.
 func TestToProtoFieldValue(t *testing.T) {
 	sample := time.Date(2024, 1, 2, 3, 4, 5, 0, time.UTC)
 	raw := []byte{0xff, 0x00, 0x80, 0x41}
+	large := strings.Repeat("x", 1<<20)
 
 	testCases := []struct {
 		name    string
@@ -30,6 +33,8 @@ func TestToProtoFieldValue(t *testing.T) {
 		value   any
 		want    any
 		wantErr bool
+		// reusesValue checks that the string reaches the proto without a copy
+		reusesValue bool
 	}{
 		{
 			name:    "boolean",
@@ -134,6 +139,32 @@ func TestToProtoFieldValue(t *testing.T) {
 			want:    &proto.IcebergPayload_IceRecord_FieldValue_StringValue{StringValue: "2024-01-02"},
 		},
 		{
+			name:    "an empty string is unchanged",
+			iceType: "string",
+			value:   "",
+			want:    &proto.IcebergPayload_IceRecord_FieldValue_StringValue{StringValue: ""},
+		},
+		{
+			name:        "unicode text with a NUL byte is reused as is",
+			iceType:     "string",
+			value:       "héllo 世界\x00🙂",
+			want:        &proto.IcebergPayload_IceRecord_FieldValue_StringValue{StringValue: "héllo 世界\x00🙂"},
+			reusesValue: true,
+		},
+		{
+			name:        "a 1 MiB string is reused as is",
+			iceType:     "string",
+			value:       large,
+			want:        &proto.IcebergPayload_IceRecord_FieldValue_StringValue{StringValue: large},
+			reusesValue: true,
+		},
+		{
+			name:    "text into a fixed column travels as its bytes",
+			iceType: "fixed[3]",
+			value:   "abc",
+			want:    &proto.IcebergPayload_IceRecord_FieldValue_BytesValue{BytesValue: []byte("abc")},
+		},
+		{
 			name:    "bytes that are not utf-8",
 			iceType: "string",
 			value:   raw,
@@ -180,6 +211,9 @@ func TestToProtoFieldValue(t *testing.T) {
 			}
 			require.NoError(t, err)
 			assert.Equal(t, tc.want, fv.GetValue())
+			if tc.reusesValue {
+				assert.Same(t, unsafe.StringData(tc.value.(string)), unsafe.StringData(fv.GetStringValue()))
+			}
 		})
 	}
 }

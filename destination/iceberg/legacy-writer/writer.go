@@ -340,9 +340,14 @@ func toProtoFieldValue(iceType string, val any) (*proto.IcebergPayload_IceRecord
 				Value: &proto.IcebergPayload_IceRecord_FieldValue_BytesValue{BytesValue: b},
 			}, nil
 		}
+
+		str, ok := val.(string)
+		if !ok {
+			str = fmt.Sprintf("%v", val)
+		}
 		return &proto.IcebergPayload_IceRecord_FieldValue{
 			Value: &proto.IcebergPayload_IceRecord_FieldValue_StringValue{
-				StringValue: fmt.Sprintf("%v", val),
+				StringValue: str,
 			},
 		}, nil
 	}
