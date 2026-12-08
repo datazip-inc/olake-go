@@ -6,7 +6,6 @@ import (
 	"time"
 
 	"github.com/datazip-inc/olake/types"
-	"github.com/datazip-inc/olake/utils/typeutils"
 	"github.com/jackc/pglogrepl"
 	"golang.org/x/crypto/ssh"
 )
@@ -38,22 +37,4 @@ type ReplicationSlot struct {
 	Plugin     string        `db:"plugin"`
 	LSN        pglogrepl.LSN `db:"confirmed_flush_lsn"`
 	CurrentLSN pglogrepl.LSN `db:"current_lsn"`
-}
-
-type WALMessage struct {
-	NextLSN   string         `json:"nextlsn"`
-	Timestamp typeutils.Time `json:"timestamp"`
-	Change    []struct {
-		Kind         string        `json:"kind"`
-		Schema       string        `json:"schema"`
-		Table        string        `json:"table"`
-		Columnnames  []string      `json:"columnnames"`
-		Columntypes  []string      `json:"columntypes"`
-		Columnvalues []interface{} `json:"columnvalues"`
-		Oldkeys      struct {
-			Keynames  []string      `json:"keynames"`
-			Keytypes  []string      `json:"keytypes"`
-			Keyvalues []interface{} `json:"keyvalues"`
-		} `json:"oldkeys"`
-	} `json:"change"`
 }

@@ -270,7 +270,6 @@ func (p *Postgres) StreamChanges(ctx context.Context, _ int, metadataStates map[
 		logger.Infof("all streams already committed in destination, skipping state LSN validation")
 	}
 
-	// choose replicator via factory based on OutputPlugin config (default wal2json)
 	err = p.replicator.StreamChanges(ctx, p.client, callback)
 	if err != nil {
 		return nil, err
@@ -338,7 +337,11 @@ func validateReplicationSlot(ctx context.Context, conn *sqlx.DB, slotName string
 	}
 
 	logger.Debugf("replication slot[%s] with pluginType[%s] found", slotName, slot.Plugin)
-	if slot.Plugin == "pgoutput" && publication == "" {
+	if slot.Plugin != "pgoutput" {
+		return errs.Precondition(errs.CDCPreconditionFailed, codeSlotPluginUnsupported,
+			fmt.Errorf("only pgoutput slots are supported, recreate the slot with pgoutput instead of %s", slot.Plugin))
+	}
+	if publication == "" {
 		return errs.Precondition(errs.CDCPreconditionFailed, codePublicationMissing,
 			fmt.Errorf("publication is required for pgoutput"))
 	}

@@ -31,7 +31,7 @@ func (p *Postgres) prerequisiteChecks(cdc *CDC) []abstract.Prerequisite {
 			Check:       p.checkReplicationPrivilege,
 		},
 		{
-			Name: "replication_slot", Required: true, Recommended: "logical slot in this database",
+			Name: "replication_slot", Required: true, Recommended: "logical pgoutput slot in this database",
 			Description: "The configured replication slot is missing or unusable, so there is no change stream to read.",
 			Check:       p.checkReplicationSlot(cdc),
 		},

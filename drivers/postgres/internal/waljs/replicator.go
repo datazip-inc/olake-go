@@ -4,7 +4,6 @@ import (
 	"context"
 	"fmt"
 	"net"
-	"strings"
 	"time"
 
 	"github.com/datazip-inc/olake/constants"
@@ -24,7 +23,8 @@ const (
 	ReplicationSlotTempl = "SELECT plugin, slot_type, confirmed_flush_lsn, " +
 		"CASE WHEN pg_is_in_recovery() THEN pg_last_wal_replay_lsn() ELSE pg_current_wal_lsn() END as current_lsn " +
 		"FROM pg_replication_slots WHERE slot_name = '%s'"
-	CDCLSN = "_cdc_lsn" // Postgres LSN
+	AdvanceLSNTemplate = "SELECT end_lsn FROM pg_replication_slot_advance('%s', '%s')"
+	CDCLSN             = "_cdc_lsn" // Postgres LSN
 )
 
 // Socket represents a connection to PostgreSQL's logical replication stream
@@ -45,7 +45,7 @@ type Socket struct {
 	initialWaitTime time.Duration
 }
 
-// Replicator defines an abstraction over different logical decoding plugins.
+// Replicator streams the changes of a pgoutput replication slot.
 type Replicator interface {
 	// info about socket
 	Socket() *Socket
@@ -121,13 +121,7 @@ func NewReplicator(ctx context.Context, config *Config, slot ReplicationSlot, re
 		initialWaitTime:    config.InitialWaitTime,
 	}
 
-	plugin := strings.ToLower(strings.TrimSpace(slot.Plugin))
-	switch plugin {
-	case "pgoutput":
-		return &pgoutputReplicator{socket: socket, publication: config.Publication, preserveToastValues: config.PreserveToastValues, relationIDToMsgMap: make(map[uint32]*pglogrepl.RelationMessage)}, nil
-	default:
-		return &wal2jsonReplicator{socket: socket}, nil
-	}
+	return &pgoutputReplicator{socket: socket, publication: config.Publication, preserveToastValues: config.PreserveToastValues, relationIDToMsgMap: make(map[uint32]*pglogrepl.RelationMessage)}, nil
 }
 
 // AdvanceLSN moves the slot to currentWalPos, retrying until postgres confirms it there, and

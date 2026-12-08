@@ -249,13 +249,14 @@ func TestPostgresCheckReplicationSlot(t *testing.T) {
 			wantCurrent: "exists", wantOK: true,
 		},
 		{
-			name: "logical wal2json slot needs no publication",
+			name: "wal2json slot",
 			cdc:  &CDC{ReplicationSlot: slot},
 			expect: func(mock sqlmock.Sqlmock) {
 				mock.ExpectQuery(slotExistsQuery).WithArgs(slot).WillReturnRows(boolRow("exists", true))
 				mock.ExpectQuery(slotInfoQuery).WillReturnRows(slotRow("logical", "wal2json"))
 			},
-			wantCurrent: "exists", wantOK: true,
+			wantCurrent: "only pgoutput slots are supported, recreate the slot with pgoutput instead of wal2json",
+			wantOK:      false,
 		},
 		{
 			name: "slot not found",

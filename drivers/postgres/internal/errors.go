@@ -10,6 +10,7 @@ import (
 // Codes for conditions this driver detects itself, where the server never named the failure.
 const (
 	codeSlotTypeUnsupported     = "postgres.slot_type_unsupported"
+	codeSlotPluginUnsupported   = "postgres.slot_plugin_unsupported"
 	codePublicationMissing      = "postgres.publication_missing"
 	codeGlobalStateUnreadable   = "postgres.global_state_unreadable"
 	codeGlobalLSNMissing        = "postgres.global_state_lsn_missing"

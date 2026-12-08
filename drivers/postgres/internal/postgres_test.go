@@ -6,8 +6,10 @@ import (
 	"slices"
 	"testing"
 
+	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 
+	"github.com/datazip-inc/olake/drivers/postgres/internal/postgrestest"
 	"github.com/datazip-inc/olake/drivers/postgres/internal/waljs"
 	"github.com/datazip-inc/olake/types"
 	"github.com/datazip-inc/olake/utils/testutils/testhandler"
@@ -197,6 +199,52 @@ func TestPostgresProduceSchema(t *testing.T) {
 			require.ElementsMatch(t, tc.wantPrimaryKey, stream.SourceDefinedPrimaryKey.Array())
 			require.ElementsMatch(t, tc.wantCursorFields, stream.AvailableCursorFields.Array())
 			require.ElementsMatch(t, tc.wantSyncModes, stream.SupportedSyncModes.Array())
+		})
+	}
+}
+
+func TestPostgresSetup(t *testing.T) {
+	testCases := []struct {
+		name string
+		// plugin is the output plugin of the replication slot the CDC config names.
+		plugin      string
+		wantErr     string
+		wantCurrent string
+	}{
+		{
+			name:        "accepts a pgoutput slot",
+			plugin:      "pgoutput",
+			wantCurrent: "exists",
+		},
+		{
+			name:        "refuses a slot of another output plugin",
+			plugin:      "test_decoding",
+			wantErr:     "required CDC prerequisites not met: replication_slot",
+			wantCurrent: "only pgoutput slots are supported, recreate the slot with pgoutput instead of test_decoding",
+		},
+	}
+	for _, tc := range testCases {
+		t.Run(tc.name, func(t *testing.T) {
+			config := testConfig(testhandler.New(t))
+			// The slot is named after the test's database, so cleanup drops it with the database.
+			require.NoError(t, postgrestest.Exec(t.Context(), config.Database,
+				`CREATE TABLE users (id int PRIMARY KEY)`,
+				`CREATE PUBLICATION olake_publication FOR TABLE users`,
+				`SELECT pg_create_logical_replication_slot('`+config.Database+`', '`+tc.plugin+`')`))
+			config.UpdateMethod = map[string]any{"replication_slot": config.Database, "publication": "olake_publication"}
+			p := &Postgres{config: config}
+			t.Cleanup(p.CloseConnection)
+
+			err := p.Setup(t.Context())
+			if tc.wantErr != "" {
+				require.EqualError(t, err, tc.wantErr)
+			} else {
+				require.NoError(t, err)
+			}
+			results := p.Prerequisites()
+			i := slices.IndexFunc(results, func(r types.PrerequisiteResult) bool { return r.Name == "replication_slot" })
+			require.NotEqual(t, -1, i, "Setup records the replication_slot check")
+			assert.Equal(t, tc.wantCurrent, results[i].CurrentValue)
 		})
 	}
 }
