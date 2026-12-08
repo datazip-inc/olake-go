@@ -295,7 +295,9 @@ jobs:
   backward-compatibility-with-old-releases:
     name: Backward Compatibility with Older Releases
     needs: approve
-    if: (github.event_name == 'workflow_dispatch' || (github.event_name == 'pull_request' && github.base_ref == 'master')) && needs.approve.outputs.drivers-with-compatibility-tests != '[]'
+    # Just for testing: runs on every pull request, not only PRs into master. Revert before merge.
+    # Original: if: (github.event_name == 'workflow_dispatch' || (github.event_name == 'pull_request' && github.base_ref == 'master')) && needs.approve.outputs.drivers-with-compatibility-tests != '[]'
+    if: (github.event_name == 'workflow_dispatch' || github.event_name == 'pull_request') && needs.approve.outputs.drivers-with-compatibility-tests != '[]'
     runs-on: ubuntu-latest
     environment: ${{ github.event_name == 'pull_request' && needs.approve.outputs.attempt != github.run_attempt && !(github.head_ref == 'staging' && github.base_ref == 'master') && 'integration_tests' || '' }}
     timeout-minutes: 90
