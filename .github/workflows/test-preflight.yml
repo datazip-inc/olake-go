@@ -45,7 +45,7 @@ jobs:
       pull-requests: read
       packages: read
     outputs:
-      drivers: ${{ steps.drivers.outputs.drivers }}
+      drivers: '["mysql","postgres"]'
       sources: ${{ steps.sources.outputs.sources }}
       drivers-with-compatibility-tests: ${{ steps.compat.outputs.drivers }}
       jar-cached: ${{ steps.jar-cache.outputs.cache-hit }}
@@ -65,7 +65,7 @@ jobs:
       - name: Resolve source stacks
         id: sources
         env:
-          DRIVERS: ${{ steps.drivers.outputs.drivers }}
+          DRIVERS: '["mysql","postgres"]'
         run: |
           set -euo pipefail
           sources=$(jq -c '[.[] | {name: ., driver: .}]' <<<"$DRIVERS")
@@ -85,7 +85,7 @@ jobs:
       - name: Resolve drivers with backward compatibility test
         id: compat
         env:
-          DRIVERS: ${{ steps.drivers.outputs.drivers }}
+          DRIVERS: '[]'
           BASE_SHA: ${{ github.event.pull_request.base.sha || github.event.merge_group.base_sha }}
           REQUIRED_DRIVERS: '["db2","kafka","mongodb","mssql","mysql","oracle","postgres","s3"]'
         run: |

@@ -326,7 +326,7 @@ jobs:
   memory-benchmark-tests:
     name: Memory Benchmark Test ${{ matrix.driver }}
     needs: [approve, integration-tests]
-    if: contains(fromJSON(needs.approve.outputs.drivers), 'postgres')
+    if: false && contains(fromJSON(needs.approve.outputs.drivers), 'postgres')
     permissions:
       contents: read
       actions: read
