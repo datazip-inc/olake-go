@@ -2,8 +2,12 @@
 package kafkatest
 
 import (
+	"bytes"
 	"context"
+	"encoding/json"
 	"errors"
+	"fmt"
+	"net/http"
 
 	"github.com/twmb/franz-go/pkg/kadm"
 	"github.com/twmb/franz-go/pkg/kerr"
@@ -74,4 +78,89 @@ func admin(s *testhandler.Service, use func(*kadm.Client) error) error {
 	}
 	defer client.Close()
 	return use(kadm.NewClient(client))
+}
+
+// SchemaRegistry gives each test its own subject in the schema registry, named by the test id. Cleanup deletes
+// the subject for good.
+var SchemaRegistry testhandler.Source = schemaRegistrySource{}
+
+var schemaRegistryService = &testhandler.Service{
+	Container: "schema-registry",
+	Port:      8081,
+	Target:    "olake.kafka.start",
+	Ready: func(ctx context.Context, s *testhandler.Service) error {
+		return registryRequest(ctx, s, http.MethodGet, "/subjects", nil, nil)
+	},
+}
+
+type schemaRegistrySource struct{}
+
+func (schemaRegistrySource) Service() *testhandler.Service {
+	return schemaRegistryService
+}
+
+// Create makes nothing: the first schema registered under a subject makes it.
+func (schemaRegistrySource) Create(context.Context, string) error {
+	return nil
+}
+
+// Drop deletes the test's subject, first softly as the registry requires; a test may have registered nothing.
+func (schemaRegistrySource) Drop(ctx context.Context, subject string) error {
+	for _, query := range []string{"", "?permanent=true"} {
+		err := registryRequest(ctx, schemaRegistryService, http.MethodDelete, "/subjects/"+subject+query, nil, nil)
+		if errors.Is(err, errSubjectNotFound) {
+			return nil
+		}
+		if err != nil {
+			return err
+		}
+	}
+	return nil
+}
+
+// RegisterSchema registers schema, of the registry's schemaType (AVRO or JSON), under the test's subject and
+// returns the id the registry gave it.
+func RegisterSchema(ctx context.Context, subject, schemaType, schema string) (uint32, error) {
+	var registered struct {
+		ID uint32 `json:"id"`
+	}
+	request := map[string]string{"schemaType": schemaType, "schema": schema}
+	endpoint := "/subjects/" + subject + "/versions"
+	if err := registryRequest(ctx, schemaRegistryService, http.MethodPost, endpoint, request, &registered); err != nil {
+		return 0, err
+	}
+	return registered.ID, nil
+}
+
+// errSubjectNotFound is the registry's answer for a subject that has no schema.
+var errSubjectNotFound = errors.New("subject not found")
+
+// registryRequest sends body as JSON to the registry s and decodes its answer into response, when given.
+func registryRequest(ctx context.Context, s *testhandler.Service, method, endpoint string, body, response any) error {
+	var payload bytes.Buffer
+	if body != nil {
+		if err := json.NewEncoder(&payload).Encode(body); err != nil {
+			return err
+		}
+	}
+	request, err := http.NewRequestWithContext(ctx, method, "http://"+s.Addr()+endpoint, &payload)
+	if err != nil {
+		return err
+	}
+	request.Header.Set("Content-Type", "application/vnd.schemaregistry.v1+json")
+	resp, err := http.DefaultClient.Do(request)
+	if err != nil {
+		return err
+	}
+	defer resp.Body.Close()
+	if resp.StatusCode == http.StatusNotFound {
+		return errSubjectNotFound
+	}
+	if resp.StatusCode != http.StatusOK {
+		return fmt.Errorf("schema registry answered %s %s with status %d", method, endpoint, resp.StatusCode)
+	}
+	if response == nil {
+		return nil
+	}
+	return json.NewDecoder(resp.Body).Decode(response)
 }

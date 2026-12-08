@@ -2,6 +2,8 @@ package driver
 
 import (
 	"context"
+	"maps"
+	"slices"
 	"testing"
 
 	"github.com/datazip-inc/olake/types"
@@ -348,6 +350,204 @@ func TestFilterFilesByCursor(t *testing.T) {
 			for _, expectedFile := range tt.expectedFiles {
 				assert.Contains(t, filteredKeys, expectedFile, "expected file not found in filtered results")
 			}
+		})
+	}
+}
+
+func TestS3Setup(t *testing.T) {
+	testCases := []struct {
+		name string
+		// configure changes the config of the test's folder before Setup.
+		configure func(config *Config)
+		wantErr   string
+	}{
+		{
+			name:      "connects to the bucket",
+			configure: func(*Config) {},
+		},
+		{
+			name: "a bucket that does not exist fails",
+			configure: func(config *Config) {
+				config.BucketName = "olake-ut-bucket-that-does-not-exist"
+			},
+			wantErr: "failed to access bucket olake-ut-bucket-that-does-not-exist",
+		},
+		{
+			name: "a wrong secret key fails",
+			configure: func(config *Config) {
+				config.SecretAccessKey = "wrong"
+			},
+			wantErr: "failed to access bucket",
+		},
+		{
+			name: "a file pattern that is no regex fails",
+			configure: func(config *Config) {
+				config.FilePattern = "("
+			},
+			wantErr: "failed to compile file_pattern regex",
+		},
+		{
+			name: "an invalid config fails",
+			configure: func(config *Config) {
+				config.FileFormat = "avro"
+			},
+			wantErr: "failed to validate config",
+		},
+	}
+	for _, tc := range testCases {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+			config, _ := sourceFolder(t, FormatCSV, nil)
+			tc.configure(config)
+
+			err := (&S3{config: config}).Setup(t.Context())
+			if tc.wantErr != "" {
+				require.ErrorContains(t, err, tc.wantErr)
+				return
+			}
+			require.NoError(t, err)
+		})
+	}
+}
+
+func TestS3GetStreamNames(t *testing.T) {
+	testCases := []struct {
+		name        string
+		format      FileFormat
+		compression CompressionType
+		filePattern string
+		// objects are the keys in the test's folder.
+		objects []string
+		want    []string
+	}{
+		{
+			name:    "groups files into a stream per first folder, and a file at the top into its own",
+			format:  FormatCSV,
+			objects: []string{"users/a.csv", "users/2024/b.csv", "orders/c.csv", "top.csv"},
+			want:    []string{"users", "orders", "top.csv"},
+		},
+		{
+			name:    "skips files of another format and folders",
+			format:  FormatJSON,
+			objects: []string{"users/a.json", "events/b.jsonl", "users/c.csv", "notes/readme.txt", "empty/"},
+			want:    []string{"users", "events"},
+		},
+		{
+			name:        "keeps only the files that match the file pattern",
+			format:      FormatCSV,
+			filePattern: `/users/`,
+			objects:     []string{"users/a.csv", "orders/b.csv"},
+			want:        []string{"users"},
+		},
+		{
+			name:        "reads gzip files when the files are gzip compressed",
+			format:      FormatCSV,
+			compression: CompressionGzip,
+			objects:     []string{"users/a.csv.gz", "orders/b.csv"},
+			want:        []string{"users", "orders"},
+		},
+		{
+			name:    "an empty folder has no streams",
+			format:  FormatCSV,
+			objects: nil,
+			want:    []string{},
+		},
+	}
+	for _, tc := range testCases {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+			objects := map[string][]byte{}
+			for _, key := range tc.objects {
+				objects[key] = nil
+			}
+			config, _ := sourceFolder(t, tc.format, objects)
+			config.Compression = tc.compression
+			config.FilePattern = tc.filePattern
+			s := &S3{config: config}
+			require.NoError(t, s.Setup(t.Context()))
+
+			got, err := s.GetStreamNames(t.Context())
+			require.NoError(t, err)
+			want := make([]types.StreamID, 0, len(tc.want))
+			for _, name := range tc.want {
+				want = append(want, types.StreamID{Namespace: "s3", Name: name})
+			}
+			require.ElementsMatch(t, want, got)
+		})
+	}
+}
+
+func TestS3ProduceSchema(t *testing.T) {
+	testCases := []struct {
+		name    string
+		format  FileFormat
+		objects map[string][]byte
+		stream  string
+		// wantColumns holds each column's types, Null among them when the column is nullable.
+		wantColumns map[string][]types.DataType
+		wantErr     string
+	}{
+		{
+			name:    "infers a CSV stream's columns, every one nullable",
+			format:  FormatCSV,
+			objects: map[string][]byte{"users/a.csv": []byte("id,name,active\n1,alice,true\n2,bob,false\n")},
+			stream:  "users",
+			wantColumns: map[string][]types.DataType{
+				"id":              {types.Float64, types.Null},
+				"name":            {types.String, types.Null},
+				"active":          {types.Bool, types.Null},
+				lastModifiedField: {types.String},
+			},
+		},
+		{
+			name:    "infers a JSON lines stream's columns",
+			format:  FormatJSON,
+			objects: map[string][]byte{"users/a.jsonl": []byte(`{"id":1,"name":"alice","tags":["a"]}` + "\n" + `{"id":2,"name":null}` + "\n")},
+			stream:  "users",
+			wantColumns: map[string][]types.DataType{
+				"id":              {types.Float64},
+				"name":            {types.String, types.Null},
+				"tags":            {types.Array},
+				lastModifiedField: {types.String},
+			},
+		},
+		{
+			name:    "a stream without files fails",
+			format:  FormatCSV,
+			objects: map[string][]byte{"users/a.csv": []byte("id\n1\n")},
+			stream:  "orders",
+			wantErr: "no files found for stream: orders",
+		},
+		{
+			name:    "a file that does not parse fails",
+			format:  FormatJSON,
+			objects: map[string][]byte{"users/a.json": []byte("{not json")},
+			stream:  "users",
+			wantErr: "failed to infer schema",
+		},
+	}
+	for _, tc := range testCases {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+			config, _ := sourceFolder(t, tc.format, tc.objects)
+			s := &S3{config: config}
+			require.NoError(t, s.Setup(t.Context()))
+			_, err := s.GetStreamNames(t.Context())
+			require.NoError(t, err)
+
+			stream, err := s.ProduceSchema(t.Context(), types.StreamID{Namespace: "s3", Name: tc.stream})
+			if tc.wantErr != "" {
+				require.ErrorContains(t, err, tc.wantErr)
+				return
+			}
+			require.NoError(t, err)
+			require.ElementsMatch(t, slices.Collect(maps.Keys(tc.wantColumns)), stream.Schema.ColumnNames())
+			for column, want := range tc.wantColumns {
+				_, property := stream.Schema.GetProperty(column)
+				require.ElementsMatch(t, want, property.Type.Array(), "column %s", column)
+			}
+			require.Equal(t, []string{lastModifiedField}, stream.AvailableCursorFields.Array())
+			require.ElementsMatch(t, []types.SyncMode{types.FULLREFRESH, types.INCREMENTAL}, stream.SupportedSyncModes.Array())
 		})
 	}
 }

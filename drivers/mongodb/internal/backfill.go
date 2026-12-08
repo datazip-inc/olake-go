@@ -253,6 +253,7 @@ func (m *Mongo) splitChunks(ctx context.Context, collection *mongo.Collection, s
 				Max: maxObjectID,
 			})
 		}
+		// TODO: the chunk before ends at last+1s, so a document whose _id falls in that second is read twice.
 		chunks = append(chunks, types.Chunk{
 			Min: generateMinObjectID(last),
 			Max: nil,

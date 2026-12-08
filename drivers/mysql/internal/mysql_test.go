@@ -1,16 +1,21 @@
 package driver
 
 import (
+	"context"
 	"encoding/binary"
 	"errors"
+	"maps"
 	"math"
 	"reflect"
+	"slices"
 	"testing"
+	"time"
 
 	"github.com/DATA-DOG/go-sqlmock"
 	"github.com/stretchr/testify/require"
 
 	"github.com/datazip-inc/olake/constants"
+	"github.com/datazip-inc/olake/drivers/mysql/internal/binlog"
 	"github.com/datazip-inc/olake/pkg/jdbc"
 	"github.com/datazip-inc/olake/types"
 	"github.com/datazip-inc/olake/utils/testutils/testhandler"
@@ -479,6 +484,238 @@ func TestMySQLGetStreamNames(t *testing.T) {
 				want = append(want, types.StreamID{Namespace: m.config.Database, Name: name})
 			}
 			require.ElementsMatch(t, want, got)
+		})
+	}
+}
+
+func TestMySQLProduceSchema(t *testing.T) {
+	testCases := []struct {
+		name       string
+		statements []string
+		table      string
+		cdc        bool
+		canceled   bool
+		// wantColumns holds each column's types, Null among them when the column is nullable.
+		wantColumns      map[string][]types.DataType
+		wantPrimaryKey   []string
+		wantCursorFields []string
+		wantSyncModes    []types.SyncMode
+		wantErr          string
+	}{
+		{
+			name: "maps each column type and keeps nullable columns nullable",
+			statements: []string{
+				`CREATE TABLE accounts (
+					id int PRIMARY KEY,
+					visits bigint NOT NULL,
+					tiny tinyint,
+					name varchar(50),
+					bio text,
+					score double,
+					ratio float,
+					balance decimal(10,2),
+					token binary(16),
+					blob_data varbinary(10),
+					created datetime,
+					updated timestamp NULL,
+					born date,
+					made year,
+					alarm time,
+					payload json,
+					mood enum('calm', 'busy'),
+					spot point
+				)`,
+			},
+			table: "accounts",
+			wantColumns: map[string][]types.DataType{
+				"id":        {types.Int32},
+				"visits":    {types.Int64},
+				"tiny":      {types.Int32, types.Null},
+				"name":      {types.String, types.Null},
+				"bio":       {types.String, types.Null},
+				"score":     {types.Float64, types.Null},
+				"ratio":     {types.Float32, types.Null},
+				"balance":   {types.Decimal.Of(10, 2), types.Null},
+				"token":     {types.FixedBinaryOf(16), types.Null},
+				"blob_data": {types.Binary, types.Null},
+				"created":   {types.Timestamp, types.Null},
+				"updated":   {types.Timestamp, types.Null},
+				"born":      {types.Timestamp, types.Null},
+				"made":      {types.Int64, types.Null},
+				"alarm":     {types.String, types.Null},
+				"payload":   {types.String, types.Null},
+				"mood":      {types.String, types.Null},
+				"spot":      {types.String, types.Null},
+			},
+			wantPrimaryKey: []string{"id"},
+			wantCursorFields: []string{
+				"id",
+				"visits",
+				"tiny",
+				"name",
+				"bio",
+				"score",
+				"ratio",
+				"balance",
+				"token",
+				"blob_data",
+				"created",
+				"updated",
+				"born",
+				"made",
+				"alarm",
+				"payload",
+				"mood",
+				"spot",
+			},
+			wantSyncModes: []types.SyncMode{types.FULLREFRESH, types.INCREMENTAL},
+		},
+		{
+			name: "lists every column of a composite primary key",
+			statements: []string{
+				`CREATE TABLE order_lines (order_id int, line int, note varchar(20), PRIMARY KEY (order_id, line))`,
+			},
+			table: "order_lines",
+			wantColumns: map[string][]types.DataType{
+				"order_id": {types.Int32},
+				"line":     {types.Int32},
+				"note":     {types.String, types.Null},
+			},
+			wantPrimaryKey:   []string{"order_id", "line"},
+			wantCursorFields: []string{"order_id", "line", "note"},
+			wantSyncModes:    []types.SyncMode{types.FULLREFRESH, types.INCREMENTAL},
+		},
+		{
+			name: "a cdc source adds the binlog position columns and the cdc sync modes",
+			statements: []string{
+				`CREATE TABLE events (id bigint PRIMARY KEY)`,
+			},
+			table: "events",
+			cdc:   true,
+			wantColumns: map[string][]types.DataType{
+				"id":                     {types.Int64},
+				binlog.CDCBinlogFileName: {types.String, types.Null},
+				binlog.CDCBinlogFilePos:  {types.Int64, types.Null},
+			},
+			wantPrimaryKey:   []string{"id"},
+			wantCursorFields: []string{"id"},
+			wantSyncModes:    []types.SyncMode{types.FULLREFRESH, types.INCREMENTAL, types.CDC, types.STRICTCDC},
+		},
+		{
+			name: "a canceled discover fails",
+			statements: []string{
+				`CREATE TABLE events (id bigint PRIMARY KEY)`,
+			},
+			table:    "events",
+			canceled: true,
+			wantErr:  "failed to produce schema",
+		},
+	}
+	for _, tc := range testCases {
+		t.Run(tc.name, func(t *testing.T) {
+			m := &MySQL{config: testConfig(testhandler.New(t))}
+			require.NoError(t, m.Setup(t.Context()))
+			t.Cleanup(func() { _ = m.Close() })
+			m.CDCSupport = tc.cdc
+			for _, statement := range tc.statements {
+				_, err := m.client.ExecContext(t.Context(), statement)
+				require.NoError(t, err)
+			}
+			ctx, cancel := context.WithCancel(t.Context())
+			defer cancel()
+			if tc.canceled {
+				cancel()
+			}
+
+			stream, err := m.ProduceSchema(ctx, types.StreamID{Namespace: m.config.Database, Name: tc.table})
+			if tc.wantErr != "" {
+				require.ErrorContains(t, err, tc.wantErr)
+				return
+			}
+			require.NoError(t, err)
+			require.ElementsMatch(t, slices.Collect(maps.Keys(tc.wantColumns)), stream.Schema.ColumnNames())
+			for column, want := range tc.wantColumns {
+				_, property := stream.Schema.GetProperty(column)
+				require.ElementsMatch(t, want, property.Type.Array(), "column %s", column)
+			}
+			require.ElementsMatch(t, tc.wantPrimaryKey, stream.SourceDefinedPrimaryKey.Array())
+			require.ElementsMatch(t, tc.wantCursorFields, stream.AvailableCursorFields.Array())
+			require.ElementsMatch(t, tc.wantSyncModes, stream.SupportedSyncModes.Array())
+		})
+	}
+}
+
+func TestMySQLSetup(t *testing.T) {
+	testCases := []struct {
+		name string
+		// configure edits this test's config before Setup
+		configure func(config *Config)
+		wantCDC   bool
+		// wantWaitTime is the initial_wait_time a CDC config keeps
+		wantWaitTime int
+		// wantZoneOffset is the UTC offset, in seconds, of the zone TIMESTAMP values are read in
+		wantZoneOffset int
+		wantErr        string
+	}{
+		{
+			name:      "connects for standard replication without cdc",
+			configure: func(*Config) {},
+		},
+		{
+			name: "a cdc config whose binlog prerequisites hold turns cdc on",
+			configure: func(config *Config) {
+				config.UpdateMethod = map[string]any{"initial_wait_time": 600}
+			},
+			wantCDC:      true,
+			wantWaitTime: 600,
+		},
+		{
+			name: "a cdc wait below the minimum is raised to the minimum",
+			configure: func(config *Config) {
+				config.UpdateMethod = map[string]any{"initial_wait_time": 10}
+			},
+			wantCDC:      true,
+			wantWaitTime: minCDCInitialWaitTime,
+		},
+		{
+			name: "a quoted time_zone parameter sets the zone TIMESTAMP values are read in",
+			configure: func(config *Config) {
+				config.JDBCURLParams = map[string]string{"time_zone": "'+05:30'"}
+			},
+			wantZoneOffset: 5*3600 + 30*60,
+		},
+		{
+			name: "a wrong password fails to connect",
+			configure: func(config *Config) {
+				config.Password = "not-the-password"
+			},
+			wantErr: "failed to ping database",
+		},
+		{
+			name: "a config without a host fails validation",
+			configure: func(config *Config) {
+				config.Host = ""
+			},
+			wantErr: "failed to validate config",
+		},
+	}
+	for _, tc := range testCases {
+		t.Run(tc.name, func(t *testing.T) {
+			config := testConfig(testhandler.New(t))
+			tc.configure(config)
+			m := &MySQL{config: config}
+
+			err := m.Setup(t.Context())
+			t.Cleanup(func() { _ = m.Close() })
+			if tc.wantErr != "" {
+				require.ErrorContains(t, err, tc.wantErr)
+				return
+			}
+			require.NoError(t, err)
+			require.Equal(t, tc.wantCDC, m.CDCSupported())
+			require.Equal(t, tc.wantWaitTime, m.cdcConfig.InitialWaitTime)
+			_, offset := time.Date(2024, 1, 1, 0, 0, 0, 0, m.effectiveTZ).Zone()
+			require.Equal(t, tc.wantZoneOffset, offset)
 		})
 	}
 }

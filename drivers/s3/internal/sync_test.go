@@ -1,7 +1,11 @@
 package driver
 
 import (
+	"bytes"
+	"compress/gzip"
 	"context"
+	"maps"
+	"slices"
 	"sync"
 	"testing"
 
@@ -444,4 +448,126 @@ func TestCDCNotSupported(t *testing.T) {
 		assert.Error(t, err)
 		assert.Contains(t, err.Error(), "CDC is not supported")
 	})
+}
+
+func TestS3ChunkIterator(t *testing.T) {
+	var zipped bytes.Buffer
+	writer := gzip.NewWriter(&zipped)
+	_, err := writer.Write([]byte("id,name\n1,alice\n"))
+	require.NoError(t, err)
+	require.NoError(t, writer.Close())
+	// restoredFromState is a chunk's Min as a resumed sync reads it back from the state file.
+	restoredFromState := func(keys []string) any {
+		restored := make([]any, len(keys))
+		for i, key := range keys {
+			restored[i] = key
+		}
+		return restored
+	}
+	testCases := []struct {
+		name        string
+		format      FileFormat
+		compression CompressionType
+		objects     map[string][]byte
+		// files are the chunk's files, by key below the test's folder.
+		files []string
+		// chunk makes the chunk's Min of the files' keys; unset, it is the keys as a fresh backfill makes it.
+		chunk   func(keys []string) any
+		want    []map[string]any
+		wantErr string
+	}{
+		{
+			name:   "reads every record of the chunk's files in order",
+			format: FormatCSV,
+			objects: map[string][]byte{
+				"users/a.csv": []byte("id,name\n1,alice\n2,\n"),
+				"users/b.csv": []byte("id,name\n3,carol\n"),
+			},
+			files: []string{"users/a.csv", "users/b.csv"},
+			want: []map[string]any{
+				{"id": float64(1), "name": "alice"},
+				{"id": float64(2), "name": nil},
+				{"id": float64(3), "name": "carol"},
+			},
+		},
+		{
+			name:    "reads a chunk a resumed sync restored from state",
+			format:  FormatCSV,
+			objects: map[string][]byte{"users/a.csv": []byte("id,name\n1,alice\n")},
+			files:   []string{"users/a.csv"},
+			chunk:   restoredFromState,
+			want:    []map[string]any{{"id": float64(1), "name": "alice"}},
+		},
+		{
+			name:        "decompresses a gzip file",
+			format:      FormatCSV,
+			compression: CompressionGzip,
+			objects:     map[string][]byte{"users/a.csv.gz": zipped.Bytes()},
+			files:       []string{"users/a.csv.gz"},
+			want:        []map[string]any{{"id": float64(1), "name": "alice"}},
+		},
+		{
+			name:    "skips a file deleted after discovery",
+			format:  FormatCSV,
+			objects: map[string][]byte{"users/a.csv": []byte("id,name\n1,alice\n")},
+			files:   []string{"users/gone.csv", "users/a.csv"},
+			want:    []map[string]any{{"id": float64(1), "name": "alice"}},
+		},
+		{
+			name:    "a chunk that holds no file keys fails",
+			format:  FormatCSV,
+			objects: map[string][]byte{"users/a.csv": []byte("id\n1\n")},
+			files:   []string{"users/a.csv"},
+			chunk: func([]string) any {
+				return 5
+			},
+			wantErr: "invalid chunk Min type",
+		},
+		{
+			name:   "a value that does not convert to its column's type fails",
+			format: FormatCSV,
+			objects: map[string][]byte{
+				"users/a.csv": []byte("id\n1\n"),
+				"users/b.csv": []byte("id\nx\n"),
+			},
+			files:   []string{"users/a.csv", "users/b.csv"},
+			wantErr: "failed to process file",
+		},
+	}
+	for _, tc := range testCases {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+			config, lastModified := sourceFolder(t, tc.format, tc.objects)
+			config.Compression = tc.compression
+			s := &S3{config: config}
+			require.NoError(t, s.Setup(t.Context()))
+			_, err := s.GetStreamNames(t.Context())
+			require.NoError(t, err)
+			stream, err := s.ProduceSchema(t.Context(), types.StreamID{Namespace: "s3", Name: "users"})
+			require.NoError(t, err)
+			keys := make([]string, len(tc.files))
+			for i, file := range tc.files {
+				keys[i] = config.PathPrefix + "/" + file
+			}
+			chunk := types.Chunk{Min: keys}
+			if tc.chunk != nil {
+				chunk.Min = tc.chunk(keys)
+			}
+
+			var got []map[string]any
+			err = s.ChunkIterator(t.Context(), stream.Wrap(0), chunk, func(_ context.Context, record map[string]any, _ int64) error {
+				// Each record carries the last-modified time of a file of the chunk, the cursor of an incremental sync.
+				assert.Contains(t, slices.Collect(maps.Values(lastModified)), record[lastModifiedField])
+				delete(record, lastModifiedField)
+				got = append(got, record)
+				return nil
+			})
+			if tc.wantErr != "" {
+				require.ErrorContains(t, err, tc.wantErr)
+				return
+			}
+			require.NoError(t, err)
+			require.Equal(t, tc.want, got)
+		})
+	}
 }

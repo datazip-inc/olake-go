@@ -1,9 +1,12 @@
 package protocol
 
 import (
+	"errors"
 	"os"
+	"path/filepath"
 	"testing"
 
+	"github.com/datazip-inc/olake/constants"
 	"github.com/datazip-inc/olake/types"
 	"github.com/datazip-inc/olake/utils"
 	"github.com/datazip-inc/olake/utils/errs"
@@ -213,6 +216,157 @@ func TestClassifyStreamsMix(t *testing.T) {
 				"the sync-mode counters must sum to selected_streams_count")
 			assert.Equal(t, len(got.SelectedStreams), got.Mix.Selected,
 				"selected_streams_count must match the streams the sync was handed")
+		})
+	}
+}
+
+func TestSyncCmd(t *testing.T) {
+	refused := errors.New("dial tcp 10.0.0.1:5432: connection refused")
+	readErr := errors.New("canceling statement due to conflict with recovery")
+	// a run from an older release finished db.a's backfill and saved its cursor at 10
+	const resumedState = `{"type":"STREAM","version":3,"streams":[{"stream":"a","namespace":"db","sync_mode":"incremental","state":{"chunks":[],"updated":10}}]}`
+	selectedA := types.StreamMetadata{StreamName: "a", SyncMode: types.INCREMENTAL, CursorField: "updated"}
+	selectedB := types.StreamMetadata{StreamName: "b", SyncMode: types.FULLREFRESH}
+
+	testCases := []struct {
+		name     string
+		selected []types.StreamMetadata
+		// stateJSON is passed as --state when set
+		stateJSON       string
+		omitDestination bool
+		omitCatalog     bool
+		setupErr        error
+		checkErr        error
+		readErr         error
+		wantErr         string
+		wantErrCode     string
+		wantRows        map[string][]string
+		wantDropped     []string
+		// wantVersion and wantCursors are the saved state file's version and each stream's cursor
+		wantVersion int
+		wantCursors map[string]string
+	}{
+		{
+			name:     "a first sync backfills, reads the changes and saves the cursor at the latest state version",
+			selected: []types.StreamMetadata{selectedA, selectedB},
+			wantRows: map[string][]string{
+				"db.a": {"1/r", "2/r", "3/u"},
+				"db.b": {"7/r"},
+			},
+			wantDropped: []string{"db.b"},
+			wantVersion: constants.LatestStateVersion,
+			wantCursors: map[string]string{"db.a": "15"},
+		},
+		{
+			name:      "a resumed sync reads only the changes and keeps the state file's version",
+			selected:  []types.StreamMetadata{selectedA},
+			stateJSON: resumedState,
+			wantRows: map[string][]string{
+				"db.a": {"3/u"},
+			},
+			wantVersion: 3,
+			wantCursors: map[string]string{"db.a": "15"},
+		},
+		{
+			name:        "a failed read keeps the saved cursor",
+			selected:    []types.StreamMetadata{selectedA},
+			stateJSON:   resumedState,
+			readErr:     readErr,
+			wantErr:     "error occurred while reading records",
+			wantRows:    map[string][]string{},
+			wantVersion: 3,
+			wantCursors: map[string]string{"db.a": "10"},
+		},
+		{
+			name:     "a destination that fails its check stops the sync before any read",
+			selected: []types.StreamMetadata{selectedA},
+			checkErr: refused,
+			wantErr:  "failed to test destination: " + refused.Error(),
+			wantRows: map[string][]string{},
+		},
+		{
+			name:     "a source that cannot connect fails the sync",
+			selected: []types.StreamMetadata{selectedA},
+			setupErr: refused,
+			wantErr:  refused.Error(),
+			wantRows: map[string][]string{},
+		},
+		{
+			name:            "a sync without a destination fails",
+			selected:        []types.StreamMetadata{selectedA},
+			omitDestination: true,
+			wantErr:         "--destination not passed",
+			wantErrCode:     "config.flag_missing",
+			wantRows:        map[string][]string{},
+		},
+		{
+			name:        "a sync without a catalog fails",
+			omitCatalog: true,
+			wantErr:     "--streams or --available-streams and --selected-streams not passed",
+			wantErrCode: "config.flag_missing",
+			wantRows:    map[string][]string{},
+		},
+	}
+
+	for _, tc := range testCases {
+		t.Run(tc.name, func(t *testing.T) {
+			configDir := t.TempDir()
+			tables := &commandTestTables{checkErr: tc.checkErr}
+			registerCommandTestDestination(t, tables)
+			args := []string{"sync", "--config", writeTestFile(t, configDir, "config.json", map[string]any{"host": "db.internal"})}
+			if !tc.omitDestination {
+				args = append(args, "--destination", writeTestFile(t, configDir, "destination.json", map[string]any{"type": commandTestDestination}))
+			}
+			if !tc.omitCatalog {
+				catalog := &types.Catalog{SelectedStreams: map[string][]types.StreamMetadata{"db": tc.selected}}
+				for _, stream := range commandTestStreams() {
+					catalog.Streams = append(catalog.Streams, stream.Wrap(0))
+				}
+				available, selected := filepath.Join(configDir, "available_streams.json"), filepath.Join(configDir, "selected_streams.json")
+				require.NoError(t, catalog.WriteSplitToFiles(available, selected))
+				args = append(args, "--available-streams", available, "--selected-streams", selected)
+			}
+			if tc.stateJSON != "" {
+				args = append(args, "--state", writeTestFile(t, configDir, "state.json", tc.stateJSON))
+			}
+			source := &commandTestSource{
+				setupErr: tc.setupErr,
+				streams:  commandTestStreams(),
+				rows: map[string][]map[string]any{
+					"db.a": {{"id": int64(1), "updated": int64(5)}, {"id": int64(2), "updated": int64(12)}},
+					"db.b": {{"id": int64(7)}},
+				},
+				maxCursor: int64(12),
+				changes:   map[string][]map[string]any{"db.a": {{"id": int64(3), "updated": int64(15)}}},
+				readErr:   tc.readErr,
+			}
+
+			err := runCLI(t, source, configDir, args...)
+
+			if tc.wantErr != "" {
+				require.ErrorContains(t, err, tc.wantErr)
+				if tc.wantErrCode != "" {
+					assert.Equal(t, tc.wantErrCode, errs.From(err).Code)
+				}
+			} else {
+				require.NoError(t, err)
+			}
+			committed := map[string][]string{}
+			for _, streamID := range []string{"db.a", "db.b"} {
+				if rows := tables.rowsOf(streamID); rows != nil {
+					committed[streamID] = rows
+				}
+			}
+			assert.Equal(t, tc.wantRows, committed)
+			assert.Equal(t, tc.wantDropped, tables.dropped)
+			saved := readSavedState(t, configDir)
+			if tc.wantCursors == nil {
+				assert.Nil(t, saved, "no state saved")
+				return
+			}
+			require.NotNil(t, saved)
+			assert.Equal(t, tc.wantVersion, saved.Version)
+			assert.Equal(t, tc.wantCursors, saved.cursors("updated"))
 		})
 	}
 }

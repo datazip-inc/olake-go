@@ -95,6 +95,7 @@ func (p *JSONParser) StreamRecords(ctx context.Context, reader io.Reader, callba
 				break
 			} else if err != nil {
 				logger.Warnf("Error reading JSON record %d: %v", recordCount, err)
+				// TODO: json.Decoder errors are sticky, so a malformed line loops here forever instead of being skipped.
 				continue
 			}
 

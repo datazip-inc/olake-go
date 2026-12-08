@@ -7,6 +7,7 @@ import (
 	"math"
 	"reflect"
 	"regexp"
+	"strconv"
 	"testing"
 
 	"github.com/DATA-DOG/go-sqlmock"
@@ -267,21 +268,50 @@ func TestMySQLGetOrSplitChunks(t *testing.T) {
 	require.NoError(t, err)
 
 	stream := types.NewStream("orders", "shop", nil).WithPrimaryKey("code").Wrap(0)
+	items := types.NewStream("items", "shop", nil).WithPrimaryKey("id").Wrap(0)
+	logs := types.NewStream("logs", "shop", nil).Wrap(0)
 	// Candidate boundaries and the chunk size are computed inside, so those queries match by their heads.
 	alignQuery := regexp.QuoteMeta("SELECT DISTINCT actual_pk COLLATE utf8mb4_bin AS val")
 	chunkEndQuery := regexp.QuoteMeta("SELECT CONCAT_WS(',', `code`) AS key_str")
+	tableStats := regexp.QuoteMeta(jdbc.MySQLTableStatsQuery())
+	// expectStringSplit answers the statistics of codes "aa" to "az" and aligns the even split's boundaries to aligned.
+	expectStringSplit := func(mock sqlmock.Sqlmock, aligned *sqlmock.Rows) {
+		// Three files' worth of data asks the even split for three boundaries.
+		mock.ExpectQuery(tableStats).WithArgs("orders").
+			WillReturnRows(sqlmock.NewRows([]string{"TABLE_ROWS", "avg_row_bytes", "DATA_LENGTH"}).AddRow(1000, []byte("100"), 3*constants.EffectiveParquetSize))
+		mock.ExpectQuery(regexp.QuoteMeta(jdbc.MinMaxQueryMySQL(stream, []string{"code"}))).
+			WillReturnRows(sqlmock.NewRows([]string{"min_value", "max_value"}).AddRow("aa", "az"))
+		mock.ExpectQuery(regexp.QuoteMeta(jdbc.MySQLColumnStatsQuery())).WithArgs("orders", "code").
+			WillReturnRows(sqlmock.NewRows([]string{"DATA_TYPE", "CHARACTER_MAXIMUM_LENGTH", "COLLATION_NAME"}).AddRow("varchar", 2, "utf8mb4_bin"))
+		mock.ExpectQuery(alignQuery).WillReturnRows(aligned).RowsWillBeClosed()
+	}
+	// expectKeyWalk answers the primary key walk GetOrSplitChunks falls back to when the even split fails.
+	expectKeyWalk := func(mock sqlmock.Sqlmock) {
+		mock.ExpectBegin()
+		mock.ExpectQuery(chunkEndQuery).WithArgs("aa").WillReturnRows(sqlmock.NewRows([]string{"key_str"}).AddRow("am"))
+		mock.ExpectQuery(chunkEndQuery).WithArgs("am").WillReturnRows(sqlmock.NewRows([]string{"key_str"}))
+		mock.ExpectCommit()
+	}
+	// 3000 rows a thousandth of a chunk each make chunks of 1000 rows; rows are read once, so each case gets its own.
+	thousandRowChunks := func() *sqlmock.Rows {
+		rowBytes := (constants.EffectiveParquetSize + 999) / 1000
+		return sqlmock.NewRows([]string{"TABLE_ROWS", "avg_row_bytes", "DATA_LENGTH"}).AddRow(3000, []byte(strconv.FormatInt(rowBytes, 10)), 3000*rowBytes)
+	}
 
 	testCases := []struct {
-		name string
-		// aligned answers the query that snaps candidate boundaries to existing keys.
-		aligned *sqlmock.Rows
-		// fallback expects the primary key walk GetOrSplitChunks falls back to when the even split fails.
-		fallback bool
-		want     []types.Chunk
+		name   string
+		stream *types.ConfiguredStream
+		// expect queues the queries GetOrSplitChunks sends, from the table statistics on.
+		expect  func(mock sqlmock.Sqlmock)
+		want    []types.Chunk
+		wantErr string
 	}{
 		{
-			name:    "a string key splits on the boundaries mysql aligns",
-			aligned: sqlmock.NewRows([]string{"val"}).AddRow("aa").AddRow("am").AddRow("az"),
+			name:   "a string key splits on the boundaries mysql aligns",
+			stream: stream,
+			expect: func(mock sqlmock.Sqlmock) {
+				expectStringSplit(mock, sqlmock.NewRows([]string{"val"}).AddRow("aa").AddRow("am").AddRow("az"))
+			},
 			want: []types.Chunk{
 				{Min: nil, Max: "aa"},
 				{Min: "aa", Max: "am"},
@@ -290,9 +320,12 @@ func TestMySQLGetOrSplitChunks(t *testing.T) {
 			},
 		},
 		{
-			name:     "a boundary that fails to scan falls back to the primary key walk",
-			aligned:  sqlmock.NewRows([]string{"val"}).AddRow("aa").AddRow(nil),
-			fallback: true,
+			name:   "a boundary that fails to scan falls back to the primary key walk",
+			stream: stream,
+			expect: func(mock sqlmock.Sqlmock) {
+				expectStringSplit(mock, sqlmock.NewRows([]string{"val"}).AddRow("aa").AddRow(nil))
+				expectKeyWalk(mock)
+			},
 			want: []types.Chunk{
 				{Min: nil, Max: "aa"},
 				{Min: "aa", Max: "am"},
@@ -300,14 +333,78 @@ func TestMySQLGetOrSplitChunks(t *testing.T) {
 			},
 		},
 		{
-			name:     "a boundary read error falls back to the primary key walk",
-			aligned:  sqlmock.NewRows([]string{"val"}).AddRow("aa").AddRow("am").RowError(1, errors.New("connection reset")),
-			fallback: true,
+			name:   "a boundary read error falls back to the primary key walk",
+			stream: stream,
+			expect: func(mock sqlmock.Sqlmock) {
+				expectStringSplit(mock, sqlmock.NewRows([]string{"val"}).AddRow("aa").AddRow("am").RowError(1, errors.New("connection reset")))
+				expectKeyWalk(mock)
+			},
 			want: []types.Chunk{
 				{Min: nil, Max: "aa"},
 				{Min: "aa", Max: "am"},
 				{Min: "am", Max: nil},
 			},
+		},
+		{
+			name:   "an evenly spread integer key splits into ranges of one chunk's rows",
+			stream: items,
+			expect: func(mock sqlmock.Sqlmock) {
+				mock.ExpectQuery(tableStats).WithArgs("items").WillReturnRows(thousandRowChunks())
+				// CONCAT_WS hands the key extremes back as text
+				mock.ExpectQuery(regexp.QuoteMeta(jdbc.MinMaxQueryMySQL(items, []string{"id"}))).
+					WillReturnRows(sqlmock.NewRows([]string{"min_value", "max_value"}).AddRow([]byte("1"), []byte("3000")))
+				mock.ExpectQuery(regexp.QuoteMeta(jdbc.MySQLColumnStatsQuery())).WithArgs("items", "id").
+					WillReturnRows(sqlmock.NewRows([]string{"DATA_TYPE", "CHARACTER_MAXIMUM_LENGTH", "COLLATION_NAME"}).AddRow("int", nil, ""))
+			},
+			want: []types.Chunk{
+				{Min: nil, Max: "1"},
+				{Min: "1", Max: "1001"},
+				{Min: "1001", Max: "2001"},
+				{Min: "2001", Max: nil},
+			},
+		},
+		{
+			name:   "a table without a primary key splits into row offsets",
+			stream: logs,
+			expect: func(mock sqlmock.Sqlmock) {
+				mock.ExpectQuery(tableStats).WithArgs("logs").WillReturnRows(thousandRowChunks())
+				mock.ExpectBegin()
+				mock.ExpectCommit()
+			},
+			want: []types.Chunk{
+				{Min: nil, Max: "1000"},
+				{Min: "1000", Max: "2000"},
+				{Min: "2000", Max: "3000"},
+				{Min: "3000", Max: nil},
+			},
+		},
+		{
+			name:   "an empty table has no chunks",
+			stream: items,
+			expect: func(mock sqlmock.Sqlmock) {
+				mock.ExpectQuery(tableStats).WithArgs("items").
+					WillReturnRows(sqlmock.NewRows([]string{"TABLE_ROWS", "avg_row_bytes", "DATA_LENGTH"}).AddRow(0, nil, 0))
+				mock.ExpectQuery(regexp.QuoteMeta(jdbc.MySQLTableExistsQuery(items))).WillReturnRows(sqlmock.NewRows([]string{"exists"}).AddRow(false))
+			},
+			want: []types.Chunk{},
+		},
+		{
+			name:   "rows the statistics do not count yet fail the split",
+			stream: items,
+			expect: func(mock sqlmock.Sqlmock) {
+				mock.ExpectQuery(tableStats).WithArgs("items").
+					WillReturnRows(sqlmock.NewRows([]string{"TABLE_ROWS", "avg_row_bytes", "DATA_LENGTH"}).AddRow(0, nil, 0))
+				mock.ExpectQuery(regexp.QuoteMeta(jdbc.MySQLTableExistsQuery(items))).WillReturnRows(sqlmock.NewRows([]string{"exists"}).AddRow(true))
+			},
+			wantErr: "Please run ANALYZE TABLE",
+		},
+		{
+			name:   "a table missing from the statistics fails",
+			stream: items,
+			expect: func(mock sqlmock.Sqlmock) {
+				mock.ExpectQuery(tableStats).WithArgs("items").WillReturnRows(sqlmock.NewRows([]string{"TABLE_ROWS", "avg_row_bytes", "DATA_LENGTH"}))
+			},
+			wantErr: "failed to fetch TableStats query for table=items",
 		},
 	}
 	for _, tc := range testCases {
@@ -319,23 +416,13 @@ func TestMySQLGetOrSplitChunks(t *testing.T) {
 				_ = db.Close()
 			})
 			m := &MySQL{client: sqlx.NewDb(db, "sqlmock"), typeMapping: mysqlTypeToDataTypes()}
+			tc.expect(mock)
 
-			// Three files' worth of data asks the even split for three boundaries.
-			mock.ExpectQuery(regexp.QuoteMeta(jdbc.MySQLTableStatsQuery())).WithArgs("orders").
-				WillReturnRows(sqlmock.NewRows([]string{"TABLE_ROWS", "avg_row_bytes", "DATA_LENGTH"}).AddRow(1000, []byte("100"), 3*constants.EffectiveParquetSize))
-			mock.ExpectQuery(regexp.QuoteMeta(jdbc.MinMaxQueryMySQL(stream, []string{"code"}))).
-				WillReturnRows(sqlmock.NewRows([]string{"min_value", "max_value"}).AddRow("aa", "az"))
-			mock.ExpectQuery(regexp.QuoteMeta(jdbc.MySQLColumnStatsQuery())).WithArgs("orders", "code").
-				WillReturnRows(sqlmock.NewRows([]string{"DATA_TYPE", "CHARACTER_MAXIMUM_LENGTH", "COLLATION_NAME"}).AddRow("varchar", 2, "utf8mb4_bin"))
-			mock.ExpectQuery(alignQuery).WillReturnRows(tc.aligned).RowsWillBeClosed()
-			if tc.fallback {
-				mock.ExpectBegin()
-				mock.ExpectQuery(chunkEndQuery).WithArgs("aa").WillReturnRows(sqlmock.NewRows([]string{"key_str"}).AddRow("am"))
-				mock.ExpectQuery(chunkEndQuery).WithArgs("am").WillReturnRows(sqlmock.NewRows([]string{"key_str"}))
-				mock.ExpectCommit()
+			chunks, err := m.GetOrSplitChunks(context.Background(), pool, tc.stream)
+			if tc.wantErr != "" {
+				require.ErrorContains(t, err, tc.wantErr)
+				return
 			}
-
-			chunks, err := m.GetOrSplitChunks(context.Background(), pool, stream)
 			require.NoError(t, err)
 			assertChunksEqual(t, chunks, tc.want)
 		})

@@ -47,6 +47,7 @@ func (o *Reader[T]) Capture(onCapture func(T) error) error {
 	for rows.Next() {
 		err := onCapture(rows)
 		if err != nil {
+			// TODO: rows stay open here, so a *sql.Rows keeps its connection checked out until ctx ends
 			return err
 		}
 	}
@@ -170,6 +171,7 @@ func MapScanConcurrent(setter *Reader[*sql.Rows], converter func(value interface
 			select {
 			case <-ctx.Done():
 				// If the processor failed, errgroup cancels the ctx; return nil so the original error wins.
+				// TODO: nil keeps Capture going, so a failed consumer still scans every remaining row of the chunk
 				return nil
 			case valuesCh <- vals:
 				return nil

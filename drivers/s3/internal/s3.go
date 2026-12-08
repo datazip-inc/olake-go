@@ -121,6 +121,7 @@ func (s *S3) GetStreamNames(ctx context.Context) ([]types.StreamID, error) {
 	// 1. File metadata is small (~200 bytes per file, 1M files = ~200MB)
 	// 2. Chunking requires full file list to group files into ~2GB chunks
 	// 3. Incremental sync needs to filter across all files by LastModified
+	// TODO: the prefix lacks a trailing slash, so prefix "data" also lists "database/x.csv", as a stream "base".
 	err := s.store.List(ctx, s.config.PathPrefix, func(obj objstorage.ObjectInfo) error {
 		// Skip directories (keys ending with /)
 		if strings.HasSuffix(obj.Key, "/") {

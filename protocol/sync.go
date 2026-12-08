@@ -36,6 +36,7 @@ var syncCmd = &cobra.Command{
 	Use:   "sync",
 	Short: "Olake sync command",
 	PersistentPreRunE: func(_ *cobra.Command, _ []string) (err error) {
+		// TODO: --config defaults to "not-set", so this never fires; a missing --config fails as an unreadable file named "not-set"
 		if configPath == "" {
 			return errs.Precondition(errs.ConfigInvalid, codeFlagMissing, fmt.Errorf("--config not passed"))
 		} else if err := validateCatalogFlags(true); err != nil {

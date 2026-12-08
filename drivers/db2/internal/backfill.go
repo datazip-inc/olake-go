@@ -137,6 +137,7 @@ func (d *DB2) splitTableIntoChunks(ctx context.Context, stream types.StreamInter
 			}
 			var nextValRaw interface{}
 			err := d.client.QueryRowContext(ctx, query, args...).Scan(&nextValRaw)
+			// TODO: a failed query leaves nextValRaw nil, so it ends the split like the table end and the error below never returns
 			if err == sql.ErrNoRows || nextValRaw == nil {
 				break
 			} else if err != nil {

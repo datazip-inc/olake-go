@@ -80,3 +80,60 @@ func TestOracleProduceSchema(t *testing.T) {
 		})
 	}
 }
+
+func TestOracleGetStreamNames(t *testing.T) {
+	listingErr := errors.New("ORA-03113: end-of-file on communication channel")
+	tables := func() *sqlmock.Rows {
+		return sqlmock.NewRows([]string{"owner", "table_name"}).
+			AddRow("SALES", "ORDERS").
+			AddRow("HR", "EMPLOYEES")
+	}
+
+	testCases := []struct {
+		name        string
+		expect      func(mock sqlmock.Sqlmock)
+		wantStreams []types.StreamID
+		wantErr     string
+	}{
+		{
+			name: "every table becomes a stream in its owner's namespace",
+			expect: func(mock sqlmock.Sqlmock) {
+				mock.ExpectQuery(jdbc.OracleTableDiscoveryQuery()).WillReturnRows(tables())
+			},
+			wantStreams: []types.StreamID{
+				{Namespace: "SALES", Name: "ORDERS"},
+				{Namespace: "HR", Name: "EMPLOYEES"},
+			},
+		},
+		{
+			name: "a failed listing fails discover",
+			expect: func(mock sqlmock.Sqlmock) {
+				mock.ExpectQuery(jdbc.OracleTableDiscoveryQuery()).WillReturnError(listingErr)
+			},
+			wantErr: "failed to query tables",
+		},
+		{
+			name: "a read error mid-listing fails discover",
+			expect: func(mock sqlmock.Sqlmock) {
+				mock.ExpectQuery(jdbc.OracleTableDiscoveryQuery()).WillReturnRows(tables().RowError(1, listingErr))
+			},
+			wantErr: "error iterating tables",
+		},
+	}
+
+	for _, tc := range testCases {
+		t.Run(tc.name, func(t *testing.T) {
+			driver, mock := newStrictMockOracle(t)
+			tc.expect(mock)
+
+			streams, err := driver.GetStreamNames(t.Context())
+
+			if tc.wantErr != "" {
+				require.ErrorContains(t, err, tc.wantErr)
+				return
+			}
+			require.NoError(t, err)
+			assert.Equal(t, tc.wantStreams, streams)
+		})
+	}
+}
