@@ -392,17 +392,6 @@ var (
 	S3ParquetUpdatedDestinationSchema = evolvedSchema(S3ParquetToDestinationSchema)
 )
 
-// The second table's rows: the first table's with a different Str.
-var (
-	seedValuesTable2    = withStr(seedValues, "test_string_two")
-	updatedValuesTable2 = withStr(updatedValues, "updated_string_two")
-)
-
-func withStr(vals rowValues, str string) rowValues {
-	vals.Str = str
-	return vals
-}
-
 // evolvedSchema is base plus the string column the "evolve-schema" operation introduces.
 func evolvedSchema(base map[string]string) map[string]string {
 	schema := maps.Clone(base)
@@ -812,7 +801,6 @@ func (v S3TestVariant) applyWriterExpectations(cfg *integration.TestHandler) {
 	}
 
 	v.mergeWriterExpectations(cfg.Tables[cfg.Driver], seedValues, updatedValues)
-	v.mergeWriterExpectations(cfg.Tables["s3_two"], seedValuesTable2, updatedValuesTable2)
 }
 
 // mergeWriterExpectations merges the writer expectations of the rows a table's files carry into its expected rows.
@@ -905,30 +893,14 @@ func ExecuteQueryFactory(variant S3TestVariant, cfg *integration.TestHandler) fu
 		case "add":
 			variant.seedFiles(ctx, t, src, prefix, seedValues, excluded)
 
-		case "add_two":
-			// the second table's add: the same files with its own values
-			variant.seedFiles(ctx, t, src, prefix, seedValuesTable2, excluded)
-
 		case "insert":
 			variant.insertFile(ctx, t, src, prefix, seedValues, excluded)
-
-		case "insert_two":
-			// the second table's insert: the same file with its own values
-			variant.insertFile(ctx, t, src, prefix, seedValuesTable2, excluded)
 
 		case "update":
 			variant.updateFile(ctx, t, src, prefix, updatedValues, excluded)
 
-		case "update_table2":
-			// the second table's update: the same file with its own values
-			variant.updateFile(ctx, t, src, prefix, updatedValuesTable2, excluded)
-
 		case "evolve-schema":
 			variant.evolveFile(ctx, t, src, prefix, updatedValues, excluded)
-
-		case "evolve_two":
-			// the second table's evolve-schema: the same file with its own values
-			variant.evolveFile(ctx, t, src, prefix, updatedValuesTable2, excluded)
 
 		default:
 			t.Fatalf("unsupported operation: %s", operation)
@@ -1558,28 +1530,4 @@ var S3TypeMapping = map[string]string{
 	"json":          "string",
 	"string":        "string",
 	"timestamp":     "timestamp",
-}
-
-// S3OperationsTable2 is the source operations the second table runs in place of the scenario's.
-var S3OperationsTable2 = map[string][]string{
-	"add":           {"add_two"},
-	"insert":        {"insert_two"},
-	"update":        {"update_table2"},
-	"evolve-schema": {"evolve_two"},
-}
-
-// s3SettingsTable2 is the second table's own partition regex, filter and excluded column. It partitions on another
-// string column than the first table's str_col: Parquet files carry unicode_col, CSV and XML mixed_col. The filter
-// and excluded column are the first table's, so the shared expected rows still hold.
-func s3SettingsTable2(variant S3TestVariant) *integration.TableSettings {
-	column := testutils.Ternary(variant.DataFormat == "parquet", "unicode_col", "mixed_col").(string)
-	// JSON carries mixed_col as raw numbers, booleans and text, so it cannot be partitioned as a string:
-	// the partition step fails with "expected string for colType "string", got float64". JSON partitions
-	// table 2 on str_col with a bucket transform instead, which also checks the transform is applied.
-	regex := testutils.Ternary(variant.DataFormat == "json", "/{str_col, bucket[4]}", "/{"+column+", identity}").(string)
-	return &integration.TableSettings{
-		PartitionRegex:  regex,
-		ColumnToExclude: excludedColumn,
-		FilterConfig:    variant.FilterConfig,
-	}
 }

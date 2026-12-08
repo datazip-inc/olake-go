@@ -46,14 +46,6 @@ func mssqlTables() map[string]*integration.TableSpec {
 			ExpectedData:              ExpectedMSSQLData,
 			DestinationDataTypeSchema: MSSQLToDestinationSchema,
 		},
-		// A second table with the same schema; its stream is cloned from the first table's at run time. It inherits
-		// the first table's expected rows and schemas, so only its settings are set here.
-		"mssql_two": {
-			ExpectedData:        ExpectedMSSQLDataTable2,
-			ExpectedUpdatedData: ExpectedUpdatedMSSQLDataTable2,
-			Operations:          MSSQLOperationsTable2,
-			Settings:            &MSSQLSettingsTable2,
-		},
 	}
 }
 

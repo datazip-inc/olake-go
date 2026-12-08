@@ -148,14 +148,3 @@ func TestTablesInheritFromTheFirstTable(t *testing.T) {
 		t.Fatalf("postgres_own = %+v, want its own rows", got["postgres_own"])
 	}
 }
-
-func TestFirstTableIsTheOneKeyedByTheDriver(t *testing.T) {
-	cfg := &testutils.TestConfig{Driver: "postgres", Suite: "s"}
-	th := &TestHandler{TestConfig: cfg, Tables: map[string]*TableSpec{
-		"postgres":     {ExpectedData: rowOf("a")},
-		"postgres_two": {ExpectedData: rowOf("b")},
-	}}
-	if got := th.firstTable(); got.Key != "postgres" || got.ExpectedData["v"] != "a" {
-		t.Fatalf("firstTable = %+v, want the postgres table", got)
-	}
-}

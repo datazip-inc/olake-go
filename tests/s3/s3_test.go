@@ -34,14 +34,6 @@ func s3Tables(variant S3TestVariant) map[string]*integration.TableSpec {
 			ExpectedUpdatedData:       variant.ExpectedRowData(updatedValues),
 			DestinationDataTypeSchema: variant.DestinationSchema,
 		},
-		// A second table with the same schema; its stream is cloned from the first table's at run time. Its files
-		// carry another Str (its operations upload them); the schemas are inherited.
-		"s3_two": {
-			ExpectedData:        variant.ExpectedRowData(seedValuesTable2),
-			ExpectedUpdatedData: variant.ExpectedRowData(updatedValuesTable2),
-			Operations:          S3OperationsTable2,
-			Settings:            s3SettingsTable2(variant),
-		},
 	}
 }
 

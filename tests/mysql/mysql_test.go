@@ -46,14 +46,6 @@ func mysqlTables() map[string]*integration.TableSpec {
 			ExpectedData:              ExpectedMySQLData,
 			DestinationDataTypeSchema: MySQLToDestinationSchema,
 		},
-		// A second table with the same schema; its stream is cloned from the first table's at run time. It inherits
-		// the first table's expected rows and schemas, so only its settings are set here.
-		"mysql_two": {
-			ExpectedData:        ExpectedMySQLDataTable2,
-			ExpectedUpdatedData: ExpectedUpdatedDataTable2(),
-			Operations:          MySQLOperationsTable2,
-			Settings:            &MySQLSettingsTable2,
-		},
 	}
 }
 

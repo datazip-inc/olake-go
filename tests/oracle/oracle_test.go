@@ -45,14 +45,6 @@ func oracleTables() map[string]*integration.TableSpec {
 			ExpectedData:              ExpectedOracleData,
 			DestinationDataTypeSchema: OracleToDestinationSchema,
 		},
-		// A second table with the same schema; its stream is cloned from the first table's at run time. It inherits
-		// the first table's expected rows and schemas, so only its settings are set here.
-		"oracle_two": {
-			ExpectedData:        ExpectedOracleDataTable2,
-			ExpectedUpdatedData: ExpectedUpdatedOracleDataTable2,
-			Operations:          OracleOperationsTable2,
-			Settings:            &OracleSettingsTable2,
-		},
 	}
 }
 

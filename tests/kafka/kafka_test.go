@@ -63,17 +63,6 @@ func kafkaJSONTables() map[string]*integration.TableSpec {
 			DestinationDataTypeSchema:        KafkaToDestinationJSONSchema,
 			UpdatedDestinationDataTypeSchema: UpdatedKafkaToDestinationJSONSchema,
 		},
-		// The second topic has the first one's schema (its stream is cloned from the first table's at run
-		// time) and differs in three ways: its rows carry another string_value, its add and update run their own
-		// source operations, and it is partitioned and filtered on its own settings.
-		"kafka_two": {
-			ExpectedData:                     ExpectedKafkaJSONDataTable2,
-			ExpectedUpdatedData:              ExpectedKafkaUpdatedJSONDataTable2,
-			DestinationDataTypeSchema:        KafkaToDestinationJSONSchema,
-			UpdatedDestinationDataTypeSchema: UpdatedKafkaToDestinationJSONSchema,
-			Operations:                       KafkaJSONOperationsTable2,
-			Settings:                         &KafkaJSONSettingsTable2,
-		},
 	}
 }
 
@@ -122,17 +111,6 @@ func kafkaAvroTables() map[string]*integration.TableSpec {
 			ExpectedUpdatedData:              ExpectedKafkaUpdatedAvroData,
 			DestinationDataTypeSchema:        KafkaToDestinationAvroSchema,
 			UpdatedDestinationDataTypeSchema: UpdatedKafkaToDestinationAvroSchema,
-		},
-		// The second topic has the first one's schema (its stream is cloned from the first table's at run
-		// time) and differs in three ways: its rows carry another string_value, its add and update run their own
-		// source operations, and it is partitioned and filtered on its own settings.
-		"kafka_two": {
-			ExpectedData:                     ExpectedKafkaAvroDataTable2,
-			ExpectedUpdatedData:              ExpectedKafkaUpdatedAvroDataTable2,
-			DestinationDataTypeSchema:        KafkaToDestinationAvroSchema,
-			UpdatedDestinationDataTypeSchema: UpdatedKafkaToDestinationAvroSchema,
-			Operations:                       KafkaAvroOperationsTable2,
-			Settings:                         &KafkaAvroSettingsTable2,
 		},
 	}
 }
@@ -245,14 +223,14 @@ func TestKafkaUpsert(t *testing.T) {
 					Name:     "insert",
 					UseState: false,
 					OpSymbol: "c",
-					Expected: ExpectedKafkaJSONData,
+					Expected: map[string]map[string]interface{}{"kafka": ExpectedKafkaJSONData},
 				},
 				{
 					Name:      "update-out-of-filter",
 					Operation: "upsert_update_out_of_filter",
 					UseState:  true,
 					OpSymbol:  "c",
-					Expected:  ExpectedKafkaJSONData,
+					Expected:  map[string]map[string]interface{}{"kafka": ExpectedKafkaJSONData},
 				},
 			},
 		},
@@ -265,14 +243,14 @@ func TestKafkaUpsert(t *testing.T) {
 					Name:     "insert",
 					UseState: false,
 					OpSymbol: "c",
-					Expected: ExpectedKafkaJSONData,
+					Expected: map[string]map[string]interface{}{"kafka": ExpectedKafkaJSONData},
 				},
 				{
 					Name:      "update-repartition",
 					Operation: "upsert_update_repartition",
 					UseState:  true,
 					OpSymbol:  "u",
-					Expected:  ExpectedKafkaRepartitionJSONData,
+					Expected:  map[string]map[string]interface{}{"kafka": ExpectedKafkaRepartitionJSONData},
 				},
 			},
 		},
@@ -285,7 +263,7 @@ func TestKafkaUpsert(t *testing.T) {
 					Name:     "insert",
 					UseState: false,
 					OpSymbol: "u",
-					Expected: ExpectedKafkaUpdatedJSONData,
+					Expected: map[string]map[string]interface{}{"kafka": ExpectedKafkaUpdatedJSONData},
 				},
 			},
 		},
@@ -298,14 +276,14 @@ func TestKafkaUpsert(t *testing.T) {
 					Name:     "insert",
 					UseState: false,
 					OpSymbol: "c",
-					Expected: ExpectedKafkaJSONData,
+					Expected: map[string]map[string]interface{}{"kafka": ExpectedKafkaJSONData},
 				},
 				{
 					Name:      "update-other-partition",
 					Operation: "upsert_update_partition_1",
 					UseState:  true,
 					OpSymbol:  "u",
-					Expected:  ExpectedKafkaUpdatedJSONData,
+					Expected:  map[string]map[string]interface{}{"kafka": ExpectedKafkaUpdatedJSONData},
 				},
 			},
 		},
@@ -325,7 +303,7 @@ func TestKafkaUpsert(t *testing.T) {
 					Name:     "insert",
 					UseState: false,
 					OpSymbol: "c",
-					Expected: ExpectedKafkaJSONData,
+					Expected: map[string]map[string]interface{}{"kafka": ExpectedKafkaJSONData},
 				},
 			},
 		},

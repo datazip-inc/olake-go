@@ -339,6 +339,8 @@ func Red(message string) string {
 // so a table's expected data can be written as the first table's data plus the values that differ:
 //
 //	var ExpectedDataTable2 = testutils.Override(ExpectedData, map[string]any{"string_value": "other"})
+//
+// No driver calls it yet: it will be used by multi-table sync, when a driver adds a second table.
 func Override[V any](base map[string]V, overrides map[string]V) map[string]V {
 	out := make(map[string]V, len(base)+len(overrides))
 	for key, value := range base {

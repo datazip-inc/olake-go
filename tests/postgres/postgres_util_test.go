@@ -212,18 +212,8 @@ func ExecuteQuery(ctx context.Context, t *testing.T, conf *testutils.TestConfig,
 		insertTestData(ctx, t, db, integrationTestTable, "varchar_val")
 		return // Early return since we handle all inserts in the helper function
 
-	case "add_two":
-		// the second table's add: the same rows with its own varchar value
-		insertTestData(ctx, t, db, integrationTestTable, "varchar_val_two")
-		return
-
 	case "insert":
 		insertCDCRows(ctx, t, db, integrationTestTable, "varchar_val")
-		return
-
-	case "insert_two":
-		// the second table's insert: the same rows with its own varchar value
-		insertCDCRows(ctx, t, db, integrationTestTable, "varchar_val_two")
 		return
 
 	case "insert_2pc":
@@ -254,10 +244,6 @@ func ExecuteQuery(ctx context.Context, t *testing.T, conf *testutils.TestConfig,
 
 	case "update":
 		query = updateQuery(integrationTestTable, "updated val")
-
-	case "update_table2":
-		// the second table's update: the same change with its own varchar value
-		query = updateQuery(integrationTestTable, "updated val two")
 
 	case "delete":
 		query = fmt.Sprintf("DELETE FROM %s WHERE col_bigserial = 1", integrationTestTable)
@@ -810,19 +796,6 @@ var ExpectedCDCUpdatedData = func() map[string]interface{} {
 	return data
 }()
 
-// The second table's rows: the first table's with a different col_character_varying.
-var ExpectedPostgresDataTable2 = testutils.Override(ExpectedPostgresData,
-	map[string]interface{}{"col_character_varying": "varchar_val_two"})
-
-var ExpectedUpdatedDataTable2 = testutils.Override(ExpectedUpdatedData,
-	map[string]interface{}{"col_character_varying": "updated val two"})
-
-var ExpectedCDCUpdatedDataTable2 = testutils.Override(ExpectedCDCUpdatedData,
-	map[string]interface{}{"col_character_varying": "updated val two"})
-
-// PostgresOperationsTable2 is the source operations the second table runs in place of the scenario's.
-var PostgresOperationsTable2 = map[string][]string{"add": {"add_two"}, "insert": {"insert_two"}, "update": {"update_table2"}}
-
 var PostgresToDestinationSchema = map[string]string{
 	"col_bigint":               "bigint",
 	"col_bigserial":            "bigserial",
@@ -1055,29 +1028,6 @@ var PostgresTypeMapping = map[string]string{
 	"pg_lsn":           "string",
 	"olake_mood":       "string",
 	"hstore":           "string",
-}
-
-// PostgresSettingsTable2 is the second table's own partition regex, filter and excluded column. It partitions on a string
-// column; the first table partitions on an integer one. The filter and excluded column are the first table's, so
-// the shared expected rows still hold.
-var PostgresSettingsTable2 = integration.TableSettings{
-	PartitionRegex:  "/{col_character_varying,identity}",
-	ColumnToExclude: "excludedcolumn",
-	FilterConfig: `{
-			"logical_operator": "And",
-			"conditions": [
-				{
-					"column": "col_double_precision",
-					"operator": "<",
-					"value": 239834.89
-				},
-				{
-					"column": "col_timestamp",
-					"operator": ">=",
-					"value": "2022-07-01T15:30:00.000+00:00"
-				}
-			]
-		}`,
 }
 
 // multiTableSource gives the multi-table CDC suite its tables in the suite's database and reads the

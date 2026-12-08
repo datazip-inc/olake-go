@@ -44,9 +44,9 @@ type TestHandler struct {
 // entry, keyed by its driver's name.
 type TableSpec struct {
 	// Key is the table's part of its name (see TestConfig.TableName): lowercase letters,
-	// digits and underscores. tables() (and firstTable()) fill it from the key of the Tables
-	// map on every spec they return; the entry stored in Tables keeps the zero value, so
-	// read Key only from a tables()/firstTable() result. Do not set it.
+	// digits and underscores. tables() fills it from the key of the Tables
+	// map on every spec it returns; the entry stored in Tables keeps the zero value, so
+	// read Key only from a tables() result. Do not set it.
 	Key                              string
 	ExpectedData                     map[string]interface{}
 	ExpectedUpdatedData              map[string]interface{}
@@ -186,17 +186,6 @@ func (th *TestHandler) validateTables() error {
 		return fmt.Errorf("the first table needs a stream named %q in namespace %q of %s", name, th.Namespace, th.Catalog())
 	}
 	return nil
-}
-
-// firstTable is the spec of the first table, the one keyed by the driver name. Suites that seed and
-// verify a single table select only it.
-func (th *TestHandler) firstTable() TableSpec {
-	for _, spec := range th.tables() {
-		if spec.Key == th.Driver {
-			return spec
-		}
-	}
-	panic("integration.TestHandler has no table keyed by the driver name " + th.Driver)
 }
 
 // tables returns the handler's tables in key order, so the order is stable
@@ -353,10 +342,10 @@ func (s *scenarioState) runCase(t *testing.T, name string, fn func(t *testing.T)
 	return false
 }
 
-// runSyncAndVerifyTables runs one sync for every active table, then verifies each against its own
+// runSyncAndVerify runs one sync for every active table, then verifies each against its own
 // expected row of the given kind. A failed sync is returned; a failed verify is recorded on the
 // scenario and leaves the other tables to be verified.
-func (th *TestHandler) runSyncAndVerifyTables(
+func (th *TestHandler) runSyncAndVerify(
 	ctx context.Context,
 	t *testing.T,
 	scenario *scenarioState,
@@ -396,34 +385,6 @@ func (th *TestHandler) runSyncAndVerifyTables(
 			scenario.failed[spec.Key] = true
 		}
 	}
-	return nil
-}
-
-// runSyncAndVerify runs one sync and verifies spec's table against an explicit expected row. It is
-// the single-table form the suites that drive a single table use.
-func (th *TestHandler) runSyncAndVerify(
-	ctx context.Context,
-	t *testing.T,
-	spec TableSpec,
-	useState bool,
-	destinationType string,
-	operation string,
-	opSymbol string,
-	schema map[string]interface{},
-	isCDC bool,
-) error {
-	// Execute operation before sync if needed
-	if useState && operation != "" {
-		th.runSourceOperation(ctx, t, spec, operation)
-	}
-
-	// Run sync against the driver image
-	if err := testutils.RunSync(ctx, t, th.TestConfig, th.destinationFile(destinationType), useState); err != nil {
-		return err
-	}
-
-	t.Logf("Sync successful for %s driver", th.TestConfig.Driver)
-	th.verifyTable(t, spec, th.TestConfig.TableName(spec.Key), destinationType, operation, opSymbol, schema, isCDC)
 	return nil
 }
 

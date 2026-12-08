@@ -233,7 +233,7 @@ func (th *TestHandler) IcebergFullLoadAndCDC(
 				}
 			}
 
-			if err := th.runSyncAndVerifyTables(
+			if err := th.runSyncAndVerify(
 				ctx,
 				t,
 				scenario,
@@ -378,7 +378,7 @@ func (th *TestHandler) ParquetFullLoadAndCDC(
 				}
 			}
 
-			if err := th.runSyncAndVerifyTables(
+			if err := th.runSyncAndVerify(
 				ctx,
 				t,
 				scenario,
@@ -459,7 +459,7 @@ func (th *TestHandler) IcebergFullLoadAndIncremental(
 			// drop iceberg table before sync
 			th.dropIcebergTables(t)
 
-			if err := th.runSyncAndVerifyTables(
+			if err := th.runSyncAndVerify(
 				ctx,
 				t,
 				scenario,
@@ -554,7 +554,7 @@ func (th *TestHandler) ParquetFullLoadAndIncremental(
 				}
 			}
 
-			if err := th.runSyncAndVerifyTables(
+			if err := th.runSyncAndVerify(
 				ctx,
 				t,
 				scenario,

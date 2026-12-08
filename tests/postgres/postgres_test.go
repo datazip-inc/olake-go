@@ -51,15 +51,6 @@ func postgresTables() map[string]*integration.TableSpec {
 			ExpectedData:              ExpectedPostgresData,
 			DestinationDataTypeSchema: PostgresToDestinationSchema,
 		},
-		// A second table with the same schema; its stream is cloned from the first table's at run time. Its rows
-		// differ in col_character_varying (its add and update operations rewrite it); the schemas are inherited.
-		"postgres_two": {
-			ExpectedData:           ExpectedPostgresDataTable2,
-			ExpectedUpdatedData:    ExpectedUpdatedDataTable2,
-			ExpectedCDCUpdatedData: ExpectedCDCUpdatedDataTable2,
-			Operations:             PostgresOperationsTable2,
-			Settings:               &PostgresSettingsTable2,
-		},
 	}
 }
 

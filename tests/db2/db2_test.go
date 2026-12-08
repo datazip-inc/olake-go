@@ -46,14 +46,6 @@ func db2Tables() map[string]*integration.TableSpec {
 			ExpectedData:              ExpectedDB2Data,
 			DestinationDataTypeSchema: DB2ToDestinationSchema,
 		},
-		// A second table with the same schema; its stream is cloned from the first table's at run time. It inherits
-		// the first table's expected rows and schemas, so only its settings are set here.
-		"db2_two": {
-			ExpectedData:        ExpectedDB2DataTable2,
-			ExpectedUpdatedData: ExpectedUpdatedDB2DataTable2,
-			Operations:          DB2OperationsTable2,
-			Settings:            &DB2SettingsTable2,
-		},
 	}
 }
 

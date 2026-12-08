@@ -289,13 +289,13 @@ func (th *TestHandler) TestUnchangedToastRecovery(t *testing.T) {
 			// DestinationDB is set once the catalog is rendered for this suite
 			fullTableName := fmt.Sprintf("%s.%s.%s", testutils.IcebergCatalog, th.TestConfig.DestinationDB, testTable)
 
-			require.NoError(t, th.runSyncAndVerify(ctx, t, th.firstTable(), false, "iceberg", "", "r",
-				map[string]interface{}{"col_toast": toastValue}, false))
+			scenario := th.newScenario()
+			expected := map[string]map[string]interface{}{th.Driver: {"col_toast": toastValue}}
+			require.NoError(t, th.runSyncAndVerify(ctx, t, scenario, false, "iceberg", "", "r", expected, false))
 
 			// the update does not touch col_toast, so Postgres leaves it out of the change
 			th.TestConfig.ExecuteQuery(ctx, t, th.TestConfig, th.Driver, "evolve-schema")
-			require.NoError(t, th.runSyncAndVerify(ctx, t, th.firstTable(), true, "iceberg", "update", "u",
-				map[string]interface{}{"col_toast": toastValue}, true))
+			require.NoError(t, th.runSyncAndVerify(ctx, t, scenario, true, "iceberg", "update", "u", expected, true))
 
 			require.Greaterf(t, countDeleteFilesByFormat(ctx, t, getSparkSession(ctx, t), fullTableName, 1, tc.deleteFormat), int64(0),
 				"expected a %s positional delete from the %s update", tc.deleteFormat, tc.updateType)

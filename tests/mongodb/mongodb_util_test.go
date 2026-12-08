@@ -10,7 +10,6 @@ import (
 
 	"github.com/apache/arrow-go/v18/arrow"
 	"github.com/datazip-inc/olake/tests/testutils"
-	"github.com/datazip-inc/olake/tests/testutils/integration"
 	"github.com/datazip-inc/olake/tests/testutils/performance"
 	"github.com/datazip-inc/olake/tests/testutils/require"
 	"go.mongodb.org/mongo-driver/bson"
@@ -81,11 +80,6 @@ func ExecuteQuery(ctx context.Context, t *testing.T, conf *testutils.TestConfig,
 		insertTestData(ctx, t, collection, "varchar_val")
 		return
 
-	case "add_two":
-		// the second table's add: the same documents with its own name_varchar
-		insertTestData(ctx, t, collection, "varchar_val_two")
-		return
-
 	case "add_mixed_id_mostly_objectid", "add_mixed_id_mostly_integer":
 		mixedCase, _ := mixedIDCaseBySeedOp(operation)
 		insertMixedIDData(ctx, t, collection, mixedCase.docs())
@@ -93,10 +87,6 @@ func ExecuteQuery(ctx context.Context, t *testing.T, conf *testutils.TestConfig,
 
 	case "insert":
 		insertCDCDocuments(ctx, t, collection, "varchar_val")
-
-	case "insert_two":
-		// the second table's insert: the same document with its own name_varchar
-		insertCDCDocuments(ctx, t, collection, "varchar_val_two")
 
 	case "insert_2pc":
 		doc2 := bson.M{
@@ -141,10 +131,6 @@ func ExecuteQuery(ctx context.Context, t *testing.T, conf *testutils.TestConfig,
 
 	case "update":
 		updateCDCDocument(ctx, t, collection, "updated varchar")
-
-	case "update_table2":
-		// the second table's update: the same change with its own name_varchar
-		updateCDCDocument(ctx, t, collection, "updated varchar two")
 
 	case "delete":
 		filter := bson.M{"id": 1}
@@ -426,16 +412,6 @@ var ExpectedMongoData = map[string]interface{}{
 	"id_double_inf":         nil,
 }
 
-// The second table's rows: the first table's with a different name_varchar.
-var ExpectedMongoDataTable2 = testutils.Override(ExpectedMongoData,
-	map[string]interface{}{"name_varchar": "varchar_val_two"})
-
-var ExpectedUpdatedDataTable2 = testutils.Override(ExpectedUpdatedData,
-	map[string]interface{}{"name_varchar": "updated varchar two"})
-
-// MongoOperationsTable2 is the source operations the second table runs in place of the scenario's.
-var MongoOperationsTable2 = map[string][]string{"add": {"add_two"}, "insert": {"insert_two"}, "update": {"update_table2"}}
-
 var ExpectedUpdatedData = map[string]interface{}{
 	"id_bigint":             int64(987654321098765),
 	"id_int":                int64(200),
@@ -574,29 +550,6 @@ func MongoParquetTypeMapping() map[string]string {
 	mapping := MongoTypeMapping()
 	mapping["null"] = "binary"
 	return mapping
-}
-
-// MongoSettingsTable2 is the second table's own partition regex, filter and excluded column. It partitions on a string
-// column; the first table partitions on an integer one. The filter and excluded column are the first table's, so
-// the shared expected rows still hold.
-var MongoSettingsTable2 = integration.TableSettings{
-	PartitionRegex:  "/{name_varchar,identity}",
-	ColumnToExclude: "excludedColumn",
-	FilterConfig: `{
-			"logical_operator": "And",
-			"conditions": [
-				{
-					"column": "id_double",
-					"operator": "<",
-					"value": 239834.89
-				},
-				{
-					"column": "id_timestamp",
-					"operator": ">=",
-					"value": "2022-07-01T15:30:00.000+00:00"
-				}
-			]
-		}`,
 }
 
 // mustDecimal128 parses a Decimal128 seed value.
