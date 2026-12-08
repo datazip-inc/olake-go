@@ -80,6 +80,9 @@ const (
 	ArrowDeleteFileSizeTestEnv        = "OLAKE_TEST_ARROW_DELETE_FILE_SIZE_MB"
 	UnavailableValuesCacheSizeTestEnv = "OLAKE_TEST_UNAVAILABLE_VALUES_CACHE_MB"
 
+	// The integration tests set this, in seconds, to retry fast; unset, the first retry waits DefaultRetryTimeout.
+	RetryWaitTestEnv = "OLAKE_TEST_RETRY_WAIT_SECONDS"
+
 	// Index store constants
 	IndexDBDir                = "OLAKE_INDEX_DB_DIR"
 	IndexDBCacheSizePerStream = "OLAKE_INDEX_DB_CACHE_SIZE"
@@ -102,6 +105,15 @@ func SizeFromEnv(env string, defaultBytes int64) int64 {
 		}
 	}
 	return defaultBytes
+}
+
+// RetryWait is the wait before a sync's first retry: the whole seconds RetryWaitTestEnv sets, or
+// DefaultRetryTimeout when it is not a positive integer.
+func RetryWait() time.Duration {
+	if seconds, err := strconv.ParseInt(os.Getenv(RetryWaitTestEnv), 10, 64); err == nil && seconds > 0 {
+		return time.Duration(seconds) * time.Second
+	}
+	return DefaultRetryTimeout
 }
 
 var (

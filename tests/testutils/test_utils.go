@@ -40,6 +40,9 @@ type TestConfig struct {
 	// only for amd64 and run emulated elsewhere.
 	ImagePlatform string
 
+	// ContainerEnv holds KEY=VALUE pairs set in every olake container this config runs.
+	ContainerEnv []string
+
 	// DriverVersion identifies the driver revision to run the test against.
 	// It can be a released version or a commit ID. Defaults to the local codebase.
 	DriverVersion string
