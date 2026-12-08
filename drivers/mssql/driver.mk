@@ -1,5 +1,3 @@
 # mssql fragment for the root Makefile (see the driver-fragment contract there).
 
-PROBE.mssql = docker exec olake-mssql /opt/mssql-tools18/bin/sqlcmd -S localhost -U sa -P 'Password!123' -C -Q "SELECT 1"
-# The MSSQL image does not run init scripts by itself; this is idempotent.
-POST_SETUP.mssql = echo "Applying MSSQL one-time init (idempotent)..." && docker exec olake-mssql /opt/mssql-tools18/bin/sqlcmd -S localhost -U sa -P 'Password!123' -C -d master -i /docker-entrypoint-initdb.d/01-init.sql
+PROBE.mssql = docker exec olake-mssql /opt/mssql-tools18/bin/sqlcmd -S localhost -U sa -P 'Password!123' -C -b -Q "IF NOT EXISTS (SELECT 1 FROM sys.dm_exec_sessions WHERE program_name LIKE N'SQLAgent%') THROW 50000, N'SQL Server Agent is not running', 1"

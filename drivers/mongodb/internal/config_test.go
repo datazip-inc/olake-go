@@ -2,12 +2,14 @@ package driver
 
 import (
 	"crypto/tls"
+	"slices"
 	"strings"
 	"testing"
 
 	"github.com/datazip-inc/olake/constants"
 	"github.com/datazip-inc/olake/utils"
 	"github.com/datazip-inc/olake/utils/testutils"
+	"go.mongodb.org/mongo-driver/mongo/options"
 )
 
 func TestConfig_URI(t *testing.T) {
@@ -105,6 +107,66 @@ func TestConfig_URI(t *testing.T) {
 			},
 			wantURI: "mongodb://olake-oidc-client@mongo.internal:27017/?authMechanism=MONGODB-OIDC&authSource=%24external",
 		},
+		{
+			name: "srv defaults read preference without replica set",
+			config: &Config{
+				Hosts:    []string{"cluster.example.mongodb.net"},
+				AuthDB:   "admin",
+				Username: "user",
+				Password: "pass",
+				Srv:      true,
+			},
+			wantURI: "mongodb+srv://user:pass@cluster.example.mongodb.net/?authSource=admin&readPreference=secondaryPreferred",
+		},
+		{
+			name: "srv honors explicit read preference without replica set",
+			config: &Config{
+				Hosts:          []string{"cluster.example.mongodb.net"},
+				AuthDB:         "admin",
+				Username:       "user",
+				Password:       "pass",
+				Srv:            true,
+				ReadPreference: "secondary",
+			},
+			wantURI: "mongodb+srv://user:pass@cluster.example.mongodb.net/?authSource=admin&readPreference=secondary",
+		},
+		{
+			name: "replica set defaults read preference",
+			config: &Config{
+				Hosts:      []string{"mongo.example.com:27017"},
+				AuthDB:     "admin",
+				Username:   "user",
+				Password:   "pass",
+				ReplicaSet: "rs0",
+			},
+			wantURI: "mongodb://user:pass@mongo.example.com:27017/?authSource=admin&readPreference=secondaryPreferred&replicaSet=rs0",
+		},
+		{
+			name: "explicit read preference without replica set or srv",
+			config: &Config{
+				Hosts:          []string{"mongo.example.com:27017"},
+				AuthDB:         "admin",
+				Username:       "user",
+				Password:       "pass",
+				ReadPreference: "nearest",
+			},
+			wantURI: "mongodb://user:pass@mongo.example.com:27017/?authSource=admin&readPreference=nearest",
+		},
+		{
+			name: "additional params override read preference",
+			config: &Config{
+				Hosts:          []string{"mongo.example.com:27017"},
+				AuthDB:         "admin",
+				Username:       "user",
+				Password:       "pass",
+				ReplicaSet:     "rs0",
+				ReadPreference: "secondary",
+				AdditionalParams: map[string]string{
+					"readPreference": "primary",
+				},
+			},
+			wantURI: "mongodb://user:pass@mongo.example.com:27017/?authSource=admin&readPreference=primary&replicaSet=rs0",
+		},
 	}
 
 	for _, tt := range tests {
@@ -117,6 +179,32 @@ func TestConfig_URI(t *testing.T) {
 				if strings.Contains(got, s) {
 					t.Fatalf("URI() = %q, must not contain %q", got, s)
 				}
+			}
+		})
+	}
+}
+
+func TestApplyDefaultCompressors(t *testing.T) {
+	tests := []struct {
+		name   string
+		params map[string]string
+		want   []string
+	}{
+		{name: "defaults to snappy", want: []string{"snappy"}},
+		{name: "keeps the user's compressors", params: map[string]string{"compressors": "zstd,snappy"}, want: []string{"zstd", "snappy"}},
+		{name: "option name is case insensitive", params: map[string]string{"Compressors": "zlib"}, want: []string{"zlib"}},
+	}
+
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			config := &Config{Hosts: []string{"mongo.example.com:27017"}, AuthDB: "admin", Username: "user", AdditionalParams: tt.params}
+			opts := options.Client().ApplyURI(config.URI())
+			if err := opts.Validate(); err != nil {
+				t.Fatalf("Validate() error = %v", err)
+			}
+			applyDefaultCompressors(opts)
+			if !slices.Equal(opts.Compressors, tt.want) {
+				t.Fatalf("Compressors = %v, want %v", opts.Compressors, tt.want)
 			}
 		})
 	}

@@ -9,7 +9,7 @@ import (
 
 	"github.com/datazip-inc/olake/constants"
 	"github.com/datazip-inc/olake/drivers/abstract"
-	"github.com/datazip-inc/olake/pkg/waljs"
+	"github.com/datazip-inc/olake/drivers/postgres/internal/waljs"
 	"github.com/datazip-inc/olake/types"
 	"github.com/datazip-inc/olake/utils"
 	"github.com/datazip-inc/olake/utils/errs"
@@ -134,6 +134,7 @@ func (p *Postgres) prepareWALJSConfig(streams ...types.StreamInterface) (*waljs.
 		Tables:              types.NewSet(streams...),
 		TLSConfig:           tlsConfig,
 		Publication:         p.cdcConfig.Publication,
+		PreserveToastValues: p.cdcConfig.PreserveToastValues,
 	}, nil
 }
 
@@ -189,7 +190,7 @@ func (p *Postgres) StreamChanges(ctx context.Context, _ int, metadataStates map[
 					fmt.Errorf("failed to unmarshal metadata state: %w", err))
 			}
 
-			// Recovery is only needed when metadata is strictly AHEAD of state .
+			// Recovery is only needed when metadata is strictly AHEAD of state.
 			parsedMetaLSN, err := pglogrepl.ParseLSN(mtState.LSN)
 			if err != nil {
 				return nil, errs.Precondition(errs.StateInvalid, codeMetadataLSNUnparseable,
@@ -205,7 +206,7 @@ func (p *Postgres) StreamChanges(ctx context.Context, _ int, metadataStates map[
 				metadataCommittedLSN = mtState.LSN
 				finishedStreams = append(finishedStreams, streamID)
 			}
-			// state >= metadata: blank sync scenario — stream forward normally
+			// state >= metadata: state is up to date, stream forward normally
 		} else {
 			return nil, errs.Precondition(errs.StateInvalid, codeMetadataStateNotString,
 				fmt.Errorf("failed to typecast metadata state of type[%T] to string", rawMtState))

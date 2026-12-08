@@ -2,6 +2,7 @@ package driver
 
 import (
 	"context"
+	"database/sql"
 	"fmt"
 	"math"
 	"net"
@@ -12,7 +13,7 @@ import (
 
 	"github.com/datazip-inc/olake/constants"
 	"github.com/datazip-inc/olake/drivers/abstract"
-	"github.com/datazip-inc/olake/pkg/binlog"
+	"github.com/datazip-inc/olake/drivers/mysql/internal/binlog"
 	"github.com/datazip-inc/olake/pkg/jdbc"
 	"github.com/datazip-inc/olake/types"
 	"github.com/datazip-inc/olake/utils"
@@ -46,6 +47,9 @@ type MySQL struct {
 	// effectiveTZ is the resolved timezone (e.g. for CDC binlog TimestampStringLocation).
 	// Derived from config (jdbc_url_params.time_zone) or detected from the DB session.
 	effectiveTZ *time.Location
+	// typeMapping is mysqlTypeToDataTypes for the loaded state version, built once in Setup so the
+	// per-value conversion never rebuilds it.
+	typeMapping map[string]types.DataType
 	// prerequisites holds the CDC setup checks evaluated in Setup; when the config selects CDC,
 	// unmet required checks fail Setup via abstract.RequireCDCPrerequisites.
 	prerequisites types.PrerequisiteResults
@@ -78,6 +82,7 @@ func (m *MySQL) Setup(ctx context.Context) error {
 	if err != nil {
 		return fmt.Errorf("failed to validate config: %w", err)
 	}
+	m.typeMapping = mysqlTypeToDataTypes()
 
 	if m.config.SSHConfig != nil && m.config.SSHConfig.Host != "" {
 		logger.Info("Found SSH Configuration")
@@ -228,18 +233,19 @@ func (m *MySQL) ProduceSchema(ctx context.Context, streamName types.StreamID) (*
 
 		for rows.Next() {
 			var columnName, columnType, dataType, isNullable, columnKey string
-			if err := rows.Scan(&columnName, &columnType, &dataType, &isNullable, &columnKey); err != nil {
+			var dataMaxLength, numericPrecision, numericScale sql.NullInt64
+			if err := rows.Scan(&columnName, &columnType, &dataType, &dataMaxLength, &numericPrecision, &numericScale, &isNullable, &columnKey); err != nil {
 				return nil, fmt.Errorf("failed to scan column: %w", err)
 			}
 			stream.WithCursorField(columnName)
-			var datatype types.DataType
-			if val, found := mysqlTypeToDataTypes[dataType]; found {
-				datatype = val
+			var olakeDataType types.DataType
+			if val, found := m.typeMapping[dataType]; found {
+				olakeDataType = resolveColumnType(dataType, dataMaxLength, numericPrecision, numericScale, val)
 			} else {
 				logger.Warnf("Unsupported MySQL type '%s'for column '%s.%s', defaulting to String", dataType, streamName, columnName)
-				datatype = types.String
+				olakeDataType = types.String
 			}
-			stream.UpsertField(columnName, datatype, strings.EqualFold("yes", isNullable), false)
+			stream.UpsertField(columnName, olakeDataType, strings.EqualFold("yes", isNullable), false)
 
 			// Mark primary keys
 			if columnKey == "PRI" {
@@ -291,8 +297,33 @@ func (m *MySQL) dataTypeConverter(value interface{}, columnType string) (interfa
 		}
 	}
 
-	olakeType := typeutils.ExtractAndMapColumnType(columnType, mysqlTypeToDataTypes)
+	olakeType := typeutils.ExtractAndMapColumnType(columnType, m.typeMapping)
 	return typeutils.ReformatValue(olakeType, value)
+}
+
+// unsignedDecimals returns the stream's UNSIGNED DECIMAL columns, from the column types the binlog schema cache
+// loads. That cache exists only while the binlog streams, and these are JDBC reads.
+func (m *MySQL) unsignedDecimals(ctx context.Context, stream types.StreamInterface) ([]string, error) {
+	rows, err := m.client.QueryContext(ctx, jdbc.MySQLCDCColumnMetadataQuery(), stream.Namespace(), stream.Name())
+	if err != nil {
+		return nil, fmt.Errorf("failed to load column types of %s: %w", stream.ID(), err)
+	}
+	defer rows.Close()
+
+	var columns []string
+	for rows.Next() {
+		var name, columnType, collation string
+		if err := rows.Scan(&name, &columnType, &collation); err != nil {
+			return nil, fmt.Errorf("failed to scan column types of %s: %w", stream.ID(), err)
+		}
+		if lowered := strings.ToLower(columnType); strings.HasPrefix(lowered, "decimal") && strings.Contains(lowered, "unsigned") {
+			columns = append(columns, name)
+		}
+	}
+	if err := rows.Err(); err != nil {
+		return nil, fmt.Errorf("failed to read column types of %s: %w", stream.ID(), err)
+	}
+	return columns, nil
 }
 
 // Close ensures proper cleanup

@@ -10,22 +10,22 @@ import (
 	"maps"
 	"math"
 	"math/big"
-	"net"
 	"net/url"
 	"os"
-	"path/filepath"
+	"slices"
 	"strings"
 	"testing"
 	"time"
 
 	"github.com/apache/arrow-go/v18/arrow"
 	"github.com/datazip-inc/olake/tests/testutils"
+	"github.com/datazip-inc/olake/tests/testutils/integration"
+	"github.com/datazip-inc/olake/tests/testutils/require"
 	"github.com/google/uuid"
 	"github.com/minio/minio-go/v7"
 	"github.com/minio/minio-go/v7/pkg/credentials"
 	pq "github.com/parquet-go/parquet-go"
 	"github.com/parquet-go/parquet-go/deprecated"
-	"github.com/stretchr/testify/require"
 )
 
 // The S3 integration test reuses the MinIO instance from the Iceberg destination stack
@@ -33,11 +33,6 @@ import (
 // format variant shares one bucket, isolated by the path prefix in its source.json.
 const (
 	rowsPerFile = 3
-
-	// S3DestinationDB is the Iceberg database every variant syncs into: discover derives it
-	// as <driver type>_<bucket>:<namespace> and reformats it to underscores. Tables stay
-	// distinct per variant through the stream name.
-	S3DestinationDB = "s3_olake_s3_test_s3"
 
 	// S3CursorField is the cursor discover exposes on every S3 stream: the file's
 	// LastModified timestamp. An incremental sync re-reads only the files stamped after the
@@ -135,10 +130,32 @@ type rowValues struct {
 	UUID    [16]byte
 	Dec32   int32
 	Dec64   int64
+	// the unscaled digits of a DECIMAL(40,2), wider than any Iceberg decimal
+	DecWide string
 
 	TimeOfDay time.Duration
 	List      []string
+
+	// Edge values: text numbers past float64 precision, extreme floats, timestamp bounds and
+	// offsets, special characters, deep JSON, a long string, date bounds, a 38-digit decimal, and
+	// optional Parquet columns that move between null and a value.
+	IntBig     int64
+	FloatMax   float64
+	FloatTiny  float64
+	Float32Max float32
+	TSEdge     time.Time
+	TSOffset   time.Time
+	Special    string
+	DeepJSON   string
+	LongStr    string
+	DateEdge   time.Time
+	Dec38      string
+	NullInt    *int64
+	NullBool   *bool
+	ValToNull  *string
 }
+
+func ptr[T any](v T) *T { return &v }
 
 var (
 	// seedValues are carried by the files "add" and "insert" upload, so a row is verified
@@ -183,9 +200,25 @@ var (
 		UUID:    [16]byte{0x12, 0x3e, 0x45, 0x67, 0xe8, 0x9b, 0x12, 0xd3, 0xa4, 0x56, 0x42, 0x66, 0x14, 0x17, 0x40, 0x00},
 		Dec32:   12345,
 		Dec64:   1234567,
+		DecWide: "1234567890123456789012345678901234567812",
 
 		TimeOfDay: 10*time.Hour + 30*time.Minute,
 		List:      []string{"a", "b"},
+
+		IntBig:     9007199254740993,
+		FloatMax:   math.MaxFloat64,
+		FloatTiny:  math.SmallestNonzeroFloat64,
+		Float32Max: math.MaxFloat32,
+		TSEdge:     time.Date(9999, 12, 31, 23, 59, 59, 0, time.UTC),
+		TSOffset:   time.Date(2024, 6, 15, 10, 30, 0, 0, time.FixedZone("", 5*3600+30*60)),
+		Special:    "line1\nline2\ttab \"q\" 's' , \\ back 世界🎉",
+		DeepJSON:   `{"a":{"b":{"c":{"d":"deep"}}}}`,
+		LongStr:    strings.Repeat("x", 100000),
+		DateEdge:   time.Date(1, 1, 1, 0, 0, 0, 0, time.UTC),
+		Dec38:      strings.Repeat("9", 38),
+		NullInt:    nil,
+		NullBool:   nil,
+		ValToNull:  ptr("x"),
 	}
 
 	// updatedValues are carried by the file "update" uploads, and differ from seedValues in
@@ -220,22 +253,41 @@ var (
 		UUID:    [16]byte{0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff},
 		Dec32:   -6789,
 		Dec64:   -7654321,
+		DecWide: "-9876543210987654321098765432109876543298",
 
 		TimeOfDay: 8*time.Hour + 45*time.Minute,
 		List:      []string{"x", "y"},
+
+		IntBig:     -9007199254740993,
+		FloatMax:   -math.MaxFloat64,
+		FloatTiny:  -math.SmallestNonzeroFloat64,
+		Float32Max: -math.MaxFloat32,
+		TSEdge:     time.Date(1900, 1, 1, 0, 0, 0, 0, time.UTC),
+		TSOffset:   time.Date(2024, 6, 15, 10, 30, 0, 0, time.FixedZone("", -8*3600)),
+		Special:    "updated\nspecial\t\"q\"",
+		DeepJSON:   `{"arr":[1,2],"k":null}`,
+		LongStr:    "short",
+		DateEdge:   time.Date(9999, 12, 31, 0, 0, 0, 0, time.UTC),
+		Dec38:      "-" + strings.Repeat("9", 38),
+		NullInt:    ptr(int64(5)),
+		NullBool:   ptr(true),
+		ValToNull:  nil,
 	}
 
 	// S3CSVToDestinationSchema and S3JSONToDestinationSchema are the expected destination
 	// schemas for the two text variants, whose parsers infer every number as double. They
-	// share the text columns and differ where the formats do: only CSV can carry an
+	// share the text columns and differ where the variants do: only CSV can carry an
 	// all-empty column, only JSON can carry missing fields and nested values.
 	S3CSVToDestinationSchema = s3TextDestinationSchema(map[string]string{
-		"null_col": "string",
+		"null_col":        "string",
+		"str_special_col": "string",
 	})
 	S3JSONToDestinationSchema = s3TextDestinationSchema(map[string]string{
-		"optional_col": "string",
-		"object_col":   "json",
-		"array_col":    "array",
+		"optional_col":    "string",
+		"str_special_col": "string",
+		"deep_col":        "json",
+		"object_col":      "json",
+		"array_col":       "array",
 	})
 
 	// S3CSVUpdatedDestinationSchema and S3JSONUpdatedDestinationSchema are the destination
@@ -258,13 +310,16 @@ var (
 		"empty_col":      "string",
 		"whitespace_col": "string",
 		"_empty":         "string",
+		"int_big_col":    "string",
+		"float_max_col":  "string",
+		"float_tiny_col": "string",
 	})
 
 	S3XMLUpdatedDestinationSchema = evolvedSchema(S3XMLToDestinationSchema)
 
 	// S3ParquetToDestinationSchema is the expected destination schema for Parquet sources,
 	// which carry their own schema rather than having one inferred from text. Keys are the
-	// driver-side type names testutils.GlobalTypeMapping resolves to an Iceberg type.
+	// driver-side type names S3TypeMapping resolves to an Iceberg type.
 	S3ParquetToDestinationSchema = map[string]string{
 		"id":       "bigint",
 		"bool_col": "boolean",
@@ -294,10 +349,12 @@ var (
 		"enum_col":    "string",
 		"uuid_col":    "string",
 
-		// Decimals are carried as double: the parser resolves the scale itself.
-		"dec32_col":     "double",
-		"dec64_col":     "double",
-		"dec_bytes_col": "double",
+		// A decimal keeps its precision and scale.
+		"dec32_col":     "decimal(9,2)",
+		"dec64_col":     "decimal(18,4)",
+		"dec_bytes_col": "decimal(38,2)",
+		// Past 38 digits iceberg holds no decimal, so it lands as a double.
+		"dec_wide_col": "double",
 
 		"date_col": "timestamp",
 		// Times arrive as a count of seconds, not a point in time.
@@ -314,6 +371,18 @@ var (
 		"map_col":    "json",
 		"struct_col": "json",
 		"list_col":   "array",
+
+		"float_max_col":   "double",
+		"float_tiny_col":  "double",
+		"float32_max_col": "float",
+		"str_special_col": "string",
+		"str_long_col":    "string",
+		"date_edge_col":   "timestamp",
+		"ts_edge_col":     "timestamp",
+		"dec38_col":       "decimal(38,0)",
+		"bool_null_col":   "boolean",
+		"int_null_col":    "bigint",
+		"val_to_null_col": "string",
 
 		"_last_modified_time": "string",
 	}
@@ -341,6 +410,12 @@ func s3TextDestinationSchema(formatSpecific map[string]string) map[string]string
 		"int_col":   "double",
 		"mixed_col": "string",
 		"date_col":  "timestamp",
+
+		"int_big_col":    "double",
+		"float_max_col":  "double",
+		"float_tiny_col": "double",
+		"ts_edge_col":    "timestamp",
+		"ts_offset_col":  "timestamp",
 
 		"ts_col":       "timestamp",
 		"ts_milli_col": "timestamp",
@@ -372,12 +447,19 @@ func expectedTextData(v rowValues) map[string]interface{} {
 		// this expectation honest should the seed ever grow a sub-second part.
 		"ts_col":       arrow.Timestamp(v.TS.Truncate(time.Second).UnixMicro()),
 		"ts_milli_col": arrow.Timestamp(v.TSMilli.UnixMicro()),
+		// Integer text past 2^53 rounds the same way the parser's float64 does.
+		"int_big_col":    float64(v.IntBig),
+		"float_max_col":  v.FloatMax,
+		"float_tiny_col": v.FloatTiny,
+		"ts_edge_col":    arrow.Timestamp(v.TSEdge.UnixMicro()),
+		"ts_offset_col":  arrow.Timestamp(v.TSOffset.UnixMicro()),
 	}
 }
 
 func expectedCSVData(v rowValues) map[string]interface{} {
 	data := expectedTextData(v)
 	data["null_col"] = nil
+	data["str_special_col"] = v.Special
 	return data
 }
 
@@ -388,6 +470,8 @@ func expectedJSONData(v rowValues) map[string]interface{} {
 	// single-key JSON already, so parsing and re-encoding it reproduces the input.
 	data["object_col"] = v.JSON
 	data["array_col"] = mustJSON(v.List)
+	data["str_special_col"] = v.Special
+	data["deep_col"] = v.DeepJSON
 	return data
 }
 
@@ -404,6 +488,11 @@ func expectedXMLData(v rowValues) map[string]interface{} {
 		"date_col":       arrow.Timestamp(v.TS.UTC().Truncate(24 * time.Hour).UnixMicro()),
 		"ts_col":         arrow.Timestamp(v.TS.Truncate(time.Second).UnixMicro()),
 		"ts_milli_col":   arrow.Timestamp(v.TSMilli.UnixMicro()),
+		"int_big_col":    fmt.Sprintf("%d", v.IntBig),
+		"float_max_col":  fmt.Sprintf("%v", v.FloatMax),
+		"float_tiny_col": fmt.Sprintf("%v", v.FloatTiny),
+		"ts_edge_col":    arrow.Timestamp(v.TSEdge.UnixMicro()),
+		"ts_offset_col":  arrow.Timestamp(v.TSOffset.UnixMicro()),
 		"null_col":       nil,
 		"empty_col":      nil,
 		"whitespace_col": nil,
@@ -452,9 +541,10 @@ func expectedParquetData(v rowValues) map[string]interface{} {
 		"enum_col":  v.Enum,
 		"uuid_col":  uuid.UUID(v.UUID).String(),
 
-		"dec32_col":     float64(v.Dec32) / 100,    // scale 2
-		"dec64_col":     float64(v.Dec64) / 10_000, // scale 4
-		"dec_bytes_col": float64(v.Dec32) / 100,    // scale 2, byte-array physical form
+		"dec32_col":     testutils.Decimal(big.NewRat(int64(v.Dec32), 100).FloatString(2)),
+		"dec64_col":     testutils.Decimal(big.NewRat(v.Dec64, 10_000).FloatString(4)),
+		"dec_bytes_col": testutils.Decimal(big.NewRat(int64(v.Dec32), 100).FloatString(2)), // byte-array physical form
+		"dec_wide_col":  wideDecimalFloat(v.DecWide),
 
 		"date_col": arrow.Timestamp(day.UnixMicro()),
 		// A time is a duration into the day, truncated to whole seconds by the parser.
@@ -473,7 +563,27 @@ func expectedParquetData(v rowValues) map[string]interface{} {
 		"map_col":    mustJSON(map[string]interface{}{"k": v.Str}),
 		"struct_col": mustJSON(map[string]interface{}{"a": v.Str, "b": v.Int64}),
 		"list_col":   mustJSON(v.List),
+
+		"float_max_col":   v.FloatMax,
+		"float_tiny_col":  v.FloatTiny,
+		"float32_max_col": v.Float32Max,
+		"str_special_col": v.Special,
+		"str_long_col":    v.LongStr,
+		"date_edge_col":   arrow.Timestamp(v.DateEdge.UnixMicro()),
+		"ts_edge_col":     arrow.Timestamp(v.TSEdge.UnixMicro()),
+		"dec38_col":       testutils.Decimal(v.Dec38),
+		"bool_null_col":   nilOr(v.NullBool),
+		"int_null_col":    nilOr(v.NullInt),
+		"val_to_null_col": nilOr(v.ValToNull),
 	}
+}
+
+// nilOr is the value p points to, or an untyped nil, which is how a null column reads back.
+func nilOr[T any](p *T) interface{} {
+	if p == nil {
+		return nil
+	}
+	return *p
 }
 
 // parquetWriterExpectedData holds the same for the Parquet variant.
@@ -496,7 +606,9 @@ func mustJSON(v any) string {
 }
 
 // buildFileFn renders rowsPerFile rows carrying vals, with ids startID..startID+rowsPerFile-1.
-type buildFileFn func(t *testing.T, startID int64, vals rowValues) []byte
+// buildFileFn renders one source file. excluded names the seed columns the compatibility suite is
+// leaving out for this baseline (CompatibilityColumnRule.ExcludeBelow); it is empty everywhere else.
+type buildFileFn func(t *testing.T, startID int64, vals rowValues, excluded []string) []byte
 
 // S3TestVariant describes one source file format exercised by TestS3Integration. Each
 // variant owns a testdata/<DataFormat>/ directory holding its committed source.json,
@@ -516,16 +628,24 @@ type S3TestVariant struct {
 	// UpdatedDestinationSchema is the destination schema after the "evolve-schema"
 	// operation ran; same as DestinationSchema where BuildEvolvedFile is nil.
 	UpdatedDestinationSchema map[string]string
-	// ExpectedData and ExpectedUpdatedData are the values every synced row must carry. They
-	// are per variant because a Parquet file can express types that CSV and JSON cannot.
-	ExpectedData        map[string]interface{}
-	ExpectedUpdatedData map[string]interface{}
+	// ExpectedRowData builds the values every synced row must carry -- per variant, because a
+	// Parquet file can express types CSV and JSON cannot. A builder rather than a map: each
+	// config needs its own, since applyWriterExpectations merges into them and the
+	// compatibility suite runs six configs of one variant at once.
+	ExpectedRowData func(v rowValues) map[string]interface{}
 	// WriterExpectedData returns the variant's sub-second timestamp expectations, merged over
-	// the two maps above by applyWriterExpectations; nil when the variant has no such column.
+	// the values ExpectedRowData builds by applyWriterExpectations; nil when the variant has no
+	// such column.
 	WriterExpectedData func(v rowValues) map[string]interface{}
 	// ParquetStreaming is the parquet.streaming_enabled value every sync of the variant
 	// runs with; meaningful only when DataFormat is "parquet" (see applyParquetStreamingMode).
 	ParquetStreaming bool
+	// FilterConfig is the filter every sync of the variant runs with. XML infers every column
+	// as a string, so its conditions stay string-only or they match no row at all.
+	FilterConfig string
+	// SourceConfig replaces these top-level keys of the variant's source.json before every
+	// sync. A parser block is replaced whole, so it must carry every field it sets.
+	SourceConfig map[string]any
 }
 
 // S3TestVariants lists every source format covered by TestS3Integration.
@@ -539,9 +659,9 @@ var S3TestVariants = []S3TestVariant{
 		BuildEvolvedFile:         buildEvolvedCSVFile,
 		DestinationSchema:        S3CSVToDestinationSchema,
 		UpdatedDestinationSchema: S3CSVUpdatedDestinationSchema,
-		ExpectedData:             expectedCSVData(seedValues),
-		ExpectedUpdatedData:      expectedCSVData(updatedValues),
+		ExpectedRowData:          expectedCSVData,
 		WriterExpectedData:       textWriterExpectedData,
+		FilterConfig:             S3FilterConfig,
 	},
 	{
 		Name:                     "JSON",
@@ -552,9 +672,44 @@ var S3TestVariants = []S3TestVariant{
 		BuildEvolvedFile:         buildEvolvedJSONLFile,
 		DestinationSchema:        S3JSONToDestinationSchema,
 		UpdatedDestinationSchema: S3JSONUpdatedDestinationSchema,
-		ExpectedData:             expectedJSONData(seedValues),
-		ExpectedUpdatedData:      expectedJSONData(updatedValues),
+		ExpectedRowData:          expectedJSONData,
 		WriterExpectedData:       textWriterExpectedData,
+		FilterConfig:             S3FilterConfig,
+	},
+	{
+		// The CSV variant with ";" between the cells. The csv block is set whole: an omitted
+		// has_header would read as false.
+		Name:                     "CSVSemicolon",
+		DataFormat:               "csv",
+		PlainExt:                 ".csv",
+		Gzipped:                  true,
+		BuildFile:                buildCSVSemicolonFile,
+		BuildEvolvedFile:         buildEvolvedCSVSemicolonFile,
+		DestinationSchema:        S3CSVToDestinationSchema,
+		UpdatedDestinationSchema: S3CSVUpdatedDestinationSchema,
+		ExpectedRowData:          expectedCSVData,
+		WriterExpectedData:       textWriterExpectedData,
+		FilterConfig:             S3FilterConfig,
+		SourceConfig: map[string]any{
+			"csv": map[string]any{"delimiter": ";", "has_header": true, "skip_rows": 0, "quote_character": "\""},
+		},
+	},
+	{
+		// The JSON variant as one array per file, not one record per line.
+		Name:                     "JSONArray",
+		DataFormat:               "json",
+		PlainExt:                 ".json",
+		Gzipped:                  true,
+		BuildFile:                buildJSONArrayFile,
+		BuildEvolvedFile:         buildEvolvedJSONArrayFile,
+		DestinationSchema:        S3JSONToDestinationSchema,
+		UpdatedDestinationSchema: S3JSONUpdatedDestinationSchema,
+		ExpectedRowData:          expectedJSONData,
+		WriterExpectedData:       textWriterExpectedData,
+		FilterConfig:             S3FilterConfig,
+		SourceConfig: map[string]any{
+			"json": map[string]any{"line_delimited": false},
+		},
 	},
 	{
 		// Identical to Parquet except streaming_enabled=false: every sync loads whole files
@@ -566,9 +721,9 @@ var S3TestVariants = []S3TestVariant{
 		BuildEvolvedFile:         buildEvolvedParquetFile,
 		DestinationSchema:        S3ParquetToDestinationSchema,
 		UpdatedDestinationSchema: S3ParquetUpdatedDestinationSchema,
-		ExpectedData:             expectedParquetData(seedValues),
-		ExpectedUpdatedData:      expectedParquetData(updatedValues),
+		ExpectedRowData:          expectedParquetData,
 		WriterExpectedData:       parquetWriterExpectedData,
+		FilterConfig:             S3FilterConfig,
 	},
 	{
 		// The driver's file matcher recognizes no gzip variant for Parquet, so this stream
@@ -580,10 +735,10 @@ var S3TestVariants = []S3TestVariant{
 		BuildEvolvedFile:         buildEvolvedParquetFile,
 		DestinationSchema:        S3ParquetToDestinationSchema,
 		UpdatedDestinationSchema: S3ParquetUpdatedDestinationSchema,
-		ExpectedData:             expectedParquetData(seedValues),
-		ExpectedUpdatedData:      expectedParquetData(updatedValues),
+		ExpectedRowData:          expectedParquetData,
 		WriterExpectedData:       parquetWriterExpectedData,
 		ParquetStreaming:         true,
+		FilterConfig:             S3FilterConfig,
 	},
 	{
 		Name:                     "XML",
@@ -594,9 +749,9 @@ var S3TestVariants = []S3TestVariant{
 		BuildEvolvedFile:         buildEvolvedXMLFile,
 		DestinationSchema:        S3XMLToDestinationSchema,
 		UpdatedDestinationSchema: S3XMLUpdatedDestinationSchema,
-		ExpectedData:             expectedXMLData(seedValues),
-		ExpectedUpdatedData:      expectedXMLData(updatedValues),
+		ExpectedRowData:          expectedXMLData,
 		WriterExpectedData:       textWriterExpectedData,
+		FilterConfig:             S3XMLFilterConfig,
 	},
 }
 
@@ -608,13 +763,15 @@ type s3Source struct {
 	prefix string
 }
 
-func (v S3TestVariant) source(t *testing.T) s3Source {
+// source reads the suite's own source config: isolateSuiteConfigs rewrites path_prefix there per suite, and
+// uploads have to land where discover will look.
+func (v S3TestVariant) source(t *testing.T, conf *testutils.TestConfig) s3Source {
 	t.Helper()
 
-	config := testutils.ReadSourceConfig(t, filepath.Join("testdata", v.DataFormat, "source.json"))
+	config := conf.SourceBaseConfig
 	endpoint, err := url.Parse(config.String("endpoint"))
 	require.NoError(t, err, "failed to parse endpoint")
-	client, err := minio.New(net.JoinHostPort("127.0.0.1", endpoint.Port()), &minio.Options{
+	client, err := minio.New(testutils.HostAddress(endpoint.Host), &minio.Options{
 		Creds: credentials.NewStaticV4(config.String("access_key_id"), config.String("secret_access_key"), ""),
 	})
 	require.NoError(t, err, "failed to create MinIO client")
@@ -635,16 +792,16 @@ func (s s3Source) removeUnder(ctx context.Context, t *testing.T, prefix string) 
 	}
 }
 
-// applyWriterExpectations merges the variant's sub-second timestamp expectations over its
-// ExpectedData maps. They are kept out of those maps so they win the overlap: ts_col is set
-// by both, and only this value carries the sub-second digits.
-func (v S3TestVariant) applyWriterExpectations() {
-	if v.WriterExpectedData == nil {
+// applyWriterExpectations merges the variant's sub-second timestamp expectations over the
+// config's ExpectedData maps. They are kept out of those maps so they win the overlap: ts_col is
+// set by both, and only this value carries the sub-second digits.
+func (v S3TestVariant) applyWriterExpectations(cfg *integration.TestHandler) {
+	if v.WriterExpectedData == nil || cfg == nil {
 		return
 	}
 
-	maps.Copy(v.ExpectedData, v.WriterExpectedData(seedValues))
-	maps.Copy(v.ExpectedUpdatedData, v.WriterExpectedData(updatedValues))
+	maps.Copy(cfg.ExpectedData, v.WriterExpectedData(seedValues))
+	maps.Copy(cfg.ExpectedUpdatedData, v.WriterExpectedData(updatedValues))
 }
 
 // applyParquetStreamingMode pins parquet.streaming_enabled in this config's source.json
@@ -654,7 +811,7 @@ func (v S3TestVariant) applyParquetStreamingMode(t *testing.T, config *testutils
 		return
 	}
 
-	path := config.HostSourcePath
+	path := config.GetFilePath("source.json")
 	data, err := os.ReadFile(path)
 	require.NoError(t, err, "failed to read %s", path)
 
@@ -669,22 +826,42 @@ func (v S3TestVariant) applyParquetStreamingMode(t *testing.T, config *testutils
 	t.Logf("parquet source streaming_enabled=%t for upcoming syncs", v.ParquetStreaming)
 }
 
+// applySourceConfig sets the variant's SourceConfig keys in this config's source.json.
+func (v S3TestVariant) applySourceConfig(t *testing.T, config *testutils.TestConfig) {
+	t.Helper()
+	if len(v.SourceConfig) == 0 {
+		return
+	}
+	path := config.GetFilePath("source.json")
+	data, err := os.ReadFile(path)
+	require.NoError(t, err, "failed to read %s", path)
+	var source map[string]any
+	require.NoError(t, json.Unmarshal(data, &source), "failed to parse %s", path)
+	maps.Copy(source, v.SourceConfig)
+	data, err = json.MarshalIndent(source, "", "  ")
+	require.NoError(t, err, "failed to render %s", path)
+	require.NoError(t, os.WriteFile(path, data, 0o600), "failed to write %s", path)
+}
+
 // ExecuteQueryFactory returns the harness ExecuteQuery hook for one S3 format variant.
 // Unlike database drivers, operations here manage files in the shared source bucket under
 // the variant's path prefix: "create" ensures the bucket exists, "add" seeds the stream,
 // "insert"/"update" upload a further file each, and "clean"/"drop" remove everything under
 // the prefix.
-func ExecuteQueryFactory(variant S3TestVariant) func(ctx context.Context, t *testing.T, conf *testutils.TestConfig, operation string) {
+// Columns named in conf.SeedExcludedColumns are left out of the files this uploads entirely.
+func ExecuteQueryFactory(variant S3TestVariant, cfg *integration.TestHandler) func(ctx context.Context, t *testing.T, conf *testutils.TestConfig, operation string) {
 	return func(ctx context.Context, t *testing.T, conf *testutils.TestConfig, operation string) {
 		t.Helper()
+		excluded := conf.SeedExcludedColumns
 
 		// Every destination block starts by re-seeding the source through this hook, so
 		// the expectations are merged here, before the first verification of the block.
-		variant.applyWriterExpectations()
+		variant.applyWriterExpectations(cfg)
 		variant.applyParquetStreamingMode(t, conf)
+		variant.applySourceConfig(t, conf)
 
-		src := variant.source(t)
-		prefix := src.prefix + "/" + testutils.TestTableName(conf) + "/"
+		src := variant.source(t, conf)
+		prefix := src.prefix + "/" + conf.GetTableName() + "/"
 
 		switch operation {
 		case "drop-all":
@@ -706,19 +883,19 @@ func ExecuteQueryFactory(variant S3TestVariant) func(ctx context.Context, t *tes
 			src.removeUnder(ctx, t, prefix)
 
 		case "add":
-			// One plain file and, where the format allows it, one gzipped: a single stream
+			// One plain file and, where the variant allows it, one gzipped: a single stream
 			// mixing both proves compression is detected per file rather than per stream.
-			variant.putFile(ctx, t, src, prefix, "seed_1", variant.BuildFile, 1, seedValues, false, false)
-			variant.putFile(ctx, t, src, prefix, "seed_2", variant.BuildFile, 4, seedValues, variant.Gzipped, false)
+			variant.putFile(ctx, t, src, prefix, "seed_1", variant.BuildFile, 1, seedValues, false, false, excluded)
+			variant.putFile(ctx, t, src, prefix, "seed_2", variant.BuildFile, 4, seedValues, variant.Gzipped, false, excluded)
 
 		case "insert":
 			// A file the incremental cursor has not seen: it is stamped after the previous
 			// sync, so only its rows are re-read.
-			variant.putFile(ctx, t, src, prefix, "insert_1", variant.BuildFile, 7, seedValues, false, true)
+			variant.putFile(ctx, t, src, prefix, "insert_1", variant.BuildFile, 7, seedValues, false, true, excluded)
 
 		case "update":
 			// Object stores have no in-place update: changed data arrives as another file.
-			variant.putFile(ctx, t, src, prefix, "update_1", variant.BuildFile, 10, updatedValues, false, true)
+			variant.putFile(ctx, t, src, prefix, "update_1", variant.BuildFile, 10, updatedValues, false, true, excluded)
 
 		case "evolve-schema":
 			// An object store's ALTER TABLE: a file whose rows carry a column discover has
@@ -728,7 +905,7 @@ func ExecuteQueryFactory(variant S3TestVariant) func(ctx context.Context, t *tes
 			// ExpectedUpdatedData; evolvedColumn itself is asserted through the schema, not
 			// per row, since the "update" file's rows sync a null there.
 			if variant.BuildEvolvedFile != nil {
-				variant.putFile(ctx, t, src, prefix, "evolve_1", variant.BuildEvolvedFile, 13, updatedValues, false, true)
+				variant.putFile(ctx, t, src, prefix, "evolve_1", variant.BuildEvolvedFile, 13, updatedValues, false, true, excluded)
 			}
 
 		default:
@@ -740,10 +917,10 @@ func ExecuteQueryFactory(variant S3TestVariant) func(ctx context.Context, t *tes
 // putFile renders one file with build and uploads it under prefix. Gzipped files get a
 // ".gz" suffix, which is what both the driver's file matcher and its reader use to detect
 // compression.
-func (v S3TestVariant) putFile(ctx context.Context, t *testing.T, src s3Source, prefix, name string, build buildFileFn, startID int64, vals rowValues, gzipped bool, wait bool) {
+func (v S3TestVariant) putFile(ctx context.Context, t *testing.T, src s3Source, prefix, name string, build buildFileFn, startID int64, vals rowValues, gzipped, wait bool, excluded []string) {
 	t.Helper()
 
-	data := build(t, startID, vals)
+	data := build(t, startID, vals, excluded)
 	ext := v.PlainExt
 	if gzipped {
 		data = gzipBytes(t, data)
@@ -787,51 +964,82 @@ func mixedValue(id int64) (csvCell, jsonToken string) {
 	}
 }
 
-func buildCSVFile(_ *testing.T, startID int64, vals rowValues) []byte {
-	return csvFile(startID, vals, false)
+func buildCSVFile(t *testing.T, startID int64, vals rowValues, excluded []string) []byte {
+	evolvedColumnExcluded(t, excluded)
+	return csvFile(startID, vals, false, ",")
 }
 
 // buildEvolvedCSVFile is buildCSVFile plus evolvedColumn: a header the discovered schema
 // lacks, which the parser must stream through for the destination to evolve.
-func buildEvolvedCSVFile(_ *testing.T, startID int64, vals rowValues) []byte {
-	return csvFile(startID, vals, true)
+func buildEvolvedCSVFile(t *testing.T, startID int64, vals rowValues, excluded []string) []byte {
+	return csvFile(startID, vals, !evolvedColumnExcluded(t, excluded), ",")
 }
 
-func csvFile(startID int64, vals rowValues, evolved bool) []byte {
+// csvFile builds the CSV file content with sep between the cells.
+func csvFile(startID int64, vals rowValues, evolved bool, sep string) []byte {
 	var b strings.Builder
-	b.WriteString("id,str_col,bool_col,float_col,int_col,mixed_col,null_col,date_col,ts_col,ts_milli_col,ts_micro_col,ts_nano_col," + excludedColumn)
+	b.WriteString(strings.ReplaceAll("id,str_col,bool_col,float_col,int_col,mixed_col,null_col,date_col,ts_col,ts_milli_col,ts_micro_col,ts_nano_col,int_big_col,float_max_col,float_tiny_col,ts_edge_col,ts_offset_col,str_special_col,", ",", sep) + excludedColumn)
 	if evolved {
-		b.WriteString("," + evolvedColumn)
+		b.WriteString(sep + evolvedColumn)
 	}
 	b.WriteString("\n")
 	for i := int64(0); i < rowsPerFile; i++ {
 		id := startID + i
 		mixed, _ := mixedValue(id)
 		// null_col is the empty cell after mixed_col: CSV cannot omit a column, so an
-		// empty value is how the format spells null.
-		b.WriteString(fmt.Sprintf("%d,%s,%t,%v,%d,%s,,%s,%s,%s,%s,%s,%s",
+		// empty value is how the variant spells null.
+		b.WriteString(fmt.Sprintf(strings.ReplaceAll("%d,%s,%t,%v,%d,%s,,%s,%s,%s,%s,%s,%d,%v,%v,%s,%s,%s,%s", ",", sep),
 			id, vals.Str, vals.Bool, vals.Float, vals.Int64, mixed,
 			vals.TS.UTC().Format(time.DateOnly),
 			vals.TS.Format(time.RFC3339),
 			vals.TSMilli.Format(tsMilliLayout),
 			vals.TSMicro.Format(tsMicroLayout),
 			vals.TSNano.Format(tsNanoLayout),
+			vals.IntBig, vals.FloatMax, vals.FloatTiny,
+			vals.TSEdge.Format(time.RFC3339), vals.TSOffset.Format(time.RFC3339),
+			`"`+strings.ReplaceAll(vals.Special, `"`, `""`)+`"`,
 			excludedColumnValue))
 		if evolved {
-			b.WriteString("," + evolvedColumnValue)
+			b.WriteString(sep + evolvedColumnValue)
 		}
 		b.WriteString("\n")
 	}
 	return []byte(b.String())
 }
 
-func buildJSONLFile(_ *testing.T, startID int64, vals rowValues) []byte {
+// buildCSVSemicolonFile is buildCSVFile with ";" between the cells.
+func buildCSVSemicolonFile(t *testing.T, startID int64, vals rowValues, excluded []string) []byte {
+	evolvedColumnExcluded(t, excluded)
+	return csvFile(startID, vals, false, ";")
+}
+
+func buildEvolvedCSVSemicolonFile(t *testing.T, startID int64, vals rowValues, excluded []string) []byte {
+	return csvFile(startID, vals, !evolvedColumnExcluded(t, excluded), ";")
+}
+
+// buildJSONArrayFile renders the records buildJSONLFile does as one JSON array.
+func buildJSONArrayFile(t *testing.T, startID int64, vals rowValues, excluded []string) []byte {
+	return jsonArray(buildJSONLFile(t, startID, vals, excluded))
+}
+
+func buildEvolvedJSONArrayFile(t *testing.T, startID int64, vals rowValues, excluded []string) []byte {
+	return jsonArray(buildEvolvedJSONLFile(t, startID, vals, excluded))
+}
+
+// jsonArray wraps line-delimited records in one array.
+func jsonArray(lines []byte) []byte {
+	records := strings.Split(strings.TrimSpace(string(lines)), "\n")
+	return []byte("[\n" + strings.Join(records, ",\n") + "\n]\n")
+}
+
+func buildJSONLFile(t *testing.T, startID int64, vals rowValues, excluded []string) []byte {
+	evolvedColumnExcluded(t, excluded)
 	return jsonlFile(startID, vals, false)
 }
 
 // buildEvolvedJSONLFile is buildJSONLFile plus evolvedColumn on every record.
-func buildEvolvedJSONLFile(_ *testing.T, startID int64, vals rowValues) []byte {
-	return jsonlFile(startID, vals, true)
+func buildEvolvedJSONLFile(t *testing.T, startID int64, vals rowValues, excluded []string) []byte {
+	return jsonlFile(startID, vals, !evolvedColumnExcluded(t, excluded))
 }
 
 func jsonlFile(startID int64, vals rowValues, evolved bool) []byte {
@@ -853,6 +1061,13 @@ func jsonlFile(startID int64, vals rowValues, evolved bool) []byte {
 			fmt.Sprintf(`"ts_milli_col": %q`, vals.TSMilli.Format(tsMilliLayout)),
 			fmt.Sprintf(`"ts_micro_col": %q`, vals.TSMicro.Format(tsMicroLayout)),
 			fmt.Sprintf(`"ts_nano_col": %q`, vals.TSNano.Format(tsNanoLayout)),
+			fmt.Sprintf(`"int_big_col": %d`, vals.IntBig),
+			fmt.Sprintf(`"float_max_col": %v`, vals.FloatMax),
+			fmt.Sprintf(`"float_tiny_col": %v`, vals.FloatTiny),
+			fmt.Sprintf(`"ts_edge_col": %q`, vals.TSEdge.Format(time.RFC3339)),
+			fmt.Sprintf(`"ts_offset_col": %q`, vals.TSOffset.Format(time.RFC3339)),
+			fmt.Sprintf(`"str_special_col": %q`, vals.Special),
+			fmt.Sprintf(`"deep_col": %s`, vals.DeepJSON),
 			fmt.Sprintf(`%q: %q`, excludedColumn, excludedColumnValue),
 		}
 		// optional_col rides only on two of the three rows: a field some records lack
@@ -870,12 +1085,13 @@ func jsonlFile(startID int64, vals rowValues, evolved bool) []byte {
 	return []byte(b.String())
 }
 
-func buildXMLFile(_ *testing.T, startID int64, vals rowValues) []byte {
+func buildXMLFile(t *testing.T, startID int64, vals rowValues, excluded []string) []byte {
+	evolvedColumnExcluded(t, excluded)
 	return xmlFile(startID, vals, false)
 }
 
-func buildEvolvedXMLFile(_ *testing.T, startID int64, vals rowValues) []byte {
-	return xmlFile(startID, vals, true)
+func buildEvolvedXMLFile(t *testing.T, startID int64, vals rowValues, excluded []string) []byte {
+	return xmlFile(startID, vals, !evolvedColumnExcluded(t, excluded))
 }
 
 func xmlFile(startID int64, vals rowValues, evolved bool) []byte {
@@ -898,6 +1114,11 @@ func xmlFile(startID int64, vals rowValues, evolved bool) []byte {
 		fmt.Fprintf(&b, "    <ts_milli_col>%s</ts_milli_col>\n", vals.TSMilli.Format(tsMilliLayout))
 		fmt.Fprintf(&b, "    <ts_micro_col>%s</ts_micro_col>\n", vals.TSMicro.Format(tsMicroLayout))
 		fmt.Fprintf(&b, "    <ts_nano_col>%s</ts_nano_col>\n", vals.TSNano.Format(tsNanoLayout))
+		fmt.Fprintf(&b, "    <int_big_col>%d</int_big_col>\n", vals.IntBig)
+		fmt.Fprintf(&b, "    <float_max_col>%v</float_max_col>\n", vals.FloatMax)
+		fmt.Fprintf(&b, "    <float_tiny_col>%v</float_tiny_col>\n", vals.FloatTiny)
+		fmt.Fprintf(&b, "    <ts_edge_col>%s</ts_edge_col>\n", vals.TSEdge.Format(time.RFC3339))
+		fmt.Fprintf(&b, "    <ts_offset_col>%s</ts_offset_col>\n", vals.TSOffset.Format(time.RFC3339))
 		fmt.Fprintf(&b, "    <excluded_col>%s</excluded_col>\n", excludedColumnValue)
 		b.WriteString("		<null_col/>\n")
 		b.WriteString(" 	<empty_col></empty_col>\n")
@@ -955,6 +1176,8 @@ type parquetRow struct {
 	// The byte-array physical form decimals take above 18 digits: the unscaled integer as
 	// big-endian two's complement, the encoding the parser has to sign-extend itself.
 	DecBytesCol [16]byte `parquet:"dec_bytes_col"`
+	// 17 bytes hold the 40 digits of a DECIMAL(40,2)
+	DecWideCol [17]byte `parquet:"dec_wide_col"`
 
 	DateCol   int32 `parquet:"date_col"`
 	TimeMsCol int32 `parquet:"time_ms_col"`
@@ -979,6 +1202,18 @@ type parquetRow struct {
 	// deconstructed by the schema (see writeParquetRows), and Deconstruct collapses a LIST
 	// node to its repeated element, so list_col binds to the slice itself.
 	ListCol []string `parquet:"list_col"`
+
+	FloatMaxCol   float64  `parquet:"float_max_col"`
+	FloatTinyCol  float64  `parquet:"float_tiny_col"`
+	Float32MaxCol float32  `parquet:"float32_max_col"`
+	StrSpecialCol string   `parquet:"str_special_col"`
+	StrLongCol    string   `parquet:"str_long_col"`
+	DateEdgeCol   int32    `parquet:"date_edge_col"`
+	TSEdgeCol     int64    `parquet:"ts_edge_col"`
+	Dec38Col      [17]byte `parquet:"dec38_col"`
+	BoolNullCol   *bool    `parquet:"bool_null_col"`
+	IntNullCol    *int64   `parquet:"int_null_col"`
+	ValToNullCol  *string  `parquet:"val_to_null_col"`
 
 	// NewCol carries evolvedColumn, which only evolvedParquetTestSchema declares. Rows are
 	// deconstructed against a schema, so a field no column names is never looked up: the
@@ -1023,6 +1258,7 @@ func parquetTestGroup() pq.Group {
 		"dec32_col":     pq.Decimal(2, 9, pq.Int32Type),
 		"dec64_col":     pq.Decimal(4, 18, pq.Int64Type),
 		"dec_bytes_col": pq.Decimal(2, 38, pq.FixedLenByteArrayType(16)),
+		"dec_wide_col":  pq.Decimal(2, 40, pq.FixedLenByteArrayType(17)),
 
 		"date_col":     pq.Date(),
 		"time_ms_col":  pq.Time(pq.Millisecond),
@@ -1038,20 +1274,52 @@ func parquetTestGroup() pq.Group {
 		"map_col":    pq.Map(pq.String(), pq.String()),
 		"struct_col": pq.Group{"a": pq.String(), "b": pq.Int(64)},
 		"list_col":   pq.List(pq.String()),
+
+		"float_max_col":   pq.Leaf(pq.DoubleType),
+		"float_tiny_col":  pq.Leaf(pq.DoubleType),
+		"float32_max_col": pq.Leaf(pq.FloatType),
+		"str_special_col": pq.String(),
+		"str_long_col":    pq.String(),
+		"date_edge_col":   pq.Date(),
+		"ts_edge_col":     pq.Timestamp(pq.Microsecond),
+		"dec38_col":       pq.Decimal(0, 38, pq.FixedLenByteArrayType(17)),
+		"bool_null_col":   pq.Optional(pq.Leaf(pq.BooleanType)),
+		"int_null_col":    pq.Optional(pq.Int(64)),
+		"val_to_null_col": pq.Optional(pq.String()),
 	}
 }
 
-var (
-	parquetTestSchema = pq.NewSchema("s3_parquet_row", parquetTestGroup())
+// parquetGroupExcluding is the seed's column group minus the columns this baseline cannot read.
+// Any column the group declares can be left out, so a rule in compatibility_rules.json naming a new
+// one needs nothing declared here.
+func parquetGroupExcluding(t *testing.T, excluded []string) pq.Group {
+	t.Helper()
+	group := parquetTestGroup()
 
-	// evolvedParquetTestSchema is the base schema plus evolvedColumn, for the file the
-	// "evolve-schema" operation uploads.
-	evolvedParquetTestSchema = pq.NewSchema("s3_parquet_row", func() pq.Group {
-		group := parquetTestGroup()
-		group[evolvedColumn] = pq.String()
-		return group
-	}())
-)
+	names := make([]string, 0, len(group)+1)
+	for column := range group {
+		names = append(names, column)
+	}
+	names = append(names, evolvedColumn)
+
+	drop, err := testutils.SeedColumnsExcluded(excluded, names)
+	require.NoError(t, err, "s3 parquet seed exclusion")
+
+	for column := range drop {
+		delete(group, column)
+	}
+	return group
+}
+
+// evolvedColumnExcluded reports whether the compatibility suite is holding the evolve column back for
+// this baseline. It is the one column the text variants know how to leave out, so it doubles as
+// their guard: any other name fails loudly rather than seeding what the baseline cannot survive.
+func evolvedColumnExcluded(t *testing.T, excluded []string) bool {
+	t.Helper()
+	drop, err := testutils.SeedColumnsExcluded(excluded, []string{evolvedColumn})
+	require.NoError(t, err, "s3 seed exclusion")
+	return drop[evolvedColumn]
+}
 
 func makeParquetRow(id int64, vals rowValues) parquetRow {
 	row := parquetRow{
@@ -1087,6 +1355,7 @@ func makeParquetRow(id int64, vals rowValues) parquetRow {
 		Dec32Col:    vals.Dec32,
 		Dec64Col:    vals.Dec64,
 		DecBytesCol: decimalToFixedBytes(vals.Dec32),
+		DecWideCol:  wideDecimalBytes(vals.DecWide),
 
 		//nolint:gosec // G115: fixed seed values, well inside int32
 		DateCol: int32(vals.TS.Truncate(24*time.Hour).Unix() / 86400),
@@ -1105,20 +1374,33 @@ func makeParquetRow(id int64, vals rowValues) parquetRow {
 
 		MapCol:  map[string]string{"k": vals.Str},
 		ListCol: vals.List,
+
+		FloatMaxCol:   vals.FloatMax,
+		FloatTinyCol:  vals.FloatTiny,
+		Float32MaxCol: vals.Float32Max,
+		StrSpecialCol: vals.Special,
+		StrLongCol:    vals.LongStr,
+		//nolint:gosec // G115: day counts of fixed seed dates, well inside int32
+		DateEdgeCol:  int32(vals.DateEdge.Unix() / 86400),
+		TSEdgeCol:    vals.TSEdge.UnixMicro(),
+		Dec38Col:     wideDecimalBytes(vals.Dec38),
+		BoolNullCol:  vals.NullBool,
+		IntNullCol:   vals.NullInt,
+		ValToNullCol: vals.ValToNull,
 	}
 	row.StructCol.A = vals.Str
 	row.StructCol.B = vals.Int64
 	return row
 }
 
-func buildParquetFile(t *testing.T, startID int64, vals rowValues) []byte {
+func buildParquetFile(t *testing.T, startID int64, vals rowValues, excluded []string) []byte {
 	t.Helper()
 	rows := make([]parquetRow, 0, rowsPerFile)
 	for i := int64(0); i < rowsPerFile; i++ {
 		rows = append(rows, makeParquetRow(startID+i, vals))
 	}
 
-	return writeParquetRows(t, parquetTestSchema, rows)
+	return writeParquetRows(t, pq.NewSchema("s3_parquet_row", parquetGroupExcluding(t, excluded)), rows)
 }
 
 func writeParquetRows(t *testing.T, schema *pq.Schema, rows []parquetRow) []byte {
@@ -1139,7 +1421,7 @@ func writeParquetRows(t *testing.T, schema *pq.Schema, rows []parquetRow) []byte
 
 // buildEvolvedParquetFile is buildParquetFile plus evolvedColumn on every row: a column
 // the discovered schema lacks, which the parser hands through for the destination to evolve.
-func buildEvolvedParquetFile(t *testing.T, startID int64, vals rowValues) []byte {
+func buildEvolvedParquetFile(t *testing.T, startID int64, vals rowValues, excluded []string) []byte {
 	t.Helper()
 	rows := make([]parquetRow, 0, rowsPerFile)
 	for i := int64(0); i < rowsPerFile; i++ {
@@ -1148,7 +1430,11 @@ func buildEvolvedParquetFile(t *testing.T, startID int64, vals rowValues) []byte
 		rows = append(rows, row)
 	}
 
-	return writeParquetRows(t, evolvedParquetTestSchema, rows)
+	group := parquetGroupExcluding(t, excluded)
+	if !slices.Contains(excluded, evolvedColumn) {
+		group[evolvedColumn] = pq.String()
+	}
+	return writeParquetRows(t, pq.NewSchema("s3_parquet_row", group), rows)
 }
 
 // decimalToFixedBytes renders the unscaled integer as the 16 byte big-endian two's
@@ -1161,6 +1447,24 @@ func decimalToFixedBytes(unscaled int32) [16]byte {
 	}
 	v.FillBytes(out[:])
 	return out
+}
+
+// wideDecimalBytes is unscaled as the 17-byte big-endian two's complement a DECIMAL(40,s) column holds.
+func wideDecimalBytes(unscaled string) [17]byte {
+	v, _ := new(big.Int).SetString(unscaled, 10)
+	if v.Sign() < 0 {
+		v.Add(v, new(big.Int).Lsh(big.NewInt(1), 136))
+	}
+	var out [17]byte
+	v.FillBytes(out[:])
+	return out
+}
+
+// wideDecimalFloat is the double a DECIMAL(40,2) of unscaled lands as, the float64 nearest to it.
+func wideDecimalFloat(unscaled string) float64 {
+	v, _ := new(big.Int).SetString(unscaled, 10)
+	f, _ := new(big.Rat).SetFrac(v, big.NewInt(100)).Float64()
+	return f
 }
 
 // timeToInt96 renders t in the legacy Impala/Hive Int96 layout the parser decodes: the low
@@ -1181,4 +1485,22 @@ func gzipBytes(t *testing.T, data []byte) []byte {
 	require.NoError(t, err, "failed to gzip data")
 	require.NoError(t, writer.Close(), "failed to close gzip writer")
 	return buf.Bytes()
+}
+
+// S3TypeMapping maps the source types the S3 variant schemas declare to the type they land as in
+// the destination. A declared type missing here fails the suite with "No mapping defined".
+var S3TypeMapping = map[string]string{
+	"array":         "string",
+	"bigint":        "bigint",
+	"boolean":       "boolean",
+	"decimal(18,4)": "decimal(18,4)",
+	"decimal(38,0)": "decimal(38,0)",
+	"decimal(38,2)": "decimal(38,2)",
+	"decimal(9,2)":  "decimal(9,2)",
+	"double":        "double",
+	"float":         "float",
+	"int":           "int",
+	"json":          "string",
+	"string":        "string",
+	"timestamp":     "timestamp",
 }

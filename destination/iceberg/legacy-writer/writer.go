@@ -24,14 +24,14 @@ type LegacyWriter struct {
 	upsertMode  bool
 }
 
-func New(options *destination.Options, schema map[string]string, stream types.StreamInterface, server internal.ServerClient, upsertMode bool) *LegacyWriter {
+func New(options *destination.Options, schema map[string]string, stream types.StreamInterface, server internal.ServerClient, upsertMode bool, indexThread *types.StreamIndexThread) *LegacyWriter {
 	return &LegacyWriter{
 		options:     options,
 		schema:      schema,
 		stream:      stream,
 		server:      server,
 		upsertMode:  upsertMode,
-		indexThread: types.NewStreamIndexThread(options.TableIndex),
+		indexThread: indexThread,
 	}
 }
 
@@ -318,7 +318,28 @@ func toProtoFieldValue(iceType string, val any) (*proto.IcebergPayload_IceRecord
 			Value: &proto.IcebergPayload_IceRecord_FieldValue_LongValue{LongValue: t.UnixMicro()},
 		}, nil
 
+	case "binary":
+		b, err := typeutils.ReformatBytes(val)
+		if err != nil {
+			return nil, fmt.Errorf("failed to reformat rawValue of type[%T] as binary value: %s", val, err)
+		}
+		return &proto.IcebergPayload_IceRecord_FieldValue{
+			Value: &proto.IcebergPayload_IceRecord_FieldValue_BytesValue{BytesValue: b},
+		}, nil
+
 	default:
+		if width, isFixed := types.IcebergFixedWidth(iceType); isFixed {
+			b, err := typeutils.ReformatBytes(val)
+			if err != nil {
+				return nil, fmt.Errorf("failed to reformat rawValue of type[%T] as %s value: %s", val, iceType, err)
+			}
+			if len(b) != width {
+				return nil, fmt.Errorf("%s holds exactly %d bytes, got %d", iceType, width, len(b))
+			}
+			return &proto.IcebergPayload_IceRecord_FieldValue{
+				Value: &proto.IcebergPayload_IceRecord_FieldValue_BytesValue{BytesValue: b},
+			}, nil
+		}
 		return &proto.IcebergPayload_IceRecord_FieldValue{
 			Value: &proto.IcebergPayload_IceRecord_FieldValue_StringValue{
 				StringValue: fmt.Sprintf("%v", val),
