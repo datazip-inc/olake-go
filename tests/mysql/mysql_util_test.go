@@ -200,10 +200,10 @@ func binaryCursorOlakeID(n int) string {
 	return fmt.Sprintf("ff%02x%s", n+4, strings.Repeat("00", 14))
 }
 
-// seedPrimaryKey is the column the suite keys its table on, id unless the config says otherwise.
-func seedPrimaryKey(conf *testutils.TestConfig) string {
-	if conf.PrimaryKey != "" {
-		return conf.PrimaryKey
+// seedPrimaryKey is the column the suite keys its table on: the table's PrimaryKey, else id.
+func seedPrimaryKey(table testutils.SourceTable) string {
+	if table.PrimaryKey != "" {
+		return table.PrimaryKey
 	}
 	return "id"
 }
@@ -274,12 +274,12 @@ func sourceConnString(conf *testutils.TestConfig) string {
 
 // ExecuteQuery executes MySQL queries for testing based on the operation type. Columns named in
 // conf.SeedExcludedColumns are left out of the seed DDL and DML entirely.
-func ExecuteQuery(ctx context.Context, t *testing.T, conf *testutils.TestConfig, tableKey, operation string) {
+func ExecuteQuery(ctx context.Context, t *testing.T, conf *testutils.TestConfig, table testutils.SourceTable, operation string) {
 	t.Helper()
 
 	excludedColumns := conf.SeedExcludedColumns
 	seedCols := filterSeedColumns(t, excludedColumns)
-	primaryKey := seedPrimaryKey(conf)
+	seedKey := seedPrimaryKey(table)
 
 	database := conf.SourceBaseConfig.String("database")
 	connStr := sourceConnString(conf)
@@ -290,12 +290,12 @@ func ExecuteQuery(ctx context.Context, t *testing.T, conf *testutils.TestConfig,
 	}()
 
 	// integration test uses only one stream for testing
-	integrationTestTable := conf.TableName(tableKey)
+	integrationTestTable := conf.TableName(table.Key)
 	var query string
 
 	switch operation {
 	case "create":
-		query = createTableQuery(integrationTestTable, seedCols, primaryKey)
+		query = createTableQuery(integrationTestTable, seedCols, seedKey)
 
 	case "drop":
 		query = fmt.Sprintf("DROP TABLE IF EXISTS %s", integrationTestTable)
@@ -321,7 +321,7 @@ func ExecuteQuery(ctx context.Context, t *testing.T, conf *testutils.TestConfig,
 			map[string]string{"id": "7", "id_cursor": "7", "id_cursor_binary": binaryCursor(7), "id_cursor_decimal": "7"})
 
 	case "update":
-		query = updateRowQuery(integrationTestTable, seedCols, primaryKey, map[string]string{"name_varchar": "'updated varchar'"})
+		query = updateRowQuery(integrationTestTable, seedCols, seedKey, map[string]string{"name_varchar": "'updated varchar'"})
 
 	case "delete":
 		query = fmt.Sprintf("DELETE FROM %s WHERE id = 1", integrationTestTable)
@@ -403,7 +403,7 @@ func ExecuteQuery(ctx context.Context, t *testing.T, conf *testutils.TestConfig,
 				case <-stop:
 					return
 				case <-time.After(5 * time.Millisecond):
-					_, _ = noise.ExecContext(context.Background(), "INSERT INTO ddl_noise (v) VALUES (1)")
+					_, _ = noise.ExecContext(ctx, "INSERT INTO ddl_noise (v) VALUES (1)")
 				}
 			}
 		}(ddlNoise.stop, ddlNoise.done)

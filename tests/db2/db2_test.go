@@ -15,10 +15,17 @@ func db2TestConfig(t *testing.T, opts ...testutils.TestConfigOption) *testutils.
 	cfg, err := testutils.NewTestConfig(t, constants.DB2, "DB2INST1", ExecuteQuery,
 		append([]testutils.TestConfigOption{testutils.WithImagePlatform("linux/amd64")}, opts...)...)
 	require.NoError(t, err, "failed to build the test config")
-	cfg.CursorField = "COL_CURSOR:COL_TIMESTAMP"
-	cfg.PartitionRegex = "/{id, identity}"
-	cfg.ColumnToExclude = "EXCLUDEDCOLUMN"
-	cfg.FilterConfig = `{
+	return cfg
+}
+
+// db2StreamSettings are the stream settings of the driver-named table: its cursor, partition regex,
+// excluded column and filter. It builds a new value on every call, so a suite can change its own copy.
+func db2StreamSettings() testutils.StreamSettings {
+	return testutils.StreamSettings{
+		CursorField:     "COL_CURSOR:COL_TIMESTAMP",
+		PartitionRegex:  "/{id, identity}",
+		ExcludedColumns: []string{"EXCLUDEDCOLUMN"},
+		FilterConfig: `{
                     "logical_operator": "And",
                     "conditions": [
                         {
@@ -32,9 +39,8 @@ func db2TestConfig(t *testing.T, opts ...testutils.TestConfigOption) *testutils.
                             "value": "2022-07-01T15:30:00.000+00:00"
                         }
                     ]
-                }`
-
-	return cfg
+                }`,
+	}
 }
 
 // db2Tables lists the tables of the db2 catalog templates. The driver-named key is the first table; add a
@@ -43,6 +49,7 @@ func db2TestConfig(t *testing.T, opts ...testutils.TestConfigOption) *testutils.
 func db2Tables() map[string]*integration.TableSpec {
 	return map[string]*integration.TableSpec{
 		"db2": {
+			Settings:                  db2StreamSettings(),
 			ExpectedData:              ExpectedDB2Data,
 			DestinationDataTypeSchema: DB2ToDestinationSchema,
 		},
@@ -84,7 +91,7 @@ func TestDB2DecimalSync(t *testing.T) {
 		{
 			name: "partition",
 			configure: func(cfg *integration.TestHandler) {
-				cfg.PartitionRegex = "/{col_decimal, identity}"
+				cfg.Tables[cfg.Driver].Settings.PartitionRegex = "/{col_decimal, identity}"
 			},
 		},
 		{
@@ -92,8 +99,8 @@ func TestDB2DecimalSync(t *testing.T) {
 			// ten-thousandth from a kept value
 			name: "filter_inclusive",
 			configure: func(cfg *integration.TestHandler) {
-				cfg.CursorField = "COL_CURSOR_DECIMAL:COL_TIMESTAMP"
-				cfg.FilterConfig = `{
+				cfg.Tables[cfg.Driver].Settings.CursorField = "COL_CURSOR_DECIMAL:COL_TIMESTAMP"
+				cfg.Tables[cfg.Driver].Settings.FilterConfig = `{
                     "logical_operator": "Or",
                     "conditions": [
                         {
@@ -116,8 +123,8 @@ func TestDB2DecimalSync(t *testing.T) {
 			// through a double
 			name: "filter_exclusive",
 			configure: func(cfg *integration.TestHandler) {
-				cfg.CursorField = "COL_CURSOR_DECIMAL:COL_TIMESTAMP"
-				cfg.FilterConfig = `{
+				cfg.Tables[cfg.Driver].Settings.CursorField = "COL_CURSOR_DECIMAL:COL_TIMESTAMP"
+				cfg.Tables[cfg.Driver].Settings.FilterConfig = `{
                     "logical_operator": "Or",
                     "conditions": [
                         {
@@ -142,7 +149,7 @@ func TestDB2DecimalSync(t *testing.T) {
 			tc.configure(cfg)
 			cfg.TestCommonSync(t)
 			if !testutils.KeepTestData() {
-				cfg.ExecuteQuery(t.Context(), t, cfg.TestConfig, cfg.Driver, "drop")
+				cfg.ExecuteQuery(t.Context(), t, cfg.TestConfig, testutils.SourceTable{Key: "db2"}, "drop")
 			}
 		})
 	}
@@ -159,6 +166,7 @@ func TestDB22PC(t *testing.T) {
 func TestDB2Compatibility(t *testing.T) {
 	t.Parallel()
 	testHandler := &compatibility.TestHandler{
+		Settings: db2StreamSettings(),
 		NewConfig: func(t *testing.T, version string) *testutils.TestConfig {
 			return db2TestConfig(t, testutils.WithDriverVersion(version))
 		},

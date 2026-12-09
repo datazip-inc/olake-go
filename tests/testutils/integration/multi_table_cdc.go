@@ -180,6 +180,9 @@ func (th *TestHandler) multiTableCDC(ctx context.Context, t *testing.T, updateTy
 
 			require.NotNil(t, err, "the sync must fail when %s cannot commit", failTable)
 			require.Containsf(t, err.Error(), injectedCommitFailure, "the sync failed, but not on the injected commit failure")
+			require.Containsf(t, err.Error(), fmt.Sprintf(retryLogFormat, retryWaitSeconds),
+				"the sync did not retry once after a %d s wait", retryWaitSeconds)
+			require.NotContainsf(t, err.Error(), fmt.Sprintf(retryLogFormat, 2*retryWaitSeconds), "the sync retried more than once")
 			m.requirePositionUnchanged(ctx, t, stateBefore, ackBefore)
 			require.Equal(t, failTableBefore, m.destinationRows(ctx, t, failTable), "%s took rows from a commit that failed", failTable)
 			m.requireMatchesSource(ctx, t, without(m.tables, failTable)...)
@@ -287,7 +290,7 @@ func (m *multiTableRun) dropSourceTables(ctx context.Context, t *testing.T) {
 // narrow tables declare exactly what discover would.
 func (m *multiTableRun) olakeColumns() (map[string]interface{}, error) {
 	th := m.th
-	template, err := th.TestConfig.RenderCatalog("multi_table_template_", th.catalogTables(false)...)
+	template, err := th.RenderCatalog("multi_table_template_", th.catalogTables(false)...)
 	if err != nil {
 		return nil, err
 	}
@@ -295,9 +298,9 @@ func (m *multiTableRun) olakeColumns() (map[string]interface{}, error) {
 	if err != nil {
 		return nil, err
 	}
-	stream := testutils.AvailableStreamEntry(doc, th.Namespace, testutils.NormalizeStreamName(th.Driver, th.TestConfig.TableName(th.Driver)))
+	stream := testutils.AvailableStreamEntry(doc, th.Namespace, testutils.NormalizeStreamName(th.Driver, th.TableName(th.Driver)))
 	if stream == nil {
-		return nil, fmt.Errorf("stream %s not found in %s", th.TestConfig.TableName(th.Driver), template)
+		return nil, fmt.Errorf("stream %s not found in %s", th.TableName(th.Driver), template)
 	}
 	schema, _ := stream["type_schema"].(map[string]interface{})
 	properties, _ := schema["properties"].(map[string]interface{})
@@ -308,7 +311,7 @@ func (m *multiTableRun) olakeColumns() (map[string]interface{}, error) {
 		}
 	}
 	if len(columns) == 0 {
-		return nil, fmt.Errorf("no olake columns in stream %s of %s", th.TestConfig.TableName(th.Driver), template)
+		return nil, fmt.Errorf("no olake columns in stream %s of %s", th.TableName(th.Driver), template)
 	}
 	return columns, nil
 }
@@ -357,13 +360,23 @@ func multiTableCatalogDoc(namespace, destinationDB, updateType string, tables []
 	}
 }
 
+// retryWaitSeconds replaces olake's default 60 s wait before the failure step's retry. olake
+// doubles the wait before each later retry (utils.RetryOnBackoff).
+const retryWaitSeconds = 1
+
+// retryLogFormat is olake's line for retry attempt n after an n-second wait, which holds for
+// attempts 1 and 2 only while retryWaitSeconds is 1.
+const retryLogFormat = "retry attempt[%[1]d], retrying after %[1]d.00 seconds"
+
 // setSourceConfig sets max_threads, which bounds how many writers close at once at the end of a CDC
-// run, and the retry count: retryCount > 0 sets it, 0 removes the key so the driver default
-// applies. Every step sets both, so no step runs with a value an earlier step left behind.
+// run, and the retries: retryCount > 0 sets their count and a retryWaitSeconds wait, 0 restores the
+// driver defaults. Every step sets both, so no step runs with a value an earlier step left behind.
 func (m *multiTableRun) setSourceConfig(t *testing.T, maxThreads, retryCount int) {
 	t.Helper()
+	m.th.ContainerEnv = nil
 	if retryCount > 0 {
 		require.NotEmpty(t, m.source.RetryCountKey, "the driver must set MultiTableSource.RetryCountKey to tune the failure step's retries")
+		m.th.ContainerEnv = []string{fmt.Sprintf("OLAKE_TEST_RETRY_WAIT_SECONDS=%d", retryWaitSeconds)}
 	}
 	require.NoError(t, testutils.EditJSONFile(m.th.GetFilePath("source.json"), func(doc map[string]interface{}) error {
 		doc["max_threads"] = maxThreads

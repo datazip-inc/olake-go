@@ -17,8 +17,8 @@ func testRebalance(t *testing.T, cfg *integration.TestHandler) {
 
 	t.Run("Sync", func(t *testing.T) {
 		// 1. Query on test table
-		cfg.ExecuteQuery(ctx, t, cfg.TestConfig, cfg.Driver, "create")
-		cfg.ExecuteQuery(ctx, t, cfg.TestConfig, cfg.Driver, "clean")
+		cfg.ExecuteQuery(ctx, t, cfg.TestConfig, testutils.SourceTable{Key: "kafka"}, "create")
+		cfg.ExecuteQuery(ctx, t, cfg.TestConfig, testutils.SourceTable{Key: "kafka"}, "clean")
 
 		// 2. Give the catalog this suite's own destination namespace, then enable normalization,
 		// partition regex, filter and column exclusion in the catalog
@@ -41,7 +41,7 @@ func testRebalance(t *testing.T, cfg *integration.TestHandler) {
 		}
 
 		// 4. Clean up
-		cfg.ExecuteQuery(ctx, t, cfg.TestConfig, cfg.Driver, "drop")
+		cfg.ExecuteQuery(ctx, t, cfg.TestConfig, testutils.SourceTable{Key: "kafka"}, "drop")
 		t.Logf("%s rebalance test cleanup", cfg.Driver)
 	})
 }
@@ -51,7 +51,7 @@ func testRebalance(t *testing.T, cfg *integration.TestHandler) {
 func rebalanceRecovery(ctx context.Context, t *testing.T, cfg *integration.TestHandler, testTable string) error {
 	t.Log("Starting Kafka rebalance recovery test")
 
-	testutils.DropIcebergTable(t, testTable, cfg.TestConfig.DestinationDB)
+	testutils.DropIcebergTable(t, testTable, cfg.DestinationDB)
 
 	rebalanceTestCases := []struct {
 		name      string
@@ -65,7 +65,7 @@ func rebalanceRecovery(ctx context.Context, t *testing.T, cfg *integration.TestH
 
 	for _, tc := range rebalanceTestCases {
 		t.Run(tc.name, func(t *testing.T) {
-			cfg.ExecuteQuery(ctx, t, cfg.TestConfig, cfg.Driver, tc.operation)
+			cfg.ExecuteQuery(ctx, t, cfg.TestConfig, testutils.SourceTable{Key: "kafka"}, tc.operation)
 
 			if err := runRebalanceSync(ctx, t, cfg, tc.useState); err != nil {
 				t.Fatalf("%s failed: %v", tc.name, err)
@@ -73,11 +73,11 @@ func rebalanceRecovery(ctx context.Context, t *testing.T, cfg *integration.TestH
 		})
 	}
 
-	integration.VerifyIcebergNoDuplicates(ctx, t, testTable, cfg.TestConfig.DestinationDB, "c", rebalanceBulkMessageCount)
+	integration.VerifyIcebergNoDuplicates(ctx, t, testTable, cfg.DestinationDB, "c", rebalanceBulkMessageCount)
 
 	t.Log("Kafka rebalance recovery test completed successfully")
 
-	testutils.DropIcebergTable(t, testTable, cfg.TestConfig.DestinationDB)
+	testutils.DropIcebergTable(t, testTable, cfg.DestinationDB)
 	t.Logf("Dropped Iceberg table: %s", testTable)
 
 	return nil

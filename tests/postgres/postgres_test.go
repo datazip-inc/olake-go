@@ -20,10 +20,17 @@ import (
 func postgresTestConfig(t *testing.T, opts ...testutils.TestConfigOption) *testutils.TestConfig {
 	cfg, err := testutils.NewTestConfig(t, constants.Postgres, "public", ExecuteQuery, opts...)
 	require.NoError(t, err, "failed to build the test config")
-	cfg.CursorField = "col_cursor:col_int"
-	cfg.PartitionRegex = "/{col_bigserial,identity}"
-	cfg.ColumnToExclude = "excludedcolumn"
-	cfg.FilterConfig = `{
+	return cfg
+}
+
+// postgresStreamSettings are the stream settings of the driver-named table: its cursor, partition regex,
+// excluded column and filter. It builds a new value on every call, so a suite can change its own copy.
+func postgresStreamSettings() testutils.StreamSettings {
+	return testutils.StreamSettings{
+		CursorField:     "col_cursor:col_int",
+		PartitionRegex:  "/{col_bigserial,identity}",
+		ExcludedColumns: []string{"excludedcolumn"},
+		FilterConfig: `{
                     "logical_operator": "And",
                     "conditions": [
                         {
@@ -37,9 +44,8 @@ func postgresTestConfig(t *testing.T, opts ...testutils.TestConfigOption) *testu
                             "value": "2022-07-01T15:30:00.000+00:00"
                         }
                     ]
-                }`
-
-	return cfg
+                }`,
+	}
 }
 
 // postgresTables lists the tables of the postgres catalog templates. The driver-named key is the first table; add a
@@ -48,6 +54,7 @@ func postgresTestConfig(t *testing.T, opts ...testutils.TestConfigOption) *testu
 func postgresTables() map[string]*integration.TableSpec {
 	return map[string]*integration.TableSpec{
 		"postgres": {
+			Settings:                  postgresStreamSettings(),
 			ExpectedData:              ExpectedPostgresData,
 			DestinationDataTypeSchema: PostgresToDestinationSchema,
 		},
@@ -65,9 +72,9 @@ func postgresBaseConfig(t *testing.T, opts ...testutils.TestConfigOption) *integ
 func createReplicationSlot(t *testing.T, cfg *testutils.TestConfig) {
 	t.Helper()
 	ctx := t.Context()
-	ExecuteQuery(ctx, t, cfg, cfg.Driver, "create-slot")
+	ExecuteQuery(ctx, t, cfg, testutils.SourceTable{Key: "postgres"}, "create-slot")
 	t.Cleanup(func() {
-		ExecuteQuery(context.WithoutCancel(ctx), t, cfg, cfg.Driver, "drop-slot")
+		ExecuteQuery(context.WithoutCancel(ctx), t, cfg, testutils.SourceTable{Key: "postgres"}, "drop-slot")
 	})
 }
 
@@ -112,7 +119,7 @@ func TestPostgresDecimalSync(t *testing.T) {
 		{
 			name: "partition",
 			configure: func(cfg *integration.TestHandler) {
-				cfg.PartitionRegex = "/{col_decimal,identity}"
+				cfg.Tables[cfg.Driver].Settings.PartitionRegex = "/{col_decimal,identity}"
 			},
 		},
 		{
@@ -120,8 +127,8 @@ func TestPostgresDecimalSync(t *testing.T) {
 			// ten-thousandth from a kept value
 			name: "filter_inclusive",
 			configure: func(cfg *integration.TestHandler) {
-				cfg.CursorField = "col_cursor_decimal:col_int"
-				cfg.FilterConfig = `{
+				cfg.Tables[cfg.Driver].Settings.CursorField = "col_cursor_decimal:col_int"
+				cfg.Tables[cfg.Driver].Settings.FilterConfig = `{
                     "logical_operator": "Or",
                     "conditions": [
                         {
@@ -144,8 +151,8 @@ func TestPostgresDecimalSync(t *testing.T) {
 			// through a double
 			name: "filter_exclusive",
 			configure: func(cfg *integration.TestHandler) {
-				cfg.CursorField = "col_cursor_decimal:col_int"
-				cfg.FilterConfig = `{
+				cfg.Tables[cfg.Driver].Settings.CursorField = "col_cursor_decimal:col_int"
+				cfg.Tables[cfg.Driver].Settings.FilterConfig = `{
                     "logical_operator": "Or",
                     "conditions": [
                         {
@@ -170,7 +177,7 @@ func TestPostgresDecimalSync(t *testing.T) {
 			tc.configure(cfg)
 			cfg.TestCommonSync(t)
 			if !testutils.KeepTestData() {
-				cfg.ExecuteQuery(t.Context(), t, cfg.TestConfig, cfg.Driver, "drop")
+				cfg.ExecuteQuery(t.Context(), t, cfg.TestConfig, testutils.SourceTable{Key: "postgres"}, "drop")
 			}
 		})
 	}
@@ -239,7 +246,7 @@ func TestPostgresMemory(t *testing.T) {
 			cfg, err := testutils.NewTestConfig(t, constants.Postgres, "public", ExecuteQuery)
 			require.NoError(t, err, "failed to build the test config")
 			// Read by the incremental case only.
-			cfg.CursorField = "col_ts"
+			memoryTest.CursorField = "col_ts"
 
 			seed := "memory_seed"
 			if memoryTest.Toast {
@@ -247,12 +254,16 @@ func TestPostgresMemory(t *testing.T) {
 				require.NoError(t, integration.EnablePreserveToastValues(cfg), "failed to turn on preserve_toast_values")
 			}
 			// A table kept or left by an earlier run would fail the seed's CREATE TABLE.
-			cfg.ExecuteQuery(t.Context(), t, cfg, cfg.Driver, "drop")
-			cfg.ExecuteQuery(t.Context(), t, cfg, cfg.Driver, seed)
+			cfg.ExecuteQuery(t.Context(), t, cfg, testutils.SourceTable{Key: "postgres"}, "drop")
+			cfg.ExecuteQuery(t.Context(), t, cfg, testutils.SourceTable{Key: "postgres"}, seed)
 			// Cleanups run last first: the WAL is released after the table and the slot are dropped.
-			t.Cleanup(func() { cfg.ExecuteQuery(context.WithoutCancel(t.Context()), t, cfg, cfg.Driver, "release-wal") })
+			t.Cleanup(func() {
+				cfg.ExecuteQuery(context.WithoutCancel(t.Context()), t, cfg, testutils.SourceTable{Key: "postgres"}, "release-wal")
+			})
 			if !testutils.KeepTestData() {
-				t.Cleanup(func() { cfg.ExecuteQuery(context.WithoutCancel(t.Context()), t, cfg, cfg.Driver, "drop") })
+				t.Cleanup(func() {
+					cfg.ExecuteQuery(context.WithoutCancel(t.Context()), t, cfg, testutils.SourceTable{Key: "postgres"}, "drop")
+				})
 			}
 			// Every case needs the slot, since source.json selects CDC. It is made after the seed, so that the cdc
 			// case's slot advance does not decode the seed's WAL.
@@ -272,6 +283,7 @@ func TestPostgresCompatibility(t *testing.T) {
 	t.Parallel()
 	// No column rules: postgres compares clean on every reachable baseline (COMPAT_RESULTS_v2.md).
 	testHandler := &compatibility.TestHandler{
+		Settings: postgresStreamSettings(),
 		NewConfig: func(t *testing.T, version string) *testutils.TestConfig {
 			cfg := postgresTestConfig(t, testutils.WithDriverVersion(version))
 			createReplicationSlot(t, cfg)

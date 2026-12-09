@@ -64,7 +64,7 @@ func connectSource(ctx context.Context, t *testing.T, conf *testutils.TestConfig
 	return db
 }
 
-func ExecuteQuery(ctx context.Context, t *testing.T, conf *testutils.TestConfig, tableKey, operation string) {
+func ExecuteQuery(ctx context.Context, t *testing.T, conf *testutils.TestConfig, table testutils.SourceTable, operation string) {
 	t.Helper()
 
 	config := conf.SourceBaseConfig
@@ -74,7 +74,7 @@ func ExecuteQuery(ctx context.Context, t *testing.T, conf *testutils.TestConfig,
 	}()
 
 	// integration test uses only one stream for testing
-	integrationTestTable := conf.TableName(tableKey)
+	integrationTestTable := conf.TableName(table.Key)
 	replicationSlot := config.Sub("update_method").String("replication_slot")
 	var query string
 

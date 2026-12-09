@@ -17,11 +17,11 @@ func (th *TestHandler) SelectAllTables() error {
 func (th *TestHandler) selectTablesWith(specs []TableSpec, unpartitioned bool) error {
 	selections := make([]testutils.StreamSelection, 0, len(specs))
 	for _, spec := range specs {
-		settings := th.settings(spec)
+		settings := spec.Settings
 		if unpartitioned {
 			settings = testutils.StreamSettings{ExcludedColumns: settings.ExcludedColumns}
 		}
-		selections = append(selections, testutils.StreamSelection{Name: th.TestConfig.TableName(spec.Key), StreamSettings: settings})
+		selections = append(selections, testutils.StreamSelection{Name: th.TableName(spec.Key), StreamSettings: settings})
 	}
 	return testutils.UpdateSelectedStreams(th.TestConfig, th.Namespace, selections)
 }

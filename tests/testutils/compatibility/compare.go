@@ -26,7 +26,7 @@ import (
 const icebergMaxInferredMetricColumns = 100
 
 // compareSyncMode asserts the upgrade run's destination for one scenario is indistinguishable from the reference run's.
-func compareSyncMode(t *testing.T, diag *diagnostics, policies *assertionPolicies, reference, upgraded *testutils.TestConfig, group compatibilityGroup, v compatibilitySyncMode, baselineRelease string) {
+func compareSyncMode(t *testing.T, diag *diagnostics, policies *assertionPolicies, reference, upgraded *testutils.TestConfig, settings testutils.StreamSettings, group compatibilityGroup, v compatibilitySyncMode, baselineRelease string) {
 	if reference.DriverVersion == upgraded.DriverVersion {
 		// Both sides ran this case on the same image so skipping comparison
 		t.Logf("both sides ran %s on %s; nothing to compare until the upgrade side switches to the candidate",
@@ -86,7 +86,7 @@ func compareSyncMode(t *testing.T, diag *diagnostics, policies *assertionPolicie
 	case "parquet":
 		referenceMetadata = testutils.ReadParquetMetadata(ctx, t, referenceDB, referenceTable)
 		upgradedMetadata = testutils.ReadParquetMetadata(ctx, t, upgradedDB, upgradedTable)
-		partitionColumns = reference.PartitionColumns()
+		partitionColumns = settings.PartitionColumns()
 	}
 	compareDestinationMetadata(t, diag, referenceMetadata, upgradedMetadata, opaquePartitions(partitionColumns, typeOnly), typeOnly)
 }

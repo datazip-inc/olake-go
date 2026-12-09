@@ -53,31 +53,9 @@ type TableSpec struct {
 	ExpectedCDCUpdatedData           map[string]interface{} // expected row after the CDC update when CDC leaves columns out; nil means use ExpectedUpdatedData
 	DestinationDataTypeSchema        map[string]string
 	UpdatedDestinationDataTypeSchema map[string]string
-	// Settings is this table's partition regex, filter and excluded columns: what the catalog selects
-	// the table with and what the verify expects of it. Nil inherits the TestConfig's; non-nil replaces
-	// all three, so an empty field means "none" for this table.
-	Settings *testutils.StreamSettings
-}
-
-// settings is the effective settings of spec's table.
-func (th *TestHandler) settings(spec TableSpec) testutils.StreamSettings {
-	if spec.Settings != nil {
-		return *spec.Settings
-	}
-	settings := testutils.StreamSettings{
-		PartitionRegex: th.TestConfig.PartitionRegex,
-		FilterConfig:   th.TestConfig.FilterConfig,
-	}
-	if th.TestConfig.ColumnToExclude != "" {
-		settings.ExcludedColumns = []string{th.TestConfig.ColumnToExclude}
-	}
-	return settings
-}
-
-// runSourceOperation runs the scenario's operation on spec's source table.
-func (th *TestHandler) runSourceOperation(ctx context.Context, t *testing.T, spec TableSpec, operation string) {
-	t.Helper()
-	th.TestConfig.ExecuteQuery(ctx, t, th.TestConfig, spec.Key, operation)
+	// Settings is this table's stream settings: what the catalog selects the table with, the cursor
+	// its incremental syncs read, and what the verify expects of it. An empty field means "none".
+	Settings testutils.StreamSettings
 }
 
 // ExpectedData is every table's ExpectedData.
@@ -154,7 +132,7 @@ func (th *TestHandler) validateTables() error {
 	if err != nil {
 		return fmt.Errorf("failed to read the catalog %s: %w", th.Catalog(), err)
 	}
-	name := testutils.NormalizeStreamName(th.Driver, th.TestConfig.TableName(th.Driver))
+	name := testutils.NormalizeStreamName(th.Driver, th.TableName(th.Driver))
 	if testutils.AvailableStreamEntry(doc, th.Namespace, name) == nil {
 		return fmt.Errorf("the first table needs a stream named %q in namespace %q of %s", name, th.Namespace, th.Catalog())
 	}
@@ -187,8 +165,8 @@ func (th *TestHandler) dropIcebergTables(t *testing.T) {
 	t.Helper()
 	var names []string
 	for _, spec := range th.tables() {
-		name := th.TestConfig.TableName(spec.Key)
-		testutils.DropIcebergTable(t, name, th.TestConfig.DestinationDB)
+		name := th.TableName(spec.Key)
+		testutils.DropIcebergTable(t, name, th.DestinationDB)
 		names = append(names, name)
 	}
 	t.Logf("Dropped Iceberg tables: %s", strings.Join(names, ", "))
@@ -203,13 +181,13 @@ func (th *TestHandler) catalogTables(withSettings bool) []testutils.CatalogTable
 	for _, spec := range th.tables() {
 		table := testutils.CatalogTable{Key: spec.Key}
 		if withSettings {
-			settings := th.settings(spec)
+			settings := spec.Settings
 			normalized, upsert := true, false
 			table.PartitionRegex = settings.PartitionRegex
 			table.FilterConfig = settings.FilterConfig
 			table.Normalization = &normalized
-			if th.TestConfig.PrimaryKey != "" {
-				table.PrimaryKey = []string{th.TestConfig.PrimaryKey}
+			if settings.PrimaryKey != "" {
+				table.PrimaryKey = []string{settings.PrimaryKey}
 			}
 			if len(th.DedupKeys) > 0 {
 				table.AppendMode = &upsert
@@ -224,9 +202,9 @@ func (th *TestHandler) catalogTables(withSettings bool) []testutils.CatalogTable
 // resetTable drops, creates and seeds every table, then resets the catalog so the scenario starts fresh
 func (th *TestHandler) resetTable(ctx context.Context, t *testing.T) {
 	for _, spec := range th.tables() {
-		th.TestConfig.ExecuteQuery(ctx, t, th.TestConfig, spec.Key, "drop")
-		th.TestConfig.ExecuteQuery(ctx, t, th.TestConfig, spec.Key, "create")
-		th.runSourceOperation(ctx, t, spec, testutils.Ternary(len(th.DedupKeys) > 0, testutils.Ternary(th.UpsertAddOp != "", th.UpsertAddOp, "upsert_add"), "add").(string))
+		th.ExecuteQuery(ctx, t, th.TestConfig, testutils.SourceTable{Key: spec.Key, PrimaryKey: spec.Settings.PrimaryKey}, "drop")
+		th.ExecuteQuery(ctx, t, th.TestConfig, testutils.SourceTable{Key: spec.Key, PrimaryKey: spec.Settings.PrimaryKey}, "create")
+		th.ExecuteQuery(ctx, t, th.TestConfig, testutils.SourceTable{Key: spec.Key, PrimaryKey: spec.Settings.PrimaryKey}, testutils.Ternary(len(th.DedupKeys) > 0, testutils.Ternary(th.UpsertAddOp != "", th.UpsertAddOp, "upsert_add"), "add").(string))
 	}
 	th.resetCatalog(t)
 }
@@ -237,13 +215,13 @@ func (th *TestHandler) resetTable(ctx context.Context, t *testing.T) {
 // leaves the others out.
 func (th *TestHandler) resetCatalog(t *testing.T) {
 	t.Helper()
-	_, err := th.TestConfig.RenderCatalog("", th.catalogTables(true)...)
+	_, err := th.RenderCatalog("", th.catalogTables(true)...)
 	require.NoError(t, err, "failed to render the catalog")
 	require.NoError(t, th.IsolateDestinationDB(), "failed to isolate the destination database in the catalog")
 	for _, spec := range th.tables() {
-		name := th.TestConfig.TableName(spec.Key)
-		if th.TestConfig.PrimaryKey != "" {
-			require.NoError(t, updateStreamPrimaryKey(th.TestConfig, th.Namespace, name, th.TestConfig.PrimaryKey), "failed to key the stream on %s in the catalog", th.TestConfig.PrimaryKey)
+		name := th.TableName(spec.Key)
+		if primaryKey := spec.Settings.PrimaryKey; primaryKey != "" {
+			require.NoError(t, updateStreamPrimaryKey(th.TestConfig, th.Namespace, name, primaryKey), "failed to key the stream on %s in the catalog", primaryKey)
 		}
 		if len(th.DedupKeys) > 0 {
 			require.NoError(t, setStreamUpsert(th.TestConfig, th.Namespace, name, th.DedupKeys), "failed to set stream upsert")
@@ -310,19 +288,19 @@ func (th *TestHandler) runSyncAndVerify(
 	active := scenario.active()
 	if useState && operation != "" {
 		for _, spec := range active {
-			th.runSourceOperation(ctx, t, spec, operation)
+			th.ExecuteQuery(ctx, t, th.TestConfig, testutils.SourceTable{Key: spec.Key, PrimaryKey: spec.Settings.PrimaryKey}, operation)
 		}
 	}
 	if err := testutils.RunSync(ctx, t, th.TestConfig, th.destinationFile(destinationType), useState); err != nil {
 		scenario.syncFailed = true
 		return err
 	}
-	t.Logf("Sync successful for %s driver", th.TestConfig.Driver)
+	t.Logf("Sync successful for %s driver", th.Driver)
 
 	single := len(th.tables()) == 1
 	for _, spec := range active {
 		verify := func(t *testing.T) {
-			th.verifyTable(t, spec, th.TestConfig.TableName(spec.Key), destinationType, operation, opSymbol, expected[spec.Key], isCDC)
+			th.verifyTable(t, spec, th.TableName(spec.Key), destinationType, operation, opSymbol, expected[spec.Key], isCDC)
 		}
 		if single {
 			// Inline, so the subtest names of a single-table suite stay as they were. A failed
@@ -359,18 +337,18 @@ func (th *TestHandler) verifyTable(
 
 	// Verification reads the destination back through Spark Connect (with retries), a real slice of
 	// sync wall-clock; time it as its own phase.
-	defer testutils.TrackPhaseTiming(t, th.TestConfig.Driver, destinationType+" verify")()
-	settings := th.settings(spec)
+	defer testutils.TrackPhaseTiming(t, th.Driver, destinationType+" verify")()
+	settings := spec.Settings
 
 	switch destinationType {
 	case "iceberg":
-		VerifyIcebergSync(t, testTable, th.TestConfig.DestinationDB, datatypeSchema, th.TypeMapping, th.DefaultCDCColumnsSchema, schema, opSymbol, settings.PartitionRegex, th.TestConfig.Driver, isCDC, settings.ExcludedColumns)
+		VerifyIcebergSync(t, testTable, th.DestinationDB, datatypeSchema, th.TypeMapping, th.DefaultCDCColumnsSchema, schema, opSymbol, settings.PartitionRegex, th.Driver, isCDC, settings.ExcludedColumns)
 	case "parquet":
 		typeMapping := th.TypeMapping
 		if th.ParquetTypeMapping != nil {
 			typeMapping = th.ParquetTypeMapping
 		}
-		VerifyParquetSync(t, testTable, th.TestConfig.DestinationDB, datatypeSchema, typeMapping, th.DefaultCDCColumnsSchema, schema, opSymbol, th.TestConfig.Driver, isCDC, settings.ExcludedColumns)
+		VerifyParquetSync(t, testTable, th.DestinationDB, datatypeSchema, typeMapping, th.DefaultCDCColumnsSchema, schema, opSymbol, th.Driver, isCDC, settings.ExcludedColumns)
 	}
 }
 

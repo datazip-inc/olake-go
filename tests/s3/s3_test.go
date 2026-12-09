@@ -16,12 +16,19 @@ func s3TestConfig(t *testing.T, variant S3TestVariant, opts ...testutils.TestCon
 	config, err := testutils.NewTestConfig(t, constants.S3, "s3", nil,
 		append([]testutils.TestConfigOption{testutils.WithDataFormat(variant.DataFormat)}, opts...)...)
 	require.NoError(t, err, "failed to build the test config")
-	config.ColumnToExclude = excludedColumn
-	config.CursorField = S3CursorField
-	config.PartitionRegex = S3PartitionRegex
-	config.FilterConfig = variant.FilterConfig
 	config.SetExecuteQuery(ExecuteQueryFactory(variant, nil))
 	return config
+}
+
+// s3StreamSettings are the stream settings of one variant's driver-named table: its cursor,
+// partition regex, excluded column and the variant's filter. It builds a new value on every call.
+func s3StreamSettings(variant S3TestVariant) testutils.StreamSettings {
+	return testutils.StreamSettings{
+		CursorField:     S3CursorField,
+		PartitionRegex:  S3PartitionRegex,
+		ExcludedColumns: []string{excludedColumn},
+		FilterConfig:    variant.FilterConfig,
+	}
 }
 
 // s3Tables lists the tables of the s3 catalog templates. The driver-named key is the first table; add a
@@ -30,6 +37,7 @@ func s3TestConfig(t *testing.T, variant S3TestVariant, opts ...testutils.TestCon
 func s3Tables(variant S3TestVariant) map[string]*integration.TableSpec {
 	return map[string]*integration.TableSpec{
 		"s3": {
+			Settings:                  s3StreamSettings(variant),
 			ExpectedData:              variant.ExpectedRowData(seedValues),
 			ExpectedUpdatedData:       variant.ExpectedRowData(updatedValues),
 			DestinationDataTypeSchema: variant.DestinationSchema,
@@ -86,14 +94,14 @@ func TestS3DecimalSync(t *testing.T) {
 		{
 			name: "partition",
 			configure: func(cfg *integration.TestHandler) {
-				cfg.PartitionRegex = "/{dec64_col, identity}"
+				cfg.Tables[cfg.Driver].Settings.PartitionRegex = "/{dec64_col, identity}"
 			},
 		},
 		{
 			// each bound is a row's exact value, so the rows drop out if >= or <= compares inexactly
 			name: "filter_inclusive",
 			configure: func(cfg *integration.TestHandler) {
-				cfg.FilterConfig = `{
+				cfg.Tables[cfg.Driver].Settings.FilterConfig = `{
 	"logical_operator": "Or",
 	"conditions": [
 		{
@@ -114,7 +122,7 @@ func TestS3DecimalSync(t *testing.T) {
 			// each excluded value is a ten-thousandth off a row's, so the rows drop out if != rounds
 			name: "filter_exclusive",
 			configure: func(cfg *integration.TestHandler) {
-				cfg.FilterConfig = `{
+				cfg.Tables[cfg.Driver].Settings.FilterConfig = `{
 	"logical_operator": "And",
 	"conditions": [
 		{
@@ -143,7 +151,7 @@ func TestS3DecimalSync(t *testing.T) {
 				tc.configure(cfg)
 				cfg.TestCommonSync(t)
 				if !testutils.KeepTestData() {
-					cfg.ExecuteQuery(t.Context(), t, cfg.TestConfig, cfg.Driver, "drop")
+					cfg.ExecuteQuery(t.Context(), t, cfg.TestConfig, testutils.SourceTable{Key: "s3"}, "drop")
 				}
 			})
 		}
@@ -158,6 +166,7 @@ func TestS3Compatibility(t *testing.T) {
 		t.Run(variant.Name, func(t *testing.T) {
 			t.Parallel()
 			testHandler := &compatibility.TestHandler{
+				Settings:          s3StreamSettings(variant),
 				DestinationSchema: variant.DestinationSchema,
 			}
 			testHandler.NewConfig = func(t *testing.T, version string) *testutils.TestConfig {

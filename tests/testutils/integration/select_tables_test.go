@@ -4,15 +4,14 @@ import (
 	"encoding/json"
 	"os"
 	"path/filepath"
-	"reflect"
 	"testing"
 
 	"github.com/datazip-inc/olake/tests/testutils"
 )
 
-// selectTablesWith must apply the TestConfig regex and excluded column to every table, and keep only
-// the tables it was given.
-func TestSelectTablesAppliesTestConfigToEachTable(t *testing.T) {
+// selectTablesWith must apply each table's regex and excluded column, and keep only the tables it
+// was given.
+func TestSelectTablesKeepsOnlyGivenTables(t *testing.T) {
 	doc := map[string]interface{}{
 		"streams": []interface{}{
 			map[string]interface{}{"stream": map[string]interface{}{"name": "test_table_olake_s", "namespace": "ns", "selectable_columns": []interface{}{"id", "x"}}},
@@ -30,11 +29,11 @@ func TestSelectTablesAppliesTestConfigToEachTable(t *testing.T) {
 	if err := os.WriteFile(filepath.Join(dir, "streams.json"), raw, 0o600); err != nil {
 		t.Fatal(err)
 	}
-	cfg := &testutils.TestConfig{Driver: "postgres", Suite: "s", Namespace: "ns", StreamsV1: true, TestWorkingDir: dir,
-		PartitionRegex: "/{id,identity}", ColumnToExclude: "x"}
+	cfg := &testutils.TestConfig{Driver: "postgres", Suite: "s", Namespace: "ns", StreamsV1: true, TestWorkingDir: dir}
+	settings := testutils.StreamSettings{PartitionRegex: "/{id,identity}", ExcludedColumns: []string{"x"}}
 	th := &TestHandler{TestConfig: cfg, Tables: map[string]*TableSpec{
-		"":       {ExpectedData: rowOf("a")},
-		"events": {ExpectedData: rowOf("b")},
+		"":       {ExpectedData: rowOf("a"), Settings: settings},
+		"events": {ExpectedData: rowOf("b"), Settings: settings},
 	}}
 
 	if err := th.selectTablesWith(th.tables(), false); err != nil {
@@ -55,7 +54,7 @@ func TestSelectTablesAppliesTestConfigToEachTable(t *testing.T) {
 	}
 	for name, entry := range byName {
 		if got := entry["partition_regex"]; got != "/{id,identity}" {
-			t.Errorf("%s must use the TestConfig regex, got %v", name, got)
+			t.Errorf("%s must use its own regex, got %v", name, got)
 		}
 	}
 	cols := func(name string) interface{} {
@@ -69,19 +68,7 @@ func TestSelectTablesAppliesTestConfigToEachTable(t *testing.T) {
 	}
 }
 
-func TestTableSettingsInheritOrReplace(t *testing.T) {
-	cfg := &testutils.TestConfig{PartitionRegex: "/{id,identity}", FilterConfig: "f", ColumnToExclude: "x"}
-	th := &TestHandler{TestConfig: cfg}
-	if got := th.settings(TableSpec{}); !reflect.DeepEqual(got, testutils.StreamSettings{PartitionRegex: "/{id,identity}", FilterConfig: "f", ExcludedColumns: []string{"x"}}) {
-		t.Fatalf("a table with no Settings inherits the TestConfig, got %+v", got)
-	}
-	own := TableSpec{Settings: &testutils.StreamSettings{PartitionRegex: "/{k,bucket[4]}"}}
-	if got := th.settings(own); !reflect.DeepEqual(got, testutils.StreamSettings{PartitionRegex: "/{k,bucket[4]}"}) {
-		t.Fatalf("Settings replaces all three, so the unset fields are empty, got %+v", got)
-	}
-}
-
-// Each table is selected with its own settings; a table with none inherits the TestConfig's.
+// Each table is selected with its own settings.
 func TestSelectTablesUsesPerTableSettings(t *testing.T) {
 	doc := map[string]interface{}{
 		"streams": []interface{}{
@@ -98,12 +85,12 @@ func TestSelectTablesUsesPerTableSettings(t *testing.T) {
 	if err := os.WriteFile(filepath.Join(dir, "streams.json"), raw, 0o600); err != nil {
 		t.Fatal(err)
 	}
-	cfg := &testutils.TestConfig{Driver: "postgres", Suite: "s", Namespace: "ns", StreamsV1: true, TestWorkingDir: dir,
-		PartitionRegex: "/{id,identity}", ColumnToExclude: "x"}
+	cfg := &testutils.TestConfig{Driver: "postgres", Suite: "s", Namespace: "ns", StreamsV1: true, TestWorkingDir: dir}
 	th := &TestHandler{TestConfig: cfg, Tables: map[string]*TableSpec{
-		"": {ExpectedData: rowOf("a")},
+		"": {ExpectedData: rowOf("a"),
+			Settings: testutils.StreamSettings{PartitionRegex: "/{id,identity}", ExcludedColumns: []string{"x"}}},
 		"events": {ExpectedData: rowOf("b"),
-			Settings: &testutils.StreamSettings{PartitionRegex: "/{event_id,bucket[4]}", ExcludedColumns: []string{"y"}}},
+			Settings: testutils.StreamSettings{PartitionRegex: "/{event_id,bucket[4]}", ExcludedColumns: []string{"y"}}},
 	}}
 	if err := th.selectTablesWith(th.tables(), false); err != nil {
 		t.Fatal(err)
@@ -118,7 +105,7 @@ func TestSelectTablesUsesPerTableSettings(t *testing.T) {
 		byName[entry["stream_name"].(string)] = entry
 	}
 	if got := byName["test_table_olake_s"]["partition_regex"]; got != "/{id,identity}" {
-		t.Errorf("the default table inherits the TestConfig regex, got %v", got)
+		t.Errorf("the default table uses its own regex, got %v", got)
 	}
 	if got := byName["test_table_olake_events_s"]["partition_regex"]; got != "/{event_id,bucket[4]}" {
 		t.Errorf("the events table uses its own regex, got %v", got)

@@ -41,7 +41,10 @@ const (
 )
 
 type TestHandler struct {
-	NewConfig         func(t *testing.T, DriverVersion string) *testutils.TestConfig
+	NewConfig func(t *testing.T, DriverVersion string) *testutils.TestConfig
+	// Settings are the driver table's stream settings. The suite reads only the partition regex and
+	// the cursor: no filter and no column selection, since either would narrow both sides equally.
+	Settings          testutils.StreamSettings
 	DestinationSchema map[string]string
 	ColumnTypes       map[string][]string
 	CDCColumnsSchema  map[string]string
@@ -189,7 +192,7 @@ func (th *TestHandler) runSyncMode(t *testing.T, conf *testutils.TestConfig, bas
 				// A baseline reads streams.json (--catalog) only, so both sides run on streams v1.
 				cfg.StreamsV1 = true
 				configs[i] = cfg
-				prepareSourceTable(t, cfg, group, v, policies)
+				prepareSourceTable(t, cfg, th.Settings, group, v, policies)
 				for _, c := range cases {
 					if c.useState {
 						performOlakeVersionUpgrade(t, cfg, side.statefulVersion)
@@ -211,7 +214,7 @@ func (th *TestHandler) runSyncMode(t *testing.T, conf *testutils.TestConfig, bas
 			if !checkpoint.bothDone() {
 				diag.fatalf(t, "a %s side never finished case %q, so the two destinations were never compared%s; the side's own subtest output has why", v.name, c.operation, testutils.Ternary(c.useState, "", "; both sides were still on "+baselineVersion+", before the upgrade, so no state version is implicated").(string))
 			}
-			compareSyncMode(t, diag, policies, configs[0], configs[1], group, v, ruleSpec)
+			compareSyncMode(t, diag, policies, configs[0], configs[1], th.Settings, group, v, ruleSpec)
 			checkpoint.release()
 		}
 	})
