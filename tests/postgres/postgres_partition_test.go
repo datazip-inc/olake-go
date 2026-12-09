@@ -35,22 +35,24 @@ func v(sql string, expected any) integration.PartitionValue {
 var postgresPartitionTables = []integration.PartitionCase{
 	{
 		Key: "t1",
-		Regex: "/{col_integer,identity}/{col_bigint,identity}" +
-			"/{col_real,identity}/{col_double_precision,identity}" +
-			"/{col_cursor_decimal,identity}/{col_bool,identity}" +
-			"/{col_timestamp,identity}/{col_text,identity}" +
-			"/{col_character_varying,identity}" +
-			"/{col_int2_edge,identity}/{col_int4_edge,identity}" +
-			"/{col_int8_edge,identity}/{col_float8_max,identity}" +
-			"/{col_float8_tiny,identity}/{col_float8_negzero,identity}" +
-			"/{col_float_nan,identity}/{col_float_inf,identity}" +
-			"/{col_float4_max,identity}/{col_text_empty,identity}" +
-			"/{col_tstz_offset,identity}" +
-			"/{col_null_bigint,identity}/{col_null_text,bucket[8]}" +
-			"/{col_null_ts,day}/{col_null_numeric,truncate[50]}" +
-			"/{col_null_double,identity}/{col_bool_null,identity}" +
-			"/{col_null_stay,truncate[10]}",
-		Rows: []integration.PartitionRow{
+		Settings: testutils.StreamSettings{
+			PartitionRegex: "/{col_integer,identity}/{col_bigint,identity}" +
+				"/{col_real,identity}/{col_double_precision,identity}" +
+				"/{col_cursor_decimal,identity}/{col_bool,identity}" +
+				"/{col_timestamp,identity}/{col_text,identity}" +
+				"/{col_character_varying,identity}" +
+				"/{col_int2_edge,identity}/{col_int4_edge,identity}" +
+				"/{col_int8_edge,identity}/{col_float8_max,identity}" +
+				"/{col_float8_tiny,identity}/{col_float8_negzero,identity}" +
+				"/{col_float_nan,identity}/{col_float_inf,identity}" +
+				"/{col_float4_max,identity}/{col_text_empty,identity}" +
+				"/{col_tstz_offset,identity}" +
+				"/{col_null_bigint,identity}/{col_null_text,bucket[8]}" +
+				"/{col_null_ts,day}/{col_null_numeric,truncate[50]}" +
+				"/{col_null_double,identity}/{col_bool_null,identity}" +
+				"/{col_null_stay,truncate[10]}",
+		},
+		Feature: integration.PartitionData{Rows: []integration.PartitionRow{
 			{"col_integer": v("-1", int32(-1))},
 			{"col_bigint": v("-123456789", int64(-123456789))},
 			{"col_real": v("0.5", float32(0.5))},
@@ -78,17 +80,19 @@ var postgresPartitionTables = []integration.PartitionCase{
 			{"col_null_double": v("1.5", 1.5)},
 			{"col_bool_null": v("TRUE", true)},
 			{"col_null_stay": v("25", int32(25))},
-		},
+		}},
 	},
 	{
 		Key: "t2",
-		Regex: "/{col_integer,bucket[4]}/{col_bigint,bucket[4]}" +
-			"/{col_cursor_decimal,bucket[4]}/{col_timestamp,bucket[4]}" +
-			"/{col_text,bucket[8]}/{col_numeric_38,bucket[4]}" +
-			"/{col_int2_edge,bucket[4]}/{col_int4_edge,bucket[4]}" +
-			"/{col_int8_edge,bucket[8]}/{col_text_empty,bucket[8]}" +
-			"/{col_tstz_offset,bucket[4]}",
-		Rows: []integration.PartitionRow{
+		Settings: testutils.StreamSettings{
+			PartitionRegex: "/{col_integer,bucket[4]}/{col_bigint,bucket[4]}" +
+				"/{col_cursor_decimal,bucket[4]}/{col_timestamp,bucket[4]}" +
+				"/{col_text,bucket[8]}/{col_numeric_38,bucket[4]}" +
+				"/{col_int2_edge,bucket[4]}/{col_int4_edge,bucket[4]}" +
+				"/{col_int8_edge,bucket[8]}/{col_text_empty,bucket[8]}" +
+				"/{col_tstz_offset,bucket[4]}",
+		},
+		Feature: integration.PartitionData{Rows: []integration.PartitionRow{
 			{"col_integer": v("-1", int32(-1))},
 			{"col_bigint": v("-123456789", int64(-123456789))},
 			{"col_cursor_decimal": v("9", nil)},
@@ -100,17 +104,19 @@ var postgresPartitionTables = []integration.PartitionCase{
 			{"col_int8_edge": v("9223372036854775807", int64(math.MaxInt64))},
 			{"col_text_empty": v("'x'", "x")},
 			{"col_tstz_offset": v("'2025-01-01 00:00:00+00'", arrow.Timestamp(time.Date(2025, 1, 1, 0, 0, 0, 0, time.UTC).UnixMicro()))},
-		},
+		}},
 	},
 	{
 		Key: "t3",
-		Regex: "/{col_integer,truncate[10]}/{col_bigint,bucket[8]}" +
-			"/{col_cursor_decimal,truncate[50]}/{col_timestamp,year}" +
-			"/{col_text,truncate[3]}/{col_int2_edge,truncate[10]}" +
-			"/{col_int4_edge,truncate[10]}/{col_int8_edge,truncate[100]}" +
-			"/{col_text_empty,truncate[3]}/{col_text_special,bucket[8]}" +
-			"/{col_tstz_offset,day}",
-		Rows: []integration.PartitionRow{
+		Settings: testutils.StreamSettings{
+			PartitionRegex: "/{col_integer,truncate[10]}/{col_bigint,bucket[8]}" +
+				"/{col_cursor_decimal,truncate[50]}/{col_timestamp,year}" +
+				"/{col_text,truncate[3]}/{col_int2_edge,truncate[10]}" +
+				"/{col_int4_edge,truncate[10]}/{col_int8_edge,truncate[100]}" +
+				"/{col_text_empty,truncate[3]}/{col_text_special,bucket[8]}" +
+				"/{col_tstz_offset,day}",
+		},
+		Feature: integration.PartitionData{Rows: []integration.PartitionRow{
 			{"col_integer": v("-1", int32(-1))},
 			{"col_bigint": v("-123456789", int64(-123456789))},
 			{"col_cursor_decimal": v("9", nil)},
@@ -122,34 +128,36 @@ var postgresPartitionTables = []integration.PartitionCase{
 			{"col_text_empty": v("'x'", "x")},
 			{"col_text_special": v("'plain'", "plain")},
 			{"col_tstz_offset": v("'2025-01-01 00:00:00+00'", arrow.Timestamp(time.Date(2025, 1, 1, 0, 0, 0, 0, time.UTC).UnixMicro()))},
-		},
+		}},
 	},
 	{
 		Key: "t4",
-		Regex: "/{col_bigint,truncate[100]}/{col_timestamp,month}" +
-			"/{col_text_special,truncate[3]}/{col_tstz_offset,hour}",
-		Rows: []integration.PartitionRow{
+		Settings: testutils.StreamSettings{
+			PartitionRegex: "/{col_bigint,truncate[100]}/{col_timestamp,month}" +
+				"/{col_text_special,truncate[3]}/{col_tstz_offset,hour}",
+		},
+		Feature: integration.PartitionData{Rows: []integration.PartitionRow{
 			{"col_bigint": v("-123456789", int64(-123456789))},
 			{"col_timestamp": v("'2024-02-29 23:59:59.999999'", arrow.Timestamp(time.Date(2024, 2, 29, 23, 59, 59, 999999000, time.UTC).UnixMicro()))},
 			{"col_text_special": v("'plain'", "plain")},
 			{"col_tstz_offset": v("'2025-01-01 00:00:00+00'", arrow.Timestamp(time.Date(2025, 1, 1, 0, 0, 0, 0, time.UTC).UnixMicro()))},
-		},
+		}},
 	},
 	{
-		Key:   "t5",
-		Regex: "/{col_timestamp,day}/{col_text_special,identity}/{col_numeric_38,identity}",
-		Rows: []integration.PartitionRow{
+		Key:      "t5",
+		Settings: testutils.StreamSettings{PartitionRegex: "/{col_timestamp,day}/{col_text_special,identity}/{col_numeric_38,identity}"},
+		Feature: integration.PartitionData{Rows: []integration.PartitionRow{
 			{"col_timestamp": v("'2024-02-29 23:59:59.999999'", arrow.Timestamp(time.Date(2024, 2, 29, 23, 59, 59, 999999000, time.UTC).UnixMicro()))},
 			{"col_text_special": v("'plain'", "plain")},
 			{"col_numeric_38": v("0", testutils.Decimal("0"))},
-		},
+		}},
 	},
 	{
-		Key:   "t6",
-		Regex: "/{col_timestamp,hour}",
-		Rows: []integration.PartitionRow{
+		Key:      "t6",
+		Settings: testutils.StreamSettings{PartitionRegex: "/{col_timestamp,hour}"},
+		Feature: integration.PartitionData{Rows: []integration.PartitionRow{
 			{"col_timestamp": v("'2024-02-29 23:59:59.999999'", arrow.Timestamp(time.Date(2024, 2, 29, 23, 59, 59, 999999000, time.UTC).UnixMicro()))},
-		},
+		}},
 	},
 }
 
@@ -179,7 +187,7 @@ const (
 func executePostgresSeed(ctx context.Context, t *testing.T, db *sqlx.DB, tableName, tableKey, operation string) {
 	t.Helper()
 	table := postgresTableOf(t, tableKey)
-	rows, n := table.SeedRows(), len(table.Rows)
+	rows, n := table.SeedRows(), len(table.Feature.Rows)
 	exec := func(format string, args ...any) {
 		_, err := db.ExecContext(ctx, fmt.Sprintf(format, args...))
 		require.NoErrorf(t, err, "%s failed on %s", operation, tableName)
@@ -228,25 +236,4 @@ func executePostgresSeed(ctx context.Context, t *testing.T, db *sqlx.DB, tableNa
 	case integration.SeedDeleteOp:
 		exec("DELETE FROM %s WHERE %s IN (%d, %d)", tableName, postgresRowKey, integration.SeedID, integration.SeedID+int64(n))
 	}
-}
-
-// postgresPartitionSettings is the filter and excluded column every partition table is selected with (the partition regex is
-// each case's own). They are the settings the removed second default table carried.
-var postgresPartitionSettings = testutils.StreamSettings{
-	ExcludedColumns: []string{"excludedcolumn"},
-	FilterConfig: `{
-			"logical_operator": "And",
-			"conditions": [
-				{
-					"column": "col_double_precision",
-					"operator": "<",
-					"value": 239834.89
-				},
-				{
-					"column": "col_timestamp",
-					"operator": ">=",
-					"value": "2022-07-01T15:30:00.000+00:00"
-				}
-			]
-		}`,
 }

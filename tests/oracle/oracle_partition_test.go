@@ -32,19 +32,21 @@ func v(sql string, expected any) integration.PartitionValue {
 var oraclePartitionTables = []integration.PartitionCase{
 	{
 		Key: "t1",
-		Regex: "/{col_smallint,identity}/{col_bigint,identity}" +
-			"/{col_float,identity}/{col_double_precision,identity}" +
-			"/{col_cursor_decimal,identity}/{col_varchar2,identity}" +
-			"/{col_timestamp,identity}/{col_smallint_edge,identity}" +
-			"/{col_int_edge,bucket[4]}/{col_bigint_edge,identity}" +
-			"/{col_bd_max,identity}/{col_bd_tiny,identity}" +
-			"/{col_bf_max,identity}" +
-			"/{col_tstz_offset,identity}" +
-			"/{col_varchar2_special,identity}/{col_varchar2_empty,identity}" +
-			"/{col_null_bigint,identity}/{col_null_decimal,bucket[4]}" +
-			"/{col_null_varchar2,truncate[3]}/{col_null_ts,day}" +
-			"/{col_null_bd,identity}",
-		Rows: []integration.PartitionRow{
+		Settings: testutils.StreamSettings{
+			PartitionRegex: "/{col_smallint,identity}/{col_bigint,identity}" +
+				"/{col_float,identity}/{col_double_precision,identity}" +
+				"/{col_cursor_decimal,identity}/{col_varchar2,identity}" +
+				"/{col_timestamp,identity}/{col_smallint_edge,identity}" +
+				"/{col_int_edge,bucket[4]}/{col_bigint_edge,identity}" +
+				"/{col_bd_max,identity}/{col_bd_tiny,identity}" +
+				"/{col_bf_max,identity}" +
+				"/{col_tstz_offset,identity}" +
+				"/{col_varchar2_special,identity}/{col_varchar2_empty,identity}" +
+				"/{col_null_bigint,identity}/{col_null_decimal,bucket[4]}" +
+				"/{col_null_varchar2,truncate[3]}/{col_null_ts,day}" +
+				"/{col_null_bd,identity}",
+		},
+		Feature: integration.PartitionData{Rows: []integration.PartitionRow{
 			{"col_smallint": v("200", int32(200))},
 			{"col_bigint": v("-123456789", int64(-123456789))},
 			{"col_float": v("0.5", float32(0.5))},
@@ -66,17 +68,19 @@ var oraclePartitionTables = []integration.PartitionCase{
 			{"col_null_varchar2": v("'x'", "x")},
 			{"col_null_ts": v("TIMESTAMP '2024-01-01 00:00:00'", arrow.Timestamp(time.Date(2024, 1, 1, 0, 0, 0, 0, time.UTC).UnixMicro()))},
 			{"col_null_bd": v("1.5d", float64(1.5))},
-		},
+		}},
 	},
 	{
 		Key: "t2",
-		Regex: "/{col_smallint,bucket[4]}/{col_bigint,bucket[4]}" +
-			"/{col_cursor_decimal,bucket[4]}/{col_varchar2,bucket[8]}" +
-			"/{col_timestamp,bucket[4]}/{col_smallint_edge,bucket[4]}" +
-			"/{col_int_edge,truncate[10]}/{col_bigint_edge,bucket[8]}" +
-			"/{col_tstz_offset,bucket[4]}/{col_varchar2_special,bucket[8]}" +
-			"/{col_varchar2_empty,bucket[8]}",
-		Rows: []integration.PartitionRow{
+		Settings: testutils.StreamSettings{
+			PartitionRegex: "/{col_smallint,bucket[4]}/{col_bigint,bucket[4]}" +
+				"/{col_cursor_decimal,bucket[4]}/{col_varchar2,bucket[8]}" +
+				"/{col_timestamp,bucket[4]}/{col_smallint_edge,bucket[4]}" +
+				"/{col_int_edge,truncate[10]}/{col_bigint_edge,bucket[8]}" +
+				"/{col_tstz_offset,bucket[4]}/{col_varchar2_special,bucket[8]}" +
+				"/{col_varchar2_empty,bucket[8]}",
+		},
+		Feature: integration.PartitionData{Rows: []integration.PartitionRow{
 			{"col_smallint": v("200", int32(200))},
 			{"col_bigint": v("-123456789", int64(-123456789))},
 			{"col_cursor_decimal": v("9", nil)},
@@ -88,16 +92,18 @@ var oraclePartitionTables = []integration.PartitionCase{
 			{"col_tstz_offset": v("TIMESTAMP '2024-06-15 10:30:00-12:00'", arrow.Timestamp(time.Date(2024, 6, 15, 22, 30, 0, 0, time.UTC).UnixMicro()))},
 			{"col_varchar2_special": v("'plain'", "plain")},
 			{"col_varchar2_empty": v("'x'", "x")},
-		},
+		}},
 	},
 	{
 		Key: "t3",
-		Regex: "/{col_smallint,truncate[10]}/{col_bigint,bucket[8]}" +
-			"/{col_cursor_decimal,truncate[50]}/{col_varchar2,truncate[3]}" +
-			"/{col_timestamp,year}/{col_smallint_edge,truncate[10]}" +
-			"/{col_bigint_edge,truncate[100]}/{col_tstz_offset,day}" +
-			"/{col_varchar2_special,truncate[3]}",
-		Rows: []integration.PartitionRow{
+		Settings: testutils.StreamSettings{
+			PartitionRegex: "/{col_smallint,truncate[10]}/{col_bigint,bucket[8]}" +
+				"/{col_cursor_decimal,truncate[50]}/{col_varchar2,truncate[3]}" +
+				"/{col_timestamp,year}/{col_smallint_edge,truncate[10]}" +
+				"/{col_bigint_edge,truncate[100]}/{col_tstz_offset,day}" +
+				"/{col_varchar2_special,truncate[3]}",
+		},
+		Feature: integration.PartitionData{Rows: []integration.PartitionRow{
 			{"col_smallint": v("200", int32(200))},
 			{"col_bigint": v("-123456789", int64(-123456789))},
 			{"col_cursor_decimal": v("9", nil)},
@@ -107,31 +113,33 @@ var oraclePartitionTables = []integration.PartitionCase{
 			{"col_bigint_edge": v("9223372036854775807", int64(9223372036854775807))},
 			{"col_tstz_offset": v("TIMESTAMP '2024-06-15 10:30:00-12:00'", arrow.Timestamp(time.Date(2024, 6, 15, 22, 30, 0, 0, time.UTC).UnixMicro()))},
 			{"col_varchar2_special": v("'plain'", "plain")},
-		},
+		}},
 	},
 	{
 		Key: "t4",
-		Regex: "/{col_bigint,truncate[100]}/{col_timestamp,month}" +
-			"/{col_tstz_offset,hour}",
-		Rows: []integration.PartitionRow{
+		Settings: testutils.StreamSettings{
+			PartitionRegex: "/{col_bigint,truncate[100]}/{col_timestamp,month}" +
+				"/{col_tstz_offset,hour}",
+		},
+		Feature: integration.PartitionData{Rows: []integration.PartitionRow{
 			{"col_bigint": v("-123456789", int64(-123456789))},
 			{"col_timestamp": v("TIMESTAMP '2024-02-29 23:59:59.999999'", arrow.Timestamp(time.Date(2024, 2, 29, 23, 59, 59, 999999000, time.UTC).UnixMicro()))},
 			{"col_tstz_offset": v("TIMESTAMP '2024-06-15 10:30:00-12:00'", arrow.Timestamp(time.Date(2024, 6, 15, 22, 30, 0, 0, time.UTC).UnixMicro()))},
-		},
+		}},
 	},
 	{
-		Key:   "t5",
-		Regex: "/{col_timestamp,day}",
-		Rows: []integration.PartitionRow{
+		Key:      "t5",
+		Settings: testutils.StreamSettings{PartitionRegex: "/{col_timestamp,day}"},
+		Feature: integration.PartitionData{Rows: []integration.PartitionRow{
 			{"col_timestamp": v("TIMESTAMP '2024-02-29 23:59:59.999999'", arrow.Timestamp(time.Date(2024, 2, 29, 23, 59, 59, 999999000, time.UTC).UnixMicro()))},
-		},
+		}},
 	},
 	{
-		Key:   "t6",
-		Regex: "/{col_timestamp,hour}",
-		Rows: []integration.PartitionRow{
+		Key:      "t6",
+		Settings: testutils.StreamSettings{PartitionRegex: "/{col_timestamp,hour}"},
+		Feature: integration.PartitionData{Rows: []integration.PartitionRow{
 			{"col_timestamp": v("TIMESTAMP '2024-02-29 23:59:59.999999'", arrow.Timestamp(time.Date(2024, 2, 29, 23, 59, 59, 999999000, time.UTC).UnixMicro()))},
-		},
+		}},
 	},
 }
 
@@ -165,7 +173,7 @@ const (
 func executeOracleSeed(ctx context.Context, t *testing.T, db *sqlx.DB, tableName, tableKey, operation string) {
 	t.Helper()
 	table := oracleTableOf(t, tableKey)
-	rows, n := table.SeedRows(), len(table.Rows)
+	rows, n := table.SeedRows(), len(table.Feature.Rows)
 	exec := func(format string, args ...any) {
 		_, err := db.ExecContext(ctx, fmt.Sprintf(format, args...))
 		require.NoErrorf(t, err, "%s failed on %s", operation, tableName)
@@ -217,25 +225,4 @@ func executeOracleSeed(ctx context.Context, t *testing.T, db *sqlx.DB, tableName
 	case integration.SeedDeleteOp:
 		exec("DELETE FROM %s WHERE %s IN (%d, %d)", tableName, oracleRowKey, integration.SeedID, integration.SeedID+int64(n))
 	}
-}
-
-// oraclePartitionSettings is the filter and excluded column every partition table is selected with (the partition regex is
-// each case's own). They are the settings the removed second default table carried.
-var oraclePartitionSettings = testutils.StreamSettings{
-	ExcludedColumns: []string{"EXCLUDEDCOLUMN"},
-	FilterConfig: `{
-			"logical_operator": "And",
-			"conditions": [
-				{
-					"column": "COL_DOUBLE_PRECISION",
-					"operator": "<",
-					"value": 239834.89
-				},
-				{
-					"column": "COL_TIMESTAMP",
-					"operator": ">=",
-					"value": "2022-07-01T15:30:00.000+00:00"
-				}
-			]
-		}`,
 }

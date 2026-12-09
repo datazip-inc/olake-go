@@ -15,11 +15,19 @@ import (
 func mongodbTestConfig(t *testing.T, opts ...testutils.TestConfigOption) *testutils.TestConfig {
 	cfg, err := testutils.NewTestConfig(t, constants.MongoDB, "olake_mongodb_test", ExecuteQuery, opts...)
 	require.NoError(t, err, "failed to build the test config")
-	cfg.CursorField = "id_cursor:id_int"
-	cfg.PartitionRegex = "/{_id,identity}"
-	cfg.ColumnToExclude = "excludedColumn"
 	cfg.SkipSchemaEvolution = true
-	cfg.FilterConfig = `{
+
+	return cfg
+}
+
+// mongodbStreamSettings are the stream settings of the driver-named table: its cursor, partition regex,
+// excluded column and filter. It builds a new value on every call, so a suite can change its own copy.
+func mongodbStreamSettings() testutils.StreamSettings {
+	return testutils.StreamSettings{
+		CursorField:     "id_cursor:id_int",
+		PartitionRegex:  "/{_id,identity}",
+		ExcludedColumns: []string{"excludedColumn"},
+		FilterConfig: `{
 			"logical_operator": "And",
 			"conditions": [
 				{
@@ -33,9 +41,8 @@ func mongodbTestConfig(t *testing.T, opts ...testutils.TestConfigOption) *testut
 					"value": "2022-07-01T15:30:00.000+00:00"
 				}
 			]
-		}`
-
-	return cfg
+		}`,
+	}
 }
 
 // mongodbTables lists the tables of the mongodb catalog templates. The driver-named key is the first table; add a
@@ -44,6 +51,7 @@ func mongodbTestConfig(t *testing.T, opts ...testutils.TestConfigOption) *testut
 func mongodbTables() map[string]*integration.TableSpec {
 	return map[string]*integration.TableSpec{
 		"mongodb": {
+			Settings:                  mongodbStreamSettings(),
 			ExpectedData:              integration.Row(ExpectedMongoData),
 			DestinationDataTypeSchema: MongoToDestinationSchema,
 		},
@@ -100,6 +108,7 @@ func TestMongodbPerformance(t *testing.T) {
 func TestMongodbCompatibility(t *testing.T) {
 	t.Parallel()
 	testHandler := &compatibility.TestHandler{
+		Settings: mongodbStreamSettings(),
 		NewConfig: func(t *testing.T, version string) *testutils.TestConfig {
 			return mongodbTestConfig(t, testutils.WithDriverVersion(version))
 		},
@@ -115,6 +124,6 @@ func TestMongodbCompatibility(t *testing.T) {
 func TestMongodbPartitionSync(t *testing.T) {
 	t.Parallel()
 	cfg := mongodbSyncConfig(t)
-	cfg.Tables[cfg.Driver].RowKey = mongodbRowKey
-	cfg.TestPartitionTablesSync(t, integration.PartitionTables(mongodbPartitionSettings, mongodbPartitionTables))
+	cfg.Tables["mongodb"].RowKey = mongodbRowKey
+	cfg.TestTablesSync(t, integration.PartitionTables(cfg.Tables["mongodb"], mongodbStreamSettings(), mongodbPartitionTables))
 }

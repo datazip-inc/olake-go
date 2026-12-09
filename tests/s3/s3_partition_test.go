@@ -10,6 +10,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/datazip-inc/olake/tests/testutils"
 	"github.com/datazip-inc/olake/tests/testutils/integration"
 )
 
@@ -23,126 +24,136 @@ import (
 var s3ParquetPartitionCases = []integration.PartitionCase{
 	{
 		Key: "t1",
-		Regex: "/{int32_col,identity}/{int64_col,identity}" +
-			"/{float32_col,identity}/{float_col,identity}" +
-			"/{dec64_col,identity}/{bool_col,identity}/{str_col,identity}" +
-			"/{ts_col,identity}/{dec32_col,bucket[4]}" +
-			"/{dec_bytes_col,bucket[4]}/{unicode_col,identity}" +
-			"/{float_max_col,identity}/{float_tiny_col,identity}" +
-			"/{float32_max_col,identity}/{str_special_col,identity}" +
-			"/{str_long_col,bucket[8]}/{ts_far_col,bucket[4]}" +
-			"/{dec38_col,identity}" +
-			"/{int_null_col,identity}/{bool_null_col,identity}",
+		Settings: testutils.StreamSettings{
+			PartitionRegex: "/{int32_col,identity}/{int64_col,identity}" +
+				"/{float32_col,identity}/{float_col,identity}" +
+				"/{dec64_col,identity}/{bool_col,identity}/{str_col,identity}" +
+				"/{ts_col,identity}/{dec32_col,bucket[4]}" +
+				"/{dec_bytes_col,bucket[4]}/{unicode_col,identity}" +
+				"/{float_max_col,identity}/{float_tiny_col,identity}" +
+				"/{float32_max_col,identity}/{str_special_col,identity}" +
+				"/{str_long_col,bucket[8]}/{ts_far_col,bucket[4]}" +
+				"/{dec38_col,identity}" +
+				"/{int_null_col,identity}/{bool_null_col,identity}",
+		},
 	},
 	{
 		Key: "t2",
-		Regex: "/{int32_col,bucket[4]}/{int64_col,bucket[4]}" +
-			"/{dec64_col,bucket[4]}/{str_col,bucket[8]}/{ts_col,bucket[4]}" +
-			"/{unicode_col,bucket[8]}/{str_special_col,bucket[8]}" +
-			"/{str_long_col,truncate[3]}/{ts_far_col,year}" +
-			"/{dec38_col,bucket[4]}",
+		Settings: testutils.StreamSettings{
+			PartitionRegex: "/{int32_col,bucket[4]}/{int64_col,bucket[4]}" +
+				"/{dec64_col,bucket[4]}/{str_col,bucket[8]}/{ts_col,bucket[4]}" +
+				"/{unicode_col,bucket[8]}/{str_special_col,bucket[8]}" +
+				"/{str_long_col,truncate[3]}/{ts_far_col,year}" +
+				"/{dec38_col,bucket[4]}",
+		},
 	},
 	{
 		Key: "t3",
-		Regex: "/{int32_col,truncate[10]}/{int64_col,bucket[8]}" +
-			"/{dec64_col,truncate[50]}/{str_col,truncate[3]}/{ts_col,year}" +
-			"/{unicode_col,truncate[3]}/{str_special_col,truncate[3]}" +
-			"/{ts_far_col,month}",
+		Settings: testutils.StreamSettings{
+			PartitionRegex: "/{int32_col,truncate[10]}/{int64_col,bucket[8]}" +
+				"/{dec64_col,truncate[50]}/{str_col,truncate[3]}/{ts_col,year}" +
+				"/{unicode_col,truncate[3]}/{str_special_col,truncate[3]}" +
+				"/{ts_far_col,month}",
+		},
 	},
 	{
-		Key:   "t4",
-		Regex: "/{int64_col,truncate[100]}/{ts_col,month}",
+		Key:      "t4",
+		Settings: testutils.StreamSettings{PartitionRegex: "/{int64_col,truncate[100]}/{ts_col,month}"},
 	},
 	{
-		Key:   "t5",
-		Regex: "/{ts_col,day}",
+		Key:      "t5",
+		Settings: testutils.StreamSettings{PartitionRegex: "/{ts_col,day}"},
 	},
 	{
-		Key:   "t6",
-		Regex: "/{ts_col,hour}",
+		Key:      "t6",
+		Settings: testutils.StreamSettings{PartitionRegex: "/{ts_col,hour}"},
 	},
 }
 
 var s3CSVPartitionCases = []integration.PartitionCase{
 	{
 		Key: "t1",
-		Regex: "/{str_col,identity}/{ts_col,identity}/{mixed_col,identity}" +
-			"/{bool_col,identity}/{float_col,identity}/{id,identity}",
+		Settings: testutils.StreamSettings{
+			PartitionRegex: "/{str_col,identity}/{ts_col,identity}/{mixed_col,identity}" +
+				"/{bool_col,identity}/{float_col,identity}/{id,identity}",
+		},
 	},
 	{
-		Key:   "t2",
-		Regex: "/{str_col,bucket[8]}/{ts_col,year}",
+		Key:      "t2",
+		Settings: testutils.StreamSettings{PartitionRegex: "/{str_col,bucket[8]}/{ts_col,year}"},
 	},
 	{
-		Key:   "t3",
-		Regex: "/{str_col,truncate[3]}/{ts_col,month}",
+		Key:      "t3",
+		Settings: testutils.StreamSettings{PartitionRegex: "/{str_col,truncate[3]}/{ts_col,month}"},
 	},
 	{
-		Key:   "t4",
-		Regex: "/{ts_col,day}",
+		Key:      "t4",
+		Settings: testutils.StreamSettings{PartitionRegex: "/{ts_col,day}"},
 	},
 	{
-		Key:   "t5",
-		Regex: "/{ts_col,hour}",
+		Key:      "t5",
+		Settings: testutils.StreamSettings{PartitionRegex: "/{ts_col,hour}"},
 	},
 	{
-		Key:   "t6",
-		Regex: "/{ts_col,bucket[4]}",
+		Key:      "t6",
+		Settings: testutils.StreamSettings{PartitionRegex: "/{ts_col,bucket[4]}"},
 	},
 }
 
 var s3JSONPartitionCases = []integration.PartitionCase{
 	{
 		Key: "t1",
-		Regex: "/{str_col,identity}/{ts_col,identity}/{bool_col,identity}" +
-			"/{float_col,identity}/{id,identity}",
+		Settings: testutils.StreamSettings{
+			PartitionRegex: "/{str_col,identity}/{ts_col,identity}/{bool_col,identity}" +
+				"/{float_col,identity}/{id,identity}",
+		},
 	},
 	{
-		Key:   "t2",
-		Regex: "/{str_col,bucket[8]}/{ts_col,year}",
+		Key:      "t2",
+		Settings: testutils.StreamSettings{PartitionRegex: "/{str_col,bucket[8]}/{ts_col,year}"},
 	},
 	{
-		Key:   "t3",
-		Regex: "/{str_col,truncate[3]}/{ts_col,month}",
+		Key:      "t3",
+		Settings: testutils.StreamSettings{PartitionRegex: "/{str_col,truncate[3]}/{ts_col,month}"},
 	},
 	{
-		Key:   "t4",
-		Regex: "/{ts_col,day}",
+		Key:      "t4",
+		Settings: testutils.StreamSettings{PartitionRegex: "/{ts_col,day}"},
 	},
 	{
-		Key:   "t5",
-		Regex: "/{ts_col,hour}",
+		Key:      "t5",
+		Settings: testutils.StreamSettings{PartitionRegex: "/{ts_col,hour}"},
 	},
 	{
-		Key:   "t6",
-		Regex: "/{ts_col,bucket[4]}",
+		Key:      "t6",
+		Settings: testutils.StreamSettings{PartitionRegex: "/{ts_col,bucket[4]}"},
 	},
 }
 
 var s3XMLPartitionCases = []integration.PartitionCase{
 	{
-		Key:   "t1",
-		Regex: "/{str_col,identity}/{ts_col,identity}/{mixed_col,identity}",
+		Key:      "t1",
+		Settings: testutils.StreamSettings{PartitionRegex: "/{str_col,identity}/{ts_col,identity}/{mixed_col,identity}"},
 	},
 	{
-		Key:   "t2",
-		Regex: "/{str_col,bucket[8]}/{ts_col,year}",
+		Key:      "t2",
+		Settings: testutils.StreamSettings{PartitionRegex: "/{str_col,bucket[8]}/{ts_col,year}"},
 	},
 	{
-		Key:   "t3",
-		Regex: "/{str_col,truncate[3]}/{ts_col,month}",
+		Key:      "t3",
+		Settings: testutils.StreamSettings{PartitionRegex: "/{str_col,truncate[3]}/{ts_col,month}"},
 	},
 	{
-		Key:   "t4",
-		Regex: "/{ts_col,day}",
+		Key:      "t4",
+		Settings: testutils.StreamSettings{PartitionRegex: "/{ts_col,day}"},
 	},
 	{
-		Key:   "t5",
-		Regex: "/{ts_col,hour}",
+		Key:      "t5",
+		Settings: testutils.StreamSettings{PartitionRegex: "/{ts_col,hour}"},
 	},
 	{
-		Key:   "t6",
-		Regex: "/{ts_col,bucket[4]}",
+		Key:      "t6",
+		Settings: testutils.StreamSettings{PartitionRegex: "/{ts_col,bucket[4]}"},
 	},
 }
 
@@ -227,7 +238,7 @@ func s3PartitionCases(variant S3TestVariant) []integration.PartitionCase {
 	}
 	seeded := slices.Clone(cases)
 	for i, partitionCase := range seeded {
-		seeded[i].Rows = nil
+		seeded[i].Feature.Rows = nil
 		for _, column := range partitionCase.Columns() {
 			if column == s3RowKeyColumn {
 				continue
@@ -236,7 +247,7 @@ func s3PartitionCases(variant S3TestVariant) []integration.PartitionCase {
 			if !ok {
 				panic(fmt.Sprintf("s3 partition case %q partitions on %s, which has no seeded value", partitionCase.Key, column))
 			}
-			seeded[i].Rows = append(seeded[i].Rows, variant.s3SeedRow(column, setter))
+			seeded[i].Feature.Rows = append(seeded[i].Feature.Rows, variant.s3SeedRow(column, setter))
 		}
 	}
 	return seeded

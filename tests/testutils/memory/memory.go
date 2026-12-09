@@ -52,6 +52,8 @@ type TestHandler struct {
 	BackfillGoMiB          int
 	ChangesGoMiB           int
 	Toast                  bool
+	// CursorField is the cursor an incremental case syncs on; the other sync modes leave it unset.
+	CursorField string
 	// MinPeakShare overrides DefaultMinPeakShare, for a case whose peak swings more than the others'.
 	MinPeakShare float64
 	// GoBand overrides DefaultGoBand, for a case whose Go peak swings more than the others'.
@@ -94,7 +96,7 @@ func (th *TestHandler) TestMemory(t *testing.T) {
 		return
 	}
 
-	th.ExecuteQuery(ctx, t, th.TestConfig, th.Driver, testutils.Ternary(th.Toast, "memory_toast_update", "memory_update").(string))
+	th.ExecuteQuery(ctx, t, th.TestConfig, testutils.SourceTable{Key: th.Driver}, testutils.Ternary(th.Toast, "memory_toast_update", "memory_update").(string))
 	t.Run("Changes", func(t *testing.T) { th.runCappedSync(ctx, t, true, th.ChangesMemoryLimitMiB, th.ChangesGoMiB) })
 }
 

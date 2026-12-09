@@ -10,9 +10,9 @@ import (
 
 func TestPartitionTablesCloneTheFirstTableWithTheirOwnRegex(t *testing.T) {
 	base := testutils.StreamSettings{ExcludedColumns: []string{"excluded"}, FilterConfig: "filter", PartitionRegex: "ignored"}
-	tables := PartitionTables(base, []PartitionCase{
-		{Key: "p01", Regex: "/{a,identity}"},
-		{Key: "p02", Regex: "/{b,bucket[4]}/{c,day}"},
+	tables := PartitionTables(&TableSpec{}, base, []PartitionCase{
+		{Key: "p01", Settings: testutils.StreamSettings{PartitionRegex: "/{a,identity}"}},
+		{Key: "p02", Settings: testutils.StreamSettings{PartitionRegex: "/{b,bucket[4]}/{c,day}"}},
 	})
 	if len(tables) != 2 {
 		t.Fatalf("got %d tables, want 2", len(tables))
@@ -23,7 +23,7 @@ func TestPartitionTablesCloneTheFirstTableWithTheirOwnRegex(t *testing.T) {
 	}
 	for key, settings := range want {
 		spec := tables[key]
-		if spec == nil || spec.Settings == nil || !reflect.DeepEqual(*spec.Settings, settings) {
+		if spec == nil || !reflect.DeepEqual(spec.Settings, settings) {
 			t.Fatalf("table %s: got %+v, want settings %+v", key, spec, settings)
 		}
 		if spec.ExpectedData != nil || spec.Operations != nil {
@@ -41,7 +41,7 @@ func TestPartitionTablesRejectsDuplicateKeys(t *testing.T) {
 			t.Fatal("two cases with one key did not panic")
 		}
 	}()
-	PartitionTables(testutils.StreamSettings{}, []PartitionCase{{Key: "p01", Regex: "/{a,identity}"}, {Key: "p01", Regex: "/{b,identity}"}})
+	PartitionTables(&TableSpec{}, testutils.StreamSettings{}, []PartitionCase{{Key: "p01", Settings: testutils.StreamSettings{PartitionRegex: "/{a,identity}"}}, {Key: "p01", Settings: testutils.StreamSettings{PartitionRegex: "/{b,identity}"}}})
 }
 
 func TestPartitionStructNames(t *testing.T) {
@@ -73,23 +73,30 @@ func TestPartitionTransformSQL(t *testing.T) {
 }
 
 var seededCase = PartitionCase{
-	Key:   "s1",
-	Regex: "/{a,identity}/{b,bucket[4]}",
-	Rows: []PartitionRow{
+	Key:      "s1",
+	Settings: testutils.StreamSettings{PartitionRegex: "/{a,identity}/{b,bucket[4]}"},
+	Feature: PartitionData{Rows: []PartitionRow{
 		{"a": {Source: "1", Expected: 1}},
 		{"b": {Source: "2", Expected: 2}},
 		{"b": {Source: "3", Expected: 3}},
-	},
+	}},
 }
 
 var seededBase = map[string]any{"a": 0, "b": 0, "c": "base"}
 
+// seededFirst is the first table the seeded cases build on: one expected row, its update and a RowKey.
+var seededFirst = &TableSpec{RowKey: "id", ExpectedData: Row(seededBase), ExpectedUpdatedData: Row(map[string]any{"a": 9, "b": 9, "c": "updated"})}
+
 func TestPartitionTablesSeedACaseWithRows(t *testing.T) {
-	spec := PartitionTables(testutils.StreamSettings{}, []PartitionCase{seededCase, {Key: "s2", Regex: "/{a,identity}"}})
-	if spec["s1"].partition == nil || spec["s1"].Operations["add"][0] != SeedAddOp || spec["s1"].Operations["delete"][1] != SeedDeleteOp {
+	spec := PartitionTables(seededFirst, testutils.StreamSettings{}, []PartitionCase{seededCase, {Key: "s2", Settings: testutils.StreamSettings{PartitionRegex: "/{a,identity}"}}})
+	if spec["s1"].ExpectedData == nil || spec["s1"].Operations["add"][0] != SeedAddOp || spec["s1"].Operations["delete"][1] != SeedDeleteOp {
 		t.Fatalf("a case with rows does not seed: %+v", spec["s1"])
 	}
-	if spec["s2"].partition != nil || spec["s2"].Operations != nil {
+	if !reflect.DeepEqual(spec["s1"].ExpectedData, seededCase.seededData(seededBase)) ||
+		!reflect.DeepEqual(spec["s1"].ExpectedUpdatedData, seededCase.movedData(seededFirst.ExpectedUpdatedData[DefaultRowKey], seededBase)) {
+		t.Fatalf("the expected rows are not built on the first table's: %+v", spec["s1"])
+	}
+	if spec["s2"].ExpectedData != nil || spec["s2"].Operations != nil {
 		t.Fatal("a case without rows seeds")
 	}
 }
@@ -100,7 +107,7 @@ func TestPartitionTablesRejectARegexColumnNoRowSets(t *testing.T) {
 			t.Fatal("a regex column without a row did not panic")
 		}
 	}()
-	PartitionTables(testutils.StreamSettings{}, []PartitionCase{{Key: "s1", Regex: "/{a,identity}/{c,day}", Rows: seededCase.Rows}})
+	PartitionTables(seededFirst, testutils.StreamSettings{}, []PartitionCase{{Key: "s1", Settings: testutils.StreamSettings{PartitionRegex: "/{a,identity}/{c,day}"}, Feature: PartitionData{Rows: seededCase.Feature.Rows}}})
 }
 
 func TestPartitionSeededRows(t *testing.T) {
@@ -146,9 +153,8 @@ func TestPartitionMovedRows(t *testing.T) {
 }
 
 func TestPartitionIDKeyKeysTheExpectedRowsByTheKeyColumnValue(t *testing.T) {
-	tables := PartitionTables(testutils.StreamSettings{}, []PartitionCase{seededCase}, PartitionIDKey(func(id int64) any { return fmt.Sprintf(`{"id":%d}`, id) }))
-	partitionCase := tables["s1"].partition
-	expected := partitionCase.seededData(seededBase)
+	tables := PartitionTables(seededFirst, testutils.StreamSettings{}, []PartitionCase{seededCase}, PartitionIDKey(func(id int64) any { return fmt.Sprintf(`{"id":%d}`, id) }))
+	expected := tables["s1"].ExpectedData
 	if _, ok := expected[SeedID]; ok {
 		t.Fatalf("an integer key is still there: %v", expected)
 	}
@@ -156,22 +162,21 @@ func TestPartitionIDKeyKeysTheExpectedRowsByTheKeyColumnValue(t *testing.T) {
 	if first["a"] != 1 || fmt.Sprint(twin) != fmt.Sprint(first) || fmt.Sprint(copied) != fmt.Sprint(first) {
 		t.Fatalf("the rows are keyed wrong: %v", expected)
 	}
-	moved := partitionCase.movedData(map[string]any{"a": 9, "b": 9, "c": "updated"}, seededBase)
+	moved := tables["s1"].ExpectedUpdatedData
 	if moved[`{"id":100}`]["b"] != 2 {
 		t.Fatalf("the moved rows are keyed wrong: %v", moved)
 	}
 }
 
 func TestPartitionSeedOnlyKeepsRowsAndRunsOnlyTheAdd(t *testing.T) {
-	tables := PartitionTables(testutils.StreamSettings{}, []PartitionCase{seededCase}, PartitionSeedOnly())
+	tables := PartitionTables(seededFirst, testutils.StreamSettings{}, []PartitionCase{seededCase}, PartitionSeedOnly())
 	if ops := tables["s1"].Operations; len(ops) != 1 || ops["add"][0] != SeedAddOp {
 		t.Fatalf("operations are %v, want only the seeded add", ops)
 	}
-	partitionCase := tables["s1"].partition
-	if expected := partitionCase.seededData(seededBase); len(expected) != 1+4 {
+	if expected := tables["s1"].ExpectedData; len(expected) != 1+4 {
 		t.Fatalf("seededData has %d entries, want the default row, the rows and the twin: %v", len(expected), expected)
 	}
-	moved := partitionCase.movedData(map[string]any{"a": 9}, seededBase)
+	moved := tables["s1"].ExpectedUpdatedData
 	if moved[SeedID]["a"] != 1 || moved[SeedID]["b"] != 0 {
 		t.Fatalf("a seed-only row moved: %v", moved[SeedID])
 	}
@@ -181,7 +186,7 @@ func TestPartitionSeedOnlyKeepsRowsAndRunsOnlyTheAdd(t *testing.T) {
 }
 
 func TestPartitionNoDeleteAndKeyColumn(t *testing.T) {
-	tables := PartitionTables(testutils.StreamSettings{}, []PartitionCase{{Key: "k1", Regex: "/{a,identity}/{id,identity}", Rows: seededCase.Rows}}, PartitionNoDelete(), PartitionKeyColumn("id"))
+	tables := PartitionTables(seededFirst, testutils.StreamSettings{}, []PartitionCase{{Key: "k1", Settings: testutils.StreamSettings{PartitionRegex: "/{a,identity}/{id,identity}"}, Feature: PartitionData{Rows: seededCase.Feature.Rows}}}, PartitionNoDelete(), PartitionKeyColumn("id"))
 	ops := tables["k1"].Operations
 	if _, ok := ops["delete"]; ok || ops["update"][1] != SeedUpdateOp {
 		t.Fatalf("operations are %v", ops)

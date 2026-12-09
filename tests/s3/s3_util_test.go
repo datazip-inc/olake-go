@@ -872,7 +872,7 @@ func (v S3TestVariant) applyParquetStreamingMode(t *testing.T, config *testutils
 	stale := fmt.Sprintf(`"streaming_enabled": %t`, !v.ParquetStreaming)
 	require.Contains(t, string(data), stale, "%s lost its streaming_enabled key", path)
 	data = bytes.ReplaceAll(data, []byte(stale), []byte(want))
-	require.NoError(t, os.WriteFile(path, data, 0o600), "failed to write %s", path)
+	require.NoError(t, testutils.WriteHostFile(path, data), "failed to write %s", path)
 	t.Logf("parquet source streaming_enabled=%t for upcoming syncs", v.ParquetStreaming)
 }
 
@@ -899,8 +899,8 @@ func (v S3TestVariant) applySourceConfig(t *testing.T, config *testutils.TestCon
 // "insert"/"update" upload a further file each, and "clean"/"drop" remove everything under
 // the prefix.
 // Columns named in conf.SeedExcludedColumns are left out of the files this uploads entirely.
-func ExecuteQueryFactory(variant S3TestVariant, cfg *integration.TestHandler) func(ctx context.Context, t *testing.T, conf *testutils.TestConfig, tableKey, operation string) {
-	return func(ctx context.Context, t *testing.T, conf *testutils.TestConfig, tableKey, operation string) {
+func ExecuteQueryFactory(variant S3TestVariant, cfg *integration.TestHandler) func(ctx context.Context, t *testing.T, conf *testutils.TestConfig, table testutils.SourceTable, operation string) {
+	return func(ctx context.Context, t *testing.T, conf *testutils.TestConfig, table testutils.SourceTable, operation string) {
 		t.Helper()
 		excluded := conf.SeedExcludedColumns
 
@@ -911,7 +911,7 @@ func ExecuteQueryFactory(variant S3TestVariant, cfg *integration.TestHandler) fu
 		variant.applySourceConfig(t, conf)
 
 		src := variant.source(t, conf)
-		prefix := src.prefix + "/" + conf.TableName(tableKey) + "/"
+		prefix := src.prefix + "/" + conf.TableName(table.Key) + "/"
 
 		switch operation {
 		case "drop-all":
@@ -944,21 +944,21 @@ func ExecuteQueryFactory(variant S3TestVariant, cfg *integration.TestHandler) fu
 		case integration.SeedAddOp:
 			// a partition table's add: the base files, then one file for each of its seeded rows
 			variant.seedFiles(ctx, t, src, prefix, seedValues, excluded)
-			partitionCase := s3PartitionCaseOf(t, variant, tableKey)
+			partitionCase := s3PartitionCaseOf(t, variant, table.Key)
 			variant.seedPartitionFiles(ctx, t, src, prefix, "seed_row", partitionCase, len(partitionCase.SeedRows()), integration.SeedID, seedValues,
 				func(i int) int { return i }, false, excluded)
 
 		case integration.SeedInsertOp:
 			// the copies: a file for each row but the twin, with the row's values and an id of its own
-			partitionCase := s3PartitionCaseOf(t, variant, tableKey)
-			variant.seedPartitionFiles(ctx, t, src, prefix, "insert_row", partitionCase, len(partitionCase.Rows), integration.CopyID, seedValues,
+			partitionCase := s3PartitionCaseOf(t, variant, table.Key)
+			variant.seedPartitionFiles(ctx, t, src, prefix, "insert_row", partitionCase, len(partitionCase.Feature.Rows), integration.CopyID, seedValues,
 				func(i int) int { return i }, true, excluded)
 
 		case integration.SeedUpdateOp:
 			// the moves: a file repeating each seeded id with the next row's values, and one repeating each copy's id
 			// with its own row's, since a file cannot change a row in place
-			partitionCase := s3PartitionCaseOf(t, variant, tableKey)
-			n := len(partitionCase.Rows)
+			partitionCase := s3PartitionCaseOf(t, variant, table.Key)
+			n := len(partitionCase.Feature.Rows)
 			variant.seedPartitionFiles(ctx, t, src, prefix, "update_row", partitionCase, n, integration.SeedID, seedValues,
 				func(i int) int { return (i + 1) % n }, true, excluded)
 			variant.seedPartitionFiles(ctx, t, src, prefix, "update_copy", partitionCase, n, integration.CopyID, seedValues,
@@ -1066,7 +1066,7 @@ func csvFile(startID int64, vals rowValues, evolved bool, sep string) []byte {
 		mixed, _ := vals.mixedFor(id)
 		// null_col is the empty cell after mixed_col: CSV cannot omit a column, so an
 		// empty value is how the variant spells null.
-		b.WriteString(fmt.Sprintf(strings.ReplaceAll("%d,%s,%t,%v,%d,%s,,%s,%s,%s,%s,%s,%d,%v,%v,%s,%s,%s,%s", ",", sep),
+		fmt.Fprintf(&b, strings.ReplaceAll("%d,%s,%t,%v,%d,%s,,%s,%s,%s,%s,%s,%d,%v,%v,%s,%s,%s,%s", ",", sep),
 			id, vals.Str, vals.Bool, vals.Float, vals.Int64, mixed,
 			vals.TS.UTC().Format(time.DateOnly),
 			vals.TS.Format(time.RFC3339),
@@ -1076,7 +1076,7 @@ func csvFile(startID int64, vals rowValues, evolved bool, sep string) []byte {
 			vals.IntBig, vals.FloatMax, vals.FloatTiny,
 			vals.TSEdge.Format(time.RFC3339), vals.TSOffset.Format(time.RFC3339),
 			`"`+strings.ReplaceAll(vals.Special, `"`, `""`)+`"`,
-			excludedColumnValue))
+			excludedColumnValue)
 		if evolved {
 			b.WriteString(sep + evolvedColumnValue)
 		}
@@ -1410,11 +1410,9 @@ func makeParquetRow(id int64, vals rowValues) parquetRow {
 		Int32Col: vals.Int32,
 		Int64Col: vals.Int64,
 
-		//nolint:gosec // G115: storing the unsigned bit pattern in the signed physical type is the point
-		Uint8Col: int32(vals.Uint8),
-		//nolint:gosec // G115: as above
+		Uint8Col:  int32(vals.Uint8),
 		Uint16Col: int32(vals.Uint16),
-		//nolint:gosec // G115: as above
+		//nolint:gosec // G115: storing the unsigned bit pattern in the signed physical type is the point
 		Uint32Col: int32(vals.Uint32),
 		//nolint:gosec // G115: as above
 		Uint64Col: int64(vals.Uint64),

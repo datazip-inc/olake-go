@@ -218,10 +218,10 @@ var (
 )
 
 // ExecuteQueryJSON executes Kafka queries for testing based on the operation type
-func ExecuteQueryJSON(ctx context.Context, t *testing.T, conf *testutils.TestConfig, tableKey, operation string) {
+func ExecuteQueryJSON(ctx context.Context, t *testing.T, conf *testutils.TestConfig, table testutils.SourceTable, operation string) {
 	t.Helper()
 
-	topic := conf.TableName(tableKey)
+	topic := conf.TableName(table.Key)
 	kafkaJSONBroker := kafkaJSONIntegrationBroker
 
 	// kafka client
@@ -253,7 +253,7 @@ func ExecuteQueryJSON(ctx context.Context, t *testing.T, conf *testutils.TestCon
 	case integration.SeedAddOp:
 		// a partition table's add: the base messages, then its seeded rows
 		addJSONMessages(ctx, t, client, topic, jsonValue)
-		seedJSONMessages(ctx, t, client, topic, kafkaPartitionCaseOf(t, kafkaJSONPartitionCases, tableKey), jsonValue)
+		seedJSONMessages(ctx, t, client, topic, kafkaPartitionCaseOf(t, kafkaJSONPartitionCases, table.Key), jsonValue)
 
 	case integration.SeedInsertOp, integration.SeedUpdateOp, integration.SeedDeleteOp:
 		// Kafka seeds its partition topics once, in the full load: a message cannot be updated or deleted, and the
@@ -465,10 +465,10 @@ func stopRebalanceTrigger() {
 }
 
 // ExecuteQueryAvro executes Kafka queries for testing based on the operation type
-func ExecuteQueryAvro(ctx context.Context, t *testing.T, conf *testutils.TestConfig, tableKey, operation string) {
+func ExecuteQueryAvro(ctx context.Context, t *testing.T, conf *testutils.TestConfig, table testutils.SourceTable, operation string) {
 	t.Helper()
 
-	topic := conf.TableName(tableKey)
+	topic := conf.TableName(table.Key)
 	kafkaAvroBroker := kafkaAvroIntegrationBroker
 	// kafka client
 	client, err := kgo.NewClient(
@@ -506,7 +506,7 @@ func ExecuteQueryAvro(ctx context.Context, t *testing.T, conf *testutils.TestCon
 		)
 		require.NoError(t, err)
 		defer manual.Close()
-		seedAvroMessages(ctx, t, manual, topic, kafkaPartitionCaseOf(t, kafkaAvroPartitionCases, tableKey), avroValue)
+		seedAvroMessages(ctx, t, manual, topic, kafkaPartitionCaseOf(t, kafkaAvroPartitionCases, table.Key), avroValue)
 
 	case integration.SeedInsertOp, integration.SeedUpdateOp, integration.SeedDeleteOp:
 		// see ExecuteQueryJSON

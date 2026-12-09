@@ -40,7 +40,7 @@ func connectionString(config testutils.SourceConfig) string {
 	)
 }
 
-func ExecuteQuery(ctx context.Context, t *testing.T, conf *testutils.TestConfig, tableKey, operation string) {
+func ExecuteQuery(ctx context.Context, t *testing.T, conf *testutils.TestConfig, table testutils.SourceTable, operation string) {
 	t.Helper()
 
 	connStr := connectionString(conf.SourceBaseConfig)
@@ -51,7 +51,7 @@ func ExecuteQuery(ctx context.Context, t *testing.T, conf *testutils.TestConfig,
 		require.NoError(t, db.Close())
 	}()
 
-	integrationTestTable := conf.TableName(tableKey)
+	integrationTestTable := conf.TableName(table.Key)
 	var query string
 
 	switch operation {
@@ -144,11 +144,11 @@ func ExecuteQuery(ctx context.Context, t *testing.T, conf *testutils.TestConfig,
 	case integration.SeedAddOp:
 		// the partition tables' add: the base rows, then their own rows
 		insertTestData(ctx, t, db, integrationTestTable, "varchar_val")
-		executeOracleSeed(ctx, t, db, integrationTestTable, tableKey, operation)
+		executeOracleSeed(ctx, t, db, integrationTestTable, table.Key, operation)
 		return
 
 	case integration.SeedInsertOp, integration.SeedUpdateOp, integration.SeedDeleteOp:
-		executeOracleSeed(ctx, t, db, integrationTestTable, tableKey, operation)
+		executeOracleSeed(ctx, t, db, integrationTestTable, table.Key, operation)
 		return
 	case "insert":
 		insertCDCRows(ctx, t, db, integrationTestTable, "varchar_val")

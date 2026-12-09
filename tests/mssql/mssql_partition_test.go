@@ -32,21 +32,23 @@ func v(sql string, expected any) integration.PartitionValue {
 var mssqlPartitionTables = []integration.PartitionCase{
 	{
 		Key: "t1",
-		Regex: "/{col_int,identity}/{col_bigint,identity}/{col_real,identity}" +
-			"/{col_float,identity}/{col_cursor_decimal,identity}" +
-			"/{col_bit,identity}/{col_varchar,identity}" +
-			"/{col_datetime2,identity}/{col_decimal_38_0,bucket[4]}" +
-			"/{col_smallint_edge,identity}/{col_int_edge,identity}" +
-			"/{col_bigint_edge,identity}/{col_tinyint_edge,bucket[4]}" +
-			"/{col_money_edge,identity}/{col_smallmoney_edge,bucket[4]}" +
-			"/{col_float_max,identity}/{col_float_tiny,identity}" +
-			"/{col_real_max,identity}" +
-			"/{col_datetime_edge,bucket[4]}/{col_smalldt_edge,month}" +
-			"/{col_dto_edge,identity}/{col_nvarchar_special,identity}" +
-			"/{col_varchar_empty,identity}/{col_null_bigint,identity}" +
-			"/{col_null_decimal,truncate[50]}/{col_null_nvarchar,bucket[8]}" +
-			"/{col_null_datetime2,day}/{col_null_float,identity}",
-		Rows: []integration.PartitionRow{
+		Settings: testutils.StreamSettings{
+			PartitionRegex: "/{col_int,identity}/{col_bigint,identity}/{col_real,identity}" +
+				"/{col_float,identity}/{col_cursor_decimal,identity}" +
+				"/{col_bit,identity}/{col_varchar,identity}" +
+				"/{col_datetime2,identity}/{col_decimal_38_0,bucket[4]}" +
+				"/{col_smallint_edge,identity}/{col_int_edge,identity}" +
+				"/{col_bigint_edge,identity}/{col_tinyint_edge,bucket[4]}" +
+				"/{col_money_edge,identity}/{col_smallmoney_edge,bucket[4]}" +
+				"/{col_float_max,identity}/{col_float_tiny,identity}" +
+				"/{col_real_max,identity}" +
+				"/{col_datetime_edge,bucket[4]}/{col_smalldt_edge,month}" +
+				"/{col_dto_edge,identity}/{col_nvarchar_special,identity}" +
+				"/{col_varchar_empty,identity}/{col_null_bigint,identity}" +
+				"/{col_null_decimal,truncate[50]}/{col_null_nvarchar,bucket[8]}" +
+				"/{col_null_datetime2,day}/{col_null_float,identity}",
+		},
+		Feature: integration.PartitionData{Rows: []integration.PartitionRow{
 			{"col_int": v("-1", int32(-1))},
 			{"col_bigint": v("20", int64(20))},
 			{"col_real": v("321.0", float32(321.0))},
@@ -75,19 +77,21 @@ var mssqlPartitionTables = []integration.PartitionCase{
 			{"col_null_nvarchar": v("N'x'", "x")},
 			{"col_null_datetime2": v("'2024-01-01 00:00:00'", arrow.Timestamp(time.Date(2024, 1, 1, 0, 0, 0, 0, time.UTC).UnixMicro()))},
 			{"col_null_float": v("1.5", float64(1.5))},
-		},
+		}},
 	},
 	{
 		Key: "t2",
-		Regex: "/{col_int,bucket[4]}/{col_bigint,bucket[4]}" +
-			"/{col_cursor_decimal,bucket[4]}/{col_varchar,bucket[8]}" +
-			"/{col_datetime2,bucket[4]}/{col_smallint_edge,bucket[4]}" +
-			"/{col_int_edge,bucket[4]}/{col_bigint_edge,bucket[8]}" +
-			"/{col_tinyint_edge,truncate[10]}/{col_money_edge,bucket[4]}" +
-			"/{col_smallmoney_edge,truncate[50]}/{col_datetime_edge,year}" +
-			"/{col_smalldt_edge,day}/{col_dto_edge,bucket[4]}" +
-			"/{col_nvarchar_special,bucket[8]}/{col_varchar_empty,bucket[8]}",
-		Rows: []integration.PartitionRow{
+		Settings: testutils.StreamSettings{
+			PartitionRegex: "/{col_int,bucket[4]}/{col_bigint,bucket[4]}" +
+				"/{col_cursor_decimal,bucket[4]}/{col_varchar,bucket[8]}" +
+				"/{col_datetime2,bucket[4]}/{col_smallint_edge,bucket[4]}" +
+				"/{col_int_edge,bucket[4]}/{col_bigint_edge,bucket[8]}" +
+				"/{col_tinyint_edge,truncate[10]}/{col_money_edge,bucket[4]}" +
+				"/{col_smallmoney_edge,truncate[50]}/{col_datetime_edge,year}" +
+				"/{col_smalldt_edge,day}/{col_dto_edge,bucket[4]}" +
+				"/{col_nvarchar_special,bucket[8]}/{col_varchar_empty,bucket[8]}",
+		},
+		Feature: integration.PartitionData{Rows: []integration.PartitionRow{
 			{"col_int": v("-1", int32(-1))},
 			{"col_bigint": v("20", int64(20))},
 			{"col_cursor_decimal": v("9", nil)},
@@ -104,18 +108,20 @@ var mssqlPartitionTables = []integration.PartitionCase{
 			{"col_dto_edge": v("'2024-06-15 10:30:00 -14:00'", arrow.Timestamp(time.Date(2024, 6, 16, 0, 30, 0, 0, time.UTC).UnixMicro()))},
 			{"col_nvarchar_special": v("N''", "")},
 			{"col_varchar_empty": v("'x'", "x")},
-		},
+		}},
 	},
 	{
 		Key: "t3",
-		Regex: "/{col_int,truncate[10]}/{col_bigint,bucket[8]}" +
-			"/{col_cursor_decimal,truncate[50]}/{col_varchar,truncate[3]}" +
-			"/{col_datetime2,year}/{col_smallint_edge,truncate[10]}" +
-			"/{col_int_edge,truncate[10]}/{col_bigint_edge,truncate[100]}" +
-			"/{col_money_edge,truncate[50]}/{col_smalldt_edge,hour}" +
-			"/{col_dto_edge,day}/{col_nvarchar_special,truncate[3]}" +
-			"/{col_varchar_empty,truncate[3]}",
-		Rows: []integration.PartitionRow{
+		Settings: testutils.StreamSettings{
+			PartitionRegex: "/{col_int,truncate[10]}/{col_bigint,bucket[8]}" +
+				"/{col_cursor_decimal,truncate[50]}/{col_varchar,truncate[3]}" +
+				"/{col_datetime2,year}/{col_smallint_edge,truncate[10]}" +
+				"/{col_int_edge,truncate[10]}/{col_bigint_edge,truncate[100]}" +
+				"/{col_money_edge,truncate[50]}/{col_smalldt_edge,hour}" +
+				"/{col_dto_edge,day}/{col_nvarchar_special,truncate[3]}" +
+				"/{col_varchar_empty,truncate[3]}",
+		},
+		Feature: integration.PartitionData{Rows: []integration.PartitionRow{
 			{"col_int": v("-1", int32(-1))},
 			{"col_bigint": v("20", int64(20))},
 			{"col_cursor_decimal": v("9", nil)},
@@ -129,31 +135,33 @@ var mssqlPartitionTables = []integration.PartitionCase{
 			{"col_dto_edge": v("'2024-06-15 10:30:00 -14:00'", arrow.Timestamp(time.Date(2024, 6, 16, 0, 30, 0, 0, time.UTC).UnixMicro()))},
 			{"col_nvarchar_special": v("N''", "")},
 			{"col_varchar_empty": v("'x'", "x")},
-		},
+		}},
 	},
 	{
 		Key: "t4",
-		Regex: "/{col_bigint,truncate[100]}/{col_datetime2,month}" +
-			"/{col_dto_edge,hour}",
-		Rows: []integration.PartitionRow{
+		Settings: testutils.StreamSettings{
+			PartitionRegex: "/{col_bigint,truncate[100]}/{col_datetime2,month}" +
+				"/{col_dto_edge,hour}",
+		},
+		Feature: integration.PartitionData{Rows: []integration.PartitionRow{
 			{"col_bigint": v("20", int64(20))},
 			{"col_datetime2": v("'2024-07-01 15:30:00.573605'", arrow.Timestamp(time.Date(2024, 7, 1, 15, 30, 0, 573605000, time.UTC).UnixNano()/int64(time.Microsecond)))},
 			{"col_dto_edge": v("'2024-06-15 10:30:00 -14:00'", arrow.Timestamp(time.Date(2024, 6, 16, 0, 30, 0, 0, time.UTC).UnixMicro()))},
-		},
+		}},
 	},
 	{
-		Key:   "t5",
-		Regex: "/{col_datetime2,day}",
-		Rows: []integration.PartitionRow{
+		Key:      "t5",
+		Settings: testutils.StreamSettings{PartitionRegex: "/{col_datetime2,day}"},
+		Feature: integration.PartitionData{Rows: []integration.PartitionRow{
 			{"col_datetime2": v("'2024-07-01 15:30:00.573605'", arrow.Timestamp(time.Date(2024, 7, 1, 15, 30, 0, 573605000, time.UTC).UnixNano()/int64(time.Microsecond)))},
-		},
+		}},
 	},
 	{
-		Key:   "t6",
-		Regex: "/{col_datetime2,hour}",
-		Rows: []integration.PartitionRow{
+		Key:      "t6",
+		Settings: testutils.StreamSettings{PartitionRegex: "/{col_datetime2,hour}"},
+		Feature: integration.PartitionData{Rows: []integration.PartitionRow{
 			{"col_datetime2": v("'2024-07-01 15:30:00.573605'", arrow.Timestamp(time.Date(2024, 7, 1, 15, 30, 0, 573605000, time.UTC).UnixNano()/int64(time.Microsecond)))},
-		},
+		}},
 	},
 }
 
@@ -183,7 +191,7 @@ const (
 func executeMSSQLSeed(ctx context.Context, t *testing.T, db *sqlx.DB, tableName, tableKey, operation string) {
 	t.Helper()
 	table := mssqlTableOf(t, tableKey)
-	rows, n := table.SeedRows(), len(table.Rows)
+	rows, n := table.SeedRows(), len(table.Feature.Rows)
 	exec := func(format string, args ...any) {
 		_, err := db.ExecContext(ctx, fmt.Sprintf(format, args...))
 		require.NoErrorf(t, err, "%s failed on %s", operation, tableName)
@@ -238,25 +246,4 @@ func executeMSSQLSeed(ctx context.Context, t *testing.T, db *sqlx.DB, tableName,
 	case integration.SeedDeleteOp:
 		exec("DELETE FROM dbo.%s WHERE %s IN (%d, %d)", tableName, mssqlRowKey, integration.SeedID, integration.SeedID+int64(n))
 	}
-}
-
-// mssqlPartitionSettings is the filter and excluded column every partition table is selected with (the partition regex is
-// each case's own). They are the settings the removed second default table carried.
-var mssqlPartitionSettings = testutils.StreamSettings{
-	ExcludedColumns: []string{"excludedColumn"},
-	FilterConfig: `{
-			"logical_operator": "And",
-			"conditions": [
-				{
-					"column": "col_decimal",
-					"operator": "<",
-					"value": 239834.89
-				},
-				{
-					"column": "created_at",
-					"operator": ">=",
-					"value": "2022-07-01T15:30:00.000+00:00"
-				}
-			]
-		}`,
 }

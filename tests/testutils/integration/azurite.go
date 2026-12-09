@@ -48,17 +48,17 @@ func (th *TestHandler) testAzureBlob(ctx context.Context, t *testing.T) error {
 	testTable := th.TableName(th.Driver)
 	client := requireAzurite(t)
 	seed := testutils.Ternary(len(th.DedupKeys) > 0, testutils.Ternary(th.UpsertAddOp != "", th.UpsertAddOp, "upsert_add"), "add").(string)
-	th.TestConfig.ExecuteQuery(ctx, t, th.TestConfig, th.Driver, "drop")
-	th.TestConfig.ExecuteQuery(ctx, t, th.TestConfig, th.Driver, "create")
-	th.TestConfig.ExecuteQuery(ctx, t, th.TestConfig, th.Driver, "clean")
-	th.TestConfig.ExecuteQuery(ctx, t, th.TestConfig, th.Driver, seed)
+	th.ExecuteQuery(ctx, t, th.TestConfig, testutils.SourceTable{Key: th.Driver}, "drop")
+	th.ExecuteQuery(ctx, t, th.TestConfig, testutils.SourceTable{Key: th.Driver}, "create")
+	th.ExecuteQuery(ctx, t, th.TestConfig, testutils.SourceTable{Key: th.Driver}, "clean")
+	th.ExecuteQuery(ctx, t, th.TestConfig, testutils.SourceTable{Key: th.Driver}, seed)
 
 	th.resetCatalog(t)
 	// This sync runs with no partition regex and no filter.
 	if err := th.selectTablesWith(th.tables(), true); err != nil {
 		return fmt.Errorf("failed to clear partition regex and filter config in streams.json: %s", err)
 	}
-	syncMode := testutils.Ternary(th.TestConfig.Driver == string(constants.Kafka), "strict_cdc", "full_refresh").(string)
+	syncMode := testutils.Ternary(th.Driver == string(constants.Kafka), "strict_cdc", "full_refresh").(string)
 	if err := updateStreamConfig(th.TestConfig, th.Namespace, testTable, syncMode, ""); err != nil {
 		return fmt.Errorf("failed to set sync mode %s: %s", syncMode, err)
 	}

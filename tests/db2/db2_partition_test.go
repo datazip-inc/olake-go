@@ -32,19 +32,21 @@ func v(sql string, expected any) integration.PartitionValue {
 var db2PartitionTables = []integration.PartitionCase{
 	{
 		Key: "t1",
-		Regex: "/{col_int,identity}/{col_bigint,identity}/{col_real,identity}" +
-			"/{col_double,identity}/{col_cursor_decimal,identity}" +
-			"/{col_bool,identity}/{col_varchar,identity}" +
-			"/{col_timestamp,identity}/{col_dec31_0,bucket[4]}" +
-			"/{col_smallint_edge,identity}/{col_int_edge,identity}" +
-			"/{col_bigint_edge,identity}/{col_dec31_31,identity}" +
-			"/{col_double_max,identity}/{col_double_tiny,identity}" +
-			"/{col_real_max,identity}" +
-			"/{col_varchar_special,identity}/{col_varchar_empty,identity}" +
-			"/{col_null_bigint,identity}/{col_null_decimal,bucket[4]}" +
-			"/{col_null_varchar,truncate[3]}/{col_null_ts,day}" +
-			"/{col_null_double,identity}/{col_null_bool,identity}",
-		Rows: []integration.PartitionRow{
+		Settings: testutils.StreamSettings{
+			PartitionRegex: "/{col_int,identity}/{col_bigint,identity}/{col_real,identity}" +
+				"/{col_double,identity}/{col_cursor_decimal,identity}" +
+				"/{col_bool,identity}/{col_varchar,identity}" +
+				"/{col_timestamp,identity}/{col_dec31_0,bucket[4]}" +
+				"/{col_smallint_edge,identity}/{col_int_edge,identity}" +
+				"/{col_bigint_edge,identity}/{col_dec31_31,identity}" +
+				"/{col_double_max,identity}/{col_double_tiny,identity}" +
+				"/{col_real_max,identity}" +
+				"/{col_varchar_special,identity}/{col_varchar_empty,identity}" +
+				"/{col_null_bigint,identity}/{col_null_decimal,bucket[4]}" +
+				"/{col_null_varchar,truncate[3]}/{col_null_ts,day}" +
+				"/{col_null_double,identity}/{col_null_bool,identity}",
+		},
+		Feature: integration.PartitionData{Rows: []integration.PartitionRow{
 			{"col_int": v("-1", int32(-1))},
 			{"col_bigint": v("-123456789", int64(-123456789))},
 			{"col_real": v("0.5", float32(0.5))},
@@ -69,17 +71,19 @@ var db2PartitionTables = []integration.PartitionCase{
 			{"col_null_ts": v(`TIMESTAMP('2024-01-01-00.00.00.000000')`, arrow.Timestamp(time.Date(2024, 1, 1, 0, 0, 0, 0, time.UTC).UnixMicro()))},
 			{"col_null_double": v("1.5", float64(1.5))},
 			{"col_null_bool": v("FALSE", false)},
-		},
+		}},
 	},
 	{
 		Key: "t2",
-		Regex: "/{col_int,bucket[4]}/{col_bigint,bucket[4]}" +
-			"/{col_cursor_decimal,bucket[4]}/{col_varchar,bucket[8]}" +
-			"/{col_timestamp,bucket[4]}/{col_smallint_edge,bucket[4]}" +
-			"/{col_int_edge,bucket[4]}/{col_bigint_edge,bucket[8]}" +
-			"/{col_dec31_31,bucket[4]}" +
-			"/{col_varchar_special,bucket[8]}/{col_varchar_empty,bucket[8]}",
-		Rows: []integration.PartitionRow{
+		Settings: testutils.StreamSettings{
+			PartitionRegex: "/{col_int,bucket[4]}/{col_bigint,bucket[4]}" +
+				"/{col_cursor_decimal,bucket[4]}/{col_varchar,bucket[8]}" +
+				"/{col_timestamp,bucket[4]}/{col_smallint_edge,bucket[4]}" +
+				"/{col_int_edge,bucket[4]}/{col_bigint_edge,bucket[8]}" +
+				"/{col_dec31_31,bucket[4]}" +
+				"/{col_varchar_special,bucket[8]}/{col_varchar_empty,bucket[8]}",
+		},
+		Feature: integration.PartitionData{Rows: []integration.PartitionRow{
 			{"col_int": v("-1", int32(-1))},
 			{"col_bigint": v("-123456789", int64(-123456789))},
 			{"col_cursor_decimal": v("9", nil)},
@@ -91,17 +95,19 @@ var db2PartitionTables = []integration.PartitionCase{
 			{"col_dec31_31": v("CAST('-.9999999999999999999999999999999' AS DECIMAL(31, 31))", testutils.Decimal("-0.9999999999999999999999999999999"))},
 			{"col_varchar_special": v(`''`, "")},
 			{"col_varchar_empty": v("'x'", "x")},
-		},
+		}},
 	},
 	{
 		Key: "t3",
-		Regex: "/{col_int,truncate[10]}/{col_bigint,bucket[8]}" +
-			"/{col_cursor_decimal,truncate[50]}/{col_varchar,truncate[3]}" +
-			"/{col_timestamp,year}/{col_smallint_edge,truncate[10]}" +
-			"/{col_int_edge,truncate[10]}/{col_bigint_edge,truncate[100]}" +
-			"/{col_varchar_special,truncate[3]}" +
-			"/{col_varchar_empty,truncate[3]}",
-		Rows: []integration.PartitionRow{
+		Settings: testutils.StreamSettings{
+			PartitionRegex: "/{col_int,truncate[10]}/{col_bigint,bucket[8]}" +
+				"/{col_cursor_decimal,truncate[50]}/{col_varchar,truncate[3]}" +
+				"/{col_timestamp,year}/{col_smallint_edge,truncate[10]}" +
+				"/{col_int_edge,truncate[10]}/{col_bigint_edge,truncate[100]}" +
+				"/{col_varchar_special,truncate[3]}" +
+				"/{col_varchar_empty,truncate[3]}",
+		},
+		Feature: integration.PartitionData{Rows: []integration.PartitionRow{
 			{"col_int": v("-1", int32(-1))},
 			{"col_bigint": v("-123456789", int64(-123456789))},
 			{"col_cursor_decimal": v("9", nil)},
@@ -112,29 +118,29 @@ var db2PartitionTables = []integration.PartitionCase{
 			{"col_bigint_edge": v("9223372036854775807", int64(9223372036854775807))},
 			{"col_varchar_special": v(`''`, "")},
 			{"col_varchar_empty": v("'x'", "x")},
-		},
+		}},
 	},
 	{
-		Key:   "t4",
-		Regex: "/{col_bigint,truncate[100]}/{col_timestamp,month}",
-		Rows: []integration.PartitionRow{
+		Key:      "t4",
+		Settings: testutils.StreamSettings{PartitionRegex: "/{col_bigint,truncate[100]}/{col_timestamp,month}"},
+		Feature: integration.PartitionData{Rows: []integration.PartitionRow{
 			{"col_bigint": v("-123456789", int64(-123456789))},
 			{"col_timestamp": v("TIMESTAMP('2024-01-01-11.00.00.000000')", arrow.Timestamp(time.Date(2024, 1, 1, 11, 0, 0, 0, time.UTC).UnixMicro()))},
-		},
+		}},
 	},
 	{
-		Key:   "t5",
-		Regex: "/{col_timestamp,day}",
-		Rows: []integration.PartitionRow{
+		Key:      "t5",
+		Settings: testutils.StreamSettings{PartitionRegex: "/{col_timestamp,day}"},
+		Feature: integration.PartitionData{Rows: []integration.PartitionRow{
 			{"col_timestamp": v("TIMESTAMP('2024-01-01-11.00.00.000000')", arrow.Timestamp(time.Date(2024, 1, 1, 11, 0, 0, 0, time.UTC).UnixMicro()))},
-		},
+		}},
 	},
 	{
-		Key:   "t6",
-		Regex: "/{col_timestamp,hour}",
-		Rows: []integration.PartitionRow{
+		Key:      "t6",
+		Settings: testutils.StreamSettings{PartitionRegex: "/{col_timestamp,hour}"},
+		Feature: integration.PartitionData{Rows: []integration.PartitionRow{
 			{"col_timestamp": v("TIMESTAMP('2024-01-01-11.00.00.000000')", arrow.Timestamp(time.Date(2024, 1, 1, 11, 0, 0, 0, time.UTC).UnixMicro()))},
-		},
+		}},
 	},
 }
 
@@ -168,7 +174,7 @@ const (
 func executeDB2Seed(ctx context.Context, t *testing.T, db *sqlx.DB, tableName, tableKey, operation string) {
 	t.Helper()
 	table := db2TableOf(t, tableKey)
-	rows, n := table.SeedRows(), len(table.Rows)
+	rows, n := table.SeedRows(), len(table.Feature.Rows)
 	run := func(format string, args ...any) {
 		require.NoErrorf(t, exec(ctx, db, fmt.Sprintf(format, args...)), "%s failed on %s", operation, tableName)
 	}
@@ -217,25 +223,4 @@ func executeDB2Seed(ctx context.Context, t *testing.T, db *sqlx.DB, tableName, t
 	case integration.SeedDeleteOp:
 		run("DELETE FROM %s WHERE %s IN (%d, %d)", tableName, db2RowKey, integration.SeedID, integration.SeedID+int64(n))
 	}
-}
-
-// db2PartitionSettings is the filter and excluded column every partition table is selected with (the partition regex is
-// each case's own). They are the settings the removed second default table carried.
-var db2PartitionSettings = testutils.StreamSettings{
-	ExcludedColumns: []string{"EXCLUDEDCOLUMN"},
-	FilterConfig: `{
-			"logical_operator": "And",
-			"conditions": [
-				{
-					"column": "COL_DOUBLE",
-					"operator": "<",
-					"value": 239834.89
-				},
-				{
-					"column": "COL_TIMESTAMP",
-					"operator": ">=",
-					"value": "2022-07-01T15:30:00.000+00:00"
-				}
-			]
-		}`,
 }

@@ -65,8 +65,8 @@ func (th *TestHandler) testParquetRolling(ctx context.Context, t *testing.T) err
 	}
 
 	// Swap the handful of datatype rows for a bulk payload. Both destinations read this seed.
-	th.TestConfig.ExecuteQuery(ctx, t, th.TestConfig, th.Driver, "clean")
-	th.TestConfig.ExecuteQuery(ctx, t, th.TestConfig, th.Driver, "rolling_seed")
+	th.ExecuteQuery(ctx, t, th.TestConfig, testutils.SourceTable{Key: th.Driver}, "clean")
+	th.ExecuteQuery(ctx, t, th.TestConfig, testutils.SourceTable{Key: th.Driver}, "rolling_seed")
 
 	if err := th.rollToMinIO(ctx, t, testTable); err != nil {
 		return err
@@ -76,11 +76,11 @@ func (th *TestHandler) testParquetRolling(ctx context.Context, t *testing.T) err
 
 // rollToMinIO wipes the table prefix, full-refreshes into MinIO, and checks the rolled files.
 func (th *TestHandler) rollToMinIO(ctx context.Context, t *testing.T, testTable string) error {
-	if err := testutils.DeleteParquetTable(t, th.TestConfig.DestinationDB, testTable); err != nil {
+	if err := testutils.DeleteParquetTable(t, th.DestinationDB, testTable); err != nil {
 		return fmt.Errorf("failed to reset parquet table before rolling sync: %s", err)
 	}
 	defer func() {
-		if err := testutils.DeleteParquetTable(t, th.TestConfig.DestinationDB, testTable); err != nil {
+		if err := testutils.DeleteParquetTable(t, th.DestinationDB, testTable); err != nil {
 			t.Logf("cleanup: failed to reset parquet table: %v", err)
 		}
 	}()
@@ -96,7 +96,7 @@ func (th *TestHandler) rollToMinIO(ctx context.Context, t *testing.T, testTable 
 // The roll threshold comes from max_file_size_mb on parquet_azure_destination.json.
 func (th *TestHandler) rollToAzurite(ctx context.Context, t *testing.T, testTable string) error {
 	client := requireAzurite(t)
-	prefix := azureParquetPrefix(th.TestConfig.DestinationDB, testTable)
+	prefix := azureParquetPrefix(th.DestinationDB, testTable)
 	if err := deleteAzureParquetPrefix(ctx, client, prefix); err != nil {
 		return fmt.Errorf("failed to reset azurite prefix before rolling sync: %w", err)
 	}
@@ -128,7 +128,7 @@ func (th *TestHandler) readMinIORolledFiles(t *testing.T, table string) []rolled
 
 	client, err := testutils.NewMinIOClient()
 	require.NoError(t, err)
-	objects, err := testutils.ListParquetObjects(ctx, client, th.TestConfig.DestinationDB, table)
+	objects, err := testutils.ListParquetObjects(ctx, client, th.DestinationDB, table)
 	require.NoError(t, err, "failed to list rolled parquet files")
 
 	files := make([]rolledParquetFile, 0, len(objects))
@@ -148,7 +148,7 @@ func (th *TestHandler) readAzuriteRolledFiles(t *testing.T, table string) []roll
 	ctx := t.Context()
 
 	client := requireAzurite(t)
-	objects, err := listAzureParquetBlobs(ctx, client, th.TestConfig.DestinationDB, table)
+	objects, err := listAzureParquetBlobs(ctx, client, th.DestinationDB, table)
 	require.NoError(t, err, "failed to list rolled azure parquet files")
 
 	files := make([]rolledParquetFile, 0, len(objects))

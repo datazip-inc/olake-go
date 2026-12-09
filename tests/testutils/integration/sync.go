@@ -60,7 +60,7 @@ func (th *TestHandler) TestSync(t *testing.T) {
 		return
 	}
 	for _, spec := range th.tables() {
-		th.TestConfig.ExecuteQuery(ctx, t, th.TestConfig, spec.Key, "drop")
+		th.ExecuteQuery(ctx, t, th.TestConfig, testutils.SourceTable{Key: spec.Key, PrimaryKey: spec.Settings.PrimaryKey}, "drop")
 	}
 	t.Logf("%s sync test cleanup", th.Driver)
 }
@@ -74,9 +74,9 @@ func (th *TestHandler) TestCommonSync(t *testing.T) {
 	// 1. Query on test table; drop first so an aborted run's leftovers cannot survive
 	// the CREATE IF NOT EXISTS
 	for _, spec := range th.tables() {
-		th.TestConfig.ExecuteQuery(ctx, t, th.TestConfig, spec.Key, "drop")
-		th.TestConfig.ExecuteQuery(ctx, t, th.TestConfig, spec.Key, "create")
-		th.TestConfig.ExecuteQuery(ctx, t, th.TestConfig, spec.Key, "clean")
+		th.ExecuteQuery(ctx, t, th.TestConfig, testutils.SourceTable{Key: spec.Key, PrimaryKey: spec.Settings.PrimaryKey}, "drop")
+		th.ExecuteQuery(ctx, t, th.TestConfig, testutils.SourceTable{Key: spec.Key, PrimaryKey: spec.Settings.PrimaryKey}, "create")
+		th.ExecuteQuery(ctx, t, th.TestConfig, testutils.SourceTable{Key: spec.Key, PrimaryKey: spec.Settings.PrimaryKey}, "clean")
 		th.runSourceOperation(ctx, t, spec, testutils.Ternary(len(th.DedupKeys) > 0, testutils.Ternary(th.UpsertAddOp != "", th.UpsertAddOp, "upsert_add"), "add").(string))
 	}
 
@@ -185,7 +185,7 @@ func (th *TestHandler) IcebergFullLoadAndCDC(
 		},
 	}
 
-	testCases := testutils.Ternary(th.TestConfig.Driver == string(constants.Kafka), kafkaTestCases, dbTestCases).([]syncTestCase)
+	testCases := testutils.Ternary(th.Driver == string(constants.Kafka), kafkaTestCases, dbTestCases).([]syncTestCase)
 	if len(th.DedupKeys) > 0 {
 		updateOp := "upsert_update"
 		if th.UpsertUpdateOp != "" {
@@ -226,7 +226,7 @@ func (th *TestHandler) IcebergFullLoadAndCDC(
 		if scenario.runCase(t, tc.name, func(t *testing.T) {
 			// schema evolution
 			if tc.operation == "update" {
-				if !th.TestConfig.SkipSchemaEvolution {
+				if !th.SkipSchemaEvolution {
 					for _, spec := range scenario.active() {
 						th.runSourceOperation(ctx, t, spec, "evolve-schema")
 					}
@@ -254,7 +254,7 @@ func (th *TestHandler) IcebergFullLoadAndCDC(
 	t.Log("Iceberg Full load + CDC tests completed successfully")
 
 	if testutils.KeepTestData() {
-		t.Logf("keeping %s source data (%s) is set", th.TestConfig.Driver, testutils.KeepTestDataEnvVar)
+		t.Logf("keeping %s source data (%s) is set", th.Driver, testutils.KeepTestDataEnvVar)
 		return nil
 	}
 	// Drop the Iceberg table after all tests are finished
@@ -272,7 +272,7 @@ func (th *TestHandler) ParquetFullLoadAndCDC(
 
 	th.resetTable(ctx, t)
 	for _, spec := range th.tables() {
-		if err := testutils.DeleteParquetTable(t, th.TestConfig.DestinationDB, th.TestConfig.TableName(spec.Key)); err != nil {
+		if err := testutils.DeleteParquetTable(t, th.DestinationDB, th.TableName(spec.Key)); err != nil {
 			return fmt.Errorf("failed to reset parquet table: %s", err)
 		}
 	}
@@ -325,7 +325,7 @@ func (th *TestHandler) ParquetFullLoadAndCDC(
 		},
 	}
 
-	testCases := testutils.Ternary(th.TestConfig.Driver == string(constants.Kafka), kafkaTestCases, dbTestCases).([]syncTestCase)
+	testCases := testutils.Ternary(th.Driver == string(constants.Kafka), kafkaTestCases, dbTestCases).([]syncTestCase)
 	if len(th.DedupKeys) > 0 {
 		updateOp := "upsert_update"
 		if th.UpsertUpdateOp != "" {
@@ -365,7 +365,7 @@ func (th *TestHandler) ParquetFullLoadAndCDC(
 		if scenario.runCase(t, tc.name, func(t *testing.T) {
 			// schema evolution
 			if tc.operation == "update" {
-				if !th.TestConfig.SkipSchemaEvolution {
+				if !th.SkipSchemaEvolution {
 					for _, spec := range scenario.active() {
 						th.runSourceOperation(ctx, t, spec, "evolve-schema")
 					}
@@ -373,7 +373,7 @@ func (th *TestHandler) ParquetFullLoadAndCDC(
 			}
 
 			for _, spec := range scenario.active() {
-				if err := testutils.DeleteParquetFiles(t, th.TestConfig.DestinationDB, th.TestConfig.TableName(spec.Key)); err != nil {
+				if err := testutils.DeleteParquetFiles(t, th.DestinationDB, th.TableName(spec.Key)); err != nil {
 					t.Fatalf("Failed to delete parquet files before %s: %v", tc.name, err)
 				}
 			}
@@ -412,7 +412,7 @@ func (th *TestHandler) IcebergFullLoadAndIncremental(
 
 	// Patch the catalog: set sync_mode = incremental, cursor_field = "id"
 	for _, spec := range th.tables() {
-		if err := updateStreamConfig(th.TestConfig, th.TestConfig.Namespace, th.TestConfig.TableName(spec.Key), "incremental", th.TestConfig.CursorField); err != nil {
+		if err := updateStreamConfig(th.TestConfig, th.Namespace, th.TableName(spec.Key), "incremental", spec.Settings.CursorField); err != nil {
 			return fmt.Errorf("failed to patch the catalog for incremental: %s", err)
 		}
 	}
@@ -449,7 +449,7 @@ func (th *TestHandler) IcebergFullLoadAndIncremental(
 		if scenario.runCase(t, tc.name, func(t *testing.T) {
 			// schema evolution
 			if tc.operation == "update" {
-				if !th.TestConfig.SkipSchemaEvolution {
+				if !th.SkipSchemaEvolution {
 					for _, spec := range scenario.active() {
 						th.runSourceOperation(ctx, t, spec, "evolve-schema")
 					}
@@ -480,7 +480,7 @@ func (th *TestHandler) IcebergFullLoadAndIncremental(
 	t.Log("Iceberg Full load + Incremental tests completed successfully")
 
 	if testutils.KeepTestData() {
-		t.Logf("keeping %s source data (%s) is set", th.TestConfig.Driver, testutils.KeepTestDataEnvVar)
+		t.Logf("keeping %s source data (%s) is set", th.Driver, testutils.KeepTestDataEnvVar)
 		return nil
 	}
 	th.dropIcebergTables(t)
@@ -497,14 +497,14 @@ func (th *TestHandler) ParquetFullLoadAndIncremental(
 
 	th.resetTable(ctx, t)
 	for _, spec := range th.tables() {
-		if err := testutils.DeleteParquetTable(t, th.TestConfig.DestinationDB, th.TestConfig.TableName(spec.Key)); err != nil {
+		if err := testutils.DeleteParquetTable(t, th.DestinationDB, th.TableName(spec.Key)); err != nil {
 			return fmt.Errorf("failed to reset parquet table: %s", err)
 		}
 	}
 
 	// Patch the catalog: set sync_mode = incremental, cursor_field = "id"
 	for _, spec := range th.tables() {
-		if err := updateStreamConfig(th.TestConfig, th.TestConfig.Namespace, th.TestConfig.TableName(spec.Key), "incremental", th.TestConfig.CursorField); err != nil {
+		if err := updateStreamConfig(th.TestConfig, th.Namespace, th.TableName(spec.Key), "incremental", spec.Settings.CursorField); err != nil {
 			return fmt.Errorf("failed to patch the catalog for incremental: %s", err)
 		}
 	}
@@ -541,7 +541,7 @@ func (th *TestHandler) ParquetFullLoadAndIncremental(
 		if scenario.runCase(t, tc.name, func(t *testing.T) {
 			// schema evolution
 			if tc.operation == "update" {
-				if !th.TestConfig.SkipSchemaEvolution {
+				if !th.SkipSchemaEvolution {
 					for _, spec := range scenario.active() {
 						th.runSourceOperation(ctx, t, spec, "evolve-schema")
 					}
@@ -549,7 +549,7 @@ func (th *TestHandler) ParquetFullLoadAndIncremental(
 			}
 
 			for _, spec := range scenario.active() {
-				if err := testutils.DeleteParquetFiles(t, th.TestConfig.DestinationDB, th.TestConfig.TableName(spec.Key)); err != nil {
+				if err := testutils.DeleteParquetFiles(t, th.DestinationDB, th.TableName(spec.Key)); err != nil {
 					t.Fatalf("Failed to delete parquet files before %s: %v", tc.name, err)
 				}
 			}

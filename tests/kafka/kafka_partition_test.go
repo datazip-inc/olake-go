@@ -105,7 +105,7 @@ func seeded(seed map[string]integration.PartitionValue, cases []integration.Part
 			if !ok {
 				panic(fmt.Sprintf("kafka partition case %q partitions on %s, which has no seeded value", partitionCase.Key, column))
 			}
-			cases[i].Rows = append(cases[i].Rows, integration.PartitionRow{column: value})
+			cases[i].Feature.Rows = append(cases[i].Feature.Rows, integration.PartitionRow{column: value})
 		}
 	}
 	return cases
@@ -121,79 +121,93 @@ func seeded(seed map[string]integration.PartitionValue, cases []integration.Part
 var kafkaJSONPartitionCases = seeded(kafkaJSONSeed, []integration.PartitionCase{
 	{
 		Key: "t1",
-		Regex: "/{int_value,identity}/{float_value,identity}/{boolean,identity}" +
-			"/{timestamp_value,identity}/{string_value,identity}" +
-			"/{int_edge,identity}/{int_zero,identity}/{float_max,identity}" +
-			"/{float_tiny,identity}/{float_negzero,identity}" +
-			"/{string_empty,identity}/{string_special,identity}" +
-			"/{ts_far,identity}/{ts_offset,day}",
+		Settings: testutils.StreamSettings{
+			PartitionRegex: "/{int_value,identity}/{float_value,identity}/{boolean,identity}" +
+				"/{timestamp_value,identity}/{string_value,identity}" +
+				"/{int_edge,identity}/{int_zero,identity}/{float_max,identity}" +
+				"/{float_tiny,identity}/{float_negzero,identity}" +
+				"/{string_empty,identity}/{string_special,identity}" +
+				"/{ts_far,identity}/{ts_offset,day}",
+		},
 	},
 	{
 		Key: "t2",
-		Regex: "/{int_value,bucket[4]}/{timestamp_value,bucket[4]}" +
-			"/{string_value,bucket[8]}/{int_edge,bucket[8]}" +
-			"/{int_zero,bucket[8]}/{string_empty,bucket[8]}" +
-			"/{string_special,bucket[8]}/{ts_far,bucket[4]}/{ts_offset,hour}",
+		Settings: testutils.StreamSettings{
+			PartitionRegex: "/{int_value,bucket[4]}/{timestamp_value,bucket[4]}" +
+				"/{string_value,bucket[8]}/{int_edge,bucket[8]}" +
+				"/{int_zero,bucket[8]}/{string_empty,bucket[8]}" +
+				"/{string_special,bucket[8]}/{ts_far,bucket[4]}/{ts_offset,hour}",
+		},
 	},
 	{
 		Key: "t3",
-		Regex: "/{int_value,bucket[8]}/{timestamp_value,year}" +
-			"/{string_value,truncate[3]}/{int_edge,truncate[100]}" +
-			"/{int_zero,truncate[100]}/{string_empty,truncate[3]}" +
-			"/{string_special,truncate[3]}/{ts_far,year}",
+		Settings: testutils.StreamSettings{
+			PartitionRegex: "/{int_value,bucket[8]}/{timestamp_value,year}" +
+				"/{string_value,truncate[3]}/{int_edge,truncate[100]}" +
+				"/{int_zero,truncate[100]}/{string_empty,truncate[3]}" +
+				"/{string_special,truncate[3]}/{ts_far,year}",
+		},
 	},
 	{
 		Key: "t4",
-		Regex: "/{int_value,truncate[100]}/{timestamp_value,month}" +
-			"/{ts_far,month}",
+		Settings: testutils.StreamSettings{
+			PartitionRegex: "/{int_value,truncate[100]}/{timestamp_value,month}" +
+				"/{ts_far,month}",
+		},
 	},
 	{
-		Key:   "t5",
-		Regex: "/{timestamp_value,day}",
+		Key:      "t5",
+		Settings: testutils.StreamSettings{PartitionRegex: "/{timestamp_value,day}"},
 	},
 	{
-		Key:   "t6",
-		Regex: "/{timestamp_value,hour}",
+		Key:      "t6",
+		Settings: testutils.StreamSettings{PartitionRegex: "/{timestamp_value,hour}"},
 	},
 })
 
 var kafkaAvroPartitionCases = seeded(kafkaAvroSeed, []integration.PartitionCase{
 	{
 		Key: "t1",
-		Regex: "/{int32_value,identity}/{int64_value,identity}" +
-			"/{float32_value,identity}/{float64_value,identity}" +
-			"/{boolean,identity}/{timestamp_value,identity}" +
-			"/{string_value,identity}/{int32_edge,identity}" +
-			"/{int64_edge,identity}/{float32_max,identity}" +
-			"/{float32_tiny,identity}/{float64_max,identity}" +
-			"/{float64_tiny,identity}/{float64_negzero,identity}" +
-			"/{string_empty,identity}/{string_special,identity}",
+		Settings: testutils.StreamSettings{
+			PartitionRegex: "/{int32_value,identity}/{int64_value,identity}" +
+				"/{float32_value,identity}/{float64_value,identity}" +
+				"/{boolean,identity}/{timestamp_value,identity}" +
+				"/{string_value,identity}/{int32_edge,identity}" +
+				"/{int64_edge,identity}/{float32_max,identity}" +
+				"/{float32_tiny,identity}/{float64_max,identity}" +
+				"/{float64_tiny,identity}/{float64_negzero,identity}" +
+				"/{string_empty,identity}/{string_special,identity}",
+		},
 	},
 	{
 		Key: "t2",
-		Regex: "/{int32_value,bucket[4]}/{int64_value,bucket[4]}" +
-			"/{timestamp_value,bucket[4]}/{string_value,bucket[8]}" +
-			"/{int32_edge,bucket[4]}/{int64_edge,bucket[8]}" +
-			"/{string_empty,bucket[8]}/{string_special,bucket[8]}",
+		Settings: testutils.StreamSettings{
+			PartitionRegex: "/{int32_value,bucket[4]}/{int64_value,bucket[4]}" +
+				"/{timestamp_value,bucket[4]}/{string_value,bucket[8]}" +
+				"/{int32_edge,bucket[4]}/{int64_edge,bucket[8]}" +
+				"/{string_empty,bucket[8]}/{string_special,bucket[8]}",
+		},
 	},
 	{
 		Key: "t3",
-		Regex: "/{int32_value,truncate[10]}/{int64_value,bucket[8]}" +
-			"/{timestamp_value,year}/{string_value,truncate[3]}" +
-			"/{int32_edge,truncate[10]}/{int64_edge,truncate[100]}" +
-			"/{string_empty,truncate[3]}/{string_special,truncate[3]}",
+		Settings: testutils.StreamSettings{
+			PartitionRegex: "/{int32_value,truncate[10]}/{int64_value,bucket[8]}" +
+				"/{timestamp_value,year}/{string_value,truncate[3]}" +
+				"/{int32_edge,truncate[10]}/{int64_edge,truncate[100]}" +
+				"/{string_empty,truncate[3]}/{string_special,truncate[3]}",
+		},
 	},
 	{
-		Key:   "t4",
-		Regex: "/{int64_value,truncate[100]}/{timestamp_value,month}",
+		Key:      "t4",
+		Settings: testutils.StreamSettings{PartitionRegex: "/{int64_value,truncate[100]}/{timestamp_value,month}"},
 	},
 	{
-		Key:   "t5",
-		Regex: "/{timestamp_value,day}",
+		Key:      "t5",
+		Settings: testutils.StreamSettings{PartitionRegex: "/{timestamp_value,day}"},
 	},
 	{
-		Key:   "t6",
-		Regex: "/{timestamp_value,hour}",
+		Key:      "t6",
+		Settings: testutils.StreamSettings{PartitionRegex: "/{timestamp_value,hour}"},
 	},
 })
 

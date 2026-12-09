@@ -47,7 +47,7 @@ func execCDCMetadata(ctx context.Context, t *testing.T, db *sqlx.DB, query strin
 	return err
 }
 
-func ExecuteQuery(ctx context.Context, t *testing.T, conf *testutils.TestConfig, tableKey, operation string) {
+func ExecuteQuery(ctx context.Context, t *testing.T, conf *testutils.TestConfig, table testutils.SourceTable, operation string) {
 	t.Helper()
 
 	// The suite picks the database, not just the table: separate tables still race on DDL like
@@ -72,7 +72,7 @@ func ExecuteQuery(ctx context.Context, t *testing.T, conf *testutils.TestConfig,
 	}()
 
 	// integration test uses only one stream for testing
-	integrationTestTable := conf.TableName(tableKey)
+	integrationTestTable := conf.TableName(table.Key)
 
 	// A capture instance is SQL Server’s logical CDC stream for a table.
 	captureInstance := fmt.Sprintf("dbo_%s", integrationTestTable)
@@ -263,10 +263,10 @@ func ExecuteQuery(ctx context.Context, t *testing.T, conf *testutils.TestConfig,
 	case integration.SeedAddOp:
 		// the partition tables' add: the base rows, then their own rows
 		insertTestData(ctx, t, db, integrationTestTable, "varchar_val")
-		executeMSSQLSeed(ctx, t, db, integrationTestTable, tableKey, operation)
+		executeMSSQLSeed(ctx, t, db, integrationTestTable, table.Key, operation)
 
 	case integration.SeedInsertOp, integration.SeedUpdateOp, integration.SeedDeleteOp:
-		executeMSSQLSeed(ctx, t, db, integrationTestTable, tableKey, operation)
+		executeMSSQLSeed(ctx, t, db, integrationTestTable, table.Key, operation)
 	case "insert":
 		insertCDCRows(ctx, t, db, integrationTestTable, "varchar_val")
 

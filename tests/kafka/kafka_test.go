@@ -18,22 +18,33 @@ type kafkaFormat struct {
 	// destinationSchema is the format's destination column types, which the compatibility suite
 	// resolves its type-keyed rules against.
 	destinationSchema map[string]string
+	// streamSettings are the format's topic settings, which the compatibility suite selects the
+	// topic with.
+	streamSettings func() testutils.StreamSettings
 }
 
 var kafkaFormats = []kafkaFormat{
-	{name: "JSON-Format", newTestHandler: kafkaJSONBaseConfig, destinationSchema: KafkaToDestinationJSONSchema},
-	{name: "AVRO-Format", newTestHandler: kafkaAvroBaseConfig, destinationSchema: KafkaToDestinationAvroSchema},
+	{name: "JSON-Format", newTestHandler: kafkaJSONBaseConfig, destinationSchema: KafkaToDestinationJSONSchema, streamSettings: kafkaJSONStreamSettings},
+	{name: "AVRO-Format", newTestHandler: kafkaAvroBaseConfig, destinationSchema: KafkaToDestinationAvroSchema, streamSettings: kafkaAvroStreamSettings},
 }
 
-// kafkaJSONTestConfig builds the config every kafka JSON suite shares: the source, the namespace and the stream settings.
+// kafkaJSONTestConfig builds the config every kafka JSON suite shares: the source and the namespace.
 func kafkaJSONTestConfig(t *testing.T, opts ...testutils.TestConfigOption) *testutils.TestConfig {
 	cfg, err := testutils.NewTestConfig(t, constants.Kafka, "topics", ExecuteQueryJSON,
 		append([]testutils.TestConfigOption{testutils.WithDataFormat("json")}, opts...)...)
 	require.NoError(t, err, "failed to build the test config")
-	cfg.PartitionRegex = "/{int_value,identity}"
-	cfg.ColumnToExclude = "col_excluded"
 	cfg.SkipSchemaEvolution = true
-	cfg.FilterConfig = `{
+
+	return cfg
+}
+
+// kafkaJSONStreamSettings are the stream settings of the driver-named topic: its partition regex,
+// excluded column and filter. Kafka has no cursor. It builds a new value on every call.
+func kafkaJSONStreamSettings() testutils.StreamSettings {
+	return testutils.StreamSettings{
+		PartitionRegex:  "/{int_value,identity}",
+		ExcludedColumns: []string{"col_excluded"},
+		FilterConfig: `{
 			"logical_operator": "And",
 			"conditions": [
 				{
@@ -47,9 +58,8 @@ func kafkaJSONTestConfig(t *testing.T, opts ...testutils.TestConfigOption) *test
 					"value": 100.00
 				}
 			]
-		}`
-
-	return cfg
+		}`,
+	}
 }
 
 // kafkaJSONTables lists the tables of the Kafka JSON catalog templates. The driver-named key is the first table; add a
@@ -58,6 +68,7 @@ func kafkaJSONTestConfig(t *testing.T, opts ...testutils.TestConfigOption) *test
 func kafkaJSONTables() map[string]*integration.TableSpec {
 	return map[string]*integration.TableSpec{
 		"kafka": {
+			Settings:                         kafkaJSONStreamSettings(),
 			ExpectedData:                     integration.Row(ExpectedKafkaJSONData),
 			ExpectedUpdatedData:              integration.Row(ExpectedKafkaUpdatedJSONData),
 			DestinationDataTypeSchema:        KafkaToDestinationJSONSchema,
@@ -74,15 +85,23 @@ func kafkaJSONBaseConfig(t *testing.T, opts ...testutils.TestConfigOption) *inte
 	return cfg
 }
 
-// kafkaAvroTestConfig builds the config every kafka Avro suite shares: the source, the namespace and the stream settings.
+// kafkaAvroTestConfig builds the config every kafka Avro suite shares: the source and the namespace.
 func kafkaAvroTestConfig(t *testing.T, opts ...testutils.TestConfigOption) *testutils.TestConfig {
 	cfg, err := testutils.NewTestConfig(t, constants.Kafka, "topics", ExecuteQueryAvro,
 		append([]testutils.TestConfigOption{testutils.WithDataFormat("avro")}, opts...)...)
 	require.NoError(t, err, "failed to build the test config")
-	cfg.PartitionRegex = "/{int64_value,identity}"
-	cfg.ColumnToExclude = "col_excluded"
 	cfg.SkipSchemaEvolution = true
-	cfg.FilterConfig = `{
+
+	return cfg
+}
+
+// kafkaAvroStreamSettings are the stream settings of the driver-named topic: its partition regex,
+// excluded column and filter. Kafka has no cursor. It builds a new value on every call.
+func kafkaAvroStreamSettings() testutils.StreamSettings {
+	return testutils.StreamSettings{
+		PartitionRegex:  "/{int64_value,identity}",
+		ExcludedColumns: []string{"col_excluded"},
+		FilterConfig: `{
 			"logical_operator": "And",
 			"conditions": [
 				{
@@ -96,9 +115,8 @@ func kafkaAvroTestConfig(t *testing.T, opts ...testutils.TestConfigOption) *test
 					"value": 100.00
 				}
 			]
-		}`
-
-	return cfg
+		}`,
+	}
 }
 
 // kafkaAvroTables lists the tables of the Kafka Avro catalog templates. The driver-named key is the first table; add a
@@ -107,6 +125,7 @@ func kafkaAvroTestConfig(t *testing.T, opts ...testutils.TestConfigOption) *test
 func kafkaAvroTables() map[string]*integration.TableSpec {
 	return map[string]*integration.TableSpec{
 		"kafka": {
+			Settings:                         kafkaAvroStreamSettings(),
 			ExpectedData:                     integration.Row(ExpectedKafkaAvroData),
 			ExpectedUpdatedData:              integration.Row(ExpectedKafkaUpdatedAvroData),
 			DestinationDataTypeSchema:        KafkaToDestinationAvroSchema,
@@ -162,6 +181,7 @@ func TestKafkaCompatibility(t *testing.T) {
 				NewConfig: func(t *testing.T, version string) *testutils.TestConfig {
 					return format.newTestHandler(t, testutils.WithDriverVersion(version)).TestConfig
 				},
+				Settings:          format.streamSettings(),
 				DestinationSchema: format.destinationSchema,
 				CDCColumnsSchema:  ExpectedKafkaDefaultCDCColumnsSchema,
 			}
@@ -336,13 +356,13 @@ func TestKafkaPartitionSync(t *testing.T) {
 	t.Run("JSON-Format", func(t *testing.T) {
 		t.Parallel()
 		cfg := kafkaJSONBaseConfig(t)
-		cfg.Tables[cfg.Driver].RowKey = kafkaRowKeyColumn
-		cfg.TestPartitionTablesSync(t, integration.PartitionTables(kafkaJSONPartitionSettings, kafkaJSONPartitionCases, integration.PartitionIDKey(kafkaRowKey), integration.PartitionSeedOnly()))
+		cfg.Tables["kafka"].RowKey = kafkaRowKeyColumn
+		cfg.TestTablesSync(t, integration.PartitionTables(cfg.Tables["kafka"], kafkaJSONPartitionSettings, kafkaJSONPartitionCases, integration.PartitionIDKey(kafkaRowKey), integration.PartitionSeedOnly()))
 	})
 	t.Run("AVRO-Format", func(t *testing.T) {
 		t.Parallel()
 		cfg := kafkaAvroBaseConfig(t)
-		cfg.Tables[cfg.Driver].RowKey = kafkaRowKeyColumn
-		cfg.TestPartitionTablesSync(t, integration.PartitionTables(kafkaAvroPartitionSettings, kafkaAvroPartitionCases, integration.PartitionIDKey(kafkaRowKey), integration.PartitionSeedOnly()))
+		cfg.Tables["kafka"].RowKey = kafkaRowKeyColumn
+		cfg.TestTablesSync(t, integration.PartitionTables(cfg.Tables["kafka"], kafkaAvroPartitionSettings, kafkaAvroPartitionCases, integration.PartitionIDKey(kafkaRowKey), integration.PartitionSeedOnly()))
 	})
 }

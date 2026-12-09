@@ -25,24 +25,24 @@ func (th *TestHandler) TestDiscover(t *testing.T) {
 	// alone, while every parallel suite owns a table drop-all would take with it.
 	// Every table the handler lists is seeded, because the expected catalog holds a stream for each
 	// of them and the compare below is an equality one.
-	th.TestConfig.ExecuteQuery(ctx, t, th.TestConfig, th.Driver, "drop-all")
+	th.ExecuteQuery(ctx, t, th.TestConfig, testutils.SourceTable{Key: th.Driver}, "drop-all")
 	for _, spec := range th.tables() {
-		th.TestConfig.ExecuteQuery(ctx, t, th.TestConfig, spec.Key, "create")
-		th.TestConfig.ExecuteQuery(ctx, t, th.TestConfig, spec.Key, "add")
+		th.ExecuteQuery(ctx, t, th.TestConfig, testutils.SourceTable{Key: spec.Key, PrimaryKey: spec.Settings.PrimaryKey}, "create")
+		th.ExecuteQuery(ctx, t, th.TestConfig, testutils.SourceTable{Key: spec.Key, PrimaryKey: spec.Settings.PrimaryKey}, "add")
 	}
 	// Deferred, so a failed discover still hands the parallel suites behind it a clean source.
 	defer func() {
 		if testutils.KeepTestData() {
-			t.Logf("keeping %s discover data in source as (%s) is set", th.TestConfig.Driver, testutils.KeepTestDataEnvVar)
+			t.Logf("keeping %s discover data in source as (%s) is set", th.Driver, testutils.KeepTestDataEnvVar)
 			return
 		}
 		for _, spec := range th.tables() {
-			th.TestConfig.ExecuteQuery(ctx, t, th.TestConfig, spec.Key, "drop")
+			th.ExecuteQuery(ctx, t, th.TestConfig, testutils.SourceTable{Key: spec.Key, PrimaryKey: spec.Settings.PrimaryKey}, "drop")
 		}
 	}()
 
 	// 2. Generate the expected catalog from the committed templates
-	expectedCatalog, err := th.TestConfig.RenderCatalog("expected_discover_", th.catalogTables(false)...)
+	expectedCatalog, err := th.RenderCatalog("expected_discover_", th.catalogTables(false)...)
 	require.NoError(t, err, "failed to generate the expected discover catalog")
 
 	// 3. Run discover against the driver image
@@ -54,7 +54,7 @@ func (th *TestHandler) TestDiscover(t *testing.T) {
 	verifyDiscoveredStreams(t, expectedCatalog, th.Catalog())
 
 	// 4. With preserve_toast_values on, only upsert and the update types that keep a row index (pos, dv) are offered
-	if th.TestConfig.Driver == string(constants.Postgres) {
+	if th.Driver == string(constants.Postgres) {
 		require.NoError(t, EnablePreserveToastValues(th.TestConfig), "failed enabling preserve_toast_values")
 		require.NoError(t, expectedCatalog.Edit(offerIndexUpdateTypesOnly),
 			"failed to generate the expected preserve_toast_values discover catalog")

@@ -29,14 +29,16 @@ func v(source, expected any) integration.PartitionValue {
 var mongodbPartitionTables = []integration.PartitionCase{
 	{
 		Key: "t1",
-		Regex: "/{id_int32_edge,identity}/{id_bigint,identity}" +
-			"/{id_double,identity}/{id_bool,identity}/{name_varchar,identity}" +
-			"/{id_timestamp,identity}/{id_int64_edge,identity}" +
-			"/{id_double_max,identity}/{id_double_tiny,identity}" +
-			"/{id_double_negzero,identity}/{id_string_empty,identity}" +
-			"/{id_string_special,identity}" +
-			"/{id_date_preepoch,identity}",
-		Rows: []integration.PartitionRow{
+		Settings: testutils.StreamSettings{
+			PartitionRegex: "/{id_int32_edge,identity}/{id_bigint,identity}" +
+				"/{id_double,identity}/{id_bool,identity}/{name_varchar,identity}" +
+				"/{id_timestamp,identity}/{id_int64_edge,identity}" +
+				"/{id_double_max,identity}/{id_double_tiny,identity}" +
+				"/{id_double_negzero,identity}/{id_string_empty,identity}" +
+				"/{id_string_special,identity}" +
+				"/{id_date_preepoch,identity}",
+		},
+		Feature: integration.PartitionData{Rows: []integration.PartitionRow{
 			{"id_int32_edge": v(int32(2147483647), int32(2147483647))},
 			{"id_bigint": v(int64(-123456789), int64(-123456789))},
 			{"id_double": v(0.5, 0.5)},
@@ -50,16 +52,18 @@ var mongodbPartitionTables = []integration.PartitionCase{
 			{"id_string_empty": v("x", "x")},
 			{"id_string_special": v("plain", "plain")},
 			{"id_date_preepoch": v(time.Date(2000, 2, 29, 12, 0, 0, 0, time.UTC), arrow.Timestamp(time.Date(2000, 2, 29, 12, 0, 0, 0, time.UTC).UnixMicro()))},
-		},
+		}},
 	},
 	{
 		Key: "t2",
-		Regex: "/{id_int32_edge,bucket[4]}/{id_bigint,bucket[4]}" +
-			"/{name_varchar,bucket[8]}/{id_timestamp,bucket[4]}" +
-			"/{id_int64_edge,bucket[8]}/{id_string_empty,bucket[8]}" +
-			"/{id_string_special,bucket[8]}" +
-			"/{id_date_preepoch,bucket[4]}",
-		Rows: []integration.PartitionRow{
+		Settings: testutils.StreamSettings{
+			PartitionRegex: "/{id_int32_edge,bucket[4]}/{id_bigint,bucket[4]}" +
+				"/{name_varchar,bucket[8]}/{id_timestamp,bucket[4]}" +
+				"/{id_int64_edge,bucket[8]}/{id_string_empty,bucket[8]}" +
+				"/{id_string_special,bucket[8]}" +
+				"/{id_date_preepoch,bucket[4]}",
+		},
+		Feature: integration.PartitionData{Rows: []integration.PartitionRow{
 			{"id_int32_edge": v(int32(2147483647), int32(2147483647))},
 			{"id_bigint": v(int64(-123456789), int64(-123456789))},
 			{"name_varchar": v("a", "a")},
@@ -68,15 +72,17 @@ var mongodbPartitionTables = []integration.PartitionCase{
 			{"id_string_empty": v("x", "x")},
 			{"id_string_special": v("plain", "plain")},
 			{"id_date_preepoch": v(time.Date(2000, 2, 29, 12, 0, 0, 0, time.UTC), arrow.Timestamp(time.Date(2000, 2, 29, 12, 0, 0, 0, time.UTC).UnixMicro()))},
-		},
+		}},
 	},
 	{
 		Key: "t3",
-		Regex: "/{id_int32_edge,truncate[10]}/{id_bigint,bucket[8]}" +
-			"/{name_varchar,truncate[3]}/{id_timestamp,year}" +
-			"/{id_int64_edge,truncate[100]}/{id_string_empty,truncate[3]}" +
-			"/{id_string_special,truncate[3]}/{id_date_preepoch,year}",
-		Rows: []integration.PartitionRow{
+		Settings: testutils.StreamSettings{
+			PartitionRegex: "/{id_int32_edge,truncate[10]}/{id_bigint,bucket[8]}" +
+				"/{name_varchar,truncate[3]}/{id_timestamp,year}" +
+				"/{id_int64_edge,truncate[100]}/{id_string_empty,truncate[3]}" +
+				"/{id_string_special,truncate[3]}/{id_date_preepoch,year}",
+		},
+		Feature: integration.PartitionData{Rows: []integration.PartitionRow{
 			{"id_int32_edge": v(int32(2147483647), int32(2147483647))},
 			{"id_bigint": v(int64(-123456789), int64(-123456789))},
 			{"name_varchar": v("a", "a")},
@@ -85,31 +91,33 @@ var mongodbPartitionTables = []integration.PartitionCase{
 			{"id_string_empty": v("x", "x")},
 			{"id_string_special": v("plain", "plain")},
 			{"id_date_preepoch": v(time.Date(2000, 2, 29, 12, 0, 0, 0, time.UTC), arrow.Timestamp(time.Date(2000, 2, 29, 12, 0, 0, 0, time.UTC).UnixMicro()))},
-		},
+		}},
 	},
 	{
 		Key: "t4",
-		Regex: "/{id_bigint,truncate[100]}/{id_timestamp,month}" +
-			"/{id_date_preepoch,month}",
-		Rows: []integration.PartitionRow{
+		Settings: testutils.StreamSettings{
+			PartitionRegex: "/{id_bigint,truncate[100]}/{id_timestamp,month}" +
+				"/{id_date_preepoch,month}",
+		},
+		Feature: integration.PartitionData{Rows: []integration.PartitionRow{
 			{"id_bigint": v(int64(-123456789), int64(-123456789))},
 			{"id_timestamp": v(time.Date(2024, 2, 29, 23, 59, 59, 999000000, time.UTC), arrow.Timestamp(time.Date(2024, 2, 29, 23, 59, 59, 999000000, time.UTC).UnixMicro()))},
 			{"id_date_preepoch": v(time.Date(2000, 2, 29, 12, 0, 0, 0, time.UTC), arrow.Timestamp(time.Date(2000, 2, 29, 12, 0, 0, 0, time.UTC).UnixMicro()))},
-		},
+		}},
 	},
 	{
-		Key:   "t5",
-		Regex: "/{id_timestamp,day}",
-		Rows: []integration.PartitionRow{
+		Key:      "t5",
+		Settings: testutils.StreamSettings{PartitionRegex: "/{id_timestamp,day}"},
+		Feature: integration.PartitionData{Rows: []integration.PartitionRow{
 			{"id_timestamp": v(time.Date(2024, 2, 29, 23, 59, 59, 999000000, time.UTC), arrow.Timestamp(time.Date(2024, 2, 29, 23, 59, 59, 999000000, time.UTC).UnixMicro()))},
-		},
+		}},
 	},
 	{
-		Key:   "t6",
-		Regex: "/{id_timestamp,hour}",
-		Rows: []integration.PartitionRow{
+		Key:      "t6",
+		Settings: testutils.StreamSettings{PartitionRegex: "/{id_timestamp,hour}"},
+		Feature: integration.PartitionData{Rows: []integration.PartitionRow{
 			{"id_timestamp": v(time.Date(2024, 2, 29, 23, 59, 59, 999000000, time.UTC), arrow.Timestamp(time.Date(2024, 2, 29, 23, 59, 59, 999000000, time.UTC).UnixMicro()))},
-		},
+		}},
 	},
 }
 
@@ -139,7 +147,7 @@ const (
 func executeMongoSeed(ctx context.Context, t *testing.T, collection *mongo.Collection, tableKey, operation string) {
 	t.Helper()
 	table := mongodbTableOf(t, tableKey)
-	rows, n := table.SeedRows(), len(table.Rows)
+	rows, n := table.SeedRows(), len(table.Feature.Rows)
 	// document reads the document with the key id
 	document := func(id int64) bson.M {
 		var doc bson.M
@@ -189,25 +197,4 @@ func executeMongoSeed(ctx context.Context, t *testing.T, collection *mongo.Colle
 		_, err := collection.DeleteMany(ctx, bson.M{mongodbRowKey: bson.M{"$in": bson.A{integration.SeedID, integration.SeedID + int64(n)}}})
 		require.NoError(t, err, "failed to delete the first seeded document and its twin")
 	}
-}
-
-// mongodbPartitionSettings is the filter and excluded column every partition table is selected with (the partition regex is
-// each case's own). They are the settings the removed second default table carried.
-var mongodbPartitionSettings = testutils.StreamSettings{
-	ExcludedColumns: []string{"excludedColumn"},
-	FilterConfig: `{
-			"logical_operator": "And",
-			"conditions": [
-				{
-					"column": "id_double",
-					"operator": "<",
-					"value": 239834.89
-				},
-				{
-					"column": "id_timestamp",
-					"operator": ">=",
-					"value": "2022-07-01T15:30:00.000+00:00"
-				}
-			]
-		}`,
 }

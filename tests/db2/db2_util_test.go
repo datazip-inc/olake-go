@@ -218,7 +218,7 @@ func exec(ctx context.Context, db *sqlx.DB, query string) error {
 	return err
 }
 
-func ExecuteQuery(ctx context.Context, t *testing.T, conf *testutils.TestConfig, tableKey, operation string) {
+func ExecuteQuery(ctx context.Context, t *testing.T, conf *testutils.TestConfig, table testutils.SourceTable, operation string) {
 	t.Helper()
 
 	dsn := buildDSN(conf.SourceBaseConfig)
@@ -226,7 +226,7 @@ func ExecuteQuery(ctx context.Context, t *testing.T, conf *testutils.TestConfig,
 	db := getDB(ctx, t, dsn)
 	var err error
 
-	integrationTestTable := conf.TableName(tableKey)
+	integrationTestTable := conf.TableName(table.Key)
 	excludedColumns := conf.SeedExcludedColumns
 	seedCols := filterSeedColumns(t, excludedColumns)
 	var query string
@@ -267,11 +267,11 @@ func ExecuteQuery(ctx context.Context, t *testing.T, conf *testutils.TestConfig,
 	case integration.SeedAddOp:
 		// the partition tables' add: the base rows, then their own rows
 		seedTable(ctx, t, db, integrationTestTable, excludedColumns, "'varchar_val'")
-		executeDB2Seed(ctx, t, db, integrationTestTable, tableKey, operation)
+		executeDB2Seed(ctx, t, db, integrationTestTable, table.Key, operation)
 		return
 
 	case integration.SeedInsertOp, integration.SeedUpdateOp, integration.SeedDeleteOp:
-		executeDB2Seed(ctx, t, db, integrationTestTable, tableKey, operation)
+		executeDB2Seed(ctx, t, db, integrationTestTable, table.Key, operation)
 		return
 	case "insert":
 		insertCDCRows(ctx, t, db, integrationTestTable, seedCols, "'varchar_val'")

@@ -81,7 +81,7 @@ func TestRenderCatalogRendersEveryTable(t *testing.T) {
 	}
 	cfg := &testutils.TestConfig{Driver: "postgres", Suite: "s", Namespace: "ns", StreamsV1: true, TestWorkingDir: dir}
 	th := &TestHandler{TestConfig: cfg, Tables: map[string]*TableSpec{"postgres": {ExpectedData: rowOf("a")}, "events": {ExpectedData: rowOf("b")}}}
-	catalog, err := th.TestConfig.RenderCatalog("", th.catalogTables(false)...)
+	catalog, err := th.RenderCatalog("", th.catalogTables(false)...)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -107,18 +107,17 @@ func TestRenderCatalogRendersEveryTable(t *testing.T) {
 	}
 }
 
-// A reset renders each table's ${partition_regex} from its settings (the suite's when the table has
-// none); the plain render, which discover compares against, leaves it empty.
+// A reset renders each table's ${partition_regex} from its settings; the plain render, which discover compares against, leaves it empty.
 func TestRenderCatalogFillsPartitionRegex(t *testing.T) {
 	dir := t.TempDir()
 	tmpl := `{"selected_streams":{"ns":[{"partition_regex":"${partition_regex}","stream_name":"test_table_olake_${table}_${suite}"}]},"streams":[{"stream":{"name":"test_table_olake_${table}_${suite}","namespace":"ns"}}]}`
 	if err := os.WriteFile(filepath.Join(dir, "streams.template.json"), []byte(tmpl), 0o600); err != nil {
 		t.Fatal(err)
 	}
-	cfg := &testutils.TestConfig{Driver: "postgres", Suite: "s", Namespace: "ns", StreamsV1: true, TestWorkingDir: dir, PartitionRegex: `/{a,identity}`}
+	cfg := &testutils.TestConfig{Driver: "postgres", Suite: "s", Namespace: "ns", StreamsV1: true, TestWorkingDir: dir}
 	th := &TestHandler{TestConfig: cfg, Tables: map[string]*TableSpec{
-		"postgres": {ExpectedData: rowOf("a")},
-		"events":   {Settings: &testutils.StreamSettings{PartitionRegex: `/{b "q",identity}`}},
+		"postgres": {ExpectedData: rowOf("a"), Settings: testutils.StreamSettings{PartitionRegex: `/{a,identity}`}},
+		"events":   {Settings: testutils.StreamSettings{PartitionRegex: `/{b "q",identity}`}},
 	}}
 	regexOf := func(catalog testutils.CatalogFiles, table string) interface{} {
 		doc, err := catalog.Read()
@@ -132,12 +131,12 @@ func TestRenderCatalogFillsPartitionRegex(t *testing.T) {
 		t.Fatal(err)
 	}
 	if got := regexOf(catalog, "postgres"); got != `/{a,identity}` {
-		t.Fatalf("postgres partition_regex = %v, want the suite's", got)
+		t.Fatalf("postgres partition_regex = %v, want its own", got)
 	}
 	if got := regexOf(catalog, "events"); got != `/{b "q",identity}` {
 		t.Fatalf("events partition_regex = %v, want its own", got)
 	}
-	plain, err := th.TestConfig.RenderCatalog("plain_", th.catalogTables(false)...)
+	plain, err := th.RenderCatalog("plain_", th.catalogTables(false)...)
 	if err != nil {
 		t.Fatal(err)
 	}

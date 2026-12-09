@@ -14,10 +14,17 @@ import (
 func oracleTestConfig(t *testing.T, opts ...testutils.TestConfigOption) *testutils.TestConfig {
 	cfg, err := testutils.NewTestConfig(t, constants.Oracle, "MYUSER", ExecuteQuery, opts...)
 	require.NoError(t, err, "failed to build the test config")
-	cfg.CursorField = "COL_CURSOR:COL_SMALLINT"
-	cfg.PartitionRegex = "/{id, identity}"
-	cfg.ColumnToExclude = "EXCLUDEDCOLUMN"
-	cfg.FilterConfig = `{
+	return cfg
+}
+
+// oracleStreamSettings are the stream settings of the driver-named table: its cursor, partition regex,
+// excluded column and filter. It builds a new value on every call, so a suite can change its own copy.
+func oracleStreamSettings() testutils.StreamSettings {
+	return testutils.StreamSettings{
+		CursorField:     "COL_CURSOR:COL_SMALLINT",
+		PartitionRegex:  "/{id, identity}",
+		ExcludedColumns: []string{"EXCLUDEDCOLUMN"},
+		FilterConfig: `{
                     "logical_operator": "And",
                     "conditions": [
                         {
@@ -31,9 +38,8 @@ func oracleTestConfig(t *testing.T, opts ...testutils.TestConfigOption) *testuti
                             "value": "2022-07-01T15:30:00.000+00:00"
                         }
                     ]
-                }`
-
-	return cfg
+                }`,
+	}
 }
 
 // oracleTables lists the tables of the oracle catalog templates. The driver-named key is the first table; add a
@@ -42,6 +48,7 @@ func oracleTestConfig(t *testing.T, opts ...testutils.TestConfigOption) *testuti
 func oracleTables() map[string]*integration.TableSpec {
 	return map[string]*integration.TableSpec{
 		"oracle": {
+			Settings:                  oracleStreamSettings(),
 			ExpectedData:              integration.Row(ExpectedOracleData),
 			DestinationDataTypeSchema: OracleToDestinationSchema,
 		},
@@ -83,7 +90,7 @@ func TestOracleDecimalSync(t *testing.T) {
 		{
 			name: "partition",
 			configure: func(cfg *integration.TestHandler) {
-				cfg.PartitionRegex = "/{col_decimal, identity}"
+				cfg.Tables[cfg.Driver].Settings.PartitionRegex = "/{col_decimal, identity}"
 			},
 		},
 		{
@@ -91,8 +98,8 @@ func TestOracleDecimalSync(t *testing.T) {
 			// ten-thousandth from a kept value
 			name: "filter_inclusive",
 			configure: func(cfg *integration.TestHandler) {
-				cfg.CursorField = "COL_CURSOR_DECIMAL:COL_SMALLINT"
-				cfg.FilterConfig = `{
+				cfg.Tables[cfg.Driver].Settings.CursorField = "COL_CURSOR_DECIMAL:COL_SMALLINT"
+				cfg.Tables[cfg.Driver].Settings.FilterConfig = `{
                     "logical_operator": "Or",
                     "conditions": [
                         {
@@ -115,8 +122,8 @@ func TestOracleDecimalSync(t *testing.T) {
 			// through a double
 			name: "filter_exclusive",
 			configure: func(cfg *integration.TestHandler) {
-				cfg.CursorField = "COL_CURSOR_DECIMAL:COL_SMALLINT"
-				cfg.FilterConfig = `{
+				cfg.Tables[cfg.Driver].Settings.CursorField = "COL_CURSOR_DECIMAL:COL_SMALLINT"
+				cfg.Tables[cfg.Driver].Settings.FilterConfig = `{
                     "logical_operator": "Or",
                     "conditions": [
                         {
@@ -141,7 +148,7 @@ func TestOracleDecimalSync(t *testing.T) {
 			tc.configure(cfg)
 			cfg.TestCommonSync(t)
 			if !testutils.KeepTestData() {
-				cfg.ExecuteQuery(t.Context(), t, cfg.TestConfig, cfg.Driver, "drop")
+				cfg.ExecuteQuery(t.Context(), t, cfg.TestConfig, testutils.SourceTable{Key: "oracle"}, "drop")
 			}
 		})
 	}
@@ -158,6 +165,7 @@ func TestOracle2PC(t *testing.T) {
 func TestOracleCompatibility(t *testing.T) {
 	t.Parallel()
 	testHandler := &compatibility.TestHandler{
+		Settings: oracleStreamSettings(),
 		NewConfig: func(t *testing.T, version string) *testutils.TestConfig {
 			return oracleTestConfig(t, testutils.WithDriverVersion(version))
 		},
@@ -171,6 +179,6 @@ func TestOracleCompatibility(t *testing.T) {
 func TestOraclePartitionSync(t *testing.T) {
 	t.Parallel()
 	cfg := oracleSyncConfig(t)
-	cfg.Tables[cfg.Driver].RowKey = oracleRowKey
-	cfg.TestPartitionTablesSync(t, integration.PartitionTables(oraclePartitionSettings, oraclePartitionTables))
+	cfg.Tables["oracle"].RowKey = oracleRowKey
+	cfg.TestTablesSync(t, integration.PartitionTables(cfg.Tables["oracle"], oracleStreamSettings(), oraclePartitionTables))
 }

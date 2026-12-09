@@ -120,6 +120,7 @@ func syncCasesForDriver(driver, kind string) []syncCase {
 func prepareSourceTable(
 	t *testing.T,
 	cfg *testutils.TestConfig,
+	settings testutils.StreamSettings,
 	group compatibilityGroup,
 	v compatibilitySyncMode,
 	policies *assertionPolicies,
@@ -134,22 +135,22 @@ func prepareSourceTable(
 
 	// Dropped when the side finishes all its cases; t.Context() is already canceled by then.
 	if !testutils.KeepTestData() {
-		t.Cleanup(func() { cfg.ExecuteQuery(context.Background(), t, cfg, cfg.Driver, "drop") })
+		t.Cleanup(func() { cfg.ExecuteQuery(context.Background(), t, cfg, testutils.SourceTable{Key: cfg.Driver}, "drop") })
 	}
 
 	// Seed the source: the same reset every TestSync scenario starts from.
-	cfg.ExecuteQuery(ctx, t, cfg, cfg.Driver, "drop")
-	cfg.ExecuteQuery(ctx, t, cfg, cfg.Driver, "create")
-	cfg.ExecuteQuery(ctx, t, cfg, cfg.Driver, "add")
+	cfg.ExecuteQuery(ctx, t, cfg, testutils.SourceTable{Key: cfg.Driver}, "drop")
+	cfg.ExecuteQuery(ctx, t, cfg, testutils.SourceTable{Key: cfg.Driver}, "create")
+	cfg.ExecuteQuery(ctx, t, cfg, testutils.SourceTable{Key: cfg.Driver}, "add")
 
 	discoverCatalog(t, cfg)
 
 	// Stream selection on the discovered catalog. No filter and no column selection: this
 	// suite compares what a sync produces, and either would only narrow both sides equally.
-	require.NoError(t, testutils.UpdateSelectedStreams(cfg, cfg.Namespace, []testutils.StreamSelection{{Name: table, StreamSettings: testutils.StreamSettings{PartitionRegex: cfg.PartitionRegex, ExcludedColumns: policies.seedExcluded}}}),
+	require.NoError(t, testutils.UpdateSelectedStreams(cfg, cfg.Namespace, []testutils.StreamSelection{{Name: table, StreamSettings: testutils.StreamSettings{PartitionRegex: settings.PartitionRegex, ExcludedColumns: policies.seedExcluded}}}),
 		"failed to select the compatibility stream")
 	if v.kind == syncModeIncremental {
-		require.NoError(t, setIncrementalMode(cfg, table), "failed to patch streams.json for incremental")
+		require.NoError(t, setIncrementalMode(cfg, table, settings.CursorField), "failed to patch streams.json for incremental")
 	}
 	logSelectedStreams(t, cfg)
 
@@ -303,10 +304,10 @@ func runSync(
 	ctx := t.Context()
 
 	if syncCase.operation == "update" && !cfg.SkipSchemaEvolution {
-		cfg.ExecuteQuery(ctx, t, cfg, cfg.Driver, "evolve-schema")
+		cfg.ExecuteQuery(ctx, t, cfg, testutils.SourceTable{Key: cfg.Driver}, "evolve-schema")
 	}
 	if syncCase.useState && syncCase.operation != "" {
-		cfg.ExecuteQuery(ctx, t, cfg, cfg.Driver, syncCase.operation)
+		cfg.ExecuteQuery(ctx, t, cfg, testutils.SourceTable{Key: cfg.Driver}, syncCase.operation)
 	}
 
 	// Successive syncs write the same parquet column with different types, which Spark refuses
@@ -326,7 +327,7 @@ func runSync(
 
 // setIncrementalMode patches the catalog's stream to incremental with the driver's cursor, the
 // same edit TestSync's incremental scenarios make.
-func setIncrementalMode(cfg *testutils.TestConfig, table string) error {
+func setIncrementalMode(cfg *testutils.TestConfig, table, cursorField string) error {
 	streamName := testutils.NormalizeStreamName(cfg.Driver, table)
 	return testutils.EditJSONFile(cfg.GetFilePath("streams.json"), func(doc map[string]interface{}) error {
 		entries, _ := doc["streams"].([]interface{})
@@ -341,8 +342,8 @@ func setIncrementalMode(cfg *testutils.TestConfig, table string) error {
 			}
 			if stream["name"] == streamName && stream["namespace"] == cfg.Namespace {
 				stream["sync_mode"] = "incremental"
-				if cfg.CursorField != "" {
-					stream["cursor_field"] = cfg.CursorField
+				if cursorField != "" {
+					stream["cursor_field"] = cursorField
 				}
 				return nil
 			}

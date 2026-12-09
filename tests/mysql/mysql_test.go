@@ -15,10 +15,17 @@ import (
 func mysqlTestConfig(t *testing.T, opts ...testutils.TestConfigOption) *testutils.TestConfig {
 	cfg, err := testutils.NewTestConfig(t, constants.MySQL, "olake_mysql_test", ExecuteQuery, opts...)
 	require.NoError(t, err, "failed to build the test config")
-	cfg.CursorField = "id_cursor:id_smallint"
-	cfg.PartitionRegex = "/{id,identity}"
-	cfg.ColumnToExclude = "excludedColumn"
-	cfg.FilterConfig = `{
+	return cfg
+}
+
+// mysqlStreamSettings are the stream settings of the driver-named table: its cursor, partition regex,
+// excluded column and filter. It builds a new value on every call, so a suite can change its own copy.
+func mysqlStreamSettings() testutils.StreamSettings {
+	return testutils.StreamSettings{
+		CursorField:     "id_cursor:id_smallint",
+		PartitionRegex:  "/{id,identity}",
+		ExcludedColumns: []string{"excludedColumn"},
+		FilterConfig: `{
                     "logical_operator": "And",
                     "conditions": [
                         {
@@ -32,9 +39,8 @@ func mysqlTestConfig(t *testing.T, opts ...testutils.TestConfigOption) *testutil
                             "value": "2022-07-01T15:30:00.000+00:00"
                         }
                     ]
-                }`
-
-	return cfg
+                }`,
+	}
 }
 
 // mysqlTables lists the tables of the mysql catalog templates. The driver-named key is the first table; add a
@@ -43,6 +49,7 @@ func mysqlTestConfig(t *testing.T, opts ...testutils.TestConfigOption) *testutil
 func mysqlTables() map[string]*integration.TableSpec {
 	return map[string]*integration.TableSpec{
 		"mysql": {
+			Settings:                  mysqlStreamSettings(),
 			ExpectedData:              integration.Row(ExpectedMySQLData),
 			DestinationDataTypeSchema: MySQLToDestinationSchema,
 		},
@@ -64,7 +71,7 @@ func TestMySQLDiscover(t *testing.T) {
 // mysqlSyncConfig adds to mysqlBaseConfig what the sync suites verify after the update sync.
 func mysqlSyncConfig(t *testing.T, opts ...testutils.TestConfigOption) *integration.TestHandler {
 	cfg := mysqlBaseConfig(t, opts...)
-	cfg.CursorField = "id_cursor_binary:id_smallint"
+	cfg.Tables[cfg.Driver].Settings.CursorField = "id_cursor_binary:id_smallint"
 	cfg.Tables[cfg.Driver].ExpectedUpdatedData = integration.Row(ExpectedUpdatedData())
 	cfg.Tables[cfg.Driver].UpdatedDestinationDataTypeSchema = EvolvedMySQLToDestinationSchema
 	return cfg
@@ -87,8 +94,8 @@ func TestMySQLBinarySync(t *testing.T) {
 			// a binary primary key and partition column
 			name: "partition",
 			configure: func(cfg *integration.TestHandler) {
-				cfg.PrimaryKey = "id_cursor_binary"
-				cfg.PartitionRegex = "/{data_fixed_binary,identity}"
+				cfg.Tables[cfg.Driver].Settings.PrimaryKey = "id_cursor_binary"
+				cfg.Tables[cfg.Driver].Settings.PartitionRegex = "/{data_fixed_binary,identity}"
 				cfg.Tables[cfg.Driver].ExpectedUpdatedData[integration.DefaultRowKey]["_olake_id"] = binaryCursorOlakeID(1)
 			},
 		},
@@ -97,8 +104,8 @@ func TestMySQLBinarySync(t *testing.T) {
 			// asserts, whose X'FFFE' is not valid UTF-8
 			name: "filter_inclusive",
 			configure: func(cfg *integration.TestHandler) {
-				cfg.CursorField = "id_cursor_binary:id_smallint"
-				cfg.FilterConfig = `{
+				cfg.Tables[cfg.Driver].Settings.CursorField = "id_cursor_binary:id_smallint"
+				cfg.Tables[cfg.Driver].Settings.FilterConfig = `{
                     "logical_operator": "Or",
                     "conditions": [
                         {
@@ -120,8 +127,8 @@ func TestMySQLBinarySync(t *testing.T) {
 			// drops the filtered rows; they come through if "!=" breaks or the unpadded X'00' matches
 			name: "filter_exclusive",
 			configure: func(cfg *integration.TestHandler) {
-				cfg.CursorField = "id_cursor_binary:id_smallint"
-				cfg.FilterConfig = `{
+				cfg.Tables[cfg.Driver].Settings.CursorField = "id_cursor_binary:id_smallint"
+				cfg.Tables[cfg.Driver].Settings.FilterConfig = `{
                     "logical_operator": "Or",
                     "conditions": [
                         {
@@ -148,7 +155,7 @@ func TestMySQLBinarySync(t *testing.T) {
 			tc.configure(cfg)
 			cfg.TestCommonSync(t)
 			if !testutils.KeepTestData() {
-				cfg.ExecuteQuery(t.Context(), t, cfg.TestConfig, cfg.Driver, "drop")
+				cfg.ExecuteQuery(t.Context(), t, cfg.TestConfig, testutils.SourceTable{Key: "mysql"}, "drop")
 			}
 		})
 	}
@@ -165,7 +172,7 @@ func TestMySQLDecimalSync(t *testing.T) {
 		{
 			name: "partition",
 			configure: func(cfg *integration.TestHandler) {
-				cfg.PartitionRegex = "/{price_decimal,identity}"
+				cfg.Tables[cfg.Driver].Settings.PartitionRegex = "/{price_decimal,identity}"
 			},
 		},
 		{
@@ -173,8 +180,8 @@ func TestMySQLDecimalSync(t *testing.T) {
 			// bound sits a ten-thousandth from a kept value
 			name: "filter_inclusive",
 			configure: func(cfg *integration.TestHandler) {
-				cfg.CursorField = "id_cursor_decimal:id_smallint"
-				cfg.FilterConfig = `{
+				cfg.Tables[cfg.Driver].Settings.CursorField = "id_cursor_decimal:id_smallint"
+				cfg.Tables[cfg.Driver].Settings.FilterConfig = `{
                     "logical_operator": "Or",
                     "conditions": [
                         {
@@ -197,8 +204,8 @@ func TestMySQLDecimalSync(t *testing.T) {
 			// through a double
 			name: "filter_exclusive",
 			configure: func(cfg *integration.TestHandler) {
-				cfg.CursorField = "id_cursor_decimal:id_smallint"
-				cfg.FilterConfig = `{
+				cfg.Tables[cfg.Driver].Settings.CursorField = "id_cursor_decimal:id_smallint"
+				cfg.Tables[cfg.Driver].Settings.FilterConfig = `{
                     "logical_operator": "Or",
                     "conditions": [
                         {
@@ -225,7 +232,7 @@ func TestMySQLDecimalSync(t *testing.T) {
 			tc.configure(cfg)
 			cfg.TestCommonSync(t)
 			if !testutils.KeepTestData() {
-				cfg.ExecuteQuery(t.Context(), t, cfg.TestConfig, cfg.Driver, "drop")
+				cfg.ExecuteQuery(t.Context(), t, cfg.TestConfig, testutils.SourceTable{Key: "mysql"}, "drop")
 			}
 		})
 	}
@@ -275,6 +282,7 @@ func TestMySQLPerformance(t *testing.T) {
 func TestMySQLCompatibility(t *testing.T) {
 	t.Parallel()
 	testHandler := &compatibility.TestHandler{
+		Settings:          mysqlStreamSettings(),
 		DestinationSchema: MySQLToDestinationSchema,
 		CDCColumnsSchema:  ExpectedMySQLDefaultCDCColumnsSchema,
 		ColumnTypes:       seedColumnTypes(),
@@ -290,6 +298,6 @@ func TestMySQLCompatibility(t *testing.T) {
 func TestMySQLPartitionSync(t *testing.T) {
 	t.Parallel()
 	cfg := mysqlSyncConfig(t)
-	cfg.Tables[cfg.Driver].RowKey = mysqlRowKey
-	cfg.TestPartitionTablesSync(t, integration.PartitionTables(mysqlPartitionSettings, mysqlPartitionTables))
+	cfg.Tables["mysql"].RowKey = mysqlRowKey
+	cfg.TestTablesSync(t, integration.PartitionTables(cfg.Tables["mysql"], mysqlStreamSettings(), mysqlPartitionTables))
 }

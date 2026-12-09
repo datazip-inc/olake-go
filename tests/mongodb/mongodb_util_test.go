@@ -31,7 +31,7 @@ var (
 // performance.TestHandler config and the perf operations below.
 var performanceCDCStreams = []string{"tweets_cdc"}
 
-func ExecuteQuery(ctx context.Context, t *testing.T, conf *testutils.TestConfig, tableKey, operation string) {
+func ExecuteQuery(ctx context.Context, t *testing.T, conf *testutils.TestConfig, table testutils.SourceTable, operation string) {
 	t.Helper()
 
 	// directConnection because the replica set advertises its member as host.docker.internal,
@@ -53,7 +53,7 @@ func ExecuteQuery(ctx context.Context, t *testing.T, conf *testutils.TestConfig,
 		}
 	}()
 
-	integrationTestCollection := conf.TableName(tableKey)
+	integrationTestCollection := conf.TableName(table.Key)
 	db := client.Database(config.String("database"))
 	collection := db.Collection(integrationTestCollection)
 
@@ -84,11 +84,11 @@ func ExecuteQuery(ctx context.Context, t *testing.T, conf *testutils.TestConfig,
 	case integration.SeedAddOp:
 		// the partition tables' add: the base documents, then their own
 		insertTestData(ctx, t, collection, "varchar_val")
-		executeMongoSeed(ctx, t, collection, tableKey, operation)
+		executeMongoSeed(ctx, t, collection, table.Key, operation)
 		return
 
 	case integration.SeedInsertOp, integration.SeedUpdateOp, integration.SeedDeleteOp:
-		executeMongoSeed(ctx, t, collection, tableKey, operation)
+		executeMongoSeed(ctx, t, collection, table.Key, operation)
 
 	case "add_mixed_id_mostly_objectid", "add_mixed_id_mostly_integer":
 		mixedCase, _ := mixedIDCaseBySeedOp(operation)

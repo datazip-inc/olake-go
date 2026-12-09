@@ -24,10 +24,17 @@ const (
 	KeepTestDataEnvVar = "OLAKE_TEST_KEEP_DATA"
 )
 
-// ExecuteQueryFn drives the driver's source: the suites call it with the key of the table to act
-// on and an operation name, and the driver's own implementation knows what that means for its
-// source. The driver names the table with cfg.TableName(tableKey).
-type ExecuteQueryFn func(ctx context.Context, t *testing.T, cfg *TestConfig, tableKey, operation string)
+// ExecuteQueryFn drives the driver's source: the suites call it with the source table to act on
+// and an operation name, and the driver's own implementation knows what that means for its source.
+// The driver names the table with cfg.TableName(table.Key).
+type ExecuteQueryFn func(ctx context.Context, t *testing.T, cfg *TestConfig, table SourceTable, operation string)
+
+// SourceTable is the source table a query acts on: its key (see TestConfig.TableName) and,
+// optionally, the column it is keyed on when not the driver's default (only MySQL reads it).
+type SourceTable struct {
+	Key        string
+	PrimaryKey string
+}
 
 // TestConfig holds the configuration for a single test suite run per driver
 type TestConfig struct {
@@ -41,6 +48,9 @@ type TestConfig struct {
 	// ImagePlatform overrides the platform the driver image runs under, for images that exist
 	// only for amd64 and run emulated elsewhere.
 	ImagePlatform string
+
+	// ContainerEnv holds KEY=VALUE pairs set in every olake container this config runs.
+	ContainerEnv []string
 
 	// DriverVersion identifies the driver revision to run the test against.
 	// It can be a released version or a commit ID. Defaults to the local codebase.
@@ -78,13 +88,8 @@ type TestConfig struct {
 
 	// Driver shape: the same for every suite this driver runs, so it is declared once here
 	// rather than per test.
-	Namespace       string
-	ExecuteQuery    ExecuteQueryFn `json:"-"`
-	CursorField     string
-	PartitionRegex  string
-	FilterConfig    string
-	ColumnToExclude string
-	PrimaryKey      string
+	Namespace    string
+	ExecuteQuery ExecuteQueryFn `json:"-"`
 }
 
 type TestConfigOption func(*TestConfig)
@@ -206,9 +211,9 @@ func (c *TestConfig) resolveImage(t *testing.T) error {
 
 func (c *TestConfig) addTimingLogsMiddleware() {
 	executeFunc := c.ExecuteQuery
-	c.ExecuteQuery = func(ctx context.Context, t *testing.T, cfg *TestConfig, tableKey, operation string) {
-		defer TrackPhaseTiming(t, c.Driver, fmt.Sprintf("query %q of %s", operation, tableKey))()
-		executeFunc(ctx, t, cfg, tableKey, operation)
+	c.ExecuteQuery = func(ctx context.Context, t *testing.T, cfg *TestConfig, table SourceTable, operation string) {
+		defer TrackPhaseTiming(t, c.Driver, fmt.Sprintf("query %q of %s", operation, table.Key))()
+		executeFunc(ctx, t, cfg, table, operation)
 	}
 }
 
@@ -235,11 +240,11 @@ func (c *TestConfig) TableName(tableKey string) string {
 	return Combine("test_table_olake", tableKey, c.Suite)
 }
 
-// PartitionColumns are the source columns the suite's partition regex names: the first token of
+// PartitionColumns are the source columns the stream's partition regex names: the first token of
 // each "{column,transform}" group.
-func (c *TestConfig) PartitionColumns() []string {
+func (s StreamSettings) PartitionColumns() []string {
 	var columns []string
-	for _, group := range partitionGroup.FindAllStringSubmatch(c.PartitionRegex, -1) {
+	for _, group := range partitionGroup.FindAllStringSubmatch(s.PartitionRegex, -1) {
 		column, _, _ := strings.Cut(group[1], ",")
 		if column = strings.TrimSpace(column); column != "" {
 			columns = append(columns, column)
@@ -492,7 +497,15 @@ func writeJSONDoc(path string, doc map[string]interface{}) error {
 // can replace a root-owned file a previous run left behind, but cannot truncate it.
 func WriteHostFile(path string, data []byte) error {
 	_ = os.Remove(path)
-	return os.WriteFile(path, data, 0600)
+	f, err := os.OpenFile(path, os.O_WRONLY|os.O_CREATE|os.O_TRUNC, 0600)
+	if err != nil {
+		return err
+	}
+	if _, err := f.Write(data); err != nil {
+		_ = f.Close()
+		return err
+	}
+	return f.Close()
 }
 
 // NormalizeStreamName uppercases the stream name for drivers whose catalogs store
@@ -527,12 +540,19 @@ func (c *TestConfig) IsolateDestinationDB() error {
 	})
 }
 
-// StreamSettings are the settings one stream is selected with: its partition regex, its filter config
-// and the columns left out of it. Empty fields mean none.
+// StreamSettings are the settings of one stream: its partition regex, its filter config, the columns
+// left out of it, and the cursor its incremental syncs read. Empty fields mean none.
 type StreamSettings struct {
 	PartitionRegex  string
 	FilterConfig    string
 	ExcludedColumns []string
+	// CursorField is the cursor_field an incremental sync of the stream sets, "primary:fallback"
+	// when it has a fallback. UpdateSelectedStreams does not write it: the incremental cases do.
+	CursorField string
+	// PrimaryKey is the column the stream is keyed on, when the suite needs another than the
+	// driver's default. The catalog render writes it, and the harness passes it to ExecuteQuery in
+	// SourceTable.PrimaryKey, for a driver that creates its source table with it (MySQL).
+	PrimaryKey string
 }
 
 // StreamSelection is one table's entry for UpdateSelectedStreams: the stream to keep selected, with the

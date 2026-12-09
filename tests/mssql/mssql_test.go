@@ -14,11 +14,19 @@ import (
 func mssqlTestConfig(t *testing.T, opts ...testutils.TestConfigOption) *testutils.TestConfig {
 	cfg, err := testutils.NewTestConfig(t, constants.MSSQL, "dbo", ExecuteQuery, opts...)
 	require.NoError(t, err, "failed to build the test config")
-	cfg.ColumnToExclude = "excludedColumn"
 	cfg.SkipSchemaEvolution = true
-	cfg.CursorField = "id_cursor:col_int"
-	cfg.PartitionRegex = "/{id,identity}"
-	cfg.FilterConfig = `{
+
+	return cfg
+}
+
+// mssqlStreamSettings are the stream settings of the driver-named table: its cursor, partition regex,
+// excluded column and filter. It builds a new value on every call, so a suite can change its own copy.
+func mssqlStreamSettings() testutils.StreamSettings {
+	return testutils.StreamSettings{
+		CursorField:     "id_cursor:col_int",
+		PartitionRegex:  "/{id,identity}",
+		ExcludedColumns: []string{"excludedColumn"},
+		FilterConfig: `{
                     "logical_operator": "And",
                     "conditions": [
                         {
@@ -32,9 +40,8 @@ func mssqlTestConfig(t *testing.T, opts ...testutils.TestConfigOption) *testutil
                             "value": "2022-07-01T15:30:00.000+00:00"
                         }
                     ]
-                }`
-
-	return cfg
+                }`,
+	}
 }
 
 // mssqlTables lists the tables of the mssql catalog templates. The driver-named key is the first table; add a
@@ -43,6 +50,7 @@ func mssqlTestConfig(t *testing.T, opts ...testutils.TestConfigOption) *testutil
 func mssqlTables() map[string]*integration.TableSpec {
 	return map[string]*integration.TableSpec{
 		"mssql": {
+			Settings:                  mssqlStreamSettings(),
 			ExpectedData:              integration.Row(ExpectedMSSQLData),
 			DestinationDataTypeSchema: MSSQLToDestinationSchema,
 		},
@@ -85,7 +93,7 @@ func TestMSSQLDecimalSync(t *testing.T) {
 		{
 			name: "partition",
 			configure: func(cfg *integration.TestHandler) {
-				cfg.PartitionRegex = "/{col_decimal,identity}"
+				cfg.Tables[cfg.Driver].Settings.PartitionRegex = "/{col_decimal,identity}"
 			},
 		},
 		{
@@ -93,8 +101,8 @@ func TestMSSQLDecimalSync(t *testing.T) {
 			// ten-thousandth below the filtered value
 			name: "filter_inclusive",
 			configure: func(cfg *integration.TestHandler) {
-				cfg.CursorField = "col_cursor_decimal:id_cursor"
-				cfg.FilterConfig = `{
+				cfg.Tables[cfg.Driver].Settings.CursorField = "col_cursor_decimal:id_cursor"
+				cfg.Tables[cfg.Driver].Settings.FilterConfig = `{
                     "logical_operator": "Or",
                     "conditions": [
                         {
@@ -117,8 +125,8 @@ func TestMSSQLDecimalSync(t *testing.T) {
 			// through a double
 			name: "filter_exclusive",
 			configure: func(cfg *integration.TestHandler) {
-				cfg.CursorField = "col_cursor_decimal:id_cursor"
-				cfg.FilterConfig = `{
+				cfg.Tables[cfg.Driver].Settings.CursorField = "col_cursor_decimal:id_cursor"
+				cfg.Tables[cfg.Driver].Settings.FilterConfig = `{
                     "logical_operator": "Or",
                     "conditions": [
                         {
@@ -143,7 +151,7 @@ func TestMSSQLDecimalSync(t *testing.T) {
 			tc.configure(cfg)
 			cfg.TestCommonSync(t)
 			if !testutils.KeepTestData() {
-				cfg.ExecuteQuery(t.Context(), t, cfg.TestConfig, cfg.Driver, "drop")
+				cfg.ExecuteQuery(t.Context(), t, cfg.TestConfig, testutils.SourceTable{Key: "mssql"}, "drop")
 			}
 		})
 	}
@@ -161,6 +169,7 @@ func TestMSSQLCompatibility(t *testing.T) {
 	t.Parallel()
 
 	testHandler := &compatibility.TestHandler{
+		Settings: mssqlStreamSettings(),
 		NewConfig: func(t *testing.T, version string) *testutils.TestConfig {
 			return mssqlTestConfig(t, testutils.WithDriverVersion(version))
 		},
@@ -176,6 +185,6 @@ func TestMSSQLCompatibility(t *testing.T) {
 func TestMSSQLPartitionSync(t *testing.T) {
 	t.Parallel()
 	cfg := mssqlSyncConfig(t)
-	cfg.Tables[cfg.Driver].RowKey = mssqlRowKey
-	cfg.TestPartitionTablesSync(t, integration.PartitionTables(mssqlPartitionSettings, mssqlPartitionTables))
+	cfg.Tables["mssql"].RowKey = mssqlRowKey
+	cfg.TestTablesSync(t, integration.PartitionTables(cfg.Tables["mssql"], mssqlStreamSettings(), mssqlPartitionTables))
 }
