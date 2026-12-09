@@ -35,6 +35,9 @@ on:
   pull_request:
     branches:
       - "*"
+      # TEMP for testing PR #1506: "*" does not match a base branch with a "/", so this PR's base is listed
+      # to let the tests run on it. Remove before merging.
+      - "feat/improved-integration-tests"
     paths: *paths
   merge_group:
     types: [checks_requested]
@@ -295,7 +298,9 @@ jobs:
   backward-compatibility-with-old-releases:
     name: Backward Compatibility with Older Releases
     needs: approve
-    if: (github.event_name == 'workflow_dispatch' || (github.event_name == 'pull_request' && github.base_ref == 'master')) && needs.approve.outputs.drivers-with-compatibility-tests != '[]'
+    # TEMP for testing PR #1506: the sweep against every older release also runs on this PR's branch, so we let it
+    # run here. Remove the feat/added-testcases condition before merging.
+    if: (github.event_name == 'workflow_dispatch' || (github.event_name == 'pull_request' && (github.base_ref == 'master' || github.head_ref == 'feat/added-testcases'))) && needs.approve.outputs.drivers-with-compatibility-tests != '[]'
     runs-on: ubuntu-latest
     environment: ${{ github.event_name == 'pull_request' && needs.approve.outputs.attempt != github.run_attempt && !(github.head_ref == 'staging' && github.base_ref == 'master') && 'integration_tests' || '' }}
     timeout-minutes: 90
