@@ -178,14 +178,12 @@ func executeMongoSeed(ctx context.Context, t *testing.T, collection *mongo.Colle
 		}
 	case integration.SeedInsertOp:
 		for i := range n {
-			//nolint:gosec // G115: a cursor of 1000 plus a handful
 			copyDocument(integration.SeedID+int64(i), integration.CopyID+int64(i), bson.M{"id_cursor": int32(mongodbCopyCursor + i)})
 		}
 	case integration.SeedUpdateOp:
 		for i := range n {
 			// the next row's values come from its copy, which no update touches
 			next := document(integration.CopyID + int64((i+1)%n))
-			//nolint:gosec // G115: a cursor of 3000 plus a handful
 			set := bson.M{"id_cursor": int32(mongodbMovedCursor + i)}
 			for _, field := range table.Columns() {
 				set[field] = next[field]

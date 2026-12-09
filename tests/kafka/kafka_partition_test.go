@@ -213,7 +213,6 @@ var kafkaAvroPartitionCases = seeded(kafkaAvroSeed, []integration.PartitionCase{
 
 // seedPartition is the Kafka partition of the i-th seeded message: they go round the topic's partitions.
 func seedPartition(i int) int32 {
-	//nolint:gosec // G115: the remainder is below partitionCount, a handful
 	return int32(i % partitionCount)
 }
 
