@@ -7,6 +7,7 @@ import (
 	"math/big"
 	"os"
 	"path/filepath"
+	"reflect"
 	"slices"
 	"strconv"
 	"strings"
@@ -554,6 +555,78 @@ func TestFlattenAndCleanData(t *testing.T) {
 			}
 			if evolution != tc.evolution || p.schema["price"].Type() != tc.want {
 				t.Fatalf("evolution=%v type=%s, want evolution=%v type=%s", evolution, p.schema["price"].Type(), tc.evolution, tc.want)
+			}
+		})
+	}
+}
+
+// TestParquetFlattenOnPush checks that a backfill thread flattens records as they are pushed, and that
+// FlattenAndCleanData then returns the same records and schema as flattening them at flush.
+func TestParquetFlattenOnPush(t *testing.T) {
+	cols := map[string]types.DataType{"id": types.Int64, "name": types.String}
+	testCases := []struct {
+		name string
+		// normalizationOff: the stream keeps each record in one data column
+		normalizationOff bool
+		extra            map[string]any
+	}{
+		{
+			name:  "flat, nested, null and binary values",
+			extra: map[string]any{"address": map[string]any{"city": "x", "zip": []any{1, 2}}, "nickname": nil, "photo": []byte{0xff}},
+		},
+		{
+			name:  "a column the table does not have yet",
+			extra: map[string]any{"Joined At": time.Date(2024, 1, 2, 3, 4, 5, 0, time.UTC)},
+		},
+		{
+			name:  "an int value in a long column",
+			extra: map[string]any{"id": int32(3)},
+		},
+		{
+			name:             "a stream without normalization",
+			normalizationOff: true,
+			extra:            map[string]any{"address": map[string]any{"city": "x"}},
+		},
+	}
+
+	for _, tc := range testCases {
+		t.Run(tc.name, func(t *testing.T) {
+			flatten := func(backfill bool) (bool, []types.RawRecord, any, types.Record) {
+				p := &Parquet{}
+				p.GetConfigRef()
+				p.config.Path = t.TempDir()
+				if _, _, err := p.Setup(t.Context(), newStream(!tc.normalizationOff, "", cols), nil, &destination.Options{ThreadID: "test", Backfill: backfill}); err != nil {
+					t.Fatalf("Setup: %v", err)
+				}
+				flattenOnPush := p.FlattenOnPush()
+				if onPush, want := flattenOnPush != nil, backfill && !tc.normalizationOff; onPush != want {
+					t.Fatalf("flattens on push = %v, want %v", onPush, want)
+				}
+				record := rec(1, maps.Clone(tc.extra))
+				if flattenOnPush != nil {
+					data, err := flattenOnPush(record)
+					if err != nil {
+						t.Fatalf("FlattenOnPush: %v", err)
+					}
+					record.Data = data
+				}
+				changed, records, schema, err := p.FlattenAndCleanData(t.Context(), []types.RawRecord{record})
+				if err != nil {
+					t.Fatalf("FlattenAndCleanData: %v", err)
+				}
+				return changed, records, schema, record.Data
+			}
+
+			wantChanged, wantRecords, wantSchema, _ := flatten(false)
+			changed, records, schema, pushed := flatten(true)
+			if changed != wantChanged || !reflect.DeepEqual(records, wantRecords) || !reflect.DeepEqual(schema, wantSchema) {
+				t.Fatalf("flatten on push = (%v, %v, %v), want (%v, %v, %v)", changed, records, schema, wantChanged, wantRecords, wantSchema)
+			}
+			if len(records) != 1 || reflect.ValueOf(pushed).UnsafePointer() != reflect.ValueOf(records[0].Data).UnsafePointer() {
+				t.Fatalf("the flush keeps the row flattened on push")
+			}
+			if !tc.normalizationOff && records[0].Data[constants.OlakeID] != "oid-1" {
+				t.Fatalf("the row carries its olake columns, got %v", records[0].Data)
 			}
 		})
 	}

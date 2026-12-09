@@ -31,6 +31,10 @@ type Writer interface {
 	DropStreams(ctx context.Context, dropStreams []types.StreamInterface) error
 	// cleans and commits(if no error) files and data to destination
 	Close(ctx context.Context, finalMetadataState any) error
+	// FlattenOnPush returns the function that flattens each pushed record, in push order on one
+	// goroutine, or nil to flatten at flush. Setup decides it. FlattenAndCleanData must not flatten such
+	// records again.
+	FlattenOnPush() func(record types.RawRecord) (types.Record, error)
 }
 
 // ValueResolver is an optional Writer that fills values the source could not send (Postgres

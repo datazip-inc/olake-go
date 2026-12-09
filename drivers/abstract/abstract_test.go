@@ -926,6 +926,7 @@ func (w *closeTestWriter) EvolveSchema(context.Context, any, any) (any, error) {
 	return nil, nil //nolint:nilnil // the fake never evolves a schema
 }
 func (w *closeTestWriter) DropStreams(context.Context, []types.StreamInterface) error { return nil }
+func (w *closeTestWriter) FlattenOnPush() func(types.RawRecord) (types.Record, error) { return nil }
 func (w *closeTestWriter) Close(ctx context.Context, _ any) error {
 	return w.rec.close(ctx, w.streamID)
 }
