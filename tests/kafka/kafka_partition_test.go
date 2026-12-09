@@ -11,6 +11,7 @@ import (
 	"time"
 
 	"github.com/apache/arrow-go/v18/arrow"
+	"github.com/datazip-inc/olake/tests/testutils"
 	"github.com/datazip-inc/olake/tests/testutils/integration"
 	"github.com/datazip-inc/olake/tests/testutils/require"
 	"github.com/linkedin/goavro/v2"
@@ -266,4 +267,46 @@ func seedAvroMessages(ctx context.Context, t *testing.T, client *kgo.Client, top
 		})
 	}
 	t.Logf("Added %d seeded messages to topic '%s', one per row of the partition case", len(rows), topic)
+}
+
+// kafkaJSONPartitionSettings is the filter and excluded column every partition table is selected with (the partition regex is
+// each case's own). They are the settings the removed second default table carried.
+var kafkaJSONPartitionSettings = testutils.StreamSettings{
+	ExcludedColumns: []string{"col_excluded"},
+	FilterConfig: `{
+			"logical_operator": "And",
+			"conditions": [
+				{
+					"column": "string_value",
+					"operator": "!=",
+					"value": ""
+				},
+				{
+					"column": "float_value",
+					"operator": "<",
+					"value": 150.00
+				}
+			]
+		}`,
+}
+
+// kafkaAvroPartitionSettings is the filter and excluded column every partition table is selected with (the partition regex is
+// each case's own). They are the settings the removed second default table carried.
+var kafkaAvroPartitionSettings = testutils.StreamSettings{
+	ExcludedColumns: []string{"col_excluded"},
+	FilterConfig: `{
+			"logical_operator": "And",
+			"conditions": [
+				{
+					"column": "string_value",
+					"operator": "!=",
+					"value": ""
+				},
+				{
+					"column": "float64_value",
+					"operator": "<",
+					"value": 150.00
+				}
+			]
+		}`,
 }

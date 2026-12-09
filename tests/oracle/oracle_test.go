@@ -45,14 +45,6 @@ func oracleTables() map[string]*integration.TableSpec {
 			ExpectedData:              integration.Row(ExpectedOracleData),
 			DestinationDataTypeSchema: OracleToDestinationSchema,
 		},
-		// A second table with the same schema; its stream is cloned from the first table's at run time. It inherits
-		// the first table's expected rows and schemas, so only its settings are set here.
-		"oracle_two": {
-			ExpectedData:        integration.Row(ExpectedOracleDataTable2),
-			ExpectedUpdatedData: integration.Row(ExpectedUpdatedOracleDataTable2),
-			Operations:          OracleOperationsTable2,
-			Settings:            &OracleSettingsTable2,
-		},
 	}
 }
 
@@ -180,5 +172,5 @@ func TestOraclePartitionSync(t *testing.T) {
 	t.Parallel()
 	cfg := oracleSyncConfig(t)
 	cfg.Tables[cfg.Driver].RowKey = oracleRowKey
-	cfg.TestPartitionTablesSync(t, integration.PartitionTables(OracleSettingsTable2, oraclePartitionTables))
+	cfg.TestPartitionTablesSync(t, integration.PartitionTables(oraclePartitionSettings, oraclePartitionTables))
 }

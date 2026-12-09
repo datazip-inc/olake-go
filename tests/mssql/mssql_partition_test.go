@@ -239,3 +239,24 @@ func executeMSSQLSeed(ctx context.Context, t *testing.T, db *sqlx.DB, tableName,
 		exec("DELETE FROM dbo.%s WHERE %s IN (%d, %d)", tableName, mssqlRowKey, integration.SeedID, integration.SeedID+int64(n))
 	}
 }
+
+// mssqlPartitionSettings is the filter and excluded column every partition table is selected with (the partition regex is
+// each case's own). They are the settings the removed second default table carried.
+var mssqlPartitionSettings = testutils.StreamSettings{
+	ExcludedColumns: []string{"excludedColumn"},
+	FilterConfig: `{
+			"logical_operator": "And",
+			"conditions": [
+				{
+					"column": "col_decimal",
+					"operator": "<",
+					"value": 239834.89
+				},
+				{
+					"column": "created_at",
+					"operator": ">=",
+					"value": "2022-07-01T15:30:00.000+00:00"
+				}
+			]
+		}`,
+}

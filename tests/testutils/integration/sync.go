@@ -15,7 +15,6 @@ import (
 // 2PC and rebalance suites do -- TestDiscover already proves the two are identical.
 func (th *TestHandler) TestSync(t *testing.T) {
 	ctx := t.Context()
-	testTable := th.TableName(th.Driver)
 
 	th.TestCommonSync(t)
 
@@ -23,17 +22,17 @@ func (th *TestHandler) TestSync(t *testing.T) {
 	// the java writer's table indexer serves; IcebergWriter pins it back after the arrow runs.
 	if !slices.Contains(constants.SkipCDCDrivers, constants.DriverType(th.Driver)) && hasIcebergTableIndexTest(th.Driver) {
 		t.Run("Iceberg Table Index Eq to Pos Conversion", func(t *testing.T) {
-			if err := th.IcebergWriter(ctx, t, testTable, false, th.testIcebergEqToPosConversion); err != nil {
+			if err := th.IcebergWriter(ctx, t, false, th.testIcebergEqToPosConversion); err != nil {
 				t.Fatalf("Iceberg Table Index Eq to Pos Conversion test failed: %v", err)
 			}
 		})
 		t.Run("Iceberg Table Index Clean Table Positional", func(t *testing.T) {
-			if err := th.IcebergWriter(ctx, t, testTable, false, th.testIcebergCleanTablePositionalWithPebbleIndex); err != nil {
+			if err := th.IcebergWriter(ctx, t, false, th.testIcebergCleanTablePositionalWithPebbleIndex); err != nil {
 				t.Fatalf("Iceberg Table Index Clean Table Positional test failed: %v", err)
 			}
 		})
 		t.Run("Iceberg Table Index Rebuild Index From Scratch", func(t *testing.T) {
-			if err := th.IcebergWriter(ctx, t, testTable, false, th.testIcebergRebuildIndexFromScratch); err != nil {
+			if err := th.IcebergWriter(ctx, t, false, th.testIcebergRebuildIndexFromScratch); err != nil {
 				t.Fatalf("Iceberg Table Index Rebuild Index From Scratch test failed: %v", err)
 			}
 		})
@@ -71,7 +70,6 @@ func (th *TestHandler) TestSync(t *testing.T) {
 // It leaves the source table in place: dropping it afterwards is the caller's job, as TestSync does.
 func (th *TestHandler) TestCommonSync(t *testing.T) {
 	ctx := t.Context()
-	testTable := th.TableName(th.Driver)
 
 	// 1. Query on test table; drop first so an aborted run's leftovers cannot survive
 	// the CREATE IF NOT EXISTS
@@ -99,7 +97,7 @@ func (th *TestHandler) TestCommonSync(t *testing.T) {
 	if !slices.Contains(constants.SkipCDCDrivers, constants.DriverType(th.Driver)) {
 		for _, wt := range writerTypes {
 			t.Run(fmt.Sprintf("Iceberg (%s) Full load + CDC tests", wt.name), func(t *testing.T) {
-				if err := th.IcebergWriter(ctx, t, testTable, wt.useArrow, th.IcebergFullLoadAndCDC); err != nil {
+				if err := th.IcebergWriter(ctx, t, wt.useArrow, th.IcebergFullLoadAndCDC); err != nil {
 					t.Fatalf("Iceberg (%s) Full load + CDC tests failed: %v", wt.name, err)
 				}
 			})
@@ -116,7 +114,7 @@ func (th *TestHandler) TestCommonSync(t *testing.T) {
 	if th.Driver != string(constants.Kafka) {
 		for _, wt := range writerTypes {
 			t.Run(fmt.Sprintf("Iceberg (%s) Full load + Incremental tests", wt.name), func(t *testing.T) {
-				if err := th.IcebergWriter(ctx, t, testTable, wt.useArrow, th.IcebergFullLoadAndIncremental); err != nil {
+				if err := th.IcebergWriter(ctx, t, wt.useArrow, th.IcebergFullLoadAndIncremental); err != nil {
 					t.Fatalf("Iceberg (%s) Full load + Incremental tests failed: %v", wt.name, err)
 				}
 			})
@@ -134,7 +132,6 @@ func (th *TestHandler) TestCommonSync(t *testing.T) {
 func (th *TestHandler) IcebergFullLoadAndCDC(
 	ctx context.Context,
 	t *testing.T,
-	testTable string,
 ) error {
 	t.Log("Starting Iceberg Full load + CDC tests")
 
@@ -236,7 +233,7 @@ func (th *TestHandler) IcebergFullLoadAndCDC(
 				}
 			}
 
-			if err := th.runSyncAndVerifyTables(
+			if err := th.runSyncAndVerify(
 				ctx,
 				t,
 				scenario,
@@ -262,7 +259,6 @@ func (th *TestHandler) IcebergFullLoadAndCDC(
 	}
 	// Drop the Iceberg table after all tests are finished
 	th.dropIcebergTables(t)
-	t.Logf("Dropped Iceberg table: %s", testTable)
 
 	return nil
 }
@@ -382,7 +378,7 @@ func (th *TestHandler) ParquetFullLoadAndCDC(
 				}
 			}
 
-			if err := th.runSyncAndVerifyTables(
+			if err := th.runSyncAndVerify(
 				ctx,
 				t,
 				scenario,
@@ -409,7 +405,6 @@ func (th *TestHandler) ParquetFullLoadAndCDC(
 func (th *TestHandler) IcebergFullLoadAndIncremental(
 	ctx context.Context,
 	t *testing.T,
-	testTable string,
 ) error {
 	t.Log("Starting Iceberg Full load + Incremental tests")
 
@@ -463,9 +458,8 @@ func (th *TestHandler) IcebergFullLoadAndIncremental(
 
 			// drop iceberg table before sync
 			th.dropIcebergTables(t)
-			t.Logf("Dropped Iceberg table: %s", testTable)
 
-			if err := th.runSyncAndVerifyTables(
+			if err := th.runSyncAndVerify(
 				ctx,
 				t,
 				scenario,
@@ -490,7 +484,6 @@ func (th *TestHandler) IcebergFullLoadAndIncremental(
 		return nil
 	}
 	th.dropIcebergTables(t)
-	t.Logf("Dropped Iceberg table: %s", testTable)
 
 	return nil
 }
@@ -561,7 +554,7 @@ func (th *TestHandler) ParquetFullLoadAndIncremental(
 				}
 			}
 
-			if err := th.runSyncAndVerifyTables(
+			if err := th.runSyncAndVerify(
 				ctx,
 				t,
 				scenario,

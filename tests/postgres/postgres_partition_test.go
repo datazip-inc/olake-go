@@ -229,3 +229,24 @@ func executePostgresSeed(ctx context.Context, t *testing.T, db *sqlx.DB, tableNa
 		exec("DELETE FROM %s WHERE %s IN (%d, %d)", tableName, postgresRowKey, integration.SeedID, integration.SeedID+int64(n))
 	}
 }
+
+// postgresPartitionSettings is the filter and excluded column every partition table is selected with (the partition regex is
+// each case's own). They are the settings the removed second default table carried.
+var postgresPartitionSettings = testutils.StreamSettings{
+	ExcludedColumns: []string{"excludedcolumn"},
+	FilterConfig: `{
+			"logical_operator": "And",
+			"conditions": [
+				{
+					"column": "col_double_precision",
+					"operator": "<",
+					"value": 239834.89
+				},
+				{
+					"column": "col_timestamp",
+					"operator": ">=",
+					"value": "2022-07-01T15:30:00.000+00:00"
+				}
+			]
+		}`,
+}

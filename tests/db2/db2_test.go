@@ -46,14 +46,6 @@ func db2Tables() map[string]*integration.TableSpec {
 			ExpectedData:              integration.Row(ExpectedDB2Data),
 			DestinationDataTypeSchema: DB2ToDestinationSchema,
 		},
-		// A second table with the same schema; its stream is cloned from the first table's at run time. It inherits
-		// the first table's expected rows and schemas, so only its settings are set here.
-		"db2_two": {
-			ExpectedData:        integration.Row(ExpectedDB2DataTable2),
-			ExpectedUpdatedData: integration.Row(ExpectedUpdatedDB2DataTable2),
-			Operations:          DB2OperationsTable2,
-			Settings:            &DB2SettingsTable2,
-		},
 	}
 }
 
@@ -182,5 +174,5 @@ func TestDB2PartitionSync(t *testing.T) {
 	t.Parallel()
 	cfg := db2SyncConfig(t)
 	cfg.Tables[cfg.Driver].RowKey = db2RowKey
-	cfg.TestPartitionTablesSync(t, integration.PartitionTables(DB2SettingsTable2, db2PartitionTables))
+	cfg.TestPartitionTablesSync(t, integration.PartitionTables(db2PartitionSettings, db2PartitionTables))
 }

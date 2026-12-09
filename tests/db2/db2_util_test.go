@@ -273,19 +273,8 @@ func ExecuteQuery(ctx context.Context, t *testing.T, conf *testutils.TestConfig,
 	case integration.SeedInsertOp, integration.SeedUpdateOp, integration.SeedDeleteOp:
 		executeDB2Seed(ctx, t, db, integrationTestTable, tableKey, operation)
 		return
-
-	case "add_two":
-		// the second table's add: the same rows with its own varchar value
-		seedTable(ctx, t, db, integrationTestTable, excludedColumns, "'varchar_val_two'")
-		return
-
 	case "insert":
 		insertCDCRows(ctx, t, db, integrationTestTable, seedCols, "'varchar_val'")
-		return
-
-	case "insert_two":
-		// the second table's insert: the same row with its own varchar value
-		insertCDCRows(ctx, t, db, integrationTestTable, seedCols, "'varchar_val_two'")
 		return
 
 	case "insert_2pc":
@@ -442,16 +431,6 @@ var ExpectedFilteredDB2Data = map[string]interface{}{
 	"col_time":       "10:00:00",
 	"col_vargraphic": "filtered",
 }
-
-// The second table's rows: the first table's with a different col_varchar. The update does not touch that column.
-var ExpectedDB2DataTable2 = testutils.Override(ExpectedDB2Data,
-	map[string]interface{}{"col_varchar": "varchar_val_two"})
-
-var ExpectedUpdatedDB2DataTable2 = testutils.Override(ExpectedUpdatedDB2Data,
-	map[string]interface{}{"col_varchar": "varchar_val_two"})
-
-// DB2OperationsTable2 is the source operations the second table runs in place of the scenario's.
-var DB2OperationsTable2 = map[string][]string{"add": {"add_two"}, "insert": {"insert_two"}}
 
 var ExpectedUpdatedDB2Data = map[string]interface{}{
 	"col_bigint":              int64(12345678901234),
@@ -643,27 +622,4 @@ var DB2TypeMapping = map[string]string{
 	"integer":        "int",
 	"string":         "string",
 	"timestamp":      "timestamp",
-}
-
-// DB2SettingsTable2 is the second table's own partition regex, filter and excluded column. It partitions on a string
-// column; the first table partitions on an integer one. The filter and excluded column are the first table's, so
-// the shared expected rows still hold.
-var DB2SettingsTable2 = integration.TableSettings{
-	PartitionRegex:  "/{col_varchar, identity}",
-	ColumnToExclude: "EXCLUDEDCOLUMN",
-	FilterConfig: `{
-			"logical_operator": "And",
-			"conditions": [
-				{
-					"column": "COL_DOUBLE",
-					"operator": "<",
-					"value": 239834.89
-				},
-				{
-					"column": "COL_TIMESTAMP",
-					"operator": ">=",
-					"value": "2022-07-01T15:30:00.000+00:00"
-				}
-			]
-		}`,
 }

@@ -47,14 +47,6 @@ func mongodbTables() map[string]*integration.TableSpec {
 			ExpectedData:              integration.Row(ExpectedMongoData),
 			DestinationDataTypeSchema: MongoToDestinationSchema,
 		},
-		// A second table with the same schema; its stream is cloned from the first table's at run time. It inherits
-		// the first table's expected rows and schemas, so only its settings are set here.
-		"mongodb_two": {
-			ExpectedData:        integration.Row(ExpectedMongoDataTable2),
-			ExpectedUpdatedData: integration.Row(ExpectedUpdatedDataTable2),
-			Operations:          MongoOperationsTable2,
-			Settings:            &MongoSettingsTable2,
-		},
 	}
 }
 
@@ -124,5 +116,5 @@ func TestMongodbPartitionSync(t *testing.T) {
 	t.Parallel()
 	cfg := mongodbSyncConfig(t)
 	cfg.Tables[cfg.Driver].RowKey = mongodbRowKey
-	cfg.TestPartitionTablesSync(t, integration.PartitionTables(MongoSettingsTable2, mongodbPartitionTables))
+	cfg.TestPartitionTablesSync(t, integration.PartitionTables(mongodbPartitionSettings, mongodbPartitionTables))
 }

@@ -25,16 +25,18 @@ func testRebalance(t *testing.T, cfg *integration.TestHandler) {
 		if err := cfg.IsolateDestinationDB(); err != nil {
 			t.Fatalf("failed to isolate the destination database in the catalog: %s", err)
 		}
-		if err := testutils.UpdateSelectedStreams(cfg.TestConfig, cfg.Namespace, []testutils.StreamSelection{{Name: testTable, PartitionRegex: cfg.PartitionRegex, FilterConfig: cfg.FilterConfig, ExcludedColumns: []string{cfg.ColumnToExclude}}}); err != nil {
+		// SelectAllTables calls testutils.UpdateSelectedStreams with every table's settings (partition
+		// regex, filter config, excluded columns) as the harness resolves them.
+		if err := cfg.SelectAllTables(); err != nil {
 			t.Fatalf("failed to enable normalization and partition regex in the catalog: %s", err)
 		}
 		t.Logf("Enabled normalization and added partition regex in %s", cfg.Catalog())
 
 		// 3. Run the recovery test against the legacy Iceberg writer
-		recoverFn := func(ctx context.Context, t *testing.T, testTable string) error {
+		recoverFn := func(ctx context.Context, t *testing.T) error {
 			return rebalanceRecovery(ctx, t, cfg, testTable)
 		}
-		if err := cfg.IcebergWriter(ctx, t, testTable, false, recoverFn); err != nil {
+		if err := cfg.IcebergWriter(ctx, t, false, recoverFn); err != nil {
 			t.Fatalf("Kafka rebalance test failed: %v", err)
 		}
 

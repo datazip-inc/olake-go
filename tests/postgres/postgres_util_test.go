@@ -21,6 +21,19 @@ import (
 
 const (
 	cdcPublicationName = "performance_publication"
+
+	// memorySeedRows of about 250 bytes of values each make about 1.15 GiB of table: five chunks of the memory
+	// test's 256 MiB, so two threads stay busy.
+	memorySeedRows = 4_000_000
+	// memoryUpdateRows is how many seeded rows memory_update changes. The CDC and incremental syncs' memory
+	// grows with it, so their ChangesMemoryLimitMiB holds for this count only.
+	memoryUpdateRows = 600_000
+	// memoryToastRows values of memoryToastValueBytes, stored out of line (over Postgres' ~2 KB TOAST threshold),
+	// make about 1.37 GB of table: six chunks. The memory test's 128 MiB byte cap ends a backfill batch at 2048
+	// rows, well before the 10000-row cap, so the backfill writes 11 batches. The update of every row arrives as
+	// two CDC batches of 10000 rows without their values, each read back in rounds within the 128 MiB budget.
+	memoryToastRows       = 20_000
+	memoryToastValueBytes = 64 * 1024
 )
 
 // performanceCDCStreams is the CDC stream set the performance suite drives, shared between the
@@ -208,19 +221,8 @@ func ExecuteQuery(ctx context.Context, t *testing.T, conf *testutils.TestConfig,
 	case integration.SeedInsertOp, integration.SeedUpdateOp, integration.SeedDeleteOp:
 		executePostgresSeed(ctx, t, db, integrationTestTable, tableKey, operation)
 		return
-
-	case "add_two":
-		// the second table's add: the same rows with its own varchar value
-		insertTestData(ctx, t, db, integrationTestTable, "varchar_val_two")
-		return
-
 	case "insert":
 		insertCDCRows(ctx, t, db, integrationTestTable, "varchar_val")
-		return
-
-	case "insert_two":
-		// the second table's insert: the same rows with its own varchar value
-		insertCDCRows(ctx, t, db, integrationTestTable, "varchar_val_two")
 		return
 
 	case "insert_2pc":
@@ -251,10 +253,6 @@ func ExecuteQuery(ctx context.Context, t *testing.T, conf *testutils.TestConfig,
 
 	case "update":
 		query = updateQuery(integrationTestTable, "updated val")
-
-	case "update_table2":
-		// the second table's update: the same change with its own varchar value
-		query = updateQuery(integrationTestTable, "updated val two")
 
 	case "delete":
 		query = fmt.Sprintf("DELETE FROM %s WHERE col_bigserial = 1", integrationTestTable)
@@ -318,9 +316,61 @@ func ExecuteQuery(ctx context.Context, t *testing.T, conf *testutils.TestConfig,
 			SELECT md5(random()::text) || md5(random()::text) || md5(random()::text)
 			FROM generate_series(1, %d)`, integrationTestTable, integration.RollingSeedRows)
 
+	case "memory_seed":
+		// An orders-style row of 15 columns and about 250 bytes of values, the width of a typical application table.
+		query = fmt.Sprintf(`
+			CREATE TABLE %[1]s (
+				id BIGSERIAL PRIMARY KEY, col_int INT, col_bigint BIGINT, col_text TEXT,
+				col_ts TIMESTAMPTZ, col_numeric NUMERIC(12, 2), col_bool BOOLEAN, col_uuid UUID,
+				col_status VARCHAR(20), col_email VARCHAR(255), col_name VARCHAR(100), col_address TEXT,
+				col_city VARCHAR(64), col_postal_code VARCHAR(16), col_json JSONB
+			);
+			INSERT INTO %[1]s (col_int, col_bigint, col_text, col_ts, col_numeric, col_bool, col_uuid,
+				col_status, col_email, col_name, col_address, col_city, col_postal_code, col_json)
+			SELECT g, g * 7, md5(g::text), now() - g * interval '1 second', g / 3.0, g %% 2 = 0, gen_random_uuid(),
+				(ARRAY['pending', 'paid', 'shipped', 'delivered', 'cancelled', 'refunded'])[g %% 6 + 1],
+				'user' || g || '@mail' || g %% 97 || '.example.com',
+				left(md5(g::text || 'name'), 10 + g %% 13),
+				g %% 9999 + 1 || ' ' || left(md5(g::text || 'street') || md5(g::text || 'road'), 20 + g %% 41) || ' Street',
+				(ARRAY['Mumbai', 'San Francisco', 'Berlin', 'Sao Paulo', 'Tokyo', 'Toronto'])[g %% 6 + 1],
+				lpad((g %% 1000000)::text, 6, '0'),
+				CASE WHEN g %% 10 >= 3 THEN jsonb_build_object('source', (ARRAY['web', 'ios', 'android'])[g %% 3 + 1],
+					'device', (ARRAY['mobile', 'desktop', 'tablet'])[g %% 3 + 1], 'coupon', 'SAVE' || g %% 50) END
+			FROM generate_series(1, %[2]d) AS g`, integrationTestTable, memorySeedRows)
+
+	case "memory_update":
+		// col_ts = now() puts the rows past the incremental cursor, the highest col_ts the backfill read.
+		query = fmt.Sprintf("UPDATE %s SET col_ts = now() WHERE id <= %d", integrationTestTable, memoryUpdateRows)
+
+	case "memory_toast_seed":
+		query = fmt.Sprintf(`
+			CREATE TABLE %[1]s (id BIGSERIAL PRIMARY KEY, col_ts TIMESTAMPTZ, col_toast TEXT);
+			-- Out of line and uncompressed, so an UPDATE that leaves col_toast unchanged does not resend it.
+			ALTER TABLE %[1]s ALTER COLUMN col_toast SET STORAGE EXTERNAL;
+			-- Distinct md5 blocks, so the writers cannot compress a value away; the subquery must use g to run per row.
+			INSERT INTO %[1]s (col_ts, col_toast)
+			SELECT now() - g * interval '1 second', (SELECT string_agg(md5(g::text || ':' || i::text), '') FROM generate_series(1, %[3]d) AS i)
+			FROM generate_series(1, %[2]d) AS g`,
+			integrationTestTable, memoryToastRows, memoryToastValueBytes/32)
+
+	case "memory_toast_update":
+		query = fmt.Sprintf("UPDATE %s SET col_ts = now()", integrationTestTable)
+
 	case "create-slot":
 		_, _ = db.ExecContext(ctx, fmt.Sprintf(`SELECT pg_drop_replication_slot(slot_name) FROM pg_replication_slots WHERE slot_name = '%s' AND NOT active`, replicationSlot))
 		query = fmt.Sprintf(`SELECT pg_create_logical_replication_slot('%s', 'pgoutput')`, replicationSlot)
+
+	case "release-wal":
+		// The postgres compose stack's olake_slot, which no test reads, keeps all WAL: move it to the end so the seeds' WAL
+		// is freed. A logical slot frees WAL only up to a point the previous advance found, so it is advanced twice,
+		// after a CHECKPOINT that writes such a point; the last CHECKPOINT removes the freed WAL.
+		query = `CHECKPOINT;
+			SELECT pg_replication_slot_advance(slot_name, pg_current_wal_lsn()) FROM pg_replication_slots
+			WHERE slot_name = 'olake_slot' AND NOT active;
+			CHECKPOINT;
+			SELECT pg_replication_slot_advance(slot_name, pg_current_wal_lsn()) FROM pg_replication_slots
+			WHERE slot_name = 'olake_slot' AND NOT active;
+			CHECKPOINT`
 
 	case "drop-slot":
 		// Asserted like every other op: the NOT-active guard makes "nothing to drop" a no-op,
@@ -755,19 +805,6 @@ var ExpectedCDCUpdatedData = func() map[string]interface{} {
 	return data
 }()
 
-// The second table's rows: the first table's with a different col_character_varying.
-var ExpectedPostgresDataTable2 = testutils.Override(ExpectedPostgresData,
-	map[string]interface{}{"col_character_varying": "varchar_val_two"})
-
-var ExpectedUpdatedDataTable2 = testutils.Override(ExpectedUpdatedData,
-	map[string]interface{}{"col_character_varying": "updated val two"})
-
-var ExpectedCDCUpdatedDataTable2 = testutils.Override(ExpectedCDCUpdatedData,
-	map[string]interface{}{"col_character_varying": "updated val two"})
-
-// PostgresOperationsTable2 is the source operations the second table runs in place of the scenario's.
-var PostgresOperationsTable2 = map[string][]string{"add": {"add_two"}, "insert": {"insert_two"}, "update": {"update_table2"}}
-
 var PostgresToDestinationSchema = map[string]string{
 	"col_bigint":               "bigint",
 	"col_bigserial":            "bigserial",
@@ -1000,29 +1037,6 @@ var PostgresTypeMapping = map[string]string{
 	"pg_lsn":           "string",
 	"olake_mood":       "string",
 	"hstore":           "string",
-}
-
-// PostgresSettingsTable2 is the second table's own partition regex, filter and excluded column. It partitions on a string
-// column; the first table partitions on an integer one. The filter and excluded column are the first table's, so
-// the shared expected rows still hold.
-var PostgresSettingsTable2 = integration.TableSettings{
-	PartitionRegex:  "/{col_character_varying,identity}",
-	ColumnToExclude: "excludedcolumn",
-	FilterConfig: `{
-			"logical_operator": "And",
-			"conditions": [
-				{
-					"column": "col_double_precision",
-					"operator": "<",
-					"value": 239834.89
-				},
-				{
-					"column": "col_timestamp",
-					"operator": ">=",
-					"value": "2022-07-01T15:30:00.000+00:00"
-				}
-			]
-		}`,
 }
 
 // multiTableSource gives the multi-table CDC suite its tables in the suite's database and reads the

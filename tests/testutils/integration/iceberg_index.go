@@ -135,7 +135,8 @@ func (th *TestHandler) applyCDCUpdate(ctx context.Context, t *testing.T) {
 
 // testIcebergEqToPosConversion tests conversion of equality delete files to positional delete files
 // when the Iceberg table already contains equality deletes from a previous sync.
-func (th *TestHandler) testIcebergEqToPosConversion(ctx context.Context, t *testing.T, testTable string) error {
+func (th *TestHandler) testIcebergEqToPosConversion(ctx context.Context, t *testing.T) error {
+	testTable := th.TableName(th.Driver)
 	fullTableName := fmt.Sprintf("%s.%s.%s", testutils.IcebergCatalog, th.TestConfig.DestinationDB, testTable)
 
 	defer testutils.DropIcebergTable(t, testTable, th.TestConfig.DestinationDB)
@@ -186,7 +187,8 @@ func (th *TestHandler) testIcebergEqToPosConversion(ctx context.Context, t *test
 }
 
 // testIcebergCleanTablePositionalWithPebbleIndex tests full load then positional CDC updates on a clean table.
-func (th *TestHandler) testIcebergCleanTablePositionalWithPebbleIndex(ctx context.Context, t *testing.T, testTable string) error {
+func (th *TestHandler) testIcebergCleanTablePositionalWithPebbleIndex(ctx context.Context, t *testing.T) error {
+	testTable := th.TableName(th.Driver)
 	fullTableName := fmt.Sprintf("%s.%s.%s", testutils.IcebergCatalog, th.TestConfig.DestinationDB, testTable)
 
 	defer testutils.DropIcebergTable(t, testTable, th.TestConfig.DestinationDB)
@@ -223,7 +225,8 @@ func (th *TestHandler) testIcebergCleanTablePositionalWithPebbleIndex(ctx contex
 }
 
 // testIcebergRebuildIndexFromScratch tests that a missing/corrupted stream index is rebuilt on the next pos sync.
-func (th *TestHandler) testIcebergRebuildIndexFromScratch(ctx context.Context, t *testing.T, testTable string) error {
+func (th *TestHandler) testIcebergRebuildIndexFromScratch(ctx context.Context, t *testing.T) error {
+	testTable := th.TableName(th.Driver)
 	fullTableName := fmt.Sprintf("%s.%s.%s", testutils.IcebergCatalog, th.TestConfig.DestinationDB, testTable)
 
 	defer testutils.DropIcebergTable(t, testTable, th.TestConfig.DestinationDB)
@@ -267,7 +270,7 @@ func (th *TestHandler) testIcebergRebuildIndexFromScratch(ctx context.Context, t
 func (th *TestHandler) TestUnchangedToastRecovery(t *testing.T) {
 	ctx := t.Context()
 	testTable := th.TableName(th.Driver)
-	require.NoError(t, enablePreserveToastValues(th.TestConfig), "failed enabling preserve_toast_values")
+	require.NoError(t, EnablePreserveToastValues(th.TestConfig), "failed enabling preserve_toast_values")
 
 	toastValue := strings.Repeat("t", ToastValueLength)
 	testCases := []struct {
@@ -286,13 +289,13 @@ func (th *TestHandler) TestUnchangedToastRecovery(t *testing.T) {
 			// DestinationDB is set once the catalog is rendered for this suite
 			fullTableName := fmt.Sprintf("%s.%s.%s", testutils.IcebergCatalog, th.TestConfig.DestinationDB, testTable)
 
-			require.NoError(t, th.runSyncAndVerify(ctx, t, th.firstTable(), false, "iceberg", "", "r",
-				Row(map[string]interface{}{"col_toast": toastValue}), false))
+			scenario := th.newScenario()
+			expected := map[string]ExpectedRows{th.Driver: Row(map[string]interface{}{"col_toast": toastValue})}
+			require.NoError(t, th.runSyncAndVerify(ctx, t, scenario, false, "iceberg", "", "r", expected, false))
 
 			// the update does not touch col_toast, so Postgres leaves it out of the change
 			th.TestConfig.ExecuteQuery(ctx, t, th.TestConfig, th.Driver, "evolve-schema")
-			require.NoError(t, th.runSyncAndVerify(ctx, t, th.firstTable(), true, "iceberg", "update", "u",
-				Row(map[string]interface{}{"col_toast": toastValue}), true))
+			require.NoError(t, th.runSyncAndVerify(ctx, t, scenario, true, "iceberg", "update", "u", expected, true))
 
 			require.Greaterf(t, countDeleteFilesByFormat(ctx, t, getSparkSession(ctx, t), fullTableName, 1, tc.deleteFormat), int64(0),
 				"expected a %s positional delete from the %s update", tc.deleteFormat, tc.updateType)
@@ -306,8 +309,8 @@ func (th *TestHandler) TestUnchangedToastRecovery(t *testing.T) {
 	th.ExecuteQuery(ctx, t, th.TestConfig, th.Driver, "drop")
 }
 
-// enablePreserveToastValues turns preserve_toast_values on in the suite's own copy of source.json.
-func enablePreserveToastValues(config *testutils.TestConfig) error {
+// EnablePreserveToastValues turns preserve_toast_values on in the suite's own copy of source.json.
+func EnablePreserveToastValues(config *testutils.TestConfig) error {
 	return testutils.EditJSONFile(config.GetFilePath("source.json"), func(doc map[string]interface{}) error {
 		updateMethod, ok := doc["update_method"].(map[string]interface{})
 		if !ok {
@@ -322,7 +325,6 @@ func enablePreserveToastValues(config *testutils.TestConfig) error {
 // the op type the source emitted: only ResolveUpsertOp streams have create vs update resolved from the index.
 func (th *TestHandler) TestIcebergPosIncremental(t *testing.T) {
 	ctx := t.Context()
-	testTable := th.TableName(th.Driver)
 
 	writerTypes := []struct {
 		name     string
@@ -333,7 +335,7 @@ func (th *TestHandler) TestIcebergPosIncremental(t *testing.T) {
 	}
 	for _, wt := range writerTypes {
 		t.Run(wt.name, func(t *testing.T) {
-			require.NoError(t, th.IcebergWriter(ctx, t, testTable, wt.useArrow, th.testIcebergPosIncrementalInsert))
+			require.NoError(t, th.IcebergWriter(ctx, t, wt.useArrow, th.testIcebergPosIncrementalInsert))
 		})
 	}
 
@@ -346,7 +348,8 @@ func (th *TestHandler) TestIcebergPosIncremental(t *testing.T) {
 
 // testIcebergPosIncrementalInsert full-loads the seed rows in pos mode, then syncs one inserted row incrementally.
 // Incremental reads emit "u" for every row, so the inserted row must land as "u", not be relabelled "c".
-func (th *TestHandler) testIcebergPosIncrementalInsert(ctx context.Context, t *testing.T, testTable string) error {
+func (th *TestHandler) testIcebergPosIncrementalInsert(ctx context.Context, t *testing.T) error {
+	testTable := th.TableName(th.Driver)
 	th.resetTable(ctx, t)
 	fullTableName := fmt.Sprintf("%s.%s.%s", testutils.IcebergCatalog, th.TestConfig.DestinationDB, testTable)
 

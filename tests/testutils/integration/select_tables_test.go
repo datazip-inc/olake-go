@@ -4,12 +4,13 @@ import (
 	"encoding/json"
 	"os"
 	"path/filepath"
+	"reflect"
 	"testing"
 
 	"github.com/datazip-inc/olake/tests/testutils"
 )
 
-// selectTables must apply the TestConfig regex and excluded column to every table, and keep only
+// selectTablesWith must apply the TestConfig regex and excluded column to every table, and keep only
 // the tables it was given.
 func TestSelectTablesAppliesTestConfigToEachTable(t *testing.T) {
 	doc := map[string]interface{}{
@@ -36,7 +37,7 @@ func TestSelectTablesAppliesTestConfigToEachTable(t *testing.T) {
 		"events": {ExpectedData: rowOf("b")},
 	}}
 
-	if err := th.selectTables(th.tables()...); err != nil {
+	if err := th.selectTablesWith(th.tables(), false); err != nil {
 		t.Fatal(err)
 	}
 	read, err := cfg.Catalog().Read()
@@ -71,11 +72,11 @@ func TestSelectTablesAppliesTestConfigToEachTable(t *testing.T) {
 func TestTableSettingsInheritOrReplace(t *testing.T) {
 	cfg := &testutils.TestConfig{PartitionRegex: "/{id,identity}", FilterConfig: "f", ColumnToExclude: "x"}
 	th := &TestHandler{TestConfig: cfg}
-	if got := th.settings(TableSpec{}); got != (TableSettings{PartitionRegex: "/{id,identity}", FilterConfig: "f", ColumnToExclude: "x"}) {
+	if got := th.settings(TableSpec{}); !reflect.DeepEqual(got, testutils.StreamSettings{PartitionRegex: "/{id,identity}", FilterConfig: "f", ExcludedColumns: []string{"x"}}) {
 		t.Fatalf("a table with no Settings inherits the TestConfig, got %+v", got)
 	}
-	own := TableSpec{Settings: &TableSettings{PartitionRegex: "/{k,bucket[4]}"}}
-	if got := th.settings(own); got != (TableSettings{PartitionRegex: "/{k,bucket[4]}"}) {
+	own := TableSpec{Settings: &testutils.StreamSettings{PartitionRegex: "/{k,bucket[4]}"}}
+	if got := th.settings(own); !reflect.DeepEqual(got, testutils.StreamSettings{PartitionRegex: "/{k,bucket[4]}"}) {
 		t.Fatalf("Settings replaces all three, so the unset fields are empty, got %+v", got)
 	}
 }
@@ -102,9 +103,9 @@ func TestSelectTablesUsesPerTableSettings(t *testing.T) {
 	th := &TestHandler{TestConfig: cfg, Tables: map[string]*TableSpec{
 		"": {ExpectedData: rowOf("a")},
 		"events": {ExpectedData: rowOf("b"),
-			Settings: &TableSettings{PartitionRegex: "/{event_id,bucket[4]}", ColumnToExclude: "y"}},
+			Settings: &testutils.StreamSettings{PartitionRegex: "/{event_id,bucket[4]}", ExcludedColumns: []string{"y"}}},
 	}}
-	if err := th.selectTables(th.tables()...); err != nil {
+	if err := th.selectTablesWith(th.tables(), false); err != nil {
 		t.Fatal(err)
 	}
 	read, err := cfg.Catalog().Read()

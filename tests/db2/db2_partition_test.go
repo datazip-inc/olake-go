@@ -218,3 +218,24 @@ func executeDB2Seed(ctx context.Context, t *testing.T, db *sqlx.DB, tableName, t
 		run("DELETE FROM %s WHERE %s IN (%d, %d)", tableName, db2RowKey, integration.SeedID, integration.SeedID+int64(n))
 	}
 }
+
+// db2PartitionSettings is the filter and excluded column every partition table is selected with (the partition regex is
+// each case's own). They are the settings the removed second default table carried.
+var db2PartitionSettings = testutils.StreamSettings{
+	ExcludedColumns: []string{"EXCLUDEDCOLUMN"},
+	FilterConfig: `{
+			"logical_operator": "And",
+			"conditions": [
+				{
+					"column": "COL_DOUBLE",
+					"operator": "<",
+					"value": 239834.89
+				},
+				{
+					"column": "COL_TIMESTAMP",
+					"operator": ">=",
+					"value": "2022-07-01T15:30:00.000+00:00"
+				}
+			]
+		}`,
+}

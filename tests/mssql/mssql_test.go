@@ -46,14 +46,6 @@ func mssqlTables() map[string]*integration.TableSpec {
 			ExpectedData:              integration.Row(ExpectedMSSQLData),
 			DestinationDataTypeSchema: MSSQLToDestinationSchema,
 		},
-		// A second table with the same schema; its stream is cloned from the first table's at run time. It inherits
-		// the first table's expected rows and schemas, so only its settings are set here.
-		"mssql_two": {
-			ExpectedData:        integration.Row(ExpectedMSSQLDataTable2),
-			ExpectedUpdatedData: integration.Row(ExpectedUpdatedMSSQLDataTable2),
-			Operations:          MSSQLOperationsTable2,
-			Settings:            &MSSQLSettingsTable2,
-		},
 	}
 }
 
@@ -185,5 +177,5 @@ func TestMSSQLPartitionSync(t *testing.T) {
 	t.Parallel()
 	cfg := mssqlSyncConfig(t)
 	cfg.Tables[cfg.Driver].RowKey = mssqlRowKey
-	cfg.TestPartitionTablesSync(t, integration.PartitionTables(MSSQLSettingsTable2, mssqlPartitionTables))
+	cfg.TestPartitionTablesSync(t, integration.PartitionTables(mssqlPartitionSettings, mssqlPartitionTables))
 }

@@ -7,6 +7,7 @@ import (
 	"time"
 
 	"github.com/apache/arrow-go/v18/arrow"
+	"github.com/datazip-inc/olake/tests/testutils"
 	"github.com/datazip-inc/olake/tests/testutils/integration"
 	"github.com/datazip-inc/olake/tests/testutils/require"
 	"go.mongodb.org/mongo-driver/bson"
@@ -188,4 +189,25 @@ func executeMongoSeed(ctx context.Context, t *testing.T, collection *mongo.Colle
 		_, err := collection.DeleteMany(ctx, bson.M{mongodbRowKey: bson.M{"$in": bson.A{integration.SeedID, integration.SeedID + int64(n)}}})
 		require.NoError(t, err, "failed to delete the first seeded document and its twin")
 	}
+}
+
+// mongodbPartitionSettings is the filter and excluded column every partition table is selected with (the partition regex is
+// each case's own). They are the settings the removed second default table carried.
+var mongodbPartitionSettings = testutils.StreamSettings{
+	ExcludedColumns: []string{"excludedColumn"},
+	FilterConfig: `{
+			"logical_operator": "And",
+			"conditions": [
+				{
+					"column": "id_double",
+					"operator": "<",
+					"value": 239834.89
+				},
+				{
+					"column": "id_timestamp",
+					"operator": ">=",
+					"value": "2022-07-01T15:30:00.000+00:00"
+				}
+			]
+		}`,
 }

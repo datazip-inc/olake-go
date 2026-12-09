@@ -42,7 +42,7 @@ func (th *TestHandler) TestDiscover(t *testing.T) {
 	}()
 
 	// 2. Generate the expected catalog from the committed templates
-	expectedCatalog, err := th.RenderCatalog("expected_discover_")
+	expectedCatalog, err := th.TestConfig.RenderCatalog("expected_discover_", th.catalogTables(false)...)
 	require.NoError(t, err, "failed to generate the expected discover catalog")
 
 	// 3. Run discover against the driver image
@@ -55,7 +55,7 @@ func (th *TestHandler) TestDiscover(t *testing.T) {
 
 	// 4. With preserve_toast_values on, only upsert and the update types that keep a row index (pos, dv) are offered
 	if th.TestConfig.Driver == string(constants.Postgres) {
-		require.NoError(t, enablePreserveToastValues(th.TestConfig), "failed enabling preserve_toast_values")
+		require.NoError(t, EnablePreserveToastValues(th.TestConfig), "failed enabling preserve_toast_values")
 		require.NoError(t, expectedCatalog.Edit(offerIndexUpdateTypesOnly),
 			"failed to generate the expected preserve_toast_values discover catalog")
 		code, out, err := testutils.RunOlake(ctx, t, th.TestConfig, testutils.DiscoverArgs()...)

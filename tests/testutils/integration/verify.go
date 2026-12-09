@@ -33,7 +33,7 @@ func requireExpectations(t *testing.T, datatypeSchema, defaultCDCColumnsSchema m
 
 // TODO: Refactor parsing logic into a reusable utility functions
 // verifyIcebergSync verifies that data was correctly synchronized to Iceberg
-func VerifyIcebergSync(t *testing.T, tableName, icebergDB string, datatypeSchema, typeMapping map[string]string, defaultCDCColumnsSchema map[string]string, rows RowExpectation, opSymbol, partitionRegex, driver string, isCDC bool, excludedColumn string) {
+func VerifyIcebergSync(t *testing.T, tableName, icebergDB string, datatypeSchema, typeMapping map[string]string, defaultCDCColumnsSchema map[string]string, rows RowExpectation, opSymbol, partitionRegex, driver string, isCDC bool, excludedColumns []string) {
 	t.Helper()
 	requireExpectations(t, datatypeSchema, defaultCDCColumnsSchema, rows.Expected, opSymbol, driver, isCDC)
 	ctx := t.Context()
@@ -127,7 +127,7 @@ func VerifyIcebergSync(t *testing.T, tableName, icebergDB string, datatypeSchema
 		for key, expected := range rows.expectedFor(t, rowIdx, icebergMap, "Iceberg") {
 			icebergValue, ok := icebergMap[key]
 			require.Truef(t, ok, "Row %d: missing column %q in Iceberg result", rowIdx, key)
-			if bothNaN(expected, icebergValue) {
+			if isNaN(expected) && isNaN(icebergValue) {
 				continue
 			}
 			require.Equal(t, expected, sparkValueOf(expected, icebergValue), "Row %d: mismatch on %q: Iceberg has %#v, expected %#v", rowIdx, key, icebergValue, expected)
@@ -161,9 +161,9 @@ func VerifyIcebergSync(t *testing.T, tableName, icebergDB string, datatypeSchema
 
 	icebergSchema, describeRows := testutils.DescribeSchema(ctx, t, spark, fullTableName)
 
-	if excludedColumn != "" {
-		_, ok := icebergSchema[testutils.Reformat(excludedColumn)]
-		require.Falsef(t, ok, "Excluded column %q should not exist in Iceberg schema", excludedColumn)
+	for _, column := range excludedColumns {
+		_, ok := icebergSchema[testutils.Reformat(column)]
+		require.Falsef(t, ok, "Excluded column %q should not exist in Iceberg schema", column)
 	}
 
 	require.NotEmpty(t, typeMapping, "the %s suite declares no type mapping; set Test.TypeMapping", driver)
@@ -257,7 +257,7 @@ func VerifyIcebergNoDuplicates(ctx context.Context, t *testing.T, tableName, ice
 }
 
 // VerifyParquetSync verifies that data was correctly synchronized to Parquet files in MinIO
-func VerifyParquetSync(t *testing.T, tableName, parquetDB string, datatypeSchema, typeMapping map[string]string, defaultCDCColumnsSchema map[string]string, rowExpectation RowExpectation, opSymbol, driver string, isCDC bool, excludedColumn string) {
+func VerifyParquetSync(t *testing.T, tableName, parquetDB string, datatypeSchema, typeMapping map[string]string, defaultCDCColumnsSchema map[string]string, rowExpectation RowExpectation, opSymbol, driver string, isCDC bool, excludedColumns []string) {
 	t.Helper()
 	requireExpectations(t, datatypeSchema, defaultCDCColumnsSchema, rowExpectation.Expected, opSymbol, driver, isCDC)
 	ctx := t.Context()
@@ -326,7 +326,7 @@ func VerifyParquetSync(t *testing.T, tableName, parquetDB string, datatypeSchema
 		for key, expected := range rowExpectation.expectedFor(t, rowIdx, parquetMap, "Parquet") {
 			val, ok := parquetMap[key]
 			require.Truef(t, ok, "Row %d: missing column %q in Parquet result", rowIdx, key)
-			if bothNaN(expected, val) {
+			if isNaN(expected) && isNaN(val) {
 				continue
 			}
 			require.Equal(t, expected, sparkValueOf(expected, val),
@@ -361,9 +361,9 @@ func VerifyParquetSync(t *testing.T, tableName, parquetDB string, datatypeSchema
 	t.Logf("Verified Parquet synced data with respect to data synced from source[%s] found equal", driver)
 
 	parquetSchema, _ := testutils.DescribeSchema(ctx, t, spark, viewName)
-	if excludedColumn != "" {
-		_, ok := parquetSchema[testutils.Reformat(excludedColumn)]
-		require.Falsef(t, ok, "Excluded column %q should not exist in Parquet schema", excludedColumn)
+	for _, column := range excludedColumns {
+		_, ok := parquetSchema[testutils.Reformat(column)]
+		require.Falsef(t, ok, "Excluded column %q should not exist in Parquet schema", column)
 	}
 
 	require.NotEmpty(t, typeMapping, "the %s suite declares no type mapping; set Test.TypeMapping", driver)
@@ -495,14 +495,15 @@ func sparkTypeOf(expected string) string {
 	return expected
 }
 
-// bothNaN reports whether expected and actual are both NaN floats; require.Equal never matches NaN with NaN.
-func bothNaN(expected, actual any) bool {
-	e, ok := expected.(float64)
-	if !ok || !math.IsNaN(e) {
-		return false
+// isNaN reports whether v is a NaN float; require.Equal never matches NaN with NaN.
+func isNaN(v any) bool {
+	switch f := v.(type) {
+	case float64:
+		return math.IsNaN(f)
+	case float32:
+		return math.IsNaN(float64(f))
 	}
-	a, ok := actual.(float64)
-	return ok && math.IsNaN(a)
+	return false
 }
 
 // sparkValueOf is a destination value in the form its expectation states it. A Decimal expectation is exact

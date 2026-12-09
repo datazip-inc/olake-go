@@ -267,17 +267,8 @@ func ExecuteQuery(ctx context.Context, t *testing.T, conf *testutils.TestConfig,
 
 	case integration.SeedInsertOp, integration.SeedUpdateOp, integration.SeedDeleteOp:
 		executeMSSQLSeed(ctx, t, db, integrationTestTable, tableKey, operation)
-
-	case "add_two":
-		// the second table's add: the same rows with its own varchar value
-		insertTestData(ctx, t, db, integrationTestTable, "varchar_val_two")
-
 	case "insert":
 		insertCDCRows(ctx, t, db, integrationTestTable, "varchar_val")
-
-	case "insert_two":
-		// the second table's insert: the same row with its own varchar value
-		insertCDCRows(ctx, t, db, integrationTestTable, "varchar_val_two")
 
 	case "insert_2pc":
 		insertTwo := fmt.Sprintf(`
@@ -319,10 +310,6 @@ func ExecuteQuery(ctx context.Context, t *testing.T, conf *testutils.TestConfig,
 	case "update":
 		updateCDCRow(ctx, t, db, integrationTestTable, "updated varchar")
 
-	case "update_table2":
-		// the second table's update: the same change with its own varchar value
-		updateCDCRow(ctx, t, db, integrationTestTable, "updated varchar two")
-
 	case "delete":
 		_, err := db.ExecContext(ctx, fmt.Sprintf(`DELETE FROM dbo.%s WHERE id = 6;`, integrationTestTable))
 		require.NoError(t, err, "failed to delete CDC row")
@@ -338,7 +325,7 @@ func ExecuteQuery(ctx context.Context, t *testing.T, conf *testutils.TestConfig,
 	}
 
 	switch operation {
-	case "add", "add_two", "insert", "insert_two", "insert_2pc", "update", "update_table2", "delete",
+	case "add", "insert", "insert_2pc", "update", "delete",
 		integration.SeedAddOp, integration.SeedInsertOp, integration.SeedUpdateOp, integration.SeedDeleteOp:
 		waitForCDCCapture(ctx, t, db)
 	}
@@ -829,16 +816,6 @@ var ExpectedMSSQLData = map[string]interface{}{
 	"col_val_to_null_decimal":   testutils.Decimal("2.50"),
 }
 
-// The second table's rows: the first table's with a different col_varchar.
-var ExpectedMSSQLDataTable2 = testutils.Override(ExpectedMSSQLData,
-	map[string]interface{}{"col_varchar": "varchar_val_two"})
-
-var ExpectedUpdatedMSSQLDataTable2 = testutils.Override(ExpectedUpdatedMSSQLData,
-	map[string]interface{}{"col_varchar": "updated varchar two"})
-
-// MSSQLOperationsTable2 is the source operations the second table runs in place of the scenario's.
-var MSSQLOperationsTable2 = map[string][]string{"add": {"add_two"}, "insert": {"insert_two"}, "update": {"update_table2"}}
-
 var ExpectedUpdatedMSSQLData = map[string]interface{}{
 	// ints
 	"col_tinyint":  int32(3),
@@ -1027,27 +1004,4 @@ var MSSQLTypeMapping = map[string]string{
 	"string":         "string",
 	"timestamp":      "timestamp",
 	"tinyint":        "int",
-}
-
-// MSSQLSettingsTable2 is the second table's own partition regex, filter and excluded column. It partitions on a string
-// column; the first table partitions on an integer one. The filter and excluded column are the first table's, so
-// the shared expected rows still hold.
-var MSSQLSettingsTable2 = integration.TableSettings{
-	PartitionRegex:  "/{col_varchar,identity}",
-	ColumnToExclude: "excludedColumn",
-	FilterConfig: `{
-			"logical_operator": "And",
-			"conditions": [
-				{
-					"column": "col_decimal",
-					"operator": "<",
-					"value": 239834.89
-				},
-				{
-					"column": "created_at",
-					"operator": ">=",
-					"value": "2022-07-01T15:30:00.000+00:00"
-				}
-			]
-		}`,
 }

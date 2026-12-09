@@ -4,10 +4,12 @@ import (
 	"fmt"
 	"reflect"
 	"testing"
+
+	"github.com/datazip-inc/olake/tests/testutils"
 )
 
 func TestPartitionTablesCloneTheFirstTableWithTheirOwnRegex(t *testing.T) {
-	base := TableSettings{ColumnToExclude: "excluded", FilterConfig: "filter", PartitionRegex: "ignored"}
+	base := testutils.StreamSettings{ExcludedColumns: []string{"excluded"}, FilterConfig: "filter", PartitionRegex: "ignored"}
 	tables := PartitionTables(base, []PartitionCase{
 		{Key: "p01", Regex: "/{a,identity}"},
 		{Key: "p02", Regex: "/{b,bucket[4]}/{c,day}"},
@@ -15,13 +17,13 @@ func TestPartitionTablesCloneTheFirstTableWithTheirOwnRegex(t *testing.T) {
 	if len(tables) != 2 {
 		t.Fatalf("got %d tables, want 2", len(tables))
 	}
-	want := map[string]TableSettings{
-		"p01": {PartitionRegex: "/{a,identity}", ColumnToExclude: "excluded", FilterConfig: "filter"},
-		"p02": {PartitionRegex: "/{b,bucket[4]}/{c,day}", ColumnToExclude: "excluded", FilterConfig: "filter"},
+	want := map[string]testutils.StreamSettings{
+		"p01": {PartitionRegex: "/{a,identity}", ExcludedColumns: []string{"excluded"}, FilterConfig: "filter"},
+		"p02": {PartitionRegex: "/{b,bucket[4]}/{c,day}", ExcludedColumns: []string{"excluded"}, FilterConfig: "filter"},
 	}
 	for key, settings := range want {
 		spec := tables[key]
-		if spec == nil || spec.Settings == nil || *spec.Settings != settings {
+		if spec == nil || spec.Settings == nil || !reflect.DeepEqual(*spec.Settings, settings) {
 			t.Fatalf("table %s: got %+v, want settings %+v", key, spec, settings)
 		}
 		if spec.ExpectedData != nil || spec.Operations != nil {
@@ -39,7 +41,7 @@ func TestPartitionTablesRejectsDuplicateKeys(t *testing.T) {
 			t.Fatal("two cases with one key did not panic")
 		}
 	}()
-	PartitionTables(TableSettings{}, []PartitionCase{{Key: "p01", Regex: "/{a,identity}"}, {Key: "p01", Regex: "/{b,identity}"}})
+	PartitionTables(testutils.StreamSettings{}, []PartitionCase{{Key: "p01", Regex: "/{a,identity}"}, {Key: "p01", Regex: "/{b,identity}"}})
 }
 
 func TestPartitionStructNames(t *testing.T) {
@@ -83,7 +85,7 @@ var seededCase = PartitionCase{
 var seededBase = map[string]any{"a": 0, "b": 0, "c": "base"}
 
 func TestPartitionTablesSeedACaseWithRows(t *testing.T) {
-	spec := PartitionTables(TableSettings{}, []PartitionCase{seededCase, {Key: "s2", Regex: "/{a,identity}"}})
+	spec := PartitionTables(testutils.StreamSettings{}, []PartitionCase{seededCase, {Key: "s2", Regex: "/{a,identity}"}})
 	if spec["s1"].partition == nil || spec["s1"].Operations["add"][0] != SeedAddOp || spec["s1"].Operations["delete"][1] != SeedDeleteOp {
 		t.Fatalf("a case with rows does not seed: %+v", spec["s1"])
 	}
@@ -98,7 +100,7 @@ func TestPartitionTablesRejectARegexColumnNoRowSets(t *testing.T) {
 			t.Fatal("a regex column without a row did not panic")
 		}
 	}()
-	PartitionTables(TableSettings{}, []PartitionCase{{Key: "s1", Regex: "/{a,identity}/{c,day}", Rows: seededCase.Rows}})
+	PartitionTables(testutils.StreamSettings{}, []PartitionCase{{Key: "s1", Regex: "/{a,identity}/{c,day}", Rows: seededCase.Rows}})
 }
 
 func TestPartitionSeededRows(t *testing.T) {
@@ -144,7 +146,7 @@ func TestPartitionMovedRows(t *testing.T) {
 }
 
 func TestPartitionIDKeyKeysTheExpectedRowsByTheKeyColumnValue(t *testing.T) {
-	tables := PartitionTables(TableSettings{}, []PartitionCase{seededCase}, PartitionIDKey(func(id int64) any { return fmt.Sprintf(`{"id":%d}`, id) }))
+	tables := PartitionTables(testutils.StreamSettings{}, []PartitionCase{seededCase}, PartitionIDKey(func(id int64) any { return fmt.Sprintf(`{"id":%d}`, id) }))
 	partitionCase := tables["s1"].partition
 	expected := partitionCase.seededData(seededBase)
 	if _, ok := expected[SeedID]; ok {
@@ -161,7 +163,7 @@ func TestPartitionIDKeyKeysTheExpectedRowsByTheKeyColumnValue(t *testing.T) {
 }
 
 func TestPartitionSeedOnlyKeepsRowsAndRunsOnlyTheAdd(t *testing.T) {
-	tables := PartitionTables(TableSettings{}, []PartitionCase{seededCase}, PartitionSeedOnly())
+	tables := PartitionTables(testutils.StreamSettings{}, []PartitionCase{seededCase}, PartitionSeedOnly())
 	if ops := tables["s1"].Operations; len(ops) != 1 || ops["add"][0] != SeedAddOp {
 		t.Fatalf("operations are %v, want only the seeded add", ops)
 	}
@@ -179,7 +181,7 @@ func TestPartitionSeedOnlyKeepsRowsAndRunsOnlyTheAdd(t *testing.T) {
 }
 
 func TestPartitionNoDeleteAndKeyColumn(t *testing.T) {
-	tables := PartitionTables(TableSettings{}, []PartitionCase{{Key: "k1", Regex: "/{a,identity}/{id,identity}", Rows: seededCase.Rows}}, PartitionNoDelete(), PartitionKeyColumn("id"))
+	tables := PartitionTables(testutils.StreamSettings{}, []PartitionCase{{Key: "k1", Regex: "/{a,identity}/{id,identity}", Rows: seededCase.Rows}}, PartitionNoDelete(), PartitionKeyColumn("id"))
 	ops := tables["k1"].Operations
 	if _, ok := ops["delete"]; ok || ops["update"][1] != SeedUpdateOp {
 		t.Fatalf("operations are %v", ops)

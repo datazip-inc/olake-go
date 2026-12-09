@@ -7,6 +7,7 @@ import (
 	"os"
 	"regexp"
 	"slices"
+	"strings"
 	"testing"
 
 	"github.com/datazip-inc/olake/tests/testutils"
@@ -43,7 +44,9 @@ type TestHandler struct {
 // entry, keyed by its driver's name.
 type TableSpec struct {
 	// Key is the table's part of its name (see TestConfig.TableName): lowercase letters,
-	// digits and underscores. NewHandler fills it from the key of the Tables map; do not set it.
+	// digits and underscores. tables() fills it from the key of the Tables
+	// map on every spec it returns; the entry stored in Tables keeps the zero value, so
+	// read Key only from a tables() result. Do not set it.
 	Key string
 	// ExpectedData, ExpectedUpdatedData and ExpectedCDCUpdatedData are the rows a verify expects, as ExpectedRows: a
 	// table whose seeded rows are all the same sets Row(expected); a table whose rows differ sets one entry per
@@ -64,31 +67,27 @@ type TableSpec struct {
 	// list runs none. A table with no entry runs the scenario's operation. When a replacement changes
 	// what the table holds, set that table's Expected* rows to match.
 	Operations map[string][]string
-	// Settings is this table's partition regex, filter and excluded column. Nil inherits the
-	// TestConfig's; non-nil replaces all three, so an empty field means "none" for this table.
-	Settings *TableSettings
+	// Settings is this table's partition regex, filter and excluded columns: what the catalog selects
+	// the table with and what the verify expects of it. Nil inherits the TestConfig's; non-nil replaces
+	// all three, so an empty field means "none" for this table.
+	Settings *testutils.StreamSettings
 	// partition is the partition case a table built by PartitionTables with Rows seeds.
 	partition *PartitionCase
 }
 
-// TableSettings are the per-table stream settings: what the catalog selects the table with and what
-// the verify expects of it.
-type TableSettings struct {
-	PartitionRegex  string
-	FilterConfig    string
-	ColumnToExclude string
-}
-
 // settings is the effective settings of spec's table.
-func (th *TestHandler) settings(spec TableSpec) TableSettings {
+func (th *TestHandler) settings(spec TableSpec) testutils.StreamSettings {
 	if spec.Settings != nil {
 		return *spec.Settings
 	}
-	return TableSettings{
-		PartitionRegex:  th.TestConfig.PartitionRegex,
-		FilterConfig:    th.TestConfig.FilterConfig,
-		ColumnToExclude: th.TestConfig.ColumnToExclude,
+	settings := testutils.StreamSettings{
+		PartitionRegex: th.TestConfig.PartitionRegex,
+		FilterConfig:   th.TestConfig.FilterConfig,
 	}
+	if th.TestConfig.ColumnToExclude != "" {
+		settings.ExcludedColumns = []string{th.TestConfig.ColumnToExclude}
+	}
+	return settings
 }
 
 // sourceOperations is what to run on this table's source for the scenario's operation.
@@ -127,8 +126,9 @@ func (th *TestHandler) ExpectedCDCUpdatedData() map[string]ExpectedRows {
 	})
 }
 
-// rows picks one expected row per table, keyed by TableSpec.Key. A table without an entry expects
-// no row, which verify accepts as zero rows (a delete).
+// rows picks the expected rows of every table, keyed by TableSpec.Key, reading the field pick names. An
+// entry is nil when the table leaves that field unset; verify accepts nil rows only for a delete
+// ("d") and fails any other op.
 func (th *TestHandler) rows(pick func(TableSpec) ExpectedRows) map[string]ExpectedRows {
 	rows := map[string]ExpectedRows{}
 	for _, spec := range th.tables() {
@@ -137,7 +137,7 @@ func (th *TestHandler) rows(pick func(TableSpec) ExpectedRows) map[string]Expect
 	return rows
 }
 
-var tableKeyPattern = regexp.MustCompile(`^[a-z0-9_]*$`)
+var tableKeyPattern = regexp.MustCompile(`^[a-z0-9_]+$`)
 
 // NewHandler builds a driver's handler from its config and the tables it drives, keyed by table
 // key, and fails the test when the tables are unusable: none, a key spelled outside [a-z0-9_], a
@@ -181,8 +181,8 @@ func (th *TestHandler) validateTables() error {
 			return fmt.Errorf("table %q has keyed expected rows but no RowKey", key)
 		}
 	}
-	// The driver's table is the first table: its stream is in the committed templates, and every
-	// other table is a clone of it (see RenderCatalog), so the source tables must share its schema.
+	// The driver's table is the first table. Every table's stream is rendered from the same
+	// committed template (see RenderCatalog), so the source tables must share its schema.
 	if _, ok := th.Tables[th.Driver]; !ok {
 		return fmt.Errorf("the first table must be keyed by the driver name %q", th.Driver)
 	}
@@ -195,17 +195,6 @@ func (th *TestHandler) validateTables() error {
 		return fmt.Errorf("the first table needs a stream named %q in namespace %q of %s", name, th.Namespace, th.Catalog())
 	}
 	return nil
-}
-
-// firstTable is the spec of the first table, the one keyed by the driver name. Suites that seed and
-// verify a single table select only it.
-func (th *TestHandler) firstTable() TableSpec {
-	for _, spec := range th.tables() {
-		if spec.Key == th.Driver {
-			return spec
-		}
-	}
-	panic("integration.TestHandler has no table keyed by the driver name " + th.Driver)
 }
 
 // tables returns the handler's tables in key order, so the order is stable
@@ -259,34 +248,40 @@ func (spec *TableSpec) inheritFrom(base *TableSpec) {
 // dropIcebergTables drops the Iceberg table of every table the handler drives.
 func (th *TestHandler) dropIcebergTables(t *testing.T) {
 	t.Helper()
+	var names []string
 	for _, spec := range th.tables() {
-		testutils.DropIcebergTable(t, th.TestConfig.TableName(spec.Key), th.TestConfig.DestinationDB)
+		name := th.TestConfig.TableName(spec.Key)
+		testutils.DropIcebergTable(t, name, th.TestConfig.DestinationDB)
+		names = append(names, name)
 	}
+	t.Logf("Dropped Iceberg tables: %s", strings.Join(names, ", "))
 }
 
-// RenderCatalog renders the catalog templates, which hold the first table's stream (keyed by the
-// driver name), then adds a clone of that stream for every other table. Source tables share one
-// schema, so adding a table needs no template change.
-func (th *TestHandler) RenderCatalog(prefix string) (testutils.CatalogFiles, error) {
-	catalog, err := th.TestConfig.RenderCatalog(prefix)
-	if err != nil {
-		return catalog, err
-	}
-	// CloneStream keeps the letter case of each name field it renames (Oracle and DB2 spell the stream
-	// name in upper case and the destination table in lower case), so it gets the plain table names.
-	base := th.TestConfig.TableName(th.Driver)
-	return catalog, catalog.Edit(func(doc map[string]interface{}) error {
-		for _, spec := range th.tables() {
-			name := th.TestConfig.TableName(spec.Key)
-			if spec.Key == th.Driver || testutils.AvailableStreamEntry(doc, th.Namespace, testutils.NormalizeStreamName(th.Driver, name)) != nil {
-				continue
+// catalogTables lists the handler's tables for a render. withSettings fills
+// each table's placeholders with what the suite sets: its partition regex and filter, normalization
+// on, and the suite's primary key and dedup keys when it has them. Without it they render the
+// template's defaults.
+func (th *TestHandler) catalogTables(withSettings bool) []testutils.CatalogTable {
+	var list []testutils.CatalogTable
+	for _, spec := range th.tables() {
+		table := testutils.CatalogTable{Key: spec.Key}
+		if withSettings {
+			settings := th.settings(spec)
+			normalized, upsert := true, false
+			table.PartitionRegex = settings.PartitionRegex
+			table.FilterConfig = settings.FilterConfig
+			table.Normalization = &normalized
+			if th.TestConfig.PrimaryKey != "" {
+				table.PrimaryKey = []string{th.TestConfig.PrimaryKey}
 			}
-			if err := testutils.CloneStream(doc, th.Namespace, base, name); err != nil {
-				return err
+			if len(th.DedupKeys) > 0 {
+				table.AppendMode = &upsert
+				table.DedupKeys = th.DedupKeys
 			}
 		}
-		return nil
-	})
+		list = append(list, table)
+	}
+	return list
 }
 
 // resetTable drops, creates and seeds every table, then resets the catalog and drops the tables' Iceberg tables so the
@@ -309,7 +304,7 @@ func (th *TestHandler) resetTable(ctx context.Context, t *testing.T) {
 // leaves the others out.
 func (th *TestHandler) resetCatalog(t *testing.T) {
 	t.Helper()
-	_, err := th.RenderCatalog("")
+	_, err := th.TestConfig.RenderCatalog("", th.catalogTables(true)...)
 	require.NoError(t, err, "failed to render the catalog")
 	require.NoError(t, th.IsolateDestinationDB(), "failed to isolate the destination database in the catalog")
 	for _, spec := range th.tables() {
@@ -321,7 +316,7 @@ func (th *TestHandler) resetCatalog(t *testing.T) {
 			require.NoError(t, setStreamUpsert(th.TestConfig, th.Namespace, name, th.DedupKeys), "failed to set stream upsert")
 		}
 	}
-	require.NoError(t, th.selectTables(th.tables()...), "failed to enable normalization and partition regex in the catalog")
+	require.NoError(t, th.selectTablesWith(th.tables(), false), "failed to enable normalization and partition regex in the catalog")
 	require.NoError(t, os.RemoveAll(th.tableIndexHostDir()), "failed to clear table index")
 }
 
@@ -365,10 +360,10 @@ func (s *scenarioState) runCase(t *testing.T, name string, fn func(t *testing.T)
 	return false
 }
 
-// runSyncAndVerifyTables runs one sync for every active table, then verifies each against its own
+// runSyncAndVerify runs one sync for every active table, then verifies each against its own
 // expected row of the given kind. A failed sync is returned; a failed verify is recorded on the
 // scenario and leaves the other tables to be verified.
-func (th *TestHandler) runSyncAndVerifyTables(
+func (th *TestHandler) runSyncAndVerify(
 	ctx context.Context,
 	t *testing.T,
 	scenario *scenarioState,
@@ -411,34 +406,6 @@ func (th *TestHandler) runSyncAndVerifyTables(
 	return nil
 }
 
-// runSyncAndVerify runs one sync and verifies spec's table against an explicit expected row. It is
-// the single-table form the suites that drive a single table use.
-func (th *TestHandler) runSyncAndVerify(
-	ctx context.Context,
-	t *testing.T,
-	spec TableSpec,
-	useState bool,
-	destinationType string,
-	operation string,
-	opSymbol string,
-	schema ExpectedRows,
-	isCDC bool,
-) error {
-	// Execute operation before sync if needed
-	if useState && operation != "" {
-		th.runSourceOperation(ctx, t, spec, operation)
-	}
-
-	// Run sync against the driver image
-	if err := testutils.RunSync(ctx, t, th.TestConfig, th.destinationFile(destinationType), useState); err != nil {
-		return err
-	}
-
-	t.Logf("Sync successful for %s driver", th.TestConfig.Driver)
-	th.verifyTable(t, spec, th.TestConfig.TableName(spec.Key), destinationType, operation, opSymbol, schema, isCDC)
-	return nil
-}
-
 // verifyTable verifies one synced table in the destination against the expected row, with the
 // schemas and settings of its spec.
 func (th *TestHandler) verifyTable(
@@ -465,13 +432,13 @@ func (th *TestHandler) verifyTable(
 
 	switch destinationType {
 	case "iceberg":
-		VerifyIcebergSync(t, testTable, th.TestConfig.DestinationDB, datatypeSchema, th.TypeMapping, th.DefaultCDCColumnsSchema, rows, opSymbol, settings.PartitionRegex, th.TestConfig.Driver, isCDC, settings.ColumnToExclude)
+		VerifyIcebergSync(t, testTable, th.TestConfig.DestinationDB, datatypeSchema, th.TypeMapping, th.DefaultCDCColumnsSchema, rows, opSymbol, settings.PartitionRegex, th.TestConfig.Driver, isCDC, settings.ExcludedColumns)
 	case "parquet":
 		typeMapping := th.TypeMapping
 		if th.ParquetTypeMapping != nil {
 			typeMapping = th.ParquetTypeMapping
 		}
-		VerifyParquetSync(t, testTable, th.TestConfig.DestinationDB, datatypeSchema, typeMapping, th.DefaultCDCColumnsSchema, rows, opSymbol, th.TestConfig.Driver, isCDC, settings.ColumnToExclude)
+		VerifyParquetSync(t, testTable, th.TestConfig.DestinationDB, datatypeSchema, typeMapping, th.DefaultCDCColumnsSchema, rows, opSymbol, th.TestConfig.Driver, isCDC, settings.ExcludedColumns)
 	}
 }
 
@@ -496,9 +463,8 @@ func (th *TestHandler) IcebergDestinationFile() string {
 func (th *TestHandler) IcebergWriter(
 	ctx context.Context,
 	t *testing.T,
-	testTable string,
 	useArrowWriter bool,
-	testFunc func(context.Context, *testing.T, string) error,
+	testFunc func(context.Context, *testing.T) error,
 ) error {
 	// Writer variants are separate config files, so no suite ever edits one in place; SyncArgs
 	// hands whichever is named here to --destination.
@@ -506,7 +472,7 @@ func (th *TestHandler) IcebergWriter(
 	th.icebergDestination = testutils.Ternary(useArrowWriter, icebergArrowDestinationFile, icebergDestinationFile).(string)
 	defer func() { th.icebergDestination = previous }()
 
-	return testFunc(ctx, t, testTable)
+	return testFunc(ctx, t)
 }
 
 type syncTestCase struct {

@@ -321,19 +321,8 @@ func ExecuteQuery(ctx context.Context, t *testing.T, conf *testutils.TestConfig,
 	case integration.SeedInsertOp, integration.SeedUpdateOp, integration.SeedDeleteOp:
 		executeMySQLSeed(ctx, t, db, integrationTestTable, tableKey, operation)
 		return
-
-	case "add_two":
-		// the second table's add: the same rows with its own varchar value
-		insertTestData(ctx, t, db, integrationTestTable, excludedColumns, "'varchar_val_two'")
-		return
-
 	case "insert":
 		insertCDCRows(ctx, t, db, integrationTestTable, seedCols, "'varchar_val'")
-		return
-
-	case "insert_two":
-		// the second table's insert: the same row with its own varchar value
-		insertCDCRows(ctx, t, db, integrationTestTable, seedCols, "'varchar_val_two'")
 		return
 
 	case "insert_2pc":
@@ -342,10 +331,6 @@ func ExecuteQuery(ctx context.Context, t *testing.T, conf *testutils.TestConfig,
 
 	case "update":
 		query = updateRowQuery(integrationTestTable, seedCols, primaryKey, map[string]string{"name_varchar": "'updated varchar'"})
-
-	case "update_table2":
-		// the second table's update: the same change with its own varchar value
-		query = updateRowQuery(integrationTestTable, seedCols, primaryKey, map[string]string{"name_varchar": "'updated varchar two'"})
 
 	case "delete":
 		query = fmt.Sprintf("DELETE FROM %s WHERE id = 1", integrationTestTable)
@@ -792,17 +777,6 @@ var ExpectedFilteredData = map[string]interface{}{
 
 // TODO: olake has no uint64 data type, so the id_bigint_unsigned_* values past MaxInt64 pin what
 // olake writes today, not what MySQL stored.
-// The second table's rows: the first table's with a different name_varchar.
-var ExpectedMySQLDataTable2 = testutils.Override(ExpectedMySQLData,
-	map[string]interface{}{"name_varchar": "varchar_val_two"})
-
-func ExpectedUpdatedDataTable2() map[string]interface{} {
-	return testutils.Override(ExpectedUpdatedData(), map[string]interface{}{"name_varchar": "updated varchar two"})
-}
-
-// MySQLOperationsTable2 is the source operations the second table runs in place of the scenario's.
-var MySQLOperationsTable2 = map[string][]string{"add": {"add_two"}, "insert": {"insert_two"}, "update": {"update_table2"}}
-
 func ExpectedUpdatedData() map[string]interface{} {
 	return map[string]interface{}{
 		"id_bigint":                     int64(987654321098765),
@@ -1187,29 +1161,6 @@ var MySQLTypeMapping = map[string]string{
 	"unsigned tinyint":   "int",
 	"varbinary":          "binary",
 	"varchar":            "string",
-}
-
-// MySQLSettingsTable2 is the second table's own partition regex, filter and excluded column. It partitions on a string
-// column; the first table partitions on an integer one. The filter and excluded column are the first table's, so
-// the shared expected rows still hold.
-var MySQLSettingsTable2 = integration.TableSettings{
-	PartitionRegex:  "/{name_varchar,identity}",
-	ColumnToExclude: "excludedColumn",
-	FilterConfig: `{
-			"logical_operator": "And",
-			"conditions": [
-				{
-					"column": "price_double",
-					"operator": "<",
-					"value": 239834.89
-				},
-				{
-					"column": "created_timestamp",
-					"operator": ">=",
-					"value": "2022-07-01T15:30:00.000+00:00"
-				}
-			]
-		}`,
 }
 
 // multiTableSource gives the multi-table CDC suite its tables in the suite's database and reads the

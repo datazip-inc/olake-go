@@ -34,14 +34,6 @@ func s3Tables(variant S3TestVariant) map[string]*integration.TableSpec {
 			ExpectedUpdatedData:       integration.Row(variant.ExpectedRowData(updatedValues)),
 			DestinationDataTypeSchema: variant.DestinationSchema,
 		},
-		// A second table with the same schema; its stream is cloned from the first table's at run time. Its files
-		// carry another Str (its operations upload them); the schemas are inherited.
-		"s3_two": {
-			ExpectedData:        integration.Row(variant.ExpectedRowData(seedValuesTable2)),
-			ExpectedUpdatedData: integration.Row(variant.ExpectedRowData(updatedValuesTable2)),
-			Operations:          S3OperationsTable2,
-			Settings:            s3SettingsTable2(variant),
-		},
 	}
 }
 
@@ -183,7 +175,7 @@ func TestS3PartitionSync(t *testing.T) {
 	for _, variant := range S3TestVariants {
 		t.Run(variant.Name, func(t *testing.T) {
 			t.Parallel()
-			base := integration.TableSettings{ColumnToExclude: excludedColumn, FilterConfig: variant.FilterConfig}
+			base := testutils.StreamSettings{ExcludedColumns: []string{excludedColumn}, FilterConfig: variant.FilterConfig}
 			cfg := s3SyncConfig(t, variant)
 			cfg.Tables[cfg.Driver].RowKey = s3RowKeyColumn
 			cfg.TestPartitionTablesSync(t, integration.PartitionTables(base, s3PartitionCases(variant), s3PartitionOptions(variant)...))

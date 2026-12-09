@@ -150,19 +150,8 @@ func ExecuteQuery(ctx context.Context, t *testing.T, conf *testutils.TestConfig,
 	case integration.SeedInsertOp, integration.SeedUpdateOp, integration.SeedDeleteOp:
 		executeOracleSeed(ctx, t, db, integrationTestTable, tableKey, operation)
 		return
-
-	case "add_two":
-		// the second table's add: the same rows with its own varchar value
-		insertTestData(ctx, t, db, integrationTestTable, "varchar_val_two")
-		return
-
 	case "insert":
 		insertCDCRows(ctx, t, db, integrationTestTable, "varchar_val")
-		return
-
-	case "insert_two":
-		// the second table's insert: the same row with its own varchar value
-		insertCDCRows(ctx, t, db, integrationTestTable, "varchar_val_two")
 		return
 
 	case "insert_2pc":
@@ -426,16 +415,6 @@ var ExpectedFilteredOracleData = map[string]interface{}{
 	"col_blob":                "FILTERED BLOB",
 }
 
-// The second table's rows: the first table's with a different col_varchar2. The update does not touch that column.
-var ExpectedOracleDataTable2 = testutils.Override(ExpectedOracleData,
-	map[string]interface{}{"col_varchar2": "varchar_val_two"})
-
-var ExpectedUpdatedOracleDataTable2 = testutils.Override(ExpectedUpdatedOracleData,
-	map[string]interface{}{"col_varchar2": "varchar_val_two"})
-
-// OracleOperationsTable2 is the source operations the second table runs in place of the scenario's.
-var OracleOperationsTable2 = map[string][]string{"add": {"add_two"}, "insert": {"insert_two"}}
-
 var ExpectedUpdatedOracleData = map[string]interface{}{
 	"col_bigint":               int64(123456789012345),
 	"col_char":                 "c",
@@ -630,27 +609,4 @@ var OracleTypeMapping = map[string]string{
 	"int":           "int",
 	"string":        "string",
 	"timestamp":     "timestamp",
-}
-
-// OracleSettingsTable2 is the second table's own partition regex, filter and excluded column. It partitions on a string
-// column; the first table partitions on an integer one. The filter and excluded column are the first table's, so
-// the shared expected rows still hold.
-var OracleSettingsTable2 = integration.TableSettings{
-	PartitionRegex:  "/{col_varchar2, identity}",
-	ColumnToExclude: "EXCLUDEDCOLUMN",
-	FilterConfig: `{
-			"logical_operator": "And",
-			"conditions": [
-				{
-					"column": "COL_DOUBLE_PRECISION",
-					"operator": "<",
-					"value": 239834.89
-				},
-				{
-					"column": "COL_TIMESTAMP",
-					"operator": ">=",
-					"value": "2022-07-01T15:30:00.000+00:00"
-				}
-			]
-		}`,
 }

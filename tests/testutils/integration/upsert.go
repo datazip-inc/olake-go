@@ -15,7 +15,7 @@ type Upsert struct {
 	Operation string
 	UseState  bool
 	OpSymbol  string
-	Expected  ExpectedRows
+	Expected  map[string]ExpectedRows // table key to that table's expected rows
 }
 
 // RunUpsertIceberg seeds a Kafka upsert stream's topic with seedOp and runs steps as Arrow Iceberg sync+verify rounds.
@@ -29,11 +29,11 @@ func (th *TestHandler) RunUpsertIceberg(t *testing.T, seedOp string, steps []Ups
 	if err := setStreamUpsert(th.TestConfig, th.Namespace, testTable, th.DedupKeys); err != nil {
 		t.Fatalf("failed to set stream upsert: %s", err)
 	}
-	if err := th.selectTables(th.firstTable()); err != nil {
+	if err := th.selectTablesWith(th.tables(), false); err != nil {
 		t.Fatalf("failed to update the catalog: %s", err)
 	}
 
-	if err := th.IcebergWriter(ctx, t, testTable, true, func(ctx context.Context, t *testing.T, testTable string) error {
+	if err := th.IcebergWriter(ctx, t, true, func(ctx context.Context, t *testing.T) error {
 		testutils.DropIcebergTable(t, testTable, th.DestinationDB)
 		th.ExecuteQuery(ctx, t, th.TestConfig, th.Driver, "drop")
 		th.ExecuteQuery(ctx, t, th.TestConfig, th.Driver, "create")
@@ -42,8 +42,9 @@ func (th *TestHandler) RunUpsertIceberg(t *testing.T, seedOp string, steps []Ups
 			return fmt.Errorf("failed to clear table index: %w", err)
 		}
 
+		scenario := th.newScenario()
 		for _, tc := range steps {
-			if err := th.runSyncAndVerify(ctx, t, th.firstTable(), tc.UseState, "iceberg", tc.Operation, tc.OpSymbol, tc.Expected, true); err != nil {
+			if err := th.runSyncAndVerify(ctx, t, scenario, tc.UseState, "iceberg", tc.Operation, tc.OpSymbol, tc.Expected, true); err != nil {
 				return fmt.Errorf("%s: %w", tc.Name, err)
 			}
 		}
@@ -65,11 +66,11 @@ func (th *TestHandler) RunUpsertIcebergExpectFail(t *testing.T, seedOp, wantErr 
 	if err := setStreamUpsert(th.TestConfig, th.Namespace, testTable, th.DedupKeys); err != nil {
 		t.Fatalf("failed to set stream upsert: %s", err)
 	}
-	if err := th.selectTables(th.firstTable()); err != nil {
+	if err := th.selectTablesWith(th.tables(), false); err != nil {
 		t.Fatalf("failed to update the catalog: %s", err)
 	}
 
-	if err := th.IcebergWriter(ctx, t, testTable, true, func(ctx context.Context, t *testing.T, testTable string) error {
+	if err := th.IcebergWriter(ctx, t, true, func(ctx context.Context, t *testing.T) error {
 		testutils.DropIcebergTable(t, testTable, th.DestinationDB)
 		th.ExecuteQuery(ctx, t, th.TestConfig, th.Driver, "drop")
 		th.ExecuteQuery(ctx, t, th.TestConfig, th.Driver, "create")
@@ -77,7 +78,7 @@ func (th *TestHandler) RunUpsertIcebergExpectFail(t *testing.T, seedOp, wantErr 
 		if err := os.RemoveAll(th.tableIndexHostDir()); err != nil {
 			return fmt.Errorf("failed to clear table index: %w", err)
 		}
-		return th.runSyncAndVerify(ctx, t, th.firstTable(), false, "iceberg", "", "c", th.firstTable().ExpectedData, true)
+		return th.runSyncAndVerify(ctx, t, th.newScenario(), false, "iceberg", "", "c", th.ExpectedData(), true)
 	}); err == nil {
 		t.Fatalf("sync must fail (%s)", wantErr)
 	} else if !strings.Contains(err.Error(), wantErr) {

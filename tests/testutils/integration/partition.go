@@ -168,9 +168,9 @@ func PartitionKeyColumn(column string) PartitionOption {
 
 // PartitionTables builds one table per case. Every table is a clone of the first table (same schema, same rows, same
 // default operations) and inherits its expected rows and schemas, so only its partition regex differs; a case with
-// Rows also seeds them (see PartitionCase). A table's Settings replace the partition regex, filter and excluded column
-// together, so base carries the filter and excluded column of the first table; its PartitionRegex is ignored.
-func PartitionTables(base TableSettings, cases []PartitionCase, options ...PartitionOption) map[string]*TableSpec {
+// Rows also seeds them (see PartitionCase). A table's Settings replace the partition regex, filter and excluded columns
+// together, so base carries the filter and excluded columns of the first table; its PartitionRegex is ignored.
+func PartitionTables(base testutils.StreamSettings, cases []PartitionCase, options ...PartitionOption) map[string]*TableSpec {
 	tables := make(map[string]*TableSpec, len(cases))
 	for _, partitionCase := range cases {
 		for _, option := range options {

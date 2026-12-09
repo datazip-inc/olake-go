@@ -17,8 +17,6 @@ import (
 func (th *TestHandler) Test2PCIntegration(t *testing.T) {
 	ctx := t.Context()
 
-	currentTestTable := th.TableName(th.Driver)
-
 	t.Run("Sync", func(t *testing.T) {
 		th.ExecuteQuery(ctx, t, th.TestConfig, th.Driver, "drop")
 		th.ExecuteQuery(ctx, t, th.TestConfig, th.Driver, "create")
@@ -28,7 +26,7 @@ func (th *TestHandler) Test2PCIntegration(t *testing.T) {
 		if err := th.IsolateDestinationDB(); err != nil {
 			t.Fatalf("failed to isolate the destination database in the catalog: %s", err)
 		}
-		if err := th.selectTables(th.firstTable()); err != nil {
+		if err := th.selectTablesWith(th.tables(), false); err != nil {
 			t.Fatalf("failed to enable normalization and partition regex in the catalog: %s", err)
 		}
 		t.Logf("Enabled normalization and added partition regex in %s", th.Catalog())
@@ -44,7 +42,7 @@ func (th *TestHandler) Test2PCIntegration(t *testing.T) {
 		if !slices.Contains(constants.SkipCDCDrivers, constants.DriverType(th.TestConfig.Driver)) {
 			for _, wt := range writerTypes {
 				t.Run(fmt.Sprintf("Iceberg (%s) 2PC CDC Recovery tests", wt.name), func(t *testing.T) {
-					if err := th.IcebergWriter(ctx, t, currentTestTable, wt.useArrow, th.Iceberg2PCCDCRecovery); err != nil {
+					if err := th.IcebergWriter(ctx, t, wt.useArrow, th.Iceberg2PCCDCRecovery); err != nil {
 						t.Fatalf("Iceberg (%s) 2PC CDC Recovery tests failed: %v", wt.name, err)
 					}
 				})
@@ -54,7 +52,7 @@ func (th *TestHandler) Test2PCIntegration(t *testing.T) {
 		if th.TestConfig.Driver != string(constants.Kafka) {
 			for _, wt := range writerTypes {
 				t.Run(fmt.Sprintf("Iceberg (%s) 2PC Incremental Recovery tests", wt.name), func(t *testing.T) {
-					if err := th.IcebergWriter(ctx, t, currentTestTable, wt.useArrow, th.Iceberg2PCIncrementalRecovery); err != nil {
+					if err := th.IcebergWriter(ctx, t, wt.useArrow, th.Iceberg2PCIncrementalRecovery); err != nil {
 						t.Fatalf("Iceberg (%s) 2PC Incremental Recovery tests failed: %v", wt.name, err)
 					}
 				})
@@ -77,9 +75,9 @@ func (th *TestHandler) Test2PCIntegration(t *testing.T) {
 func (th *TestHandler) Iceberg2PCCDCRecovery(
 	ctx context.Context,
 	t *testing.T,
-	testTable string,
 ) error {
 	t.Log("Starting Iceberg 2PC CDC Recovery tests")
+	testTable := th.TableName(th.Driver)
 
 	th.resetTable(ctx, t)
 
@@ -134,6 +132,7 @@ func (th *TestHandler) Iceberg2PCCDCRecovery(
 		},
 	}
 
+	scenario := th.newScenario()
 	for _, tc := range twoPCCDCTestCases {
 		if passed := t.Run(tc.name, func(t *testing.T) {
 			for _, preSetup := range tc.preSetup {
@@ -142,10 +141,9 @@ func (th *TestHandler) Iceberg2PCCDCRecovery(
 				}
 			}
 
-			first := th.firstTable()
 			if err := th.runSyncAndVerify(
-				ctx, t, first, tc.useState, "iceberg",
-				tc.operation, tc.opSymbol, tc.expected[first.Key],
+				ctx, t, scenario, tc.useState, "iceberg",
+				tc.operation, tc.opSymbol, tc.expected,
 				tc.name != "Full-Refresh",
 			); err != nil {
 				t.Fatalf("%s test failed: %v", tc.name, err)
@@ -175,9 +173,9 @@ func (th *TestHandler) Iceberg2PCCDCRecovery(
 func (th *TestHandler) Iceberg2PCIncrementalRecovery(
 	ctx context.Context,
 	t *testing.T,
-	testTable string,
 ) error {
 	t.Log("Starting Iceberg 2PC Incremental Recovery tests")
+	testTable := th.TableName(th.Driver)
 
 	th.resetTable(ctx, t)
 
@@ -238,6 +236,7 @@ func (th *TestHandler) Iceberg2PCIncrementalRecovery(
 		},
 	}
 
+	scenario := th.newScenario()
 	for _, tc := range twoPCIncrementalTestCases {
 		if passed := t.Run(tc.name, func(t *testing.T) {
 			for _, preSetup := range tc.preSetup {
@@ -246,10 +245,9 @@ func (th *TestHandler) Iceberg2PCIncrementalRecovery(
 				}
 			}
 
-			first := th.firstTable()
 			if err := th.runSyncAndVerify(
-				ctx, t, first, tc.useState, "iceberg",
-				tc.operation, tc.opSymbol, tc.expected[first.Key],
+				ctx, t, scenario, tc.useState, "iceberg",
+				tc.operation, tc.opSymbol, tc.expected,
 				false,
 			); err != nil {
 				t.Fatalf("Incremental 2PC test %s failed: %v", tc.name, err)
