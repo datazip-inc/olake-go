@@ -334,3 +334,16 @@ func Red(message string) string {
 	}
 	return strings.Join(lines, "\n")
 }
+
+// Override returns a copy of base with the given keys replaced (or added). base is not changed,
+// so an expected row can be written as another row plus the values that differ.
+func Override[V any](base map[string]V, overrides map[string]V) map[string]V {
+	out := make(map[string]V, len(base)+len(overrides))
+	for key, value := range base {
+		out[key] = value
+	}
+	for key, value := range overrides {
+		out[key] = value
+	}
+	return out
+}

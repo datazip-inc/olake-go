@@ -47,39 +47,72 @@ type TableSpec struct {
 	// digits and underscores. tables() fills it from the key of the Tables
 	// map on every spec it returns; the entry stored in Tables keeps the zero value, so
 	// read Key only from a tables() result. Do not set it.
-	Key                              string
-	ExpectedData                     map[string]interface{}
-	ExpectedUpdatedData              map[string]interface{}
-	ExpectedCDCUpdatedData           map[string]interface{} // expected row after the CDC update when CDC leaves columns out; nil means use ExpectedUpdatedData
+	Key string
+	// ExpectedData, ExpectedUpdatedData and ExpectedCDCUpdatedData are the rows a verify expects, as ExpectedRows: a
+	// table whose seeded rows are all the same sets Row(expected); a table whose rows differ sets one entry per
+	// value of RowKey, a unique column of the source rows that is already in the table (a row number, an id), and
+	// may add a DefaultRowKey entry for the rows it does not name. Row 1 is then checked against entry 1. Pick a
+	// RowKey column the update does not rewrite.
+	// ExpectedCDCUpdatedData is the expected rows after the CDC update when CDC leaves columns out; nil means use
+	// ExpectedUpdatedData.
+	ExpectedData                     ExpectedRows
+	ExpectedUpdatedData              ExpectedRows
+	ExpectedCDCUpdatedData           ExpectedRows
+	RowKey                           string
 	DestinationDataTypeSchema        map[string]string
 	UpdatedDestinationDataTypeSchema map[string]string
+	// Operations replaces, for this table only, the source operations a scenario runs. The key is the
+	// operation the scenario would run ("add", "insert", "update", "delete", "evolve-schema", ...); the
+	// value is the operations to run instead, in order, as the driver's ExecuteQuery names them. An empty
+	// list runs none. A table with no entry runs the scenario's operation. When a replacement changes
+	// what the table holds, set that table's Expected* rows to match.
+	Operations map[string][]string
 	// Settings is this table's stream settings: what the catalog selects the table with, the cursor
 	// its incremental syncs read, and what the verify expects of it. An empty field means "none".
 	Settings testutils.StreamSettings
 }
 
+// sourceOperations is what to run on this table's source for the scenario's operation.
+func (spec TableSpec) sourceOperations(operation string) []string {
+	if replacement, ok := spec.Operations[operation]; ok {
+		return replacement
+	}
+	return []string{operation}
+}
+
+// runSourceOperation runs the scenario's operation on spec's source table, or the operations the
+// spec replaces it with.
+func (th *TestHandler) runSourceOperation(ctx context.Context, t *testing.T, spec TableSpec, operation string) {
+	t.Helper()
+	for _, op := range spec.sourceOperations(operation) {
+		if op != "" {
+			th.ExecuteQuery(ctx, t, th.TestConfig, testutils.SourceTable{Key: spec.Key, PrimaryKey: spec.Settings.PrimaryKey}, op)
+		}
+	}
+}
+
 // ExpectedData is every table's ExpectedData.
-func (th *TestHandler) ExpectedData() map[string]map[string]interface{} {
-	return th.rows(func(spec TableSpec) map[string]interface{} { return spec.ExpectedData })
+func (th *TestHandler) ExpectedData() map[string]ExpectedRows {
+	return th.rows(func(spec TableSpec) ExpectedRows { return spec.ExpectedData })
 }
 
 // ExpectedUpdatedData is every table's ExpectedUpdatedData.
-func (th *TestHandler) ExpectedUpdatedData() map[string]map[string]interface{} {
-	return th.rows(func(spec TableSpec) map[string]interface{} { return spec.ExpectedUpdatedData })
+func (th *TestHandler) ExpectedUpdatedData() map[string]ExpectedRows {
+	return th.rows(func(spec TableSpec) ExpectedRows { return spec.ExpectedUpdatedData })
 }
 
 // ExpectedCDCUpdatedData is every table's ExpectedCDCUpdatedData, else its ExpectedUpdatedData.
-func (th *TestHandler) ExpectedCDCUpdatedData() map[string]map[string]interface{} {
-	return th.rows(func(spec TableSpec) map[string]interface{} {
-		return testutils.Ternary(spec.ExpectedCDCUpdatedData != nil, spec.ExpectedCDCUpdatedData, spec.ExpectedUpdatedData).(map[string]interface{})
+func (th *TestHandler) ExpectedCDCUpdatedData() map[string]ExpectedRows {
+	return th.rows(func(spec TableSpec) ExpectedRows {
+		return testutils.Ternary(spec.ExpectedCDCUpdatedData != nil, spec.ExpectedCDCUpdatedData, spec.ExpectedUpdatedData).(ExpectedRows)
 	})
 }
 
-// rows picks one expected row per table, keyed by TableSpec.Key, reading the field pick names. An
-// entry is nil when the table leaves that field unset; verify accepts a nil row only for a delete
+// rows picks the expected rows of every table, keyed by TableSpec.Key, reading the field pick names. An
+// entry is nil when the table leaves that field unset; verify accepts nil rows only for a delete
 // ("d") and fails any other op.
-func (th *TestHandler) rows(pick func(TableSpec) map[string]interface{}) map[string]map[string]interface{} {
-	rows := map[string]map[string]interface{}{}
+func (th *TestHandler) rows(pick func(TableSpec) ExpectedRows) map[string]ExpectedRows {
+	rows := map[string]ExpectedRows{}
 	for _, spec := range th.tables() {
 		rows[spec.Key] = pick(spec)
 	}
@@ -114,13 +147,20 @@ func (th *TestHandler) validateTables() error {
 	if len(th.Tables) == 0 {
 		return fmt.Errorf("a handler needs at least one table")
 	}
+	base := th.Tables[th.Driver]
 	for _, key := range slices.Sorted(maps.Keys(th.Tables)) {
 		spec := th.Tables[key]
 		if !tableKeyPattern.MatchString(key) {
 			return fmt.Errorf("table key %q must hold only lowercase letters, digits and underscores", key)
 		}
-		if spec == nil || spec.ExpectedData == nil {
+		// A table inherits unset expected rows from the first table, so only the first one must set them.
+		inherits := key != th.Driver && base != nil && base.ExpectedData != nil
+		if spec == nil || (spec.ExpectedData == nil && !inherits) {
 			return fmt.Errorf("table %q has no ExpectedData", key)
+		}
+		keyed := len(spec.ExpectedData.keyNames()) > 0 || len(spec.ExpectedUpdatedData.keyNames()) > 0 || len(spec.ExpectedCDCUpdatedData.keyNames()) > 0
+		if keyed && spec.RowKey == "" && (key == th.Driver || base == nil || base.RowKey == "") {
+			return fmt.Errorf("table %q has keyed expected rows but no RowKey", key)
 		}
 	}
 	// The driver's table is the first table. Every table's stream is rendered from the same
@@ -148,6 +188,7 @@ func (th *TestHandler) tables() []TableSpec {
 		panic("integration.TestHandler has no Tables: build it with integration.NewHandler(t, cfg, map[string]*TableSpec{...}), or list its Tables")
 	}
 	specs := make([]TableSpec, 0, len(th.Tables))
+	base := th.Tables[th.Driver]
 	for _, key := range slices.Sorted(maps.Keys(th.Tables)) {
 		entry := th.Tables[key]
 		if entry == nil {
@@ -155,9 +196,35 @@ func (th *TestHandler) tables() []TableSpec {
 		}
 		spec := *entry
 		spec.Key = key
+		if base != nil && key != th.Driver {
+			spec.inheritFrom(base)
+		}
 		specs = append(specs, spec)
 	}
 	return specs
+}
+
+// inheritFrom fills the expected rows and datatype schemas the spec leaves unset from the first table's, so
+// a table that differs only in its settings follows whatever a suite sets on the first table.
+func (spec *TableSpec) inheritFrom(base *TableSpec) {
+	if spec.ExpectedData == nil {
+		spec.ExpectedData = base.ExpectedData
+	}
+	if spec.RowKey == "" {
+		spec.RowKey = base.RowKey
+	}
+	if spec.ExpectedUpdatedData == nil {
+		spec.ExpectedUpdatedData = base.ExpectedUpdatedData
+	}
+	if spec.ExpectedCDCUpdatedData == nil {
+		spec.ExpectedCDCUpdatedData = base.ExpectedCDCUpdatedData
+	}
+	if spec.DestinationDataTypeSchema == nil {
+		spec.DestinationDataTypeSchema = base.DestinationDataTypeSchema
+	}
+	if spec.UpdatedDestinationDataTypeSchema == nil {
+		spec.UpdatedDestinationDataTypeSchema = base.UpdatedDestinationDataTypeSchema
+	}
 }
 
 // dropIcebergTables drops the Iceberg table of every table the handler drives.
@@ -199,14 +266,18 @@ func (th *TestHandler) catalogTables(withSettings bool) []testutils.CatalogTable
 	return list
 }
 
-// resetTable drops, creates and seeds every table, then resets the catalog so the scenario starts fresh
+// resetTable drops, creates and seeds every table, then resets the catalog and drops the tables' Iceberg tables so the
+// scenario starts fresh
 func (th *TestHandler) resetTable(ctx context.Context, t *testing.T) {
 	for _, spec := range th.tables() {
 		th.ExecuteQuery(ctx, t, th.TestConfig, testutils.SourceTable{Key: spec.Key, PrimaryKey: spec.Settings.PrimaryKey}, "drop")
 		th.ExecuteQuery(ctx, t, th.TestConfig, testutils.SourceTable{Key: spec.Key, PrimaryKey: spec.Settings.PrimaryKey}, "create")
-		th.ExecuteQuery(ctx, t, th.TestConfig, testutils.SourceTable{Key: spec.Key, PrimaryKey: spec.Settings.PrimaryKey}, testutils.Ternary(len(th.DedupKeys) > 0, testutils.Ternary(th.UpsertAddOp != "", th.UpsertAddOp, "upsert_add"), "add").(string))
+		th.runSourceOperation(ctx, t, spec, testutils.Ternary(len(th.DedupKeys) > 0, testutils.Ternary(th.UpsertAddOp != "", th.UpsertAddOp, "upsert_add"), "add").(string))
 	}
 	th.resetCatalog(t)
+	// a run that failed part way never reached its closing drop, and the next run would append to that table: with
+	// the old partition spec, and the old data files in the new table's scans
+	th.dropIcebergTables(t)
 }
 
 // resetCatalog renders the catalog from its templates with the suite's settings and empties the table
@@ -282,13 +353,13 @@ func (th *TestHandler) runSyncAndVerify(
 	destinationType string,
 	operation string,
 	opSymbol string,
-	expected map[string]map[string]interface{},
+	expected map[string]ExpectedRows,
 	isCDC bool,
 ) error {
 	active := scenario.active()
 	if useState && operation != "" {
 		for _, spec := range active {
-			th.ExecuteQuery(ctx, t, th.TestConfig, testutils.SourceTable{Key: spec.Key, PrimaryKey: spec.Settings.PrimaryKey}, operation)
+			th.runSourceOperation(ctx, t, spec, operation)
 		}
 	}
 	if err := testutils.RunSync(ctx, t, th.TestConfig, th.destinationFile(destinationType), useState); err != nil {
@@ -326,7 +397,7 @@ func (th *TestHandler) verifyTable(
 	destinationType string,
 	operation string,
 	opSymbol string,
-	schema map[string]interface{},
+	schema ExpectedRows,
 	isCDC bool,
 ) {
 	t.Helper()
@@ -339,16 +410,17 @@ func (th *TestHandler) verifyTable(
 	// sync wall-clock; time it as its own phase.
 	defer testutils.TrackPhaseTiming(t, th.Driver, destinationType+" verify")()
 	settings := spec.Settings
+	rows := RowExpectation{KeyColumn: spec.RowKey, Expected: schema}
 
 	switch destinationType {
 	case "iceberg":
-		VerifyIcebergSync(t, testTable, th.DestinationDB, datatypeSchema, th.TypeMapping, th.DefaultCDCColumnsSchema, schema, opSymbol, settings.PartitionRegex, th.Driver, isCDC, settings.ExcludedColumns)
+		VerifyIcebergSync(t, testTable, th.DestinationDB, datatypeSchema, th.TypeMapping, th.DefaultCDCColumnsSchema, rows, opSymbol, settings.PartitionRegex, th.Driver, isCDC, settings.ExcludedColumns)
 	case "parquet":
 		typeMapping := th.TypeMapping
 		if th.ParquetTypeMapping != nil {
 			typeMapping = th.ParquetTypeMapping
 		}
-		VerifyParquetSync(t, testTable, th.DestinationDB, datatypeSchema, typeMapping, th.DefaultCDCColumnsSchema, schema, opSymbol, th.Driver, isCDC, settings.ExcludedColumns)
+		VerifyParquetSync(t, testTable, th.DestinationDB, datatypeSchema, typeMapping, th.DefaultCDCColumnsSchema, rows, opSymbol, th.Driver, isCDC, settings.ExcludedColumns)
 	}
 }
 
@@ -390,7 +462,7 @@ type syncTestCase struct {
 	operation                string
 	useState                 bool
 	opSymbol                 string
-	expected                 map[string]map[string]interface{}   // each table's expected row, keyed by table key
+	expected                 map[string]ExpectedRows             // each table's expected rows, keyed by table key
 	preSetup                 []func(*testutils.TestConfig) error // host-side actions executed before the sync
 	verifyNoDuplicates       bool                                // if true, assert COUNT(*) == COUNT(DISTINCT _olake_id) after sync
 	expectedRowCountByOpType int64                               // when > 0, assert COUNT(DISTINCT _olake_id) == this value (catches over-sync and under-sync)

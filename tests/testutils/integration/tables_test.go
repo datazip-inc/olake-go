@@ -10,7 +10,7 @@ import (
 	"github.com/datazip-inc/olake/tests/testutils"
 )
 
-func rowOf(v string) map[string]interface{} { return map[string]interface{}{"v": v} }
+func rowOf(v string) ExpectedRows { return Row(map[string]interface{}{"v": v}) }
 
 // catalogWithStream writes a streams v1 catalog holding one stream and returns a config reading it.
 func catalogWithStream(t *testing.T, stream string) *testutils.TestConfig {

@@ -12,6 +12,7 @@ import (
 
 	"github.com/apache/arrow-go/v18/arrow"
 	"github.com/datazip-inc/olake/tests/testutils"
+	"github.com/datazip-inc/olake/tests/testutils/integration"
 	"github.com/datazip-inc/olake/tests/testutils/require"
 	"github.com/jmoiron/sqlx"
 	_ "github.com/microsoft/go-mssqldb"
@@ -259,6 +260,13 @@ func ExecuteQuery(ctx context.Context, t *testing.T, conf *testutils.TestConfig,
 	case "add":
 		insertTestData(ctx, t, db, integrationTestTable, "varchar_val")
 
+	case integration.SeedAddOp:
+		// the partition tables' add: the base rows, then their own rows
+		insertTestData(ctx, t, db, integrationTestTable, "varchar_val")
+		executeMSSQLSeed(ctx, t, db, integrationTestTable, table.Key, operation)
+
+	case integration.SeedInsertOp, integration.SeedUpdateOp, integration.SeedDeleteOp:
+		executeMSSQLSeed(ctx, t, db, integrationTestTable, table.Key, operation)
 	case "insert":
 		insertCDCRows(ctx, t, db, integrationTestTable, "varchar_val")
 
@@ -317,7 +325,8 @@ func ExecuteQuery(ctx context.Context, t *testing.T, conf *testutils.TestConfig,
 	}
 
 	switch operation {
-	case "add", "insert", "insert_2pc", "update", "delete":
+	case "add", "insert", "insert_2pc", "update", "delete",
+		integration.SeedAddOp, integration.SeedInsertOp, integration.SeedUpdateOp, integration.SeedDeleteOp:
 		waitForCDCCapture(ctx, t, db)
 	}
 }

@@ -52,7 +52,7 @@ func mongodbTables() map[string]*integration.TableSpec {
 	return map[string]*integration.TableSpec{
 		"mongodb": {
 			Settings:                  mongodbStreamSettings(),
-			ExpectedData:              ExpectedMongoData,
+			ExpectedData:              integration.Row(ExpectedMongoData),
 			DestinationDataTypeSchema: MongoToDestinationSchema,
 		},
 	}
@@ -74,7 +74,7 @@ func TestMongodbDiscover(t *testing.T) {
 // mongodbSyncConfig adds to mongodbBaseConfig what the sync suites verify after the update sync.
 func mongodbSyncConfig(t *testing.T, opts ...testutils.TestConfigOption) *integration.TestHandler {
 	cfg := mongodbBaseConfig(t, opts...)
-	cfg.Tables[cfg.Driver].ExpectedUpdatedData = ExpectedUpdatedData
+	cfg.Tables[cfg.Driver].ExpectedUpdatedData = integration.Row(ExpectedUpdatedData)
 	cfg.Tables[cfg.Driver].UpdatedDestinationDataTypeSchema = UpdatedMongoToDestinationSchema
 	return cfg
 }
@@ -117,4 +117,13 @@ func TestMongodbCompatibility(t *testing.T) {
 		CDCColumnsSchema:  ExpectedMongoDBDefaultCDCColumnsSchema,
 	}
 	testHandler.RunBackwardCompatibility(t)
+}
+
+// TestMongodbPartitionSync runs the common sync over the first table and every partition table. The filter and
+// excluded column are the first table's.
+func TestMongodbPartitionSync(t *testing.T) {
+	t.Parallel()
+	cfg := mongodbSyncConfig(t)
+	cfg.Tables["mongodb"].RowKey = mongodbRowKey
+	cfg.TestTablesSync(t, integration.PartitionTables(cfg.Tables["mongodb"], mongodbStreamSettings(), mongodbPartitionTables))
 }

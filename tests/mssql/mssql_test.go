@@ -51,7 +51,7 @@ func mssqlTables() map[string]*integration.TableSpec {
 	return map[string]*integration.TableSpec{
 		"mssql": {
 			Settings:                  mssqlStreamSettings(),
-			ExpectedData:              ExpectedMSSQLData,
+			ExpectedData:              integration.Row(ExpectedMSSQLData),
 			DestinationDataTypeSchema: MSSQLToDestinationSchema,
 		},
 	}
@@ -72,7 +72,7 @@ func TestMSSQLDiscover(t *testing.T) {
 // mssqlSyncConfig adds to mssqlBaseConfig what the sync suites verify after the update sync.
 func mssqlSyncConfig(t *testing.T, opts ...testutils.TestConfigOption) *integration.TestHandler {
 	cfg := mssqlBaseConfig(t, opts...)
-	cfg.Tables[cfg.Driver].ExpectedUpdatedData = ExpectedUpdatedMSSQLData
+	cfg.Tables[cfg.Driver].ExpectedUpdatedData = integration.Row(ExpectedUpdatedMSSQLData)
 	cfg.Tables[cfg.Driver].UpdatedDestinationDataTypeSchema = MSSQLToDestinationSchema
 	return cfg
 }
@@ -117,7 +117,7 @@ func TestMSSQLDecimalSync(t *testing.T) {
                         }
                     ]
                 }`
-				cfg.Tables[cfg.Driver].ExpectedData = ExpectedFilteredMSSQLData()
+				cfg.Tables[cfg.Driver].ExpectedData = integration.Row(ExpectedFilteredMSSQLData())
 			},
 		},
 		{
@@ -178,4 +178,13 @@ func TestMSSQLCompatibility(t *testing.T) {
 	}
 
 	testHandler.RunBackwardCompatibility(t)
+}
+
+// TestMSSQLPartitionSync runs the common sync over the first table and every partition table. The filter and
+// excluded column are the first table's.
+func TestMSSQLPartitionSync(t *testing.T) {
+	t.Parallel()
+	cfg := mssqlSyncConfig(t)
+	cfg.Tables["mssql"].RowKey = mssqlRowKey
+	cfg.TestTablesSync(t, integration.PartitionTables(cfg.Tables["mssql"], mssqlStreamSettings(), mssqlPartitionTables))
 }

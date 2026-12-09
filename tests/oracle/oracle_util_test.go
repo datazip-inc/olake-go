@@ -9,6 +9,7 @@ import (
 
 	"github.com/apache/arrow-go/v18/arrow"
 	"github.com/datazip-inc/olake/tests/testutils"
+	"github.com/datazip-inc/olake/tests/testutils/integration"
 	"github.com/datazip-inc/olake/tests/testutils/require"
 	"github.com/jmoiron/sqlx"
 	go_ora "github.com/sijms/go-ora/v2"
@@ -140,6 +141,15 @@ func ExecuteQuery(ctx context.Context, t *testing.T, conf *testutils.TestConfig,
 		insertTestData(ctx, t, db, integrationTestTable, "varchar_val")
 		return
 
+	case integration.SeedAddOp:
+		// the partition tables' add: the base rows, then their own rows
+		insertTestData(ctx, t, db, integrationTestTable, "varchar_val")
+		executeOracleSeed(ctx, t, db, integrationTestTable, table.Key, operation)
+		return
+
+	case integration.SeedInsertOp, integration.SeedUpdateOp, integration.SeedDeleteOp:
+		executeOracleSeed(ctx, t, db, integrationTestTable, table.Key, operation)
+		return
 	case "insert":
 		insertCDCRows(ctx, t, db, integrationTestTable, "varchar_val")
 		return

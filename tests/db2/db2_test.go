@@ -50,7 +50,7 @@ func db2Tables() map[string]*integration.TableSpec {
 	return map[string]*integration.TableSpec{
 		"db2": {
 			Settings:                  db2StreamSettings(),
-			ExpectedData:              ExpectedDB2Data,
+			ExpectedData:              integration.Row(ExpectedDB2Data),
 			DestinationDataTypeSchema: DB2ToDestinationSchema,
 		},
 	}
@@ -70,7 +70,7 @@ func TestDB2Discover(t *testing.T) {
 // db2SyncConfig adds to db2BaseConfig what the sync suites verify after the update sync.
 func db2SyncConfig(t *testing.T, opts ...testutils.TestConfigOption) *integration.TestHandler {
 	cfg := db2BaseConfig(t, opts...)
-	cfg.Tables[cfg.Driver].ExpectedUpdatedData = ExpectedUpdatedDB2Data
+	cfg.Tables[cfg.Driver].ExpectedUpdatedData = integration.Row(ExpectedUpdatedDB2Data)
 	cfg.Tables[cfg.Driver].UpdatedDestinationDataTypeSchema = UpdatedDB2ToDestinationSchema
 	return cfg
 }
@@ -115,7 +115,7 @@ func TestDB2DecimalSync(t *testing.T) {
                         }
                     ]
                 }`
-				cfg.Tables[cfg.Driver].ExpectedData = ExpectedFilteredDB2Data
+				cfg.Tables[cfg.Driver].ExpectedData = integration.Row(ExpectedFilteredDB2Data)
 			},
 		},
 		{
@@ -174,4 +174,13 @@ func TestDB2Compatibility(t *testing.T) {
 		ColumnTypes:       seedColumnTypes(),
 	}
 	testHandler.RunBackwardCompatibility(t)
+}
+
+// TestDB2PartitionSync runs the common sync over the first table and every partition table. The filter and
+// excluded column are the first table's.
+func TestDB2PartitionSync(t *testing.T) {
+	t.Parallel()
+	cfg := db2SyncConfig(t)
+	cfg.Tables["db2"].RowKey = db2RowKey
+	cfg.TestTablesSync(t, integration.PartitionTables(cfg.Tables["db2"], db2StreamSettings(), db2PartitionTables))
 }

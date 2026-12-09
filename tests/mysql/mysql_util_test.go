@@ -312,6 +312,15 @@ func ExecuteQuery(ctx context.Context, t *testing.T, conf *testutils.TestConfig,
 		insertTestData(ctx, t, db, integrationTestTable, excludedColumns, "'varchar_val'")
 		return // Early return since we handle all inserts in the helper function
 
+	case integration.SeedAddOp:
+		// the partition tables' add: the base rows, then their own rows
+		insertTestData(ctx, t, db, integrationTestTable, excludedColumns, "'varchar_val'")
+		executeMySQLSeed(ctx, t, db, integrationTestTable, table.Key, operation)
+		return
+
+	case integration.SeedInsertOp, integration.SeedUpdateOp, integration.SeedDeleteOp:
+		executeMySQLSeed(ctx, t, db, integrationTestTable, table.Key, operation)
+		return
 	case "insert":
 		insertCDCRows(ctx, t, db, integrationTestTable, seedCols, "'varchar_val'")
 		return

@@ -290,7 +290,7 @@ func (th *TestHandler) TestUnchangedToastRecovery(t *testing.T) {
 			fullTableName := fmt.Sprintf("%s.%s.%s", testutils.IcebergCatalog, th.DestinationDB, testTable)
 
 			scenario := th.newScenario()
-			expected := map[string]map[string]interface{}{th.Driver: {"col_toast": toastValue}}
+			expected := map[string]ExpectedRows{th.Driver: Row(map[string]interface{}{"col_toast": toastValue})}
 			require.NoError(t, th.runSyncAndVerify(ctx, t, scenario, false, "iceberg", "", "r", expected, false))
 
 			// the update does not touch col_toast, so Postgres leaves it out of the change

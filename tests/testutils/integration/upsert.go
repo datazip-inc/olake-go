@@ -15,7 +15,7 @@ type Upsert struct {
 	Operation string
 	UseState  bool
 	OpSymbol  string
-	Expected  map[string]map[string]interface{} // table key to that table's expected row
+	Expected  map[string]ExpectedRows // table key to that table's expected rows
 }
 
 // RunUpsertIceberg seeds a Kafka upsert stream's topic with seedOp and runs steps as Arrow Iceberg sync+verify rounds.

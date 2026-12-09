@@ -55,7 +55,7 @@ func postgresTables() map[string]*integration.TableSpec {
 	return map[string]*integration.TableSpec{
 		"postgres": {
 			Settings:                  postgresStreamSettings(),
-			ExpectedData:              ExpectedPostgresData,
+			ExpectedData:              integration.Row(ExpectedPostgresData),
 			DestinationDataTypeSchema: PostgresToDestinationSchema,
 		},
 	}
@@ -96,8 +96,8 @@ func TestPostgresUnchangedToastRecovery(t *testing.T) {
 // the replication slot the suite's source config points at.
 func postgresSyncConfig(t *testing.T, opts ...testutils.TestConfigOption) *integration.TestHandler {
 	cfg := postgresBaseConfig(t, opts...)
-	cfg.Tables[cfg.Driver].ExpectedUpdatedData = ExpectedUpdatedData
-	cfg.Tables[cfg.Driver].ExpectedCDCUpdatedData = ExpectedCDCUpdatedData
+	cfg.Tables[cfg.Driver].ExpectedUpdatedData = integration.Row(ExpectedUpdatedData)
+	cfg.Tables[cfg.Driver].ExpectedCDCUpdatedData = integration.Row(ExpectedCDCUpdatedData)
 	cfg.Tables[cfg.Driver].UpdatedDestinationDataTypeSchema = UpdatedPostgresToDestinationSchema
 	createReplicationSlot(t, cfg.TestConfig)
 	return cfg
@@ -143,7 +143,7 @@ func TestPostgresDecimalSync(t *testing.T) {
                         }
                     ]
                 }`
-				cfg.Tables[cfg.Driver].ExpectedData = ExpectedFilteredData
+				cfg.Tables[cfg.Driver].ExpectedData = integration.Row(ExpectedFilteredData)
 			},
 		},
 		{
@@ -293,4 +293,13 @@ func TestPostgresCompatibility(t *testing.T) {
 		CDCColumnsSchema:  ExpectedPostgresDefaultCDCColumnsSchema,
 	}
 	testHandler.RunBackwardCompatibility(t)
+}
+
+// TestPostgresPartitionSync runs the common sync over the first table and every partition table. The filter and
+// excluded column are the first table's.
+func TestPostgresPartitionSync(t *testing.T) {
+	t.Parallel()
+	cfg := postgresSyncConfig(t)
+	cfg.Tables["postgres"].RowKey = postgresRowKey
+	cfg.TestTablesSync(t, integration.PartitionTables(cfg.Tables["postgres"], postgresStreamSettings(), postgresPartitionTables))
 }

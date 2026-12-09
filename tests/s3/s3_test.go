@@ -38,8 +38,8 @@ func s3Tables(variant S3TestVariant) map[string]*integration.TableSpec {
 	return map[string]*integration.TableSpec{
 		"s3": {
 			Settings:                  s3StreamSettings(variant),
-			ExpectedData:              variant.ExpectedRowData(seedValues),
-			ExpectedUpdatedData:       variant.ExpectedRowData(updatedValues),
+			ExpectedData:              integration.Row(variant.ExpectedRowData(seedValues)),
+			ExpectedUpdatedData:       integration.Row(variant.ExpectedRowData(updatedValues)),
 			DestinationDataTypeSchema: variant.DestinationSchema,
 		},
 	}
@@ -173,6 +173,21 @@ func TestS3Compatibility(t *testing.T) {
 				return s3TestConfig(t, variant, testutils.WithDriverVersion(version))
 			}
 			testHandler.RunBackwardCompatibility(t)
+		})
+	}
+}
+
+// TestS3PartitionSync runs the common sync over the first stream and every partition stream, once per variant. The
+// filter and excluded column are the first stream's.
+func TestS3PartitionSync(t *testing.T) {
+	t.Parallel()
+	for _, variant := range S3TestVariants {
+		t.Run(variant.Name, func(t *testing.T) {
+			t.Parallel()
+			base := testutils.StreamSettings{ExcludedColumns: []string{excludedColumn}, FilterConfig: variant.FilterConfig}
+			cfg := s3SyncConfig(t, variant)
+			cfg.Tables["s3"].RowKey = s3RowKeyColumn
+			cfg.TestTablesSync(t, integration.PartitionTables(cfg.Tables["s3"], base, s3PartitionCases(variant), s3PartitionOptions(variant)...))
 		})
 	}
 }

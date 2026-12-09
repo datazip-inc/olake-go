@@ -10,6 +10,7 @@ import (
 
 	"github.com/apache/arrow-go/v18/arrow"
 	"github.com/datazip-inc/olake/tests/testutils"
+	"github.com/datazip-inc/olake/tests/testutils/integration"
 	"github.com/datazip-inc/olake/tests/testutils/performance"
 	"github.com/datazip-inc/olake/tests/testutils/require"
 	"go.mongodb.org/mongo-driver/bson"
@@ -79,6 +80,15 @@ func ExecuteQuery(ctx context.Context, t *testing.T, conf *testutils.TestConfig,
 	case "add":
 		insertTestData(ctx, t, collection, "varchar_val")
 		return
+
+	case integration.SeedAddOp:
+		// the partition tables' add: the base documents, then their own
+		insertTestData(ctx, t, collection, "varchar_val")
+		executeMongoSeed(ctx, t, collection, table.Key, operation)
+		return
+
+	case integration.SeedInsertOp, integration.SeedUpdateOp, integration.SeedDeleteOp:
+		executeMongoSeed(ctx, t, collection, table.Key, operation)
 
 	case "add_mixed_id_mostly_objectid", "add_mixed_id_mostly_integer":
 		mixedCase, _ := mixedIDCaseBySeedOp(operation)

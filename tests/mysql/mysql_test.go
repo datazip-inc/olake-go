@@ -50,7 +50,7 @@ func mysqlTables() map[string]*integration.TableSpec {
 	return map[string]*integration.TableSpec{
 		"mysql": {
 			Settings:                  mysqlStreamSettings(),
-			ExpectedData:              ExpectedMySQLData,
+			ExpectedData:              integration.Row(ExpectedMySQLData),
 			DestinationDataTypeSchema: MySQLToDestinationSchema,
 		},
 	}
@@ -72,7 +72,7 @@ func TestMySQLDiscover(t *testing.T) {
 func mysqlSyncConfig(t *testing.T, opts ...testutils.TestConfigOption) *integration.TestHandler {
 	cfg := mysqlBaseConfig(t, opts...)
 	cfg.Tables[cfg.Driver].Settings.CursorField = "id_cursor_binary:id_smallint"
-	cfg.Tables[cfg.Driver].ExpectedUpdatedData = ExpectedUpdatedData()
+	cfg.Tables[cfg.Driver].ExpectedUpdatedData = integration.Row(ExpectedUpdatedData())
 	cfg.Tables[cfg.Driver].UpdatedDestinationDataTypeSchema = EvolvedMySQLToDestinationSchema
 	return cfg
 }
@@ -96,7 +96,7 @@ func TestMySQLBinarySync(t *testing.T) {
 			configure: func(cfg *integration.TestHandler) {
 				cfg.Tables[cfg.Driver].Settings.PrimaryKey = "id_cursor_binary"
 				cfg.Tables[cfg.Driver].Settings.PartitionRegex = "/{data_fixed_binary,identity}"
-				cfg.Tables[cfg.Driver].ExpectedUpdatedData["_olake_id"] = binaryCursorOlakeID(1)
+				cfg.Tables[cfg.Driver].ExpectedUpdatedData[integration.DefaultRowKey]["_olake_id"] = binaryCursorOlakeID(1)
 			},
 		},
 		{
@@ -120,7 +120,7 @@ func TestMySQLBinarySync(t *testing.T) {
                         }
                     ]
                 }`
-				cfg.Tables[cfg.Driver].ExpectedData = ExpectedFilteredData
+				cfg.Tables[cfg.Driver].ExpectedData = integration.Row(ExpectedFilteredData)
 			},
 		},
 		{
@@ -150,7 +150,7 @@ func TestMySQLBinarySync(t *testing.T) {
 		t.Run(tc.name, func(t *testing.T) {
 			t.Parallel()
 			cfg := mysqlBaseConfig(t)
-			cfg.Tables[cfg.Driver].ExpectedUpdatedData = ExpectedUpdatedData()
+			cfg.Tables[cfg.Driver].ExpectedUpdatedData = integration.Row(ExpectedUpdatedData())
 			cfg.Tables[cfg.Driver].UpdatedDestinationDataTypeSchema = EvolvedMySQLToDestinationSchema
 			tc.configure(cfg)
 			cfg.TestCommonSync(t)
@@ -196,7 +196,7 @@ func TestMySQLDecimalSync(t *testing.T) {
                         }
                     ]
                 }`
-				cfg.Tables[cfg.Driver].ExpectedData = ExpectedFilteredData
+				cfg.Tables[cfg.Driver].ExpectedData = integration.Row(ExpectedFilteredData)
 			},
 		},
 		{
@@ -227,7 +227,7 @@ func TestMySQLDecimalSync(t *testing.T) {
 		t.Run(tc.name, func(t *testing.T) {
 			t.Parallel()
 			cfg := mysqlBaseConfig(t)
-			cfg.Tables[cfg.Driver].ExpectedUpdatedData = ExpectedUpdatedData()
+			cfg.Tables[cfg.Driver].ExpectedUpdatedData = integration.Row(ExpectedUpdatedData())
 			cfg.Tables[cfg.Driver].UpdatedDestinationDataTypeSchema = EvolvedMySQLToDestinationSchema
 			tc.configure(cfg)
 			cfg.TestCommonSync(t)
@@ -291,4 +291,13 @@ func TestMySQLCompatibility(t *testing.T) {
 		return mysqlTestConfig(t, testutils.WithDriverVersion(version))
 	}
 	testHandler.RunBackwardCompatibility(t)
+}
+
+// TestMySQLPartitionSync runs the common sync over the first table and every partition table. The filter and
+// excluded column are the first table's.
+func TestMySQLPartitionSync(t *testing.T) {
+	t.Parallel()
+	cfg := mysqlSyncConfig(t)
+	cfg.Tables["mysql"].RowKey = mysqlRowKey
+	cfg.TestTablesSync(t, integration.PartitionTables(cfg.Tables["mysql"], mysqlStreamSettings(), mysqlPartitionTables))
 }

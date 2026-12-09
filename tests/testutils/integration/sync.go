@@ -77,7 +77,7 @@ func (th *TestHandler) TestCommonSync(t *testing.T) {
 		th.ExecuteQuery(ctx, t, th.TestConfig, testutils.SourceTable{Key: spec.Key, PrimaryKey: spec.Settings.PrimaryKey}, "drop")
 		th.ExecuteQuery(ctx, t, th.TestConfig, testutils.SourceTable{Key: spec.Key, PrimaryKey: spec.Settings.PrimaryKey}, "create")
 		th.ExecuteQuery(ctx, t, th.TestConfig, testutils.SourceTable{Key: spec.Key, PrimaryKey: spec.Settings.PrimaryKey}, "clean")
-		th.ExecuteQuery(ctx, t, th.TestConfig, testutils.SourceTable{Key: spec.Key, PrimaryKey: spec.Settings.PrimaryKey}, testutils.Ternary(len(th.DedupKeys) > 0, testutils.Ternary(th.UpsertAddOp != "", th.UpsertAddOp, "upsert_add"), "add").(string))
+		th.runSourceOperation(ctx, t, spec, testutils.Ternary(len(th.DedupKeys) > 0, testutils.Ternary(th.UpsertAddOp != "", th.UpsertAddOp, "upsert_add"), "add").(string))
 	}
 
 	// 2. Give the catalog this suite's own destination namespace, then enable normalization,
@@ -228,7 +228,7 @@ func (th *TestHandler) IcebergFullLoadAndCDC(
 			if tc.operation == "update" {
 				if !th.SkipSchemaEvolution {
 					for _, spec := range scenario.active() {
-						th.ExecuteQuery(ctx, t, th.TestConfig, testutils.SourceTable{Key: spec.Key, PrimaryKey: spec.Settings.PrimaryKey}, "evolve-schema")
+						th.runSourceOperation(ctx, t, spec, "evolve-schema")
 					}
 				}
 			}
@@ -367,7 +367,7 @@ func (th *TestHandler) ParquetFullLoadAndCDC(
 			if tc.operation == "update" {
 				if !th.SkipSchemaEvolution {
 					for _, spec := range scenario.active() {
-						th.ExecuteQuery(ctx, t, th.TestConfig, testutils.SourceTable{Key: spec.Key, PrimaryKey: spec.Settings.PrimaryKey}, "evolve-schema")
+						th.runSourceOperation(ctx, t, spec, "evolve-schema")
 					}
 				}
 			}
@@ -451,7 +451,7 @@ func (th *TestHandler) IcebergFullLoadAndIncremental(
 			if tc.operation == "update" {
 				if !th.SkipSchemaEvolution {
 					for _, spec := range scenario.active() {
-						th.ExecuteQuery(ctx, t, th.TestConfig, testutils.SourceTable{Key: spec.Key, PrimaryKey: spec.Settings.PrimaryKey}, "evolve-schema")
+						th.runSourceOperation(ctx, t, spec, "evolve-schema")
 					}
 				}
 			}
@@ -543,7 +543,7 @@ func (th *TestHandler) ParquetFullLoadAndIncremental(
 			if tc.operation == "update" {
 				if !th.SkipSchemaEvolution {
 					for _, spec := range scenario.active() {
-						th.ExecuteQuery(ctx, t, th.TestConfig, testutils.SourceTable{Key: spec.Key, PrimaryKey: spec.Settings.PrimaryKey}, "evolve-schema")
+						th.runSourceOperation(ctx, t, spec, "evolve-schema")
 					}
 				}
 			}
