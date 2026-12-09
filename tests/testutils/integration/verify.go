@@ -3,6 +3,7 @@ package integration
 import (
 	"context"
 	"fmt"
+	"math"
 	"strconv"
 	"strings"
 	"testing"
@@ -118,6 +119,9 @@ func VerifyIcebergSync(t *testing.T, tableName, icebergDB string, datatypeSchema
 		for key, expected := range schema {
 			icebergValue, ok := icebergMap[key]
 			require.Truef(t, ok, "Row %d: missing column %q in Iceberg result", rowIdx, key)
+			if isNaN(expected) && isNaN(icebergValue) {
+				continue
+			}
 			require.Equal(t, expected, sparkValueOf(expected, icebergValue), "Row %d: mismatch on %q: Iceberg has %#v, expected %#v", rowIdx, key, icebergValue, expected)
 		}
 		if isCDC {
@@ -346,6 +350,9 @@ func VerifyParquetSync(t *testing.T, tableName, parquetDB string, datatypeSchema
 		for key, expected := range schema {
 			val, ok := parquetMap[key]
 			require.Truef(t, ok, "Row %d: missing column %q in Parquet result", rowIdx, key)
+			if isNaN(expected) && isNaN(val) {
+				continue
+			}
 			require.Equal(t, expected, sparkValueOf(expected, val),
 				"Row %d: mismatch on %q: Parquet has %#v, expected %#v", rowIdx, key, val, expected)
 		}
@@ -470,6 +477,17 @@ func sparkTypeOf(expected string) string {
 		return "binary"
 	}
 	return expected
+}
+
+// isNaN reports whether v is a NaN float; require.Equal never matches NaN with NaN.
+func isNaN(v any) bool {
+	switch f := v.(type) {
+	case float64:
+		return math.IsNaN(f)
+	case float32:
+		return math.IsNaN(float64(f))
+	}
+	return false
 }
 
 // sparkValueOf is a destination value in the form its expectation states it. A Decimal expectation is exact

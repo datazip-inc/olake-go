@@ -49,7 +49,7 @@ func (th *TestHandler) TestDiscover(t *testing.T) {
 
 	// 4. With preserve_toast_values on, only upsert and the update types that keep a row index (pos, dv) are offered
 	if th.TestConfig.Driver == string(constants.Postgres) {
-		require.NoError(t, enablePreserveToastValues(th.TestConfig), "failed enabling preserve_toast_values")
+		require.NoError(t, EnablePreserveToastValues(th.TestConfig), "failed enabling preserve_toast_values")
 		require.NoError(t, expectedCatalog.Edit(offerIndexUpdateTypesOnly),
 			"failed to generate the expected preserve_toast_values discover catalog")
 		code, out, err := testutils.RunOlake(ctx, t, th.TestConfig, testutils.DiscoverArgs()...)

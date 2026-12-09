@@ -247,6 +247,8 @@ func (p *pgoutputReplicator) emitUpdate(ctx context.Context, m *pglogrepl.Update
 	}
 	if changed {
 		// TODO: handle deferred primary key changes across a whole transaction.
+		// TODO: recover unchanged TOAST values by old key for Iceberg positional deletes
+		// and deletion vectors with preserve_toast_values and REPLICA IDENTITY DEFAULT.
 		if err := p.emitDelete(ctx, &pglogrepl.DeleteMessage{
 			RelationID: m.RelationID, OldTupleType: m.OldTupleType, OldTuple: m.OldTuple,
 		}, insertFn); err != nil {
