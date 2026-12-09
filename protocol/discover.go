@@ -45,6 +45,7 @@ var discoverCmd = &cobra.Command{
 			return nil
 		}
 
+		// TODO: --config defaults to "not-set", so this never fires; a missing --config fails as an unreadable file named "not-set"
 		if configPath == "" {
 			return errs.Precondition(errs.ConfigInvalid, codeFlagMissing, fmt.Errorf("--config not passed"))
 		}

@@ -49,6 +49,7 @@ func (p *CSVParser) InferSchema(_ context.Context, reader io.Reader) (_ *types.S
 	}
 
 	// Skip rows if configured
+	// TODO: csv.Reader pins the field count to the first skipped row, so a preamble wider or narrower than the header fails the header read.
 	for i := 0; i < p.config.SkipRows; i++ {
 		_, err := csvReader.Read()
 		if err != nil {
@@ -111,6 +112,7 @@ func (p *CSVParser) StreamRecords(ctx context.Context, reader io.Reader, callbac
 	}
 
 	// Skip rows if configured
+	// TODO: csv.Reader pins the field count to the first skipped row, so a preamble wider or narrower than the header fails the header read.
 	for i := 0; i < p.config.SkipRows; i++ {
 		_, err := csvReader.Read()
 		if err != nil {
@@ -172,6 +174,7 @@ func (p *CSVParser) StreamRecords(ctx context.Context, reader io.Reader, callbac
 		}
 		if err != nil {
 			logger.Warnf("Error reading CSV row %d: %v", recordCount, err)
+			// TODO: a reader error that persists, such as a dropped connection, comes back on every Read, so this loops forever instead of failing.
 			continue
 		}
 

@@ -27,6 +27,7 @@ func NumericBinaryBytes(s string) int64 {
 	} else {
 		intPart = s
 	}
+	// TODO: zero digit groups Postgres strips, as in 10000 or 0.00001, are still counted, 2 bytes each.
 	intPart = strings.TrimLeft(intPart, "0")
 	fracPart = strings.TrimRight(fracPart, "0")
 

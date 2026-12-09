@@ -253,6 +253,7 @@ func (m *Mongo) splitChunks(ctx context.Context, collection *mongo.Collection, s
 				Max: maxObjectID,
 			})
 		}
+		// TODO: the chunk before ends at last+1s, so a document whose _id falls in that second is read twice.
 		chunks = append(chunks, types.Chunk{
 			Min: generateMinObjectID(last),
 			Max: nil,
@@ -568,6 +569,7 @@ func reformatID(v interface{}) (interface{}, error) {
 	case int32, int64, float64:
 		return t, nil
 	default:
+		// TODO: a date, bool, binData or object bound turns into text, so its chunk reads string _ids a string chunk already read
 		// fallback
 		return utils.ConvertToString(v), nil
 	}

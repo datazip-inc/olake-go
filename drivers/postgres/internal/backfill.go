@@ -189,6 +189,7 @@ func (p *Postgres) splitTableIntoChunks(ctx context.Context, stream types.Stream
 		if err != nil {
 			return nil, fmt.Errorf("failed to fetch table min max: %w", err)
 		}
+		// TODO: an empty table gives the chunk {nil, nil}, whose scan query ends in a bare WHERE and fails.
 		if minValue == maxValue {
 			return types.NewSet(types.Chunk{Min: minValue, Max: nil}), nil
 		}
@@ -212,6 +213,7 @@ func (p *Postgres) splitTableIntoChunks(ctx context.Context, stream types.Stream
 
 func (p *Postgres) nextChunkEnd(ctx context.Context, stream types.StreamInterface, previousChunkEnd interface{}, chunkColumn string) (interface{}, error) {
 	var chunkEnd interface{}
+	// TODO: the query and the chunk scan format the value with %v, unquoted, so text and timestamp chunk columns fail.
 	nextChunkEnd := jdbc.PostgresNextChunkEndQuery(stream, chunkColumn, previousChunkEnd)
 	err := p.client.QueryRowContext(ctx, nextChunkEnd).Scan(&chunkEnd)
 	if err != nil {

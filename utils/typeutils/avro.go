@@ -49,6 +49,7 @@ func ExtractAvroValue(v interface{}) interface{} {
 // NormalizeAvroSchema parses Avro schema and normalizes all "name" and "namespace" fields
 func NormalizeAvroSchema(schema string) (string, error) {
 	var schemaMap map[string]interface{}
+	// TODO: a primitive schema such as "string" is not a JSON object and fails here, so its keys and values are never decoded.
 	if err := json.Unmarshal([]byte(schema), &schemaMap); err != nil {
 		return "", err
 	}

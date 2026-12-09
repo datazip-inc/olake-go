@@ -55,6 +55,7 @@ func Debugf(format string, v ...interface{}) {
 
 // Error writes record into os.stdout with log level ERROR
 func Error(v ...interface{}) {
+	// TODO: with several values only the first is formatted, so Error("x: %s", err) logs "x: %s%!(EXTRA ...)"
 	logger.Error().Msgf("%s", v...)
 }
 

@@ -381,6 +381,7 @@ func (k *Kafka) processKafkaMessages(ctx context.Context, reader *kgo.Client, st
 			message := iter.Next()
 			data, key, keyFields, err := k.parseKafkaData(message)
 			if err != nil {
+				// TODO: a schema registry fetch failure lands here too, so a registry outage skips messages and commits past them.
 				logger.Warnf("failed to parse message of topic: %s, partition: %d, offset %d, error: %s", message.Topic, message.Partition, message.Offset, err)
 			} else if data != nil {
 				// data map will be nil (in cases like null and unparseable message values) so nil check is required

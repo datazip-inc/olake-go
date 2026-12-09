@@ -2,17 +2,23 @@ package driver
 
 import (
 	"context"
+	"encoding/base64"
 	"encoding/json"
+	"errors"
+	"slices"
 	"sync"
 	"testing"
 
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
+	"github.com/twmb/franz-go/pkg/kadm"
 	"github.com/twmb/franz-go/pkg/kgo"
 
+	"github.com/datazip-inc/olake/constants"
 	"github.com/datazip-inc/olake/drivers/abstract"
 	"github.com/datazip-inc/olake/drivers/kafka/internal/kafkatest"
 	"github.com/datazip-inc/olake/types"
+	"github.com/datazip-inc/olake/utils"
 	"github.com/datazip-inc/olake/utils/testutils"
 	"github.com/datazip-inc/olake/utils/testutils/testhandler"
 )
@@ -163,11 +169,33 @@ func TestParseKafkaData(t *testing.T) {
 func TestKafkaStreamChanges(t *testing.T) {
 	testutils.UseStateFile(t)
 	alice, bob := []byte(`{"id":1,"name":"alice"}`), []byte(`{"id":2,"name":"bob"}`)
+	// A key that is not JSON is kept base64 encoded, and a _kafka_key upsert uses it as the row's olake id.
+	userKey := []byte("user-1")
+	storedUserKey := base64.StdEncoding.EncodeToString(userKey)
 	testCases := []struct {
 		name string
 		// messages go to the test's topic in this order; a nil value is a tombstone.
 		messages [][]byte
-		want     []abstract.CDCChange
+		// keys are the keys of the messages at the same index; a missing key leaves the message unkeyed.
+		keys [][]byte
+		// dedupKeys, when set, make the stream upsert on them.
+		dedupKeys []string
+		// schemaType and schema, when set, are registered for the topic, and framed values follow messages in the
+		// Confluent wire format of the schema's id; an Avro value is given in Avro's JSON encoding.
+		schemaType string
+		schema     string
+		framed     [][]byte
+		// metadata is what the destination committed for the stream, handed to StreamChanges.
+		metadata any
+		// callbackErr is what the destination returns for every change.
+		callbackErr error
+		canceled    bool
+		// canceledMidStream cancels the sync as the first change reaches the destination.
+		canceledMidStream bool
+		want              []abstract.CDCChange
+		// wantCommitted is the offset the consumer group has committed once the sync ends.
+		wantCommitted int64
+		wantErr       string
 	}{
 		{
 			name:     "streams a message",
@@ -175,6 +203,7 @@ func TestKafkaStreamChanges(t *testing.T) {
 			want: []abstract.CDCChange{
 				{Kind: "create", Data: map[string]any{"id": json.Number("1"), "name": "alice", Partition: int32(0), Offset: int64(0)}},
 			},
+			wantCommitted: 1,
 		},
 		{
 			name:     "streams messages in offset order",
@@ -183,6 +212,7 @@ func TestKafkaStreamChanges(t *testing.T) {
 				{Kind: "create", Data: map[string]any{"id": json.Number("1"), "name": "alice", Partition: int32(0), Offset: int64(0)}},
 				{Kind: "create", Data: map[string]any{"id": json.Number("2"), "name": "bob", Partition: int32(0), Offset: int64(1)}},
 			},
+			wantCommitted: 2,
 		},
 		{
 			name:     "skips a tombstone",
@@ -190,6 +220,204 @@ func TestKafkaStreamChanges(t *testing.T) {
 			want: []abstract.CDCChange{
 				{Kind: "create", Data: map[string]any{"id": json.Number("1"), "name": "alice", Partition: int32(0), Offset: int64(1)}},
 			},
+			wantCommitted: 2,
+		},
+		{
+			name:      "a keyed message upserts on its key",
+			messages:  [][]byte{alice},
+			keys:      [][]byte{userKey},
+			dedupKeys: []string{Key},
+			want: []abstract.CDCChange{
+				{
+					Kind:         "update",
+					Data:         map[string]any{"id": json.Number("1"), "name": "alice", Partition: int32(0), Offset: int64(0), Key: storedUserKey},
+					ExtraColumns: map[string]any{constants.OlakeID: storedUserKey},
+				},
+			},
+			wantCommitted: 1,
+		},
+		{
+			name:      "a tombstone deletes the row of its key",
+			messages:  [][]byte{alice, nil},
+			keys:      [][]byte{userKey, userKey},
+			dedupKeys: []string{Key},
+			want: []abstract.CDCChange{
+				{
+					Kind:         "update",
+					Data:         map[string]any{"id": json.Number("1"), "name": "alice", Partition: int32(0), Offset: int64(0), Key: storedUserKey},
+					ExtraColumns: map[string]any{constants.OlakeID: storedUserKey},
+				},
+				{
+					Kind:         "delete",
+					Data:         map[string]any{Key: storedUserKey},
+					ExtraColumns: map[string]any{constants.OlakeID: storedUserKey},
+				},
+			},
+			wantCommitted: 2,
+		},
+		{
+			name:      "an unkeyed message of a key upsert appends by its partition and offset",
+			messages:  [][]byte{alice},
+			dedupKeys: []string{Key},
+			want: []abstract.CDCChange{
+				{
+					Kind:         "create",
+					Data:         map[string]any{"id": json.Number("1"), "name": "alice", Partition: int32(0), Offset: int64(0)},
+					ExtraColumns: map[string]any{constants.OlakeID: utils.GetKeysHash(map[string]any{Partition: int32(0), Offset: int64(0)}, Offset, Partition)},
+				},
+			},
+			wantCommitted: 1,
+		},
+		{
+			name:      "a field dedup key upserts on that field",
+			messages:  [][]byte{alice},
+			dedupKeys: []string{"id"},
+			want: []abstract.CDCChange{
+				{
+					Kind:         "update",
+					Data:         map[string]any{"id": json.Number("1"), "name": "alice", Partition: int32(0), Offset: int64(0)},
+					ExtraColumns: map[string]any{constants.OlakeID: utils.GetKeysHash(map[string]any{"id": json.Number("1")}, "id")},
+				},
+			},
+			wantCommitted: 1,
+		},
+		{
+			name:      "a message whose dedup keys are all null fails",
+			messages:  [][]byte{[]byte(`{"id":null,"name":"alice"}`)},
+			dedupKeys: []string{"id"},
+			wantErr:   "encountered null values for the dedup keys",
+		},
+		{
+			name:          "a destination ahead of the broker moves the broker to its offset and reads nothing",
+			messages:      [][]byte{alice, bob},
+			metadata:      `{"partition_0": 1}`,
+			wantCommitted: 1,
+		},
+		{
+			name:     "a destination offset past the end of the partition fails",
+			messages: [][]byte{alice},
+			metadata: `{"partition_0": 5}`,
+			wantErr:  "exceeds partition end offset",
+		},
+		{
+			name:     "destination metadata of another consumer group fails",
+			messages: [][]byte{alice},
+			metadata: `{"consumer_group_id": "another-group", "partition_0": 1}`,
+			wantErr:  "consumer_group_id mismatch",
+		},
+		{
+			name:     "destination metadata that is not text fails",
+			messages: [][]byte{alice},
+			metadata: 5,
+			wantErr:  "failed to typecast metadata state",
+		},
+		{
+			name:       "decodes Avro messages by their registered schema",
+			schemaType: "AVRO",
+			schema:     userAvroSchema,
+			framed: [][]byte{
+				[]byte(`{"id":1,"name":"alice","score":{"double":1.5}}`),
+				[]byte(`{"id":2,"name":"bob","score":null}`),
+			},
+			want: []abstract.CDCChange{
+				{Kind: "create", Data: map[string]any{"id": int64(1), "name": "alice", "score": 1.5, Partition: int32(0), Offset: int64(0)}},
+				{Kind: "create", Data: map[string]any{"id": int64(2), "name": "bob", "score": nil, Partition: int32(0), Offset: int64(1)}},
+			},
+			wantCommitted: 2,
+		},
+		{
+			name:       "reads a message of a registered JSON schema as JSON",
+			schemaType: "JSON",
+			schema:     `{"type":"object","properties":{"id":{"type":"integer"}}}`,
+			framed:     [][]byte{alice},
+			want: []abstract.CDCChange{
+				{Kind: "create", Data: map[string]any{"id": json.Number("1"), "name": "alice", Partition: int32(0), Offset: int64(0)}},
+			},
+			wantCommitted: 1,
+		},
+		{
+			name:      "a tombstone of a field upsert appends a row of its key",
+			messages:  [][]byte{nil},
+			keys:      [][]byte{userKey},
+			dedupKeys: []string{"id"},
+			want: []abstract.CDCChange{
+				{
+					Kind:         "create",
+					Data:         map[string]any{Partition: int32(0), Offset: int64(0), Key: storedUserKey},
+					ExtraColumns: map[string]any{constants.OlakeID: storedUserKey},
+				},
+			},
+			wantCommitted: 1,
+		},
+		{
+			name:          "skips a keyed message of an upsert whose value is not JSON",
+			messages:      [][]byte{[]byte("not json")},
+			keys:          [][]byte{userKey},
+			dedupKeys:     []string{Key},
+			wantCommitted: 1,
+		},
+		{
+			name:          "skips a message whose registered schema is not a record",
+			schemaType:    "AVRO",
+			schema:        `{"type":"enum","name":"color","symbols":["RED","GREEN"]}`,
+			framed:        [][]byte{[]byte(`"RED"`)},
+			wantCommitted: 1,
+		},
+		{
+			name:        "a message the destination cannot write stops the stream",
+			messages:    [][]byte{alice},
+			callbackErr: errors.New("destination rejected the change"),
+			wantErr:     "destination rejected the change",
+		},
+		{
+			name:        "an upsert the destination cannot write stops the stream",
+			messages:    [][]byte{alice},
+			dedupKeys:   []string{"id"},
+			callbackErr: errors.New("destination rejected the change"),
+			wantErr:     "destination rejected the change",
+		},
+		{
+			name:        "a delete the destination cannot write stops the stream",
+			messages:    [][]byte{nil},
+			keys:        [][]byte{userKey},
+			dedupKeys:   []string{Key},
+			callbackErr: errors.New("destination rejected the change"),
+			wantErr:     "destination rejected the change",
+		},
+		{
+			name:        "a tombstone row the destination cannot write stops the stream",
+			messages:    [][]byte{nil},
+			keys:        [][]byte{userKey},
+			dedupKeys:   []string{"id"},
+			callbackErr: errors.New("destination rejected the change"),
+			wantErr:     "destination rejected the change",
+		},
+		{
+			name:        "an unkeyed row of a key upsert the destination cannot write stops the stream",
+			messages:    [][]byte{alice},
+			dedupKeys:   []string{Key},
+			callbackErr: errors.New("destination rejected the change"),
+			wantErr:     "destination rejected the change",
+		},
+		{
+			name:              "stops reading once the sync is canceled",
+			messages:          [][]byte{alice, bob},
+			canceledMidStream: true,
+			wantErr:           context.Canceled.Error(),
+		},
+		{
+			name:     "fails when the broker cannot be asked which partitions the reader holds",
+			messages: [][]byte{alice},
+			canceled: true,
+			wantErr:  "get assigned partitions failed",
+		},
+		{
+			name:     "reads a framed message without a schema registry as the JSON after its header",
+			messages: [][]byte{append([]byte{0, 0, 0, 0, 1}, alice...)},
+			want: []abstract.CDCChange{
+				{Kind: "create", Data: map[string]any{"id": json.Number("1"), "name": "alice", Partition: int32(0), Offset: int64(0)}},
+			},
+			wantCommitted: 1,
 		},
 	}
 	for _, tc := range testCases {
@@ -197,26 +425,183 @@ func TestKafkaStreamChanges(t *testing.T) {
 			// Every case reads its own topic with its own consumer group, so a message leaking between them shows in got.
 			t.Parallel()
 			h := testhandler.New(t)
+			config := testConfig(h)
+			messages := tc.messages
+			if tc.framed != nil {
+				messages = append(slices.Clone(messages), registeredMessages(t, h, config, tc.schemaType, tc.schema, tc.framed)...)
+			}
+			k := &Kafka{config: config}
+			require.NoError(t, k.Setup(t.Context()))
+			t.Cleanup(func() { _ = k.Close() })
+			topic := h.Database(kafkatest.Source)
+			for i, message := range messages {
+				record := &kgo.Record{Topic: topic, Value: message}
+				if i < len(tc.keys) {
+					record.Key = tc.keys[i]
+				}
+				require.NoError(t, k.client.ProduceSync(t.Context(), record).FirstErr())
+			}
+			stream := types.NewStream(topic, "topics", nil).Wrap(0)
+			stream.StreamMetadata.DedupKeys = tc.dedupKeys
+			k.SetupState(&types.State{RWMutex: &sync.RWMutex{}, Type: types.GlobalType})
+			require.NoError(t, k.PreCDC(t.Context(), []types.StreamInterface{stream}))
+			var metadataStates map[string]any
+			if tc.metadata != nil {
+				metadataStates = map[string]any{stream.ID(): tc.metadata}
+			}
+
+			ctx, cancel := context.WithCancel(t.Context())
+			defer cancel()
+			if tc.canceled {
+				cancel()
+			}
+
+			var got []abstract.CDCChange
+			_, err := k.StreamChanges(ctx, 0, metadataStates, func(_ context.Context, change abstract.CDCChange) error {
+				// the broker stamps the time it appended the message
+				delete(change.Data, KafkaTimestamp)
+				got = append(got, abstract.CDCChange{Kind: change.Kind, Data: change.Data, ExtraColumns: change.ExtraColumns})
+				if tc.canceledMidStream {
+					cancel()
+				}
+				return tc.callbackErr
+			})
+			if tc.wantErr != "" {
+				require.ErrorContains(t, err, tc.wantErr)
+				return
+			}
+			require.NoError(t, err)
+			require.NoError(t, k.PostCDC(t.Context(), 0))
+			require.Equal(t, tc.want, got)
+			offsets, err := kadm.NewClient(k.client).FetchOffsets(t.Context(), k.config.ConsumerGroupID)
+			require.NoError(t, err)
+			committed, _ := offsets.Lookup(topic, 0)
+			require.Equal(t, tc.wantCommitted, committed.At)
+		})
+	}
+}
+
+func TestKafkaChangeStreamConfig(t *testing.T) {
+	testCases := []struct {
+		name           string
+		wantSequential bool
+		wantParallel   bool
+		wantConcurrent bool
+	}{
+		{
+			name:         "reads the partitions through parallel change streams",
+			wantParallel: true,
+		},
+	}
+	for _, tc := range testCases {
+		t.Run(tc.name, func(t *testing.T) {
+			sequential, parallel, concurrent := (&Kafka{}).ChangeStreamConfig()
+			require.Equal(t, tc.wantSequential, sequential)
+			require.Equal(t, tc.wantParallel, parallel)
+			require.Equal(t, tc.wantConcurrent, concurrent)
+		})
+	}
+}
+
+func TestKafkaPreCDC(t *testing.T) {
+	testutils.UseStateFile(t)
+	testCases := []struct {
+		name string
+		// noStreams starts CDC without any stream.
+		noStreams bool
+		// savedGroup stores the test's consumer group in the global state, with none in the config.
+		savedGroup bool
+		canceled   bool
+		wantErr    string
+	}{
+		{
+			name:      "fails without streams",
+			noStreams: true,
+			wantErr:   "no valid streams found for CDC",
+		},
+		{
+			name:       "resumes with the consumer group the state saved",
+			savedGroup: true,
+		},
+		{
+			name:     "fails when the broker cannot be asked for the group's consumers",
+			canceled: true,
+			wantErr:  "failed to remove existing consumers",
+		},
+	}
+	for _, tc := range testCases {
+		t.Run(tc.name, func(t *testing.T) {
+			h := testhandler.New(t)
+			config := testConfig(h)
+			topic := h.Database(kafkatest.Source)
+			k := &Kafka{config: config}
+			require.NoError(t, k.Setup(t.Context()))
+			t.Cleanup(func() { _ = k.Close() })
+			require.NoError(t, k.client.ProduceSync(t.Context(), &kgo.Record{Topic: topic, Value: []byte(`{"id":1}`)}).FirstErr())
+			state := &types.State{RWMutex: &sync.RWMutex{}, Type: types.GlobalType}
+			k.SetupState(state)
+			if tc.savedGroup {
+				state.SetGlobal(map[string]any{"consumer_group_id": config.ConsumerGroupID})
+				config.ConsumerGroupID = ""
+			}
+			var streams []types.StreamInterface
+			if !tc.noStreams {
+				streams = []types.StreamInterface{types.NewStream(topic, "topics", nil).Wrap(0)}
+			}
+
+			ctx, cancel := context.WithCancel(t.Context())
+			defer cancel()
+			if tc.canceled {
+				cancel()
+			}
+
+			err := k.PreCDC(ctx, streams)
+			if tc.wantErr != "" {
+				require.ErrorContains(t, err, tc.wantErr)
+				return
+			}
+			require.NoError(t, err)
+			require.Equal(t, topic, k.consumerGroupID)
+		})
+	}
+}
+
+func TestKafkaPostCDC(t *testing.T) {
+	testCases := []struct {
+		name     string
+		canceled bool
+		wantErr  error
+	}{
+		{
+			name: "commits nothing when the reader read nothing",
+		},
+		{
+			name:     "fails once the sync is canceled",
+			canceled: true,
+			wantErr:  context.Canceled,
+		},
+	}
+	for _, tc := range testCases {
+		t.Run(tc.name, func(t *testing.T) {
+			h := testhandler.New(t)
 			k := &Kafka{config: testConfig(h)}
 			require.NoError(t, k.Setup(t.Context()))
 			t.Cleanup(func() { _ = k.Close() })
 			topic := h.Database(kafkatest.Source)
-			for _, message := range tc.messages {
-				require.NoError(t, k.client.ProduceSync(t.Context(), &kgo.Record{Topic: topic, Value: message}).FirstErr())
-			}
+			require.NoError(t, k.client.ProduceSync(t.Context(), &kgo.Record{Topic: topic, Value: []byte(`{"id":1}`)}).FirstErr())
 			k.SetupState(&types.State{RWMutex: &sync.RWMutex{}, Type: types.GlobalType})
 			require.NoError(t, k.PreCDC(t.Context(), []types.StreamInterface{types.NewStream(topic, "topics", nil).Wrap(0)}))
+			ctx, cancel := context.WithCancel(t.Context())
+			defer cancel()
+			if tc.canceled {
+				cancel()
+			}
 
-			var got []abstract.CDCChange
-			_, err := k.StreamChanges(t.Context(), 0, nil, func(_ context.Context, change abstract.CDCChange) error {
-				// the broker stamps the time it appended the message
-				delete(change.Data, KafkaTimestamp)
-				got = append(got, abstract.CDCChange{Kind: change.Kind, Data: change.Data})
-				return nil
-			})
+			require.ErrorIs(t, k.PostCDC(ctx, 0), tc.wantErr)
+			offsets, err := kadm.NewClient(k.client).FetchOffsets(t.Context(), topic)
 			require.NoError(t, err)
-			require.NoError(t, k.PostCDC(t.Context(), 0))
-			require.Equal(t, tc.want, got)
+			_, committed := offsets.Lookup(topic, 0)
+			require.False(t, committed)
 		})
 	}
 }

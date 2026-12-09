@@ -692,6 +692,7 @@ func init() {
 		// unmarshal config according to iceberg config struct
 		err := utils.Unmarshal(config, icebergConfig)
 		if err != nil {
+			// TODO: icebergConfig stays set on this error, so the next call returns a writer without a server instead of an error.
 			return nil, nil, fmt.Errorf("failed to unmarshal iceberg config: %w", err)
 		}
 

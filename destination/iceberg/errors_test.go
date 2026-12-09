@@ -7,6 +7,7 @@ import (
 	"path/filepath"
 	"testing"
 
+	"github.com/datazip-inc/olake/destination"
 	"github.com/datazip-inc/olake/utils/errs"
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
@@ -14,6 +15,7 @@ import (
 	"google.golang.org/grpc/codes"
 	"google.golang.org/grpc/status"
 	"google.golang.org/protobuf/proto"
+	"google.golang.org/protobuf/protoadapt"
 )
 
 // javaError builds the error the Iceberg writer returns over gRPC, wrapped the way callers wrap it.
@@ -26,6 +28,14 @@ func javaError(t *testing.T, reason string, metadata map[string]string) error {
 	})
 	require.NoError(t, err)
 	return fmt.Errorf("failed to create or get table: %w", st.Err())
+}
+
+// transportError builds the error a call returns when gRPC fails it before the writer handles it.
+func transportError(t *testing.T, code codes.Code, details ...protoadapt.MessageV1) error {
+	t.Helper()
+	st, err := status.New(code, "m").WithDetails(details...)
+	require.NoError(t, err)
+	return fmt.Errorf("failed to send records: %w", st.Err())
 }
 
 // startupError builds the error startServer returns when the JVM exits before it is ready.
@@ -420,6 +430,46 @@ func TestClassifyJavaFailure(t *testing.T) {
 			err:  startupError("killed"),
 			expected: errs.Failure{
 				Category: errs.Unclassified, ClassifiedBy: errs.ClassifiedByDefault, Code: codeJVMStartFailed,
+			},
+		},
+		// the transport's own answers, for calls the writer never handled
+		{
+			name: "writer not listening",
+			err:  transportError(t, codes.Unavailable),
+			expected: errs.Failure{
+				Category: errs.NetworkUnreachable, ClassifiedBy: errs.ClassifiedByVendor, Code: "grpc.Unavailable",
+			},
+		},
+		{
+			name: "a detail that is not the writer's is skipped",
+			err:  transportError(t, codes.DeadlineExceeded, &errdetails.RetryInfo{}),
+			expected: errs.Failure{
+				Category: errs.Timeout, ClassifiedBy: errs.ClassifiedByVendor, Code: "grpc.DeadlineExceeded",
+			},
+		},
+		{
+			name: "internal without the writer's detail",
+			err:  transportError(t, codes.Internal),
+			expected: errs.Failure{
+				Category: errs.Unclassified, ClassifiedBy: errs.ClassifiedByDefault, Code: "grpc.Internal",
+			},
+		},
+		// no rule covers the class, and a code of the wrong length is no SQLSTATE
+		{
+			name: "unknown exception keeps its class",
+			err: javaError(t, "com.example.CatalogHiccupException", map[string]string{
+				javaMetadataCode: "123",
+			}),
+			expected: errs.Failure{
+				Category: errs.Unclassified, ClassifiedBy: errs.ClassifiedByDefault, Code: "123",
+				ErrorType: "com.example.CatalogHiccupException",
+			},
+		},
+		{
+			name: "a write the writer raised without a cause",
+			err:  destination.WriteFailure(errors.New("failed to flush data file")),
+			expected: errs.Failure{
+				Category: errs.DestinationWriteError, ClassifiedBy: errs.ClassifiedByPrecondition,
 			},
 		},
 	}

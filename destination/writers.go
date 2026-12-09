@@ -174,6 +174,7 @@ func (w *WriterPool) GetStats() *Stats {
 }
 
 func (w *WriterPool) NewWriter(ctx context.Context, stream types.StreamInterface, options ...ThreadOptions) (*WriterThread, *types.MetadataState, error) {
+	// TODO: only a committing Close uncounts the thread, so a failed NewWriter or an aborted Close stays counted as running.
 	w.stats.ThreadCount.Add(1)
 
 	opts := &Options{}

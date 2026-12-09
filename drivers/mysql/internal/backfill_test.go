@@ -4,9 +4,12 @@ import (
 	"context"
 	"database/sql"
 	"errors"
+	"fmt"
 	"math"
 	"reflect"
 	"regexp"
+	"strconv"
+	"sync"
 	"testing"
 
 	"github.com/DATA-DOG/go-sqlmock"
@@ -14,6 +17,7 @@ import (
 	"github.com/datazip-inc/olake/destination"
 	"github.com/datazip-inc/olake/pkg/jdbc"
 	"github.com/datazip-inc/olake/types"
+	"github.com/datazip-inc/olake/utils/testutils"
 	"github.com/jmoiron/sqlx"
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
@@ -267,21 +271,50 @@ func TestMySQLGetOrSplitChunks(t *testing.T) {
 	require.NoError(t, err)
 
 	stream := types.NewStream("orders", "shop", nil).WithPrimaryKey("code").Wrap(0)
+	items := types.NewStream("items", "shop", nil).WithPrimaryKey("id").Wrap(0)
+	logs := types.NewStream("logs", "shop", nil).Wrap(0)
 	// Candidate boundaries and the chunk size are computed inside, so those queries match by their heads.
 	alignQuery := regexp.QuoteMeta("SELECT DISTINCT actual_pk COLLATE utf8mb4_bin AS val")
 	chunkEndQuery := regexp.QuoteMeta("SELECT CONCAT_WS(',', `code`) AS key_str")
+	tableStats := regexp.QuoteMeta(jdbc.MySQLTableStatsQuery())
+	// expectStringSplit answers the statistics of codes "aa" to "az" and aligns the even split's boundaries to aligned.
+	expectStringSplit := func(mock sqlmock.Sqlmock, aligned *sqlmock.Rows) {
+		// Three files' worth of data asks the even split for three boundaries.
+		mock.ExpectQuery(tableStats).WithArgs("orders").
+			WillReturnRows(sqlmock.NewRows([]string{"TABLE_ROWS", "avg_row_bytes", "DATA_LENGTH"}).AddRow(1000, []byte("100"), 3*constants.EffectiveParquetSize))
+		mock.ExpectQuery(regexp.QuoteMeta(jdbc.MinMaxQueryMySQL(stream, []string{"code"}))).
+			WillReturnRows(sqlmock.NewRows([]string{"min_value", "max_value"}).AddRow("aa", "az"))
+		mock.ExpectQuery(regexp.QuoteMeta(jdbc.MySQLColumnStatsQuery())).WithArgs("orders", "code").
+			WillReturnRows(sqlmock.NewRows([]string{"DATA_TYPE", "CHARACTER_MAXIMUM_LENGTH", "COLLATION_NAME"}).AddRow("varchar", 2, "utf8mb4_bin"))
+		mock.ExpectQuery(alignQuery).WillReturnRows(aligned).RowsWillBeClosed()
+	}
+	// expectKeyWalk answers the primary key walk GetOrSplitChunks falls back to when the even split fails.
+	expectKeyWalk := func(mock sqlmock.Sqlmock) {
+		mock.ExpectBegin()
+		mock.ExpectQuery(chunkEndQuery).WithArgs("aa").WillReturnRows(sqlmock.NewRows([]string{"key_str"}).AddRow("am"))
+		mock.ExpectQuery(chunkEndQuery).WithArgs("am").WillReturnRows(sqlmock.NewRows([]string{"key_str"}))
+		mock.ExpectCommit()
+	}
+	// 3000 rows a thousandth of a chunk each make chunks of 1000 rows; rows are read once, so each case gets its own.
+	thousandRowChunks := func() *sqlmock.Rows {
+		rowBytes := (constants.EffectiveParquetSize + 999) / 1000
+		return sqlmock.NewRows([]string{"TABLE_ROWS", "avg_row_bytes", "DATA_LENGTH"}).AddRow(3000, []byte(strconv.FormatInt(rowBytes, 10)), 3000*rowBytes)
+	}
 
 	testCases := []struct {
-		name string
-		// aligned answers the query that snaps candidate boundaries to existing keys.
-		aligned *sqlmock.Rows
-		// fallback expects the primary key walk GetOrSplitChunks falls back to when the even split fails.
-		fallback bool
-		want     []types.Chunk
+		name   string
+		stream *types.ConfiguredStream
+		// expect queues the queries GetOrSplitChunks sends, from the table statistics on.
+		expect  func(mock sqlmock.Sqlmock)
+		want    []types.Chunk
+		wantErr string
 	}{
 		{
-			name:    "a string key splits on the boundaries mysql aligns",
-			aligned: sqlmock.NewRows([]string{"val"}).AddRow("aa").AddRow("am").AddRow("az"),
+			name:   "a string key splits on the boundaries mysql aligns",
+			stream: stream,
+			expect: func(mock sqlmock.Sqlmock) {
+				expectStringSplit(mock, sqlmock.NewRows([]string{"val"}).AddRow("aa").AddRow("am").AddRow("az"))
+			},
 			want: []types.Chunk{
 				{Min: nil, Max: "aa"},
 				{Min: "aa", Max: "am"},
@@ -290,9 +323,12 @@ func TestMySQLGetOrSplitChunks(t *testing.T) {
 			},
 		},
 		{
-			name:     "a boundary that fails to scan falls back to the primary key walk",
-			aligned:  sqlmock.NewRows([]string{"val"}).AddRow("aa").AddRow(nil),
-			fallback: true,
+			name:   "a boundary that fails to scan falls back to the primary key walk",
+			stream: stream,
+			expect: func(mock sqlmock.Sqlmock) {
+				expectStringSplit(mock, sqlmock.NewRows([]string{"val"}).AddRow("aa").AddRow(nil))
+				expectKeyWalk(mock)
+			},
 			want: []types.Chunk{
 				{Min: nil, Max: "aa"},
 				{Min: "aa", Max: "am"},
@@ -300,14 +336,78 @@ func TestMySQLGetOrSplitChunks(t *testing.T) {
 			},
 		},
 		{
-			name:     "a boundary read error falls back to the primary key walk",
-			aligned:  sqlmock.NewRows([]string{"val"}).AddRow("aa").AddRow("am").RowError(1, errors.New("connection reset")),
-			fallback: true,
+			name:   "a boundary read error falls back to the primary key walk",
+			stream: stream,
+			expect: func(mock sqlmock.Sqlmock) {
+				expectStringSplit(mock, sqlmock.NewRows([]string{"val"}).AddRow("aa").AddRow("am").RowError(1, errors.New("connection reset")))
+				expectKeyWalk(mock)
+			},
 			want: []types.Chunk{
 				{Min: nil, Max: "aa"},
 				{Min: "aa", Max: "am"},
 				{Min: "am", Max: nil},
 			},
+		},
+		{
+			name:   "an evenly spread integer key splits into ranges of one chunk's rows",
+			stream: items,
+			expect: func(mock sqlmock.Sqlmock) {
+				mock.ExpectQuery(tableStats).WithArgs("items").WillReturnRows(thousandRowChunks())
+				// CONCAT_WS hands the key extremes back as text
+				mock.ExpectQuery(regexp.QuoteMeta(jdbc.MinMaxQueryMySQL(items, []string{"id"}))).
+					WillReturnRows(sqlmock.NewRows([]string{"min_value", "max_value"}).AddRow([]byte("1"), []byte("3000")))
+				mock.ExpectQuery(regexp.QuoteMeta(jdbc.MySQLColumnStatsQuery())).WithArgs("items", "id").
+					WillReturnRows(sqlmock.NewRows([]string{"DATA_TYPE", "CHARACTER_MAXIMUM_LENGTH", "COLLATION_NAME"}).AddRow("int", nil, ""))
+			},
+			want: []types.Chunk{
+				{Min: nil, Max: "1"},
+				{Min: "1", Max: "1001"},
+				{Min: "1001", Max: "2001"},
+				{Min: "2001", Max: nil},
+			},
+		},
+		{
+			name:   "a table without a primary key splits into row offsets",
+			stream: logs,
+			expect: func(mock sqlmock.Sqlmock) {
+				mock.ExpectQuery(tableStats).WithArgs("logs").WillReturnRows(thousandRowChunks())
+				mock.ExpectBegin()
+				mock.ExpectCommit()
+			},
+			want: []types.Chunk{
+				{Min: nil, Max: "1000"},
+				{Min: "1000", Max: "2000"},
+				{Min: "2000", Max: "3000"},
+				{Min: "3000", Max: nil},
+			},
+		},
+		{
+			name:   "an empty table has no chunks",
+			stream: items,
+			expect: func(mock sqlmock.Sqlmock) {
+				mock.ExpectQuery(tableStats).WithArgs("items").
+					WillReturnRows(sqlmock.NewRows([]string{"TABLE_ROWS", "avg_row_bytes", "DATA_LENGTH"}).AddRow(0, nil, 0))
+				mock.ExpectQuery(regexp.QuoteMeta(jdbc.MySQLTableExistsQuery(items))).WillReturnRows(sqlmock.NewRows([]string{"exists"}).AddRow(false))
+			},
+			want: []types.Chunk{},
+		},
+		{
+			name:   "rows the statistics do not count yet fail the split",
+			stream: items,
+			expect: func(mock sqlmock.Sqlmock) {
+				mock.ExpectQuery(tableStats).WithArgs("items").
+					WillReturnRows(sqlmock.NewRows([]string{"TABLE_ROWS", "avg_row_bytes", "DATA_LENGTH"}).AddRow(0, nil, 0))
+				mock.ExpectQuery(regexp.QuoteMeta(jdbc.MySQLTableExistsQuery(items))).WillReturnRows(sqlmock.NewRows([]string{"exists"}).AddRow(true))
+			},
+			wantErr: "Please run ANALYZE TABLE",
+		},
+		{
+			name:   "a table missing from the statistics fails",
+			stream: items,
+			expect: func(mock sqlmock.Sqlmock) {
+				mock.ExpectQuery(tableStats).WithArgs("items").WillReturnRows(sqlmock.NewRows([]string{"TABLE_ROWS", "avg_row_bytes", "DATA_LENGTH"}))
+			},
+			wantErr: "failed to fetch TableStats query for table=items",
 		},
 	}
 	for _, tc := range testCases {
@@ -319,23 +419,13 @@ func TestMySQLGetOrSplitChunks(t *testing.T) {
 				_ = db.Close()
 			})
 			m := &MySQL{client: sqlx.NewDb(db, "sqlmock"), typeMapping: mysqlTypeToDataTypes()}
+			tc.expect(mock)
 
-			// Three files' worth of data asks the even split for three boundaries.
-			mock.ExpectQuery(regexp.QuoteMeta(jdbc.MySQLTableStatsQuery())).WithArgs("orders").
-				WillReturnRows(sqlmock.NewRows([]string{"TABLE_ROWS", "avg_row_bytes", "DATA_LENGTH"}).AddRow(1000, []byte("100"), 3*constants.EffectiveParquetSize))
-			mock.ExpectQuery(regexp.QuoteMeta(jdbc.MinMaxQueryMySQL(stream, []string{"code"}))).
-				WillReturnRows(sqlmock.NewRows([]string{"min_value", "max_value"}).AddRow("aa", "az"))
-			mock.ExpectQuery(regexp.QuoteMeta(jdbc.MySQLColumnStatsQuery())).WithArgs("orders", "code").
-				WillReturnRows(sqlmock.NewRows([]string{"DATA_TYPE", "CHARACTER_MAXIMUM_LENGTH", "COLLATION_NAME"}).AddRow("varchar", 2, "utf8mb4_bin"))
-			mock.ExpectQuery(alignQuery).WillReturnRows(tc.aligned).RowsWillBeClosed()
-			if tc.fallback {
-				mock.ExpectBegin()
-				mock.ExpectQuery(chunkEndQuery).WithArgs("aa").WillReturnRows(sqlmock.NewRows([]string{"key_str"}).AddRow("am"))
-				mock.ExpectQuery(chunkEndQuery).WithArgs("am").WillReturnRows(sqlmock.NewRows([]string{"key_str"}))
-				mock.ExpectCommit()
+			chunks, err := m.GetOrSplitChunks(context.Background(), pool, tc.stream)
+			if tc.wantErr != "" {
+				require.ErrorContains(t, err, tc.wantErr)
+				return
 			}
-
-			chunks, err := m.GetOrSplitChunks(context.Background(), pool, stream)
 			require.NoError(t, err)
 			assertChunksEqual(t, chunks, tc.want)
 		})
@@ -356,4 +446,194 @@ func assertChunksEqual(t *testing.T, chunks *types.Set[types.Chunk], expected []
 
 func validNullInt64(value int64) sql.NullInt64 {
 	return sql.NullInt64{Int64: value, Valid: true}
+}
+
+func TestMySQLChunkIterator(t *testing.T) {
+	testutils.UseStateFile(t)
+	items := []string{
+		`CREATE TABLE items (id int PRIMARY KEY, seq int)`,
+		`INSERT INTO items VALUES (1, 50), (2, 40), (3, 30), (4, 20), (5, 10)`,
+	}
+	blobs := `CREATE TABLE blobs (id int PRIMARY KEY, code varchar(10), name varchar(10), data varbinary(10), amount decimal(5,2))`
+	testCases := []struct {
+		name        string
+		statements  []string
+		table       string
+		chunkColumn string
+		chunk       types.Chunk
+		filter      string
+		// cursorField syncs the stream incrementally on it, from the cursor values a previous sync saved.
+		cursorField string
+		cursor      map[string]any
+		canceled    bool
+		// want maps the id of each row read to the bytes it was sized at.
+		want map[string]int64
+		// wantValues holds the text of some converted values of the row with id 1.
+		wantValues map[string]string
+		wantErr    string
+	}{
+		{
+			name: "sizes fixed-width values by their storage width",
+			statements: []string{
+				`CREATE TABLE widths (id int PRIMARY KEY, tiny tinyint, small smallint, medium mediumint, big bigint unsigned,
+					ratio float, score double, born date, alarm time, stamp timestamp NULL, created datetime, made year)`,
+				`INSERT INTO widths VALUES (1, 7, 300, 70000, 5000000000, 1.5, 2.5, '2024-01-02', '03:04:05',
+					'2024-01-02 03:04:05', '2024-01-02 03:04:05', 2024)`,
+			},
+			table: "widths",
+			chunk: types.Chunk{Min: "1", Max: nil},
+			// 4 int, 1 tinyint, 2 smallint, 3 mediumint, 8 bigint, 4 float, 8 double, 3 date, 6 time,
+			// 7 timestamp, 8 datetime, 1 year.
+			want: map[string]int64{"1": 55},
+		},
+		{
+			name: "sizes variable-width values by their length",
+			statements: []string{
+				blobs,
+				`INSERT INTO blobs VALUES (1, 'abc', 'héllo', 0x010203, 123.45)`,
+			},
+			table: "blobs",
+			chunk: types.Chunk{Min: "1", Max: nil},
+			// 4 int, 3 varchar, 6 for the utf8mb4 bytes of héllo, 3 varbinary, 6 for the decimal's text 123.45
+			want: map[string]int64{"1": 22},
+		},
+		{
+			name: "a null value adds no bytes",
+			statements: []string{
+				blobs,
+				`INSERT INTO blobs VALUES (1, NULL, NULL, NULL, NULL)`,
+			},
+			table: "blobs",
+			chunk: types.Chunk{Min: "1", Max: nil},
+			want:  map[string]int64{"1": 4},
+		},
+		{
+			name: "reads an unsigned decimal with every digit of its declared precision",
+			statements: []string{
+				`CREATE TABLE prices (id int PRIMARY KEY, amount decimal(10,2) unsigned, net decimal(10,2))`,
+				`INSERT INTO prices VALUES (1, 12345678.90, -12345678.90)`,
+			},
+			table: "prices",
+			chunk: types.Chunk{Min: "1", Max: nil},
+			// 4 int, then each decimal's text
+			want: map[string]int64{"1": 27},
+			wantValues: map[string]string{
+				"amount": "12345678.90",
+				"net":    "-12345678.90",
+			},
+		},
+		{
+			name:       "reads from its lower bound up to before its upper bound",
+			statements: items,
+			table:      "items",
+			chunk:      types.Chunk{Min: "2", Max: "4"},
+			want:       map[string]int64{"2": 8, "3": 8},
+		},
+		{
+			name:       "reads every row from the lower bound of the last chunk",
+			statements: items,
+			table:      "items",
+			chunk:      types.Chunk{Min: "4", Max: nil},
+			want:       map[string]int64{"4": 8, "5": 8},
+		},
+		{
+			name:        "bounds the chunk on the chunk column that replaces the key",
+			statements:  items,
+			table:       "items",
+			chunkColumn: "seq",
+			chunk:       types.Chunk{Min: "20", Max: "40"},
+			want:        map[string]int64{"3": 8, "4": 8},
+		},
+		{
+			name: "reads a table without a key from its row offset",
+			statements: []string{
+				`CREATE TABLE logs (id int)`,
+				`INSERT INTO logs VALUES (1), (2), (3)`,
+			},
+			table: "logs",
+			chunk: types.Chunk{Min: "1", Max: nil},
+			want:  map[string]int64{"2": 4, "3": 4},
+		},
+		{
+			name:        "an incremental stream reads only the rows up to its saved cursor",
+			statements:  items,
+			table:       "items",
+			chunk:       types.Chunk{Min: "1", Max: nil},
+			cursorField: "seq",
+			cursor: map[string]any{
+				"seq": int64(30),
+			},
+			want: map[string]int64{"3": 8, "4": 8, "5": 8},
+		},
+		{
+			name:       "fails on a filter it cannot parse",
+			statements: items,
+			table:      "items",
+			chunk:      types.Chunk{Min: "1", Max: nil},
+			filter:     "id >",
+			wantErr:    "failed to parse filter during chunk iteration",
+		},
+		{
+			name:        "fails on an incremental cursor missing from the schema",
+			statements:  items,
+			table:       "items",
+			chunk:       types.Chunk{Min: "1", Max: nil},
+			cursorField: "missing",
+			wantErr:     "failed to set threshold filter",
+		},
+		{
+			name:       "fails when the server cannot be asked",
+			statements: items,
+			table:      "items",
+			chunk:      types.Chunk{Min: "1", Max: nil},
+			canceled:   true,
+			wantErr:    "failed to load column types of",
+		},
+	}
+	for _, tc := range testCases {
+		t.Run(tc.name, func(t *testing.T) {
+			m := standardSource(t, tc.statements...)
+			stream, err := m.ProduceSchema(t.Context(), types.StreamID{Namespace: m.config.Database, Name: tc.table})
+			require.NoError(t, err)
+			configured := stream.Wrap(0)
+			configured.StreamMetadata.ChunkColumn = tc.chunkColumn
+			configured.StreamMetadata.Filter = tc.filter
+			state := &types.State{RWMutex: &sync.RWMutex{}, Type: types.StreamType}
+			if tc.cursorField != "" {
+				configured.StreamMetadata.SyncMode = types.INCREMENTAL
+				configured.StreamMetadata.CursorField = tc.cursorField
+			}
+			for cursor, value := range tc.cursor {
+				state.SetCursor(configured, cursor, value)
+			}
+			m.SetupState(state)
+			ctx, cancel := context.WithCancel(t.Context())
+			defer cancel()
+			if tc.canceled {
+				cancel()
+			}
+
+			got := map[string]int64{}
+			gotValues := map[string]string{}
+			err = m.ChunkIterator(ctx, configured, tc.chunk, func(_ context.Context, record map[string]any, sourceBytes int64) error {
+				id := fmt.Sprint(record["id"])
+				got[id] = sourceBytes
+				for column := range tc.wantValues {
+					if id == "1" {
+						gotValues[column] = fmt.Sprint(record[column])
+					}
+				}
+				return nil
+			})
+			if tc.wantErr != "" {
+				require.ErrorContains(t, err, tc.wantErr)
+				return
+			}
+			require.NoError(t, err)
+			require.Equal(t, tc.want, got)
+			if tc.wantValues != nil {
+				require.Equal(t, tc.wantValues, gotValues)
+			}
+		})
+	}
 }

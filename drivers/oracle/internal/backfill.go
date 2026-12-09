@@ -47,6 +47,7 @@ func (o *Oracle) ChunkIterator(ctx context.Context, stream types.StreamInterface
 
 	logger.Debugf("Starting backfill from %v to %v with filter: %s, args: %v", chunk.Min, chunk.Max, filter, args)
 
+	// TODO: an index-organized table's chunks hold logical rowids, which this ROWID string compare rejects with ORA-01410
 	stmt, err := jdbc.OracleChunkScanQuery(stream, chunk, filter)
 	if err != nil {
 		return fmt.Errorf("failed to build chunk scan query: %w", err)

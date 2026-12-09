@@ -167,6 +167,17 @@ func TestConfig_URI(t *testing.T) {
 			},
 			wantURI: "mongodb://user:pass@mongo.example.com:27017/?authSource=admin&readPreference=primary&replicaSet=rs0",
 		},
+		{
+			name: "iam authenticates through AWS without user credentials",
+			config: &Config{
+				Hosts:    []string{"mongo.example.com:27017"},
+				AuthDB:   "admin",
+				Username: "user",
+				Password: "pass",
+				UseIAM:   true,
+			},
+			wantURI: "mongodb://mongo.example.com:27017/?authMechanism=MONGODB-AWS&authSource=%24external",
+		},
 	}
 
 	for _, tt := range tests {
@@ -348,6 +359,15 @@ func TestConfig_Validate(t *testing.T) {
 				},
 			},
 			expectErr: false,
+		},
+		{
+			name: "missing authdb",
+			config: &Config{
+				Hosts:    []string{"mongo.internal:27017"},
+				Database: "analytics",
+				Username: "appuser",
+			},
+			expectErr: true,
 		},
 	}
 

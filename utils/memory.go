@@ -133,6 +133,7 @@ func sizeOf(v reflect.Value, cache map[uintptr]bool) int {
 		return sum + int(v.Type().Size()) + int(float64(len(keys))*10.79)
 
 	case reflect.Interface:
+		// TODO: a -1 from the element is added to the header: a nil interface sizes 15, an unsupported element is not -1
 		return sizeOf(v.Elem(), cache) + int(v.Type().Size())
 	}
 	return -1

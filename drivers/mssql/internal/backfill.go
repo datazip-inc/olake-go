@@ -221,6 +221,7 @@ func (m *MSSQL) splitViaPrimaryKey(ctx context.Context, stream types.StreamInter
 		var nextValRaw interface{}
 		err := m.client.QueryRowContext(ctx, query, args...).Scan(&nextValRaw)
 		// Stop if we've reached the end of the table
+		// TODO: a failed query leaves nextValRaw nil, so the rest of the table becomes one chunk and the error below is never returned.
 		if err == sql.ErrNoRows || nextValRaw == nil {
 			break
 		}
@@ -269,6 +270,7 @@ func (m *MSSQL) splitViaPhysLoc(ctx context.Context, stream types.StreamInterfac
 		var next []byte
 		err := m.client.QueryRowContext(ctx, query, current).Scan(&next)
 		// End of table reached: no more rows with physloc > current
+		// TODO: a failed query leaves next nil, so the rest of the table becomes one chunk and the error below is never returned.
 		if err == sql.ErrNoRows || next == nil || bytes.Equal(current, next) {
 			chunks.Insert(types.Chunk{Min: utils.HexEncode(current), Max: nil})
 			break

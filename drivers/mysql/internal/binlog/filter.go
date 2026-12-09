@@ -70,6 +70,7 @@ func (f ChangeFilter) FilterRowsEvent(ctx context.Context, e *replication.RowsEv
 		operationType = "update"
 	case replication.DELETE_ROWS_EVENTv1, replication.DELETE_ROWS_EVENTv2:
 		operationType = "delete"
+	// TODO: PARTIAL_UPDATE_ROWS_EVENT (binlog_row_value_options=PARTIAL_JSON) and MariaDB's compressed rows events land here and their changes are dropped
 	default:
 		return nil
 	}

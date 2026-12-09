@@ -294,6 +294,7 @@ func (d *DB2) buildResolvedConverters(colTypeNames []string) []func(interface{})
 				return typeutils.ReformatTimeValue(raw)
 			}
 
+			// TODO: TrimSpace strips the leading and trailing spaces VARCHAR, GRAPHIC and CLOB values hold as data, not only CHAR padding
 			if olakeType == types.String {
 				if s, ok := raw.(string); ok {
 					return strings.TrimSpace(s), nil

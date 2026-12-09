@@ -248,6 +248,7 @@ func (c *Connection) StreamMessages(ctx context.Context, client *sqlx.DB, latest
 			c.CurrentPos.Pos = ev.Header.LogPos
 		}
 
+		// TODO: a TransactionPayloadEvent (binlog_transaction_compression=ON) matches no case, so its row changes are dropped
 		switch e := ev.Event.(type) {
 		case *replication.RotateEvent:
 			c.CurrentPos.Name = string(e.NextLogName)
