@@ -31,6 +31,11 @@ type ExecuteQueryFn func(ctx context.Context, t *testing.T, cfg *TestConfig, tab
 
 // SourceTable is the source table a query acts on: its key (see TestConfig.TableName) and,
 // optionally, the column it is keyed on when not the driver's default (only MySQL reads it).
+//
+// Set PrimaryKey only where the query needs the key: today that is the multi-table sync and discover
+// paths, which also write it to the catalog. Other suites (2PC, upsert, Azurite, Iceberg index,
+// compatibility) pass only Key, so their tables use the driver's default key. For example, MySQL's
+// binary case keys its table on id_cursor_binary.
 type SourceTable struct {
 	Key        string
 	PrimaryKey string

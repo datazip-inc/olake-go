@@ -44,6 +44,7 @@ type TestHandler struct {
 	NewConfig func(t *testing.T, DriverVersion string) *testutils.TestConfig
 	// Settings are the driver table's stream settings. The suite reads only the partition regex and
 	// the cursor: no filter and no column selection, since either would narrow both sides equally.
+	// PrimaryKey is not read either: the source table keeps the driver's default key.
 	Settings          testutils.StreamSettings
 	DestinationSchema map[string]string
 	ColumnTypes       map[string][]string
