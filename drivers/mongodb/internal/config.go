@@ -1,12 +1,14 @@
 package driver
 
 import (
+	"crypto/tls"
+	"fmt"
 	"net/url"
 	"strings"
 
 	"github.com/datazip-inc/olake/constants"
 	"github.com/datazip-inc/olake/utils"
-	"github.com/datazip-inc/olake/utils/logger"
+	"github.com/datazip-inc/olake/utils/errs"
 )
 
 type Config struct {
@@ -23,20 +25,23 @@ type Config struct {
 	RetryCount       int               `json:"backoff_retry_count"`
 	ChunkingStrategy string            `json:"chunking_strategy"`
 	UseIAM           bool              `json:"use_iam"`
+	SSLConfiguration *utils.SSLConfig  `json:"ssl"`
 	SSHConfig        *utils.SSHConfig  `json:"ssh_config"`
 	AdditionalParams map[string]string `json:"additional_params"`
+	// UpdateMethod selects CDC (change streams) or standard replication. Configs saved before
+	// this field existed leave it empty, which keeps change streams available.
+	UpdateMethod interface{} `json:"update_method"`
 }
+
+const (
+	AuthMechanismX509 = "MONGODB-X509"
+	AuthMechanismOIDC = "MONGODB-OIDC"
+)
 
 func (c *Config) URI() string {
 	connectionPrefix := "mongodb"
 	if c.Srv {
 		connectionPrefix = "mongodb+srv"
-	}
-
-	if c.MaxThreads == 0 {
-		// set default threads
-		logger.Info("setting max threads to default[%d]", constants.DefaultThreadCount)
-		c.MaxThreads = constants.DefaultThreadCount
 	}
 
 	// Build query parameters
@@ -53,18 +58,27 @@ func (c *Config) URI() string {
 		query.Set("replicaSet", c.ReplicaSet)
 	}
 
-	readPreference := c.ReadPreference
-	if readPreference == "" && (c.ReplicaSet != "" || c.Srv) {
-		readPreference = constants.DefaultReadPreference
-	}
-	if readPreference != "" {
-		query.Set("readPreference", readPreference)
+	// read_preference is valid without a replica set name: SRV and seed lists
+	// discover the set themselves. Default secondaryPreferred only for replica-set
+	// and SRV so a standalone mongodb:// URI stays on the driver default (primary).
+	if c.ReadPreference != "" || c.ReplicaSet != "" || c.Srv {
+		if c.ReadPreference == "" {
+			c.ReadPreference = constants.DefaultReadPreference
+		}
+		query.Set("readPreference", c.ReadPreference)
 	}
 
 	host := strings.Join(c.Hosts, ",")
 
+	sslEnabled := c.SSLConfiguration != nil && c.SSLConfiguration.Mode != utils.SSLModeDisable
 	for key, value := range c.AdditionalParams {
+		if sslEnabled && (key == "tlsCAFile" || key == "tlsCertificateKeyFile") {
+			continue
+		}
 		query.Set(key, value)
+	}
+	if sslEnabled && query.Get("tls") == "" {
+		query.Set("tls", "true")
 	}
 
 	// Construct final URI using url.URL
@@ -82,7 +96,49 @@ func (c *Config) URI() string {
 	return u.String()
 }
 
-// TODO: Add go struct validation in Config
+func (c *Config) buildTLSConfig() (*tls.Config, error) {
+	// Pass "" so we don't hardcode one hostname for TLS verify-full. The mongo
+	// driver fills ServerName from whichever host this connection is dialing.
+	return utils.BuildTLSConfig("", c.SSLConfiguration)
+}
+
 func (c *Config) Validate() error {
-	return utils.Validate(c)
+	if len(c.Hosts) == 0 {
+		return errs.Precondition(errs.ConfigInvalid, codeHostsMissing, fmt.Errorf("hosts is required"))
+	}
+
+	if c.Database == "" {
+		return errs.Precondition(errs.ConfigInvalid, codeDatabaseMissing, fmt.Errorf("database is required"))
+	}
+
+	if !c.UseIAM {
+		if c.Username == "" {
+			return errs.Precondition(errs.ConfigInvalid, codeUsernameMissing, fmt.Errorf("username is required"))
+		}
+		if c.AuthDB == "" {
+			return errs.Precondition(errs.ConfigInvalid, codeAuthDBMissing, fmt.Errorf("authdb is required"))
+		}
+		// Password is optional — staging allowed password-less URIs (X509, OIDC, username-only).
+		// MongoDB rejects at connect time if the mechanism actually needs a password.
+	}
+
+	if err := utils.ApplyMaxThreadsDefault(&c.MaxThreads); err != nil {
+		return err
+	}
+
+	if err := utils.ApplyRetryCountDefault(&c.RetryCount); err != nil {
+		return err
+	}
+
+	if c.SSLConfiguration == nil {
+		c.SSLConfiguration = &utils.SSLConfig{
+			Mode: utils.SSLModeDisable,
+		}
+	}
+
+	if err := c.SSLConfiguration.Validate(); err != nil {
+		return fmt.Errorf("failed to validate ssl config: %w", err)
+	}
+
+	return errs.Precondition(errs.ConfigInvalid, codeConfigValidationFailed, utils.Validate(c))
 }

@@ -25,7 +25,7 @@ jobs:
   publish_drivers:
     name: Publish driver ${{ github.event.inputs.driver }} [manual]
     environment: Publish Driver
-    runs-on: 32gb-runner
+    runs-on: ubuntu-latest
     env:
       DOCKER_LOGIN: ${{ secrets.DOCKER_USERNAME }}
       DOCKER_PASSWORD: ${{ secrets.DOCKER_PASSWORD }}
@@ -34,10 +34,13 @@ jobs:
       VERSION: ${{ inputs.version || github.event.inputs.version || 'v0.0.0.dev' }}
     steps:
       - name: Checkout code
-        uses: actions/checkout@v3
+        uses: actions/checkout@v7
+
+      - name: Set up QEMU
+        uses: docker/setup-qemu-action@v3
 
       - name: Set up JDK 17
-        uses: actions/setup-java@v3
+        uses: actions/setup-java@v5
         with:
           java-version: "17"
           distribution: "temurin"

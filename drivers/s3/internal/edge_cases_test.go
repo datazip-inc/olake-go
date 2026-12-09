@@ -3,7 +3,7 @@ package driver
 import (
 	"testing"
 
-	"github.com/datazip-inc/olake/pkg/parser"
+	"github.com/datazip-inc/olake/drivers/s3/internal/pkg/parser"
 	"github.com/stretchr/testify/assert"
 )
 
@@ -391,7 +391,7 @@ func TestThreadCountEdgeCases(t *testing.T) {
 		{"default threads (0)", 0, true},
 		{"single thread", 1, true},
 		{"many threads", 100, true},
-		{"negative threads", -1, true}, // Should be normalized to default
+		{"negative threads", -1, false},
 	}
 
 	for _, tt := range tests {

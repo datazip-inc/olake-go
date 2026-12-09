@@ -2,26 +2,28 @@ package typeutils
 
 import (
 	"database/sql"
+	"encoding/hex"
 	"encoding/json"
 	"fmt"
+	"reflect"
 	"strconv"
 	"strings"
+	"sync"
 	"time"
 
 	"github.com/datazip-inc/olake/constants"
 	"github.com/datazip-inc/olake/types"
+	"github.com/datazip-inc/olake/utils"
 	"github.com/datazip-inc/olake/utils/logger"
 	"github.com/paulmach/orb/encoding/wkb"
 	"github.com/paulmach/orb/encoding/wkt"
 	"go.mongodb.org/mongo-driver/bson/primitive"
 )
 
-type StringInterface interface {
-	String() string
-}
-
 var (
 	ErrNullValue = fmt.Errorf("null value")
+	// nanAsNull warns once a sync, not once a row, that a NaN decimal is written as null.
+	nanAsNull sync.Once
 )
 
 var DateTimeFormats = []string{
@@ -43,16 +45,6 @@ var DateTimeFormats = []string{
 
 var GeospatialTypes = []string{"geometry", "point", "polygon", "linestring", "multi"}
 
-func getFirstNotNullType(datatypes []types.DataType) types.DataType {
-	for _, datatype := range datatypes {
-		if datatype != types.Null {
-			return datatype
-		}
-	}
-
-	return types.Null
-}
-
 func ReformatRecord(fields Fields, record types.Record) error {
 	for key, val := range record {
 		field, found := fields[key]
@@ -69,15 +61,11 @@ func ReformatRecord(fields Fields, record types.Record) error {
 	return nil
 }
 
-func ReformatValueOnDataTypes(datatypes []types.DataType, v any) (any, error) {
-	return ReformatValue(getFirstNotNullType(datatypes), v)
-}
-
 func ReformatValue(dataType types.DataType, v any) (any, error) {
 	if v == nil {
 		return v, nil
 	}
-	switch dataType {
+	switch dataType.ValueType() {
 	case types.Null:
 		return nil, ErrNullValue
 	case types.Bool:
@@ -89,22 +77,7 @@ func ReformatValue(dataType types.DataType, v any) (any, error) {
 	case types.Timestamp, types.TimestampMilli, types.TimestampMicro, types.TimestampNano:
 		return ReformatDate(v, true)
 	case types.String:
-		switch v := v.(type) {
-		case int, int8, int16, int32, int64:
-			return fmt.Sprintf("%d", v), nil
-		case uint, uint8, uint16, uint32, uint64:
-			return fmt.Sprintf("%d", v), nil
-		case float32, float64:
-			return fmt.Sprintf("%d", v), nil
-		case string:
-			return v, nil
-		case bool:
-			return fmt.Sprintf("%t", v), nil
-		case []byte: // byte slice
-			return string(v), nil
-		default:
-			return fmt.Sprintf("%v", v), nil
-		}
+		return reformatString(v), nil
 	case types.Float32:
 		return ReformatFloat32(v)
 	case types.Float64:
@@ -115,6 +88,15 @@ func ReformatValue(dataType types.DataType, v any) (any, error) {
 		}
 		// make it an array
 		return []any{v}, nil
+	case types.Binary:
+		return ReformatBytes(v)
+	case types.BigDecimal:
+		value, err := ReformatDecimal(dataType, v)
+		if err == errNaN {
+			nanAsNull.Do(func() { logger.Warn("writing NaN as null in decimal columns, which cannot hold it") })
+			return nil, ErrNullValue
+		}
+		return value, err
 	default:
 		return v, nil
 	}
@@ -123,12 +105,60 @@ func ReformatValue(dataType types.DataType, v any) (any, error) {
 // ParseFilterValue parses v into dataType strictly and returns the typed value.
 // For timestamp types, an unparseable string always returns an error
 // ReformatValue which silently falls back to epoch when isTimestampInDB=true).
+// A binary value is hex from state version 8, as JSON cannot carry bytes; a decimal keeps its scale.
 func ParseFilterValue(dataType types.DataType, v any) (any, error) {
-	switch dataType {
+	switch dataType.ValueType() {
 	case types.Timestamp, types.TimestampMilli, types.TimestampMicro, types.TimestampNano:
 		return ReformatDate(v, false)
+	case types.BigDecimal:
+		return ReformatValue(types.BigDecimal, v)
 	default:
-		return ReformatValue(dataType, v)
+		value, err := ReformatValue(dataType, v)
+		hexValue, isString := v.(string)
+		if _, isBinary := value.([]byte); isBinary && isString && utils.IsBinarySupported() {
+			if value, err = hex.DecodeString(hexValue); err != nil {
+				return nil, fmt.Errorf("binary filter value[%s] is not hex: %w", hexValue, err)
+			}
+		}
+		return value, err
+	}
+}
+
+// reformatString renders any value as the text a string column holds.
+func reformatString(v any) string {
+	switch v := v.(type) {
+	case int, int8, int16, int32, int64:
+		return fmt.Sprintf("%d", v)
+	case uint, uint8, uint16, uint32, uint64:
+		return fmt.Sprintf("%d", v)
+	case float32, float64:
+		return fmt.Sprintf("%v", v)
+	case string:
+		return v
+	case bool:
+		return fmt.Sprintf("%t", v)
+	case []byte:
+		return string(v)
+	default:
+		return fmt.Sprintf("%v", v)
+	}
+}
+
+// ReformatBytes converts v to bytes. Byte slices pass through, and any other value becomes the bytes
+// of the text a string column would hold for it.
+func ReformatBytes(v any) ([]byte, error) {
+	switch val := v.(type) {
+	case nil:
+		return nil, ErrNullValue
+	case []byte:
+		return val, nil
+	case *[]byte:
+		if val == nil {
+			return nil, ErrNullValue
+		}
+		return *val, nil
+	default:
+		return []byte(reformatString(v)), nil
 	}
 }
 
@@ -144,7 +174,7 @@ func ReformatBool(v interface{}) (bool, error) {
 			return false, nil
 		}
 	case int, int16, int32, int64, int8:
-		switch booleanValue {
+		switch reflect.ValueOf(booleanValue).Int() {
 		case 1:
 			return true, nil
 		case 0:
@@ -199,6 +229,9 @@ func ReformatDate(v interface{}, isTimestampInDB bool) (time.Time, error) {
 				return time.Time{}, fmt.Errorf("invalid null time")
 			}
 		case *sql.NullTime:
+			if v == nil {
+				return time.Time{}, fmt.Errorf("null time passed")
+			}
 			switch v.Valid {
 			case true:
 				return v.Time, nil
@@ -291,7 +324,7 @@ func parseStringTimestamp(value string, isTimestampInDB bool) (time.Time, error)
 	return time.Unix(0, 0).UTC(), nil
 }
 
-// TODO: Add unit test cases for ReformatInt64 and byte array handling for other datatypes as well.
+// TODO: Add byte array handling for other datatypes as well.
 func ReformatInt64(v any) (int64, error) {
 	switch v := v.(type) {
 	case json.Number:
@@ -461,6 +494,8 @@ func ReformatFloat64(v interface{}) (float64, error) {
 			return float64(0), fmt.Errorf("failed to change string %v to float64: %v", v, err)
 		}
 		return f, nil
+	case Decimal:
+		return v.Float64(), nil
 	}
 
 	return float64(0), fmt.Errorf("failed to change %v (type:%T) to float64", v, v)
@@ -521,39 +556,6 @@ func ReformatFloat32(v interface{}) (float32, error) {
 	}
 
 	return float32(0), fmt.Errorf("failed to change %v (type:%T) to float32", v, v)
-}
-
-func ReformatByteArraysToString(data map[string]any) map[string]any {
-	for key, value := range data {
-		switch value := value.(type) {
-		case map[string]any:
-			data[key] = ReformatByteArraysToString(value)
-		case []byte:
-			data[key] = string(value)
-		case []map[string]any:
-			decryptedArray := []map[string]any{}
-			for _, element := range value {
-				decryptedArray = append(decryptedArray, ReformatByteArraysToString(element))
-			}
-
-			data[key] = decryptedArray
-		case []any:
-			decryptedArray := []any{}
-			for _, element := range value {
-				switch element := element.(type) {
-				case map[string]any:
-					decryptedArray = append(decryptedArray, ReformatByteArraysToString(element))
-				case []byte:
-					decryptedArray = append(decryptedArray, string(element))
-				default:
-					decryptedArray = append(decryptedArray, element)
-				}
-			}
-
-			data[key] = decryptedArray
-		}
-	}
-	return data
 }
 
 func ReformatGeoType(v any) (any, error) {

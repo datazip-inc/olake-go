@@ -6,6 +6,8 @@ on:
   pull_request:
     branches:
       - "*"
+  merge_group:
+    types: [checks_requested]
   workflow_dispatch:
     inputs:
       logLevel:
@@ -14,25 +16,40 @@ on:
         default: "warning"
 
 jobs:
+  gate:
+    if: github.event_name == 'merge_group'
+    permissions:
+      contents: read
+      pull-requests: read
+      statuses: read
+    uses: ./.github/workflows/queue-gate.yml
+
   golangci:
     name: golangci-lint
+    needs: gate
+    if: ${{ !cancelled() && needs.gate.outputs.skip != 'true' }}
     runs-on: ubuntu-latest
     steps:
-      - uses: actions/checkout@v3
+      - uses: actions/checkout@v7
       - uses: actions/setup-go@v4
         with:
           go-version-file: "go.mod"
-      - name: golangci-lint
-        uses: golangci/golangci-lint-action@v6
+
+      - name: Cache driver external dependencies
+        uses: ./.github/actions/driver-deps
         with:
-          # Required: the version of golangci-lint is required and must be specified without patch version: we always use the latest patch version.
-          version: latest
-          install-mode: goinstall
+          save: "true"
+
+      - name: golangci-lint
+        run: make olake.lint
+
   build-check:
     name: Build
+    needs: gate
+    if: ${{ !cancelled() && needs.gate.outputs.skip != 'true' }}
     runs-on: ubuntu-latest
     steps:
-      - uses: actions/checkout@v3
+      - uses: actions/checkout@v7
       - uses: actions/setup-go@v4
         with:
           go-version-file: "go.mod"

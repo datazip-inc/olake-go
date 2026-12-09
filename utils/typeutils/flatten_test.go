@@ -5,7 +5,9 @@ import (
 	"testing"
 	"time"
 
+	"github.com/datazip-inc/olake/constants"
 	"github.com/datazip-inc/olake/types"
+	"github.com/datazip-inc/olake/utils"
 	"github.com/stretchr/testify/assert"
 )
 
@@ -22,16 +24,39 @@ var testTimestamp = time.Date(2023, 1, 1, 0, 0, 0, 0, time.UTC)
 // TestFlatten tests the public Flatten method of FlattenerImpl
 func TestFlatten(t *testing.T) {
 	tests := []struct {
-		name        string
-		input       types.Record
-		expected    types.Record
-		expectError bool
+		name         string
+		input        types.Record
+		stateVersion *int
+		expected     types.Record
+		expectError  bool
 	}{
 		// empty record, nothing to flatten
 		{
 			name:        "empty record",
 			input:       types.Record{},
 			expected:    types.Record{},
+			expectError: false,
+		},
+		// bytes stay bytes rather than being cast to a string, which used to send
+		// non-utf8 values into a proto string field
+		{
+			name:        "byte values",
+			input:       types.Record{"payload": []byte{0xff, 0x00}},
+			expected:    types.Record{"payload": []byte{0xff, 0x00}},
+			expectError: false,
+		},
+		{
+			name:         "byte values before state version 8",
+			input:        types.Record{"payload": []byte{0xff, 0x00}},
+			stateVersion: new(7),
+			expected:     types.Record{"payload": string([]byte{0xff, 0x00})},
+			expectError:  false,
+		},
+		// a decimal keeps its type rather than falling through to a json string
+		{
+			name:        "decimal values",
+			input:       types.Record{"price": newDecimal(types.DecimalOf(10, 2), "12345")},
+			expected:    types.Record{"price": newDecimal(types.DecimalOf(10, 2), "12345")},
 			expectError: false,
 		},
 		// basic values like string, int, bool, float, time, etc.
@@ -228,9 +253,16 @@ func TestFlatten(t *testing.T) {
 		},
 	}
 
+	old := constants.LoadedStateVersion
+	t.Cleanup(func() { constants.LoadedStateVersion = old })
+
 	for _, tc := range tests {
 		t.Run(tc.name, func(t *testing.T) {
-			flattener := NewFlattener()
+			constants.LoadedStateVersion = constants.LatestStateVersion
+			if tc.stateVersion != nil {
+				constants.LoadedStateVersion = *tc.stateVersion
+			}
+			flattener := NewFlattener(utils.Reformat)
 
 			result, err := flattener.Flatten(tc.input)
 
@@ -516,7 +548,7 @@ func TestFlattenInternal(t *testing.T) {
 
 	for _, tc := range tests {
 		t.Run(tc.name, func(t *testing.T) {
-			flattener := NewFlattener()
+			flattener := NewFlattener(utils.Reformat)
 			destination := make(types.Record)
 
 			err := flattener.(*FlattenerImpl).flatten(tc.key, tc.value, destination)

@@ -6,6 +6,7 @@ import (
 	"github.com/datazip-inc/olake/destination"
 	"github.com/datazip-inc/olake/types"
 	"github.com/datazip-inc/olake/utils"
+	"github.com/datazip-inc/olake/utils/errs"
 	"github.com/datazip-inc/olake/utils/logger"
 	"github.com/spf13/cobra"
 )
@@ -13,20 +14,19 @@ import (
 var clearCmd = &cobra.Command{
 	Use:   "clear-destination",
 	Short: "Olake clear command to clear destination data and state for selected streams",
-	PersistentPreRunE: func(_ *cobra.Command, _ []string) error {
-		if destinationConfigPath == "" {
-			return fmt.Errorf("--destination not passed")
-		} else if streamsPath == "" {
-			return fmt.Errorf("--streams not passed")
+	PersistentPreRunE: func(_ *cobra.Command, _ []string) (err error) {
+		if !destinationPassed() {
+			return errs.Precondition(errs.ConfigInvalid, codeFlagMissing, fmt.Errorf("--destination not passed"))
 		}
-
-		destinationConfig = &types.WriterConfig{}
-		if err := utils.UnmarshalFile(destinationConfigPath, destinationConfig, true); err != nil {
+		if err := loadDestinationConfig(); err != nil {
+			return err
+		}
+		if err := validateCatalogFlags(true); err != nil {
 			return err
 		}
 
-		catalog = &types.Catalog{}
-		if err := utils.UnmarshalFile(streamsPath, catalog, false); err != nil {
+		catalog, err = types.ResolveCatalog(streamsPath, availableStreamsPath, selectedStreamsPath)
+		if err != nil {
 			return err
 		}
 
@@ -34,17 +34,18 @@ var clearCmd = &cobra.Command{
 			Type: types.StreamType,
 		}
 		if statePath != "" {
-			if err := utils.UnmarshalFile(statePath, state, false); err != nil {
+			if err = utils.UnmarshalFile(statePath, state, false); err != nil {
 				return err
 			}
 		}
 		return nil
 	},
 	RunE: func(cmd *cobra.Command, _ []string) error {
-		selectedStreamsMetadata, err := classifyStreams(catalog, nil, state)
+		selectedStreamsMetadata, err := classifyStreams(catalog, nil, state, destinationConfig.Type)
 		if err != nil {
-			return fmt.Errorf("failed to get selected streams for clearing: %s", err)
+			return fmt.Errorf("failed to get selected streams for clearing: %w", err)
 		}
+
 		dropStreams := []types.StreamInterface{}
 		dropStreams = append(dropStreams, append(append(selectedStreamsMetadata.IncrementalStreams, selectedStreamsMetadata.FullLoadStreams...), selectedStreamsMetadata.CDCStreams...)...)
 		if len(dropStreams) == 0 {
@@ -56,16 +57,14 @@ var clearCmd = &cobra.Command{
 		// clear state for selected streams
 		newState, err := connector.ClearState(dropStreams)
 		if err != nil {
-			return fmt.Errorf("error clearing state: %s", err)
+			return fmt.Errorf("error clearing state: %w", err)
 		}
 		logger.Infof("State for selected streams cleared successfully.")
 		// Setup new state after clear for connector
 		connector.SetupState(newState)
 
-		// drop/clear streams from destination
-		cerr := destination.ClearDestination(cmd.Context(), destinationConfig, dropStreams)
-		if cerr != nil {
-			return fmt.Errorf("failed to clear destination: %s", cerr)
+		if cerr := destination.DropStreams(cmd.Context(), destinationConfig, dropStreams); cerr != nil {
+			return fmt.Errorf("failed to clear destination: %w", cerr)
 		}
 		logger.Infof("Successfully cleared destination data for selected streams.")
 		// save new state in state file

@@ -24,7 +24,7 @@ These changes include but are not limited to:
 Future Modifications:
 All future modifications to this project will be tracked in the commit history of the repository.
 Detailed information about changes can be found by examining commit logs, pull requests,
-and release notes at https://github.com/datazip-inc/olake
+and release notes at https://github.com/datazip-inc/olake-go
 
 This notice is provided in compliance with Section 4(b) of the Apache License, Version 2.0, 
 which requires that any modified files carry prominent notices stating that the files have been changed.
@@ -33,5 +33,9 @@ The full text of the Apache License, Version 2.0 can be found at:
 http://www.apache.org/licenses/LICENSE-2.0
 
 We have also changed the name of the project to olake-iceberg-java-writer
+
+The Java packages have been renamed from io.debezium.server.iceberg to io.olake.iceberg,
+and the gRPC protobuf package from io.debezium.server.iceberg.rpc to io.olake.iceberg.rpc.
+olake-iceberg-java-writer does not use or depend on Debezium.
 
 Copyright 2025 Datazip Inc.

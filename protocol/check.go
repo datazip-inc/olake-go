@@ -1,11 +1,13 @@
 package protocol
 
 import (
+	"context"
 	"fmt"
 
 	"github.com/datazip-inc/olake/destination"
 	"github.com/datazip-inc/olake/types"
 	"github.com/datazip-inc/olake/utils"
+	"github.com/datazip-inc/olake/utils/errs"
 	"github.com/datazip-inc/olake/utils/logger"
 	"github.com/spf13/cobra"
 )
@@ -17,7 +19,8 @@ var checkCmd = &cobra.Command{
 	PreRunE: func(_ *cobra.Command, _ []string) error {
 		// If connector is not set, we are checking the destination
 		if destinationConfigPath == "not-set" && configPath == "not-set" {
-			return fmt.Errorf("no connector config or destination config provided")
+			return errs.Precondition(errs.ConfigInvalid, codeFlagMissing,
+				fmt.Errorf("no connector config or destination config provided"))
 		}
 
 		// check for destination config
@@ -33,26 +36,40 @@ var checkCmd = &cobra.Command{
 
 		return nil
 	},
+	// TODO: switch back to returning err once the worker handling is added for non-zero exit.
 	Run: func(cmd *cobra.Command, _ []string) {
+		var prerequisites types.PrerequisiteResults
 		err := func() error {
 			// If connector is not set, we are checking the destination
 			if destinationConfigPath != "not-set" {
-				_, err := destination.NewWriterPool(cmd.Context(), destinationConfig, nil, batchSize)
-				return err
+				// NewWriterPool initializes destination resources and runs Check;
+				// close immediately since a check has no further work.
+				pool, err := destination.NewWriterPool(cmd.Context(), destinationConfig, nil, batchSize)
+				if err != nil {
+					return err
+				}
+				pool.Shutdown(context.Background())
+				return nil
 			}
 
 			if configPath != "not-set" {
-				return connector.Setup(cmd.Context())
+				// Prerequisite results are reported alongside the status. Setup itself fails on unmet
+				// required checks when the config selects CDC (abstract.RequireCDCPrerequisites).
+				err := connector.Setup(cmd.Context())
+				prerequisites = connector.Prerequisites()
+				return err
 			}
 
 			return nil
 		}()
 
-		// log success
+		// A failed connection is a successful check: the verdict is this message, not the exit
+		// code. Exiting non-zero fails the caller's activity before it ever parses the message.
 		message := types.Message{
 			Type: types.ConnectionStatusMessage,
 			ConnectionStatus: &types.StatusRow{
-				Status: types.ConnectionSucceed,
+				Status:        types.ConnectionSucceed,
+				Prerequisites: prerequisites,
 			},
 		}
 		if err != nil {
@@ -60,5 +77,9 @@ var checkCmd = &cobra.Command{
 			message.ConnectionStatus.Status = types.ConnectionFailed
 		}
 		logger.Info(message)
+
+		// Reported here because check exits zero: RegisterDriver's hook only fires on a returned
+		// error. PreRunE failures still reach it, so this cannot double-report.
+		ReportFailure(err)
 	},
 }

@@ -2,7 +2,9 @@ package driver
 
 import (
 	"context"
+	"database/sql"
 	"fmt"
+	"math"
 	"net"
 	"regexp"
 	"strconv"
@@ -11,7 +13,7 @@ import (
 
 	"github.com/datazip-inc/olake/constants"
 	"github.com/datazip-inc/olake/drivers/abstract"
-	"github.com/datazip-inc/olake/pkg/binlog"
+	"github.com/datazip-inc/olake/drivers/mysql/internal/binlog"
 	"github.com/datazip-inc/olake/pkg/jdbc"
 	"github.com/datazip-inc/olake/types"
 	"github.com/datazip-inc/olake/utils"
@@ -22,6 +24,14 @@ import (
 
 	// MySQL driver
 	"github.com/go-sql-driver/mysql"
+)
+
+const (
+	// MEDIUMINT's 3 bytes are the one MySQL integer width Go has no constant for.
+	maxUint24 = 1<<24 - 1
+
+	// minCDCInitialWaitTime is the minimum wait time in seconds for CDC sync.
+	minCDCInitialWaitTime = 120
 )
 
 // MySQL represents the MySQL database driver
@@ -37,6 +47,12 @@ type MySQL struct {
 	// effectiveTZ is the resolved timezone (e.g. for CDC binlog TimestampStringLocation).
 	// Derived from config (jdbc_url_params.time_zone) or detected from the DB session.
 	effectiveTZ *time.Location
+	// typeMapping is mysqlTypeToDataTypes for the loaded state version, built once in Setup so the
+	// per-value conversion never rebuilds it.
+	typeMapping map[string]types.DataType
+	// prerequisites holds the CDC setup checks evaluated in Setup; when the config selects CDC,
+	// unmet required checks fail Setup via abstract.RequireCDCPrerequisites.
+	prerequisites types.PrerequisiteResults
 }
 
 // MySQLGlobalState tracks the binlog position and backfilled streams.
@@ -64,14 +80,15 @@ func (m *MySQL) Spec() any {
 func (m *MySQL) Setup(ctx context.Context) error {
 	err := m.config.Validate()
 	if err != nil {
-		return fmt.Errorf("failed to validate config: %s", err)
+		return fmt.Errorf("failed to validate config: %w", err)
 	}
+	m.typeMapping = mysqlTypeToDataTypes()
 
 	if m.config.SSHConfig != nil && m.config.SSHConfig.Host != "" {
 		logger.Info("Found SSH Configuration")
 		m.sshClient, err = m.config.SSHConfig.SetupSSHConnection()
 		if err != nil {
-			return fmt.Errorf("failed to setup SSH connection: %s", err)
+			return fmt.Errorf("failed to setup SSH connection: %w", err)
 		}
 	}
 
@@ -81,42 +98,43 @@ func (m *MySQL) Setup(ctx context.Context) error {
 
 		uri, err := m.config.URI()
 		if err != nil {
-			return fmt.Errorf("failed to setup config uri: %s", err)
+			return fmt.Errorf("failed to setup config uri: %w", err)
 		}
 
 		cfg, err := mysql.ParseDSN(uri)
 		if err != nil {
-			return fmt.Errorf("failed to parse mysql DSN: %s", err)
+			return fmt.Errorf("failed to parse mysql DSN: %w", err)
 		}
 
 		// Allows mysql driver to use the SSH client to connect to the database
 		cfg.Net = "mysqlTcp"
-		mysql.RegisterDialContext(cfg.Net, func(ctx context.Context, addr string) (net.Conn, error) {
+		mysql.RegisterDialContext(cfg.Net, func(_ context.Context, addr string) (net.Conn, error) {
 			return m.sshClient.Dial("tcp", addr)
 		})
 
 		client, err = sqlx.Open("mysql", cfg.FormatDSN())
 		if err != nil {
-			return fmt.Errorf("failed to open tunneled database connection: %s", err)
+			return fmt.Errorf("failed to open tunneled database connection: %w", err)
 		}
 	} else {
 		uri, err := m.config.URI()
 		if err != nil {
-			return fmt.Errorf("failed to setup config uri: %s", err)
+			return fmt.Errorf("failed to setup config uri: %w", err)
 		}
 
 		client, err = sqlx.Open("mysql", uri)
 		if err != nil {
-			return fmt.Errorf("failed to open database connection: %s", err)
+			return fmt.Errorf("failed to open database connection: %w", err)
 		}
 	}
-	// Test connection
-	ctx, cancel := context.WithTimeout(ctx, 10*time.Second)
+	// Test connection. Only the ping and timezone detection share this timeout; the prerequisites
+	// below run under ctx, since RunPrerequisites bounds each check on its own.
+	pingCtx, cancel := context.WithTimeout(ctx, 10*time.Second)
 	defer cancel()
 	// Set connection pool size
 	client.SetMaxOpenConns(m.config.MaxThreads)
-	if err := client.PingContext(ctx); err != nil {
-		return fmt.Errorf("failed to ping database: %s", err)
+	if err := client.PingContext(pingCtx); err != nil {
+		return fmt.Errorf("failed to ping database: %w", err)
 	}
 
 	var resolved *time.Location
@@ -126,7 +144,7 @@ func (m *MySQL) Setup(ctx context.Context) error {
 	if resolved == nil {
 		query := jdbc.MySQLTimeZoneQuery()
 		var sessionTimezone, globalTimezone, systemTimezone string
-		if err := client.QueryRowxContext(ctx, query).Scan(&sessionTimezone, &globalTimezone, &systemTimezone); err != nil {
+		if err := client.QueryRowxContext(pingCtx, query).Scan(&sessionTimezone, &globalTimezone, &systemTimezone); err != nil {
 			logger.Warnf("mysql timezone detection failed; defaulting to UTC: %s", err)
 			resolved = time.UTC
 		} else {
@@ -135,7 +153,8 @@ func (m *MySQL) Setup(ctx context.Context) error {
 	}
 	m.effectiveTZ = resolved
 
-	// TODO: If CDC config exists and permission check fails, fail the setup
+	m.client = client
+
 	found, _ := utils.IsOfType(m.config.UpdateMethod, "initial_wait_time")
 	if found {
 		logger.Info("Found CDC Configuration")
@@ -143,23 +162,21 @@ func (m *MySQL) Setup(ctx context.Context) error {
 		if err := utils.Unmarshal(m.config.UpdateMethod, cdc); err != nil {
 			return err
 		}
-		if cdc.InitialWaitTime == 0 {
-			// default set 10 sec
-			cdc.InitialWaitTime = 10
+		if cdc.InitialWaitTime < minCDCInitialWaitTime {
+			logger.Warnf("initial_wait_time %d is below the minimum of %d seconds; using %d", cdc.InitialWaitTime, minCDCInitialWaitTime, minCDCInitialWaitTime)
+			cdc.InitialWaitTime = minCDCInitialWaitTime
 		}
+
+		// The config selects CDC, so an unmet requirement fails the connection test rather than
+		// leaving a source that cannot sync.
+		m.prerequisites = abstract.RunPrerequisites(ctx, m.prerequisiteChecks())
+		if err := abstract.RequireCDCPrerequisites(m.Type(), m.prerequisites); err != nil {
+			return err
+		}
+
+		m.CDCSupport = true
 		m.cdcConfig = *cdc
 	}
-	m.client = client
-	m.config.RetryCount = utils.Ternary(m.config.RetryCount <= 0, 1, m.config.RetryCount+1).(int)
-	// Enable CDC support if binlog is configured
-	cdcSupported, err := m.IsCDCSupported(ctx)
-	if err != nil {
-		logger.Warnf("failed to check CDC support: %s", err)
-	}
-	if !cdcSupported {
-		logger.Warnf("CDC is not supported")
-	}
-	m.CDCSupport = cdcSupported
 	return nil
 }
 
@@ -181,57 +198,54 @@ func (m *MySQL) MaxRetries() int {
 	return m.config.RetryCount
 }
 
-func (m MySQL) GetStreamNames(ctx context.Context) ([]string, error) {
+func (m MySQL) GetStreamNames(ctx context.Context) ([]types.StreamID, error) {
 	logger.Infof("Starting discover for MySQL database %s", m.config.Database)
 	query := jdbc.MySQLDiscoverTablesQuery()
 	rows, err := m.client.QueryContext(ctx, query, m.config.Database)
 	if err != nil {
-		return nil, fmt.Errorf("failed to query tables: %s", err)
+		return nil, fmt.Errorf("failed to query tables: %w", err)
 	}
 	defer rows.Close()
 
-	var tableNames []string
+	var tableNames []types.StreamID
 	for rows.Next() {
 		var tableName, schemaName string
 		if err := rows.Scan(&tableName, &schemaName); err != nil {
-			return nil, fmt.Errorf("failed to scan table: %s", err)
+			return nil, fmt.Errorf("failed to scan table: %w", err)
 		}
-		tableNames = append(tableNames, fmt.Sprintf("%s.%s", schemaName, tableName))
+		tableNames = append(tableNames, types.StreamID{Namespace: schemaName, Name: tableName})
 	}
 	return tableNames, nil
 }
 
-func (m *MySQL) ProduceSchema(ctx context.Context, streamName string) (*types.Stream, error) {
-	produceTableSchema := func(ctx context.Context, streamName string) (*types.Stream, error) {
+func (m *MySQL) ProduceSchema(ctx context.Context, streamName types.StreamID) (*types.Stream, error) {
+	produceTableSchema := func(ctx context.Context, streamName types.StreamID) (*types.Stream, error) {
 		logger.Infof("producing type schema for stream [%s]", streamName)
-		parts := strings.Split(streamName, ".")
-		if len(parts) != 2 {
-			return nil, fmt.Errorf("invalid stream name format: %s", streamName)
-		}
-		schemaName, tableName := parts[0], parts[1]
+		schemaName, tableName := streamName.Namespace, streamName.Name
 		stream := types.NewStream(tableName, schemaName, nil)
 		query := jdbc.MySQLTableSchemaQuery()
 
 		rows, err := m.client.QueryContext(ctx, query, schemaName, tableName)
 		if err != nil {
-			return nil, fmt.Errorf("failed to query column information: %s", err)
+			return nil, fmt.Errorf("failed to query column information: %w", err)
 		}
 		defer rows.Close()
 
 		for rows.Next() {
 			var columnName, columnType, dataType, isNullable, columnKey string
-			if err := rows.Scan(&columnName, &columnType, &dataType, &isNullable, &columnKey); err != nil {
-				return nil, fmt.Errorf("failed to scan column: %s", err)
+			var dataMaxLength, numericPrecision, numericScale sql.NullInt64
+			if err := rows.Scan(&columnName, &columnType, &dataType, &dataMaxLength, &numericPrecision, &numericScale, &isNullable, &columnKey); err != nil {
+				return nil, fmt.Errorf("failed to scan column: %w", err)
 			}
 			stream.WithCursorField(columnName)
-			datatype := types.Unknown
-			if val, found := mysqlTypeToDataTypes[dataType]; found {
-				datatype = val
+			var olakeDataType types.DataType
+			if val, found := m.typeMapping[dataType]; found {
+				olakeDataType = resolveColumnType(dataType, dataMaxLength, numericPrecision, numericScale, val)
 			} else {
 				logger.Warnf("Unsupported MySQL type '%s'for column '%s.%s', defaulting to String", dataType, streamName, columnName)
-				datatype = types.String
+				olakeDataType = types.String
 			}
-			stream.UpsertField(columnName, datatype, strings.EqualFold("yes", isNullable), false)
+			stream.UpsertField(columnName, olakeDataType, strings.EqualFold("yes", isNullable), false)
 
 			// Mark primary keys
 			if columnKey == "PRI" {
@@ -243,9 +257,9 @@ func (m *MySQL) ProduceSchema(ctx context.Context, streamName string) (*types.St
 	stream, err := produceTableSchema(ctx, streamName)
 	if err != nil {
 		if ctx.Err() != nil {
-			return nil, fmt.Errorf("failed to produce schema context deadline exceeded: %s", ctx.Err())
+			return nil, fmt.Errorf("failed to produce schema context deadline exceeded: %w", ctx.Err())
 		}
-		return nil, fmt.Errorf("failed to process table[%s]: %s", streamName, err)
+		return nil, fmt.Errorf("failed to process table[%s]: %w", streamName, err)
 	}
 
 	stream.WithSyncMode(types.FULLREFRESH, types.INCREMENTAL)
@@ -272,36 +286,44 @@ func (m *MySQL) dataTypeConverter(value interface{}, columnType string) (interfa
 	}
 
 	// The go-mysql binlog parser always returns integer values as their signed Go equivalents
-	// (int8, int16, int32, int64) regardless of the MySQL UNSIGNED flag. For unsigned columns
-	// whose values exceed the signed type's max value, we must reinterpret the raw bits as the
-	// corresponding unsigned type before further conversion so the value is preserved correctly.
+	// (int8, int16, int32, int64) regardless of the MySQL UNSIGNED flag, sign-extending anything
+	// with the high bit set. Masking the value back to the column's storage width undoes that:
+	// it recovers the stored value without a signed-to-unsigned conversion that could overflow.
 	if constants.LoadedStateVersion > 3 {
-		switch strings.ToLower(columnType) {
-		case "unsigned tinyint":
-			if v, ok := value.(int8); ok {
-				value = uint8(v)
-			}
-		case "unsigned smallint":
-			if v, ok := value.(int16); ok {
-				value = uint16(v)
-			}
-		case "unsigned mediumint", "unsigned int", "unsigned integer":
-			if v, ok := value.(int32); ok {
-				value = uint32(v)
-			}
-		case "unsigned bigint":
-			if v, ok := value.(int64); ok {
-				value = uint64(v)
-			}
-		}
+		value = stripSignExtension(value, strings.ToLower(columnType))
 	} else {
 		if strings.Contains(strings.ToLower(columnType), "unsigned") {
 			columnType = strings.TrimSpace(strings.TrimPrefix(strings.ToLower(columnType), "unsigned "))
 		}
 	}
 
-	olakeType := typeutils.ExtractAndMapColumnType(columnType, mysqlTypeToDataTypes)
+	olakeType := typeutils.ExtractAndMapColumnType(columnType, m.typeMapping)
 	return typeutils.ReformatValue(olakeType, value)
+}
+
+// unsignedDecimals returns the stream's UNSIGNED DECIMAL columns, from the column types the binlog schema cache
+// loads. That cache exists only while the binlog streams, and these are JDBC reads.
+func (m *MySQL) unsignedDecimals(ctx context.Context, stream types.StreamInterface) ([]string, error) {
+	rows, err := m.client.QueryContext(ctx, jdbc.MySQLCDCColumnMetadataQuery(), stream.Namespace(), stream.Name())
+	if err != nil {
+		return nil, fmt.Errorf("failed to load column types of %s: %w", stream.ID(), err)
+	}
+	defer rows.Close()
+
+	var columns []string
+	for rows.Next() {
+		var name, columnType, collation string
+		if err := rows.Scan(&name, &columnType, &collation); err != nil {
+			return nil, fmt.Errorf("failed to scan column types of %s: %w", stream.ID(), err)
+		}
+		if lowered := strings.ToLower(columnType); strings.HasPrefix(lowered, "decimal") && strings.Contains(lowered, "unsigned") {
+			columns = append(columns, name)
+		}
+	}
+	if err := rows.Err(); err != nil {
+		return nil, fmt.Errorf("failed to read column types of %s: %w", stream.ID(), err)
+	}
+	return columns, nil
 }
 
 // Close ensures proper cleanup
@@ -320,47 +342,6 @@ func (m *MySQL) Close() error {
 		}
 	}
 	return nil
-}
-
-func (m *MySQL) IsCDCSupported(ctx context.Context) (bool, error) {
-	// Permission check via SHOW MASTER STATUS / SHOW BINARY LOG STATUS
-	if _, err := binlog.GetCurrentBinlogPosition(ctx, m.client); err != nil {
-		return false, fmt.Errorf("failed to get binlog position: %s", err)
-	}
-
-	// checkMySQLConfig checks a MySQL configuration value against an expected value
-	checkMySQLConfig := func(ctx context.Context, query, expectedValue, warnMessage string) (bool, error) {
-		var name, value string
-		if err := m.client.QueryRowxContext(ctx, query).Scan(&name, &value); err != nil {
-			return false, fmt.Errorf("failed to check %s: %s", name, err)
-		}
-
-		if strings.ToUpper(value) != expectedValue {
-			logger.Warn(warnMessage)
-			return false, nil
-		}
-
-		return true, nil
-	}
-
-	// Check binlog configurations
-	configChecks := []struct {
-		query         string
-		expectedValue string
-		errMessage    string
-	}{
-		{jdbc.MySQLLogBinQuery(), "ON", "log_bin is not enabled"},
-		{jdbc.MySQLBinlogFormatQuery(), "ROW", "binlog_format is not set to ROW"},
-		{jdbc.MySQLBinlogRowMetadataQuery(), "FULL", "binlog_row_metadata is not set to FULL"},
-	}
-
-	for _, check := range configChecks {
-		if ok, err := checkMySQLConfig(ctx, check.query, check.expectedValue, check.errMessage); err != nil || !ok {
-			return ok, err
-		}
-	}
-
-	return true, nil
 }
 
 // TODO: Add consistent timezone detection for CDC of other drivers as well.
@@ -419,4 +400,31 @@ func parseMySQLTimeZoneOffset(s string) (int, bool) {
 	}
 	offsetSeconds := hours*3600 + minutes*60
 	return utils.Ternary(signStr == "-", -offsetSeconds, offsetSeconds).(int), true
+}
+
+// stripSignExtension masks an UNSIGNED column's value back to its storage width, undoing the sign
+// extension the binlog parser applies. The result comes back in the narrowest signed Go type that
+// holds the column's whole range, so no case widens further than its own values need.
+// UNSIGNED BIGINT is absent on purpose: it has no spare width, so its bits are already final.
+// TODO: olake has no uint64 data type, so UNSIGNED BIGINT above MaxInt64 stays wrapped negative.
+func stripSignExtension(value any, columnType string) any {
+	switch columnType {
+	case "unsigned tinyint":
+		if v, ok := value.(int8); ok {
+			return int16(v) & math.MaxUint8
+		}
+	case "unsigned smallint":
+		if v, ok := value.(int16); ok {
+			return int32(v) & math.MaxUint16
+		}
+	case "unsigned mediumint":
+		if v, ok := value.(int32); ok {
+			return v & maxUint24
+		}
+	case "unsigned int", "unsigned integer":
+		if v, ok := value.(int32); ok {
+			return int64(v) & math.MaxUint32
+		}
+	}
+	return value
 }

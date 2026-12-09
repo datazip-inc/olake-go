@@ -73,14 +73,9 @@ func getColumnMetadata(rows *sql.Rows) ([]string, []*sql.ColumnType, error) {
 	return columns, colTypes, nil
 }
 
-// normalizeDataTypeAndConvert normalizes the datatype and converts the raw value using the converter function
-func normalizeDataTypeAndConvert(rawData any, colType *sql.ColumnType, converter func(value interface{}, columnType string) (interface{}, error)) (any, error) {
-	datatype := colType.DatabaseTypeName()
-	precision, scale, hasPrecisionScale := colType.DecimalSize()
-	if datatype == "NUMBER" && hasPrecisionScale && scale == 0 {
-		datatype = utils.Ternary(precision > 9, "int64", "int32").(string)
-	}
-	conv, err := converter(rawData, datatype)
+// convertValue converts the raw value as columnType using the converter function
+func convertValue(rawData any, columnType string, converter func(value interface{}, columnType string) (interface{}, error)) (any, error) {
+	conv, err := converter(rawData, columnType)
 	if err != nil && err != typeutils.ErrNullValue {
 		return nil, err
 	}
@@ -88,10 +83,16 @@ func normalizeDataTypeAndConvert(rawData any, colType *sql.ColumnType, converter
 }
 
 // TODO: Use MapScanConcurrent instead of MapScan for incremental as well
-func MapScan(rows *sql.Rows, dest map[string]any, converter func(value interface{}, columnType string) (interface{}, error)) error {
+//
+// MapScan scans the current row into dest and returns the row's source-DB byte
+// size. columnSizer maps a SQL column type to a function that sizes one raw
+// (pre-conversion) value of that column; the size is summed inline in the scan
+// loop. NULL values carry no data and are skipped (0 bytes). columnTypeName is
+// the driver's name for the type a column's values convert as, such as a decimal by its precision and scale.
+func MapScan(rows *sql.Rows, dest map[string]any, converter func(value interface{}, columnType string) (interface{}, error), columnSizer func(colType *sql.ColumnType) func(v any) int64, columnTypeName func(colType *sql.ColumnType) string) (int64, error) {
 	columns, colTypes, err := getColumnMetadata(rows)
 	if err != nil {
-		return err
+		return 0, err
 	}
 
 	scanValues := make([]any, len(columns))
@@ -100,15 +101,20 @@ func MapScan(rows *sql.Rows, dest map[string]any, converter func(value interface
 	}
 
 	if err := rows.Scan(scanValues...); err != nil {
-		return err
+		return 0, err
 	}
 
+	var rowBytes int64
 	for i, col := range columns {
 		rawData := *(scanValues[i].(*any)) // Dereference pointer before storing
+		// If rawData is nil, no byte is added
+		if rawData != nil {
+			rowBytes += columnSizer(colTypes[i])(rawData)
+		}
 		if converter != nil {
-			conv, err := normalizeDataTypeAndConvert(rawData, colTypes[i], converter)
+			conv, err := convertValue(rawData, columnTypeName(colTypes[i]), converter)
 			if err != nil {
-				return err
+				return 0, err
 			}
 			dest[col] = conv
 		} else {
@@ -116,10 +122,16 @@ func MapScan(rows *sql.Rows, dest map[string]any, converter func(value interface
 		}
 	}
 
-	return nil
+	return rowBytes, nil
 }
 
-func MapScanConcurrent(setter *Reader[*sql.Rows], converter func(value interface{}, columnType string) (interface{}, error), OnMessage abstract.BackfillMsgFn) error {
+// MapScanConcurrent scans rows concurrently using a producer/consumer pattern.
+// columnSizer maps a SQL column type to a function that sizes one raw
+// (pre-conversion) value of that column. Since column types are constant for the
+// whole result set, the per-column sizers are built once (in the consumer goroutine)
+// and reused for every row; the size is summed inline in the conversion loop.
+// columnTypeName is as for MapScan, and its names are built once like the sizers.
+func MapScanConcurrent(setter *Reader[*sql.Rows], converter func(value interface{}, columnType string) (interface{}, error), OnMessage abstract.BackfillMsgFn, columnSizer func(colType *sql.ColumnType) func(v any) int64, columnTypeName func(colType *sql.ColumnType) string) error {
 	valuesCh := make(chan []any)
 
 	var (
@@ -167,23 +179,44 @@ func MapScanConcurrent(setter *Reader[*sql.Rows], converter func(value interface
 
 	// Consumer: convert + emit records.
 	consumer := func(ctx context.Context) error {
+		var (
+			sizeOf    map[string]func(v any) int64
+			typeNames []string
+		)
 		for vals := range valuesCh {
+			// colTypes is safely visible here: the producer sets it before the first
+			// channel send. Build the per-column sizers once for the result set, keyed
+			// by column name (unique for a single-table scan).
+			if sizeOf == nil {
+				sizeOf = make(map[string]func(v any) int64, len(columns))
+				typeNames = make([]string, len(columns))
+				for i, col := range columns {
+					sizeOf[col] = columnSizer(colTypes[i])
+					typeNames[i] = columnTypeName(colTypes[i])
+				}
+			}
+
+			var rowBytes int64
 			record := make(map[string]any, len(columns))
 			for i, col := range columns {
 				rawData := vals[i]
+				// If rawData is nil, no byte is added
+				if rawData != nil {
+					rowBytes += sizeOf[col](rawData)
+				}
 				if converter == nil {
 					record[col] = rawData
 					continue
 				}
 
-				conv, err := normalizeDataTypeAndConvert(rawData, colTypes[i], converter)
+				conv, err := convertValue(rawData, typeNames[i], converter)
 				if err != nil {
-					return fmt.Errorf("failed to convert value for column %s: %s", col, err)
+					return fmt.Errorf("failed to convert value for column %s: %w", col, err)
 				}
 				record[col] = conv
 			}
 
-			if err := OnMessage(ctx, record); err != nil {
+			if err := OnMessage(ctx, record, rowBytes); err != nil {
 				return err
 			}
 		}

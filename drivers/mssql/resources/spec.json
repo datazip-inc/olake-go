@@ -72,6 +72,40 @@
             "description": "Automatically manage MSSQL CDC capture instances for schema evolution",
             "default": false
         },
+        "update_method": {
+            "title": "Update Method",
+            "description": "Capture inserts, updates, and deletes using CDC. Turn off to use full refresh or incremental mode.",
+            "oneOf": [
+                {
+                    "type": "object",
+                    "title": "CDC",
+                    "description": "Capture changes from SQL Server change tables",
+                    "properties": {
+                        "type": {
+                            "const": "CDC"
+                        }
+                    },
+                    "required": [
+                        "type"
+                    ],
+                    "additionalProperties": false
+                },
+                {
+                    "type": "object",
+                    "title": "Standalone",
+                    "description": "Read with full refresh or incremental queries only",
+                    "properties": {
+                        "type": {
+                            "const": "Standalone"
+                        }
+                    },
+                    "required": [
+                        "type"
+                    ],
+                    "additionalProperties": false
+                }
+            ]
+        },
         "ssh_config": {
             "title": "SSH Config",
             "description": "OLake uses SSH to connect to the database.",
@@ -167,6 +201,55 @@
                         "username",
                         "password"
                     ]
+                }
+            ]
+        }
+    },
+    "dependencies": {
+        "manage_capture_instances": {
+            "oneOf": [
+                {
+                    "properties": {
+                        "manage_capture_instances": {
+                            "const": true
+                        },
+                        "primary_config": {
+                            "type": "object",
+                            "title": "Primary Configuration",
+                            "description": "Connection details for the Always On primary replica. Required when the main connection targets a read-only secondary and capture instance management is enabled. Uses the same SSH tunnel as the main connection.",
+                            "properties": {
+                                "host": {
+                                    "type": "string",
+                                    "title": "Primary Host",
+                                    "description": "Host address of the primary replica"
+                                },
+                                "port": {
+                                    "type": "integer",
+                                    "title": "Primary Port",
+                                    "description": "Port number of the primary replica"
+                                },
+                                "username": {
+                                    "type": "string",
+                                    "title": "Primary Username",
+                                    "description": "Username for connecting to the primary replica"
+                                },
+                                "password": {
+                                    "type": "string",
+                                    "title": "Primary Password",
+                                    "description": "Password for connecting to the primary replica",
+                                    "format": "password",
+                                    "minLength": 1
+                                }
+                            }
+                        }
+                    }
+                },
+                {
+                    "properties": {
+                        "manage_capture_instances": {
+                            "const": false
+                        }
+                    }
                 }
             ]
         }

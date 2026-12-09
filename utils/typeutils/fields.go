@@ -82,7 +82,7 @@ func (f Fields) Process(record types.Record) (bool, bool, Fields) {
 		detectedType := TypeFromValue(value)
 		if val, found := f[key]; found {
 			currentType := val.getType()
-			if detectedType != types.Null && currentType != detectedType { // compare current type
+			if detectedType != types.Null && currentType.ValueType() != detectedType { // compare current type
 				f[key].Merge(NewField(detectedType)) // merged data types for this field
 				updatedType := f[key].getType()
 				if updatedType != currentType {
@@ -111,17 +111,15 @@ func (f Fields) ToProperties() map[string]*types.Property {
 	return result
 }
 
-func (f Fields) FromSchema(schema *types.TypeSchema) {
+// FromSchema populates Fields from a TypeSchema.
+// resolve is called on each source column name to produce the output column name;
+// pass stream.ResolveColumnName to honor the stream's naming strategy.
+func (f Fields) FromSchema(schema *types.TypeSchema, resolve func(string) string) {
 	schema.Properties.Range(func(key, value any) bool {
-		fieldName := key.(string)
 		property := value.(*types.Property)
-		// Use the destination column name if set, otherwise use field name for backward compatibility
-		// This ensures consistency with flattened record keys which are also normalized to lowercase
-		// Without this, both uppercase (from schema) and lowercase (from records) entries exist,
-		// causing type conflicts when creating the parquet schema in TypeSchema.ToParquet()
-		normalizedName := property.DestinationColumnName
-		normalizedName = utils.Ternary(normalizedName != "", normalizedName, fieldName).(string)
-		f[normalizedName] = NewField(property.DataType())
+		fieldName := key.(string)
+		resolvedKey := utils.Ternary(property.DestinationColumnName != "", resolve(fieldName), fieldName).(string)
+		f[resolvedKey] = NewField(property.DataType())
 		return true
 	})
 }
@@ -175,6 +173,9 @@ func (f *Field) getType() types.DataType {
 	f.dataType = &common
 	return common
 }
+
+// Type returns the column's resolved type.
+func (f *Field) Type() types.DataType { return f.getType() }
 
 func (f *Field) Types() []types.DataType {
 	var typs []types.DataType

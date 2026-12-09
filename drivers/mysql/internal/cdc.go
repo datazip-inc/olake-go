@@ -5,12 +5,15 @@ import (
 	"crypto/tls"
 	"encoding/json"
 	"fmt"
+	"math"
 	"time"
 
 	"github.com/datazip-inc/olake/drivers/abstract"
-	"github.com/datazip-inc/olake/pkg/binlog"
+	"github.com/datazip-inc/olake/drivers/mysql/internal/binlog"
+	"github.com/datazip-inc/olake/pkg/jdbc"
 	"github.com/datazip-inc/olake/types"
 	"github.com/datazip-inc/olake/utils"
+	"github.com/datazip-inc/olake/utils/errs"
 	"github.com/datazip-inc/olake/utils/logger"
 	"github.com/go-mysql-org/go-mysql/mysql"
 )
@@ -22,15 +25,31 @@ func (m *MySQL) prepareBinlogConn(ctx context.Context, mySQLGlobalState MySQLGlo
 		var err error
 		tlsConfig, err = m.config.buildTLSConfig()
 		if err != nil {
-			return nil, fmt.Errorf("failed to build TLS config for binlog: %s", err)
+			return nil, fmt.Errorf("failed to build TLS config for binlog: %w", err)
 		}
+	}
+
+	flavor := mysql.MySQLFlavor
+	// GTID checkpoints are MySQL-only; completed recovery must not need a live source.
+	if mySQLGlobalState.State.GTIDSet == nil && len(streamsToSync) > 0 {
+		serverFlavor, _, _, err := jdbc.MySQLVersion(ctx, m.client)
+		if err != nil {
+			return nil, fmt.Errorf("failed to detect server flavor for binlog: %w", err)
+		}
+		flavor = binlogFlavor(serverFlavor)
+	}
+
+	port := m.config.Port
+	if port <= 0 || port > math.MaxUint16 {
+		return nil, errs.Precondition(errs.ConfigInvalid, codePortInvalid,
+			fmt.Errorf("invalid mysql port: %d", port))
 	}
 
 	config := &binlog.Config{
 		ServerID:                mySQLGlobalState.ServerID,
-		Flavor:                  "mysql",
+		Flavor:                  flavor,
 		Host:                    m.config.Host,
-		Port:                    uint16(m.config.Port),
+		Port:                    uint16(port),
 		User:                    m.config.Username,
 		Password:                m.config.Password,
 		Charset:                 "utf8mb4",
@@ -40,50 +59,78 @@ func (m *MySQL) prepareBinlogConn(ctx context.Context, mySQLGlobalState MySQLGlo
 		InitialWaitTime:         time.Duration(m.cdcConfig.InitialWaitTime) * time.Second,
 		SSHClient:               m.sshClient,
 		TLSConfig:               tlsConfig,
+		SchemaClient:            m.client,
 	}
 
-	return binlog.NewConnection(ctx, config, mySQLGlobalState.State.Position, streamsToSync, m.dataTypeConverter)
+	return binlog.NewConnection(ctx, config, mySQLGlobalState.State, streamsToSync, m.dataTypeConverter)
+}
+
+// mariaDBServerFlavor must match the MariaDB flavor string returned by jdbc.MySQLVersion.
+const mariaDBServerFlavor = "MariaDB"
+
+// binlogFlavor maps the flavor reported by jdbc.MySQLVersion to a go-mysql replication flavor.
+// MariaDB must use its own flavor so the syncer declares GTID capability; without it the server
+// downgrades GTID events for a legacy replica and aborts with ERROR 1236 on any it cannot convert.
+func binlogFlavor(serverFlavor string) string {
+	switch serverFlavor {
+	case mariaDBServerFlavor:
+		return mysql.MariaDBFlavor
+	default:
+		return mysql.MySQLFlavor
+	}
 }
 
 func (m *MySQL) ChangeStreamConfig() (bool, bool, bool) {
 	return true, false, false
 }
 
+// minServerID is the lower bound for generated replication server IDs.
+const minServerID = 1000
+
+// newServerID derives a pseudo-random replication server ID in [minServerID, math.MaxUint32).
+func newServerID() uint32 {
+	offset := time.Now().UnixNano() % (math.MaxUint32 - minServerID)
+	if offset < 0 || offset > math.MaxUint32-minServerID {
+		return minServerID
+	}
+	return minServerID + uint32(offset)
+}
+
 func (m *MySQL) PreCDC(ctx context.Context, streams []types.StreamInterface) error {
 	// Load or initialize global state
 	globalState := m.state.GetGlobal()
 	if globalState == nil || globalState.State == nil {
-		binlogPos, err := binlog.GetCurrentBinlogPosition(ctx, m.client)
+		binlogState, err := binlog.GetCurrentBinlogState(ctx, m.client)
 		if err != nil {
-			return fmt.Errorf("failed to get current binlog position: %s", err)
+			return fmt.Errorf("failed to get current binlog state: %w", err)
 		}
-		m.state.SetGlobal(MySQLGlobalState{ServerID: uint32(1000 + time.Now().UnixNano()%4294966295), State: binlog.Binlog{Position: binlogPos}})
+		m.state.SetGlobal(MySQLGlobalState{ServerID: newServerID(), State: binlogState})
 		m.state.ResetStreams()
-		// reinit state
-		globalState = m.state.GetGlobal()
 	}
 	m.streams = streams
 	return nil
 }
 
-func (m *MySQL) StreamChanges(ctx context.Context, streamIndex int, metadataStates map[string]any, OnMessage abstract.CDCMsgFn) (any, error) {
+func (m *MySQL) StreamChanges(ctx context.Context, _ int, metadataStates map[string]any, OnMessage abstract.CDCMsgFn) (any, error) {
 	savedState := m.state.GetGlobal()
 	if savedState == nil || savedState.State == nil {
-		return nil, fmt.Errorf("invalid global state; state is missing")
+		return nil, errs.Precondition(errs.StateInvalid, codeGlobalStateInvalid,
+			fmt.Errorf("invalid global state; state is missing"))
 	}
 
 	var mySQLGlobalState MySQLGlobalState
 	if err := utils.Unmarshal(savedState.State, &mySQLGlobalState); err != nil {
-		return nil, fmt.Errorf("failed to unmarshal global state: %s", err)
+		return nil, fmt.Errorf("failed to unmarshal global state: %w", err)
 	}
 
 	// validate server id
 	if mySQLGlobalState.ServerID == 0 {
-		return nil, fmt.Errorf("invalid global state; server_id is missing")
+		return nil, errs.Precondition(errs.StateInvalid, codeServerIDMissing,
+			fmt.Errorf("invalid global state; server_id is missing"))
 	}
 
 	var finishedStreams []string
-	var recoveryPos mysql.Position
+	var recoveryState binlog.Binlog
 
 	for streamID, rawMtState := range metadataStates {
 		if rawMtState == nil {
@@ -93,21 +140,39 @@ func (m *MySQL) StreamChanges(ctx context.Context, streamIndex int, metadataStat
 			var mysqlMetadataState binlog.Binlog
 			err := json.Unmarshal([]byte(mtState), &mysqlMetadataState)
 			if err != nil {
-				return nil, fmt.Errorf("failed to unmarshal metadata state: %s", err)
+				return nil, fmt.Errorf("failed to unmarshal metadata state: %w", err)
+			}
+			// Migration is one-way; file metadata predates a saved GTID source checkpoint.
+			if mySQLGlobalState.State.GTIDSet != nil && mysqlMetadataState.GTIDSet == nil {
+				continue
+			}
+			comparison, err := mysqlMetadataState.Compare(mySQLGlobalState.State)
+			if err != nil {
+				return nil, fmt.Errorf("invalid metadata for stream[%s]: %w", streamID, err)
 			}
 
-			// Recovery is only needed when metadata is strictly AHEAD of state.
-			// metadata.Compare(state) > 0 means either:
-			//   - same file but metadata.Pos > state.Pos, OR
-			//   - metadata is on a later binlog file (e.g. mysql-bin.000043 vs .000042)
-			if mysqlMetadataState.Position.Compare(mySQLGlobalState.State.Position) > 0 {
-				// metadata ahead of state: genuine crash-recovery path
-				recoveryPos = mysqlMetadataState.Position
+			// Only destination progress strictly ahead of source state needs recovery.
+			if comparison > 0 {
+				if recoveryState.Position.Name != "" || recoveryState.GTIDSet != nil {
+					agreement, err := mysqlMetadataState.Compare(recoveryState)
+					if err != nil {
+						return nil, fmt.Errorf("invalid metadata for stream[%s]: %w", streamID, err)
+					}
+					if agreement != 0 {
+						return nil, errs.Precondition(errs.StateInvalid, codeMetadataStateInvalid,
+							fmt.Errorf("recovery checkpoints disagree across streams"))
+					}
+				}
+				// Prefer GTIDs when both formats describe the same recovery boundary.
+				if recoveryState.GTIDSet == nil || mysqlMetadataState.GTIDSet != nil {
+					recoveryState = mysqlMetadataState
+				}
 				finishedStreams = append(finishedStreams, streamID)
 			}
-			// state >= metadata: blank sync scenario — stream forward normally
+			// state >= metadata: state is up to date, stream forward normally
 		} else {
-			return nil, fmt.Errorf("failed to typecast raw metadata state of type[%T] to string", rawMtState)
+			return nil, errs.Precondition(errs.StateInvalid, codeMetadataStateInvalid,
+				fmt.Errorf("failed to typecast raw metadata state of type[%T] to string", rawMtState))
 		}
 	}
 
@@ -125,24 +190,29 @@ func (m *MySQL) StreamChanges(ctx context.Context, streamIndex int, metadataStat
 		remainingStreams = m.streams
 	}
 
+	// All selected streams already committed this boundary; no binlog replay is needed.
+	recovered := (recoveryState.GTIDSet != nil || recoveryState.Position.Name != "") && len(remainingStreams) == 0
+	if recovered {
+		mySQLGlobalState.State = recoveryState
+	}
 	conn, err := m.prepareBinlogConn(ctx, mySQLGlobalState, remainingStreams)
 	if err != nil {
-		return nil, fmt.Errorf("failed to prepare binlog conn: %s", err)
+		return nil, fmt.Errorf("failed to prepare binlog conn: %w", err)
 	}
 
 	// persist binlog connection for post cdc
 	m.BinlogConn = conn
 
-	err = m.BinlogConn.StreamMessages(ctx, m.client, recoveryPos, OnMessage)
-	if err != nil {
-		return nil, err
+	if !recovered {
+		if err := conn.StreamMessages(ctx, m.client, recoveryState, OnMessage); err != nil {
+			return nil, err
+		}
+	}
+	if recoveryState.GTIDSet == nil && recoveryState.Position.Name != "" {
+		conn.CurrentPos = recoveryState.Position
 	}
 
-	if recoveryPos.Name != "" {
-		m.BinlogConn.CurrentPos = recoveryPos
-	}
-
-	return binlog.Binlog{Position: m.BinlogConn.CurrentPos}, nil
+	return conn.Checkpoint(), nil
 }
 
 func (m *MySQL) PostCDC(ctx context.Context, _ int) error {
@@ -156,9 +226,7 @@ func (m *MySQL) PostCDC(ctx context.Context, _ int) error {
 	default:
 		m.state.SetGlobal(MySQLGlobalState{
 			ServerID: m.BinlogConn.ServerID,
-			State: binlog.Binlog{
-				Position: m.BinlogConn.CurrentPos,
-			},
+			State:    m.BinlogConn.Checkpoint(),
 		})
 		return nil
 	}

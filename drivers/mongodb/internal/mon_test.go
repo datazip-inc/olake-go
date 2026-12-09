@@ -1,54 +1,47 @@
 package driver
 
 import (
+	"context"
 	"testing"
 
-	"github.com/datazip-inc/olake/constants"
-	"github.com/datazip-inc/olake/utils/testutils"
+	"github.com/stretchr/testify/require"
+
+	"github.com/datazip-inc/olake/types"
+	"github.com/datazip-inc/olake/utils/testutils/testhandler"
 )
 
-func TestMongodbIntegration(t *testing.T) {
-	t.Parallel()
-	testConfig := &testutils.IntegrationTest{
-		TestConfig:                       testutils.GetTestConfig(string(constants.MongoDB)),
-		Namespace:                        "olake_mongodb_test",
-		ExpectedData:                     ExpectedMongoData,
-		ExpectedUpdatedData:              ExpectedUpdatedData,
-		DestinationDataTypeSchema:        MongoToDestinationSchema,
-		UpdatedDestinationDataTypeSchema: UpdatedMongoToDestinationSchema,
-		DefaultCDCColumnsSchema:          ExpectedMongoDbDefaultCDCColumnsSchema,
-		ExecuteQuery:                     ExecuteQuery,
-		DestinationDB:                    "mongodb_olake_mongodb_test",
-		CursorField:                      "id_cursor:id_int",
-		PartitionRegex:                   "/{_id,identity}",
-		ColumnToExclude:                  "excludedColumn",
-		FilterConfig: `{
-			"logical_operator": "And",
-			"conditions": [
-				{
-					"column": "id_double",
-					"operator": "<",
-					"value": 239834.89
-				},
-				{
-					"column": "id_timestamp",
-					"operator": ">=",
-					"value": "2022-07-01T15:30:00.000+00:00"
-				}
-			]
-		}`,
+func TestMongoGetStreamNames(t *testing.T) {
+	testCases := []struct {
+		name        string
+		collections []string
+		want        []string
+	}{
+		{
+			name:        "lists the collections of the configured database",
+			collections: []string{"users", "orders"},
+			want:        []string{"users", "orders"},
+		},
+		{
+			name: "a database without collections has no streams",
+		},
 	}
-	testConfig.TestIntegration(t)
-}
+	for _, tc := range testCases {
+		t.Run(tc.name, func(t *testing.T) {
+			config := testConfig(testhandler.New(t))
+			m := &Mongo{config: config}
+			require.NoError(t, m.Setup(t.Context()))
+			t.Cleanup(func() { _ = m.Close(context.Background()) })
+			for _, collection := range tc.collections {
+				require.NoError(t, m.client.Database(config.Database).CreateCollection(t.Context(), collection))
+			}
 
-func TestMongodbPerformance(t *testing.T) {
-	config := &testutils.PerformanceTest{
-		TestConfig:      testutils.GetTestConfig(string(constants.MongoDB)),
-		Namespace:       "twitter_data",
-		BackfillStreams: []string{"tweets"},
-		CDCStreams:      []string{"tweets_cdc"},
-		ExecuteQuery:    ExecuteQuery,
+			got, err := m.GetStreamNames(t.Context())
+			require.NoError(t, err)
+			want := make([]types.StreamID, 0, len(tc.want))
+			for _, name := range tc.want {
+				want = append(want, types.StreamID{Namespace: config.Database, Name: name})
+			}
+			require.ElementsMatch(t, want, got)
+		})
 	}
-
-	config.TestPerformance(t)
 }

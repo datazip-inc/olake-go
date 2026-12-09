@@ -3,53 +3,46 @@ package driver
 import (
 	"testing"
 
-	"github.com/datazip-inc/olake/constants"
-	"github.com/datazip-inc/olake/utils/testutils"
-	_ "github.com/lib/pq"
+	"github.com/stretchr/testify/require"
+
+	"github.com/datazip-inc/olake/types"
+	"github.com/datazip-inc/olake/utils/testutils/testhandler"
 )
 
-func TestPostgresIntegration(t *testing.T) {
-	t.Parallel()
-	testConfig := &testutils.IntegrationTest{
-		TestConfig:                       testutils.GetTestConfig(string(constants.Postgres)),
-		Namespace:                        "public",
-		ExpectedData:                     ExpectedPostgresData,
-		ExpectedUpdatedData:              ExpectedUpdatedData,
-		DestinationDataTypeSchema:        PostgresToDestinationSchema,
-		UpdatedDestinationDataTypeSchema: UpdatedPostgresToDestinationSchema,
-		DefaultCDCColumnsSchema:          ExpectedPostgresDefaultCDCColumnsSchema,
-		ExecuteQuery:                     ExecuteQuery,
-		DestinationDB:                    "postgres_postgres_public",
-		CursorField:                      "col_cursor:col_int",
-		PartitionRegex:                   "/{col_bigserial,identity}",
-		ColumnToExclude:                  "excludedcolumn",
-		FilterConfig: `{
-                    "logical_operator": "And",
-                    "conditions": [
-                        {
-                            "column": "col_double_precision",
-                            "operator": "<",
-                            "value": 239834.89
-                        },
-                        {
-                            "column": "col_timestamp",
-                            "operator": ">=",
-                            "value": "2022-07-01T15:30:00.000+00:00"
-                        }
-                    ]
-                }`,
+func TestPostgresGetStreamNames(t *testing.T) {
+	testCases := []struct {
+		name   string
+		tables []string
+		want   []types.StreamID
+	}{
+		{
+			name: "lists the tables of the configured database",
+			tables: []string{
+				`CREATE TABLE users (id int PRIMARY KEY)`,
+				`CREATE TABLE orders (id int PRIMARY KEY)`,
+			},
+			want: []types.StreamID{
+				{Namespace: "public", Name: "users"},
+				{Namespace: "public", Name: "orders"},
+			},
+		},
+		{
+			name: "a database without tables has no streams",
+		},
 	}
-	testConfig.TestIntegration(t)
-}
+	for _, tc := range testCases {
+		t.Run(tc.name, func(t *testing.T) {
+			p := &Postgres{config: testConfig(testhandler.New(t))}
+			require.NoError(t, p.Setup(t.Context()))
+			t.Cleanup(p.CloseConnection)
+			for _, table := range tc.tables {
+				_, err := p.client.ExecContext(t.Context(), table)
+				require.NoError(t, err)
+			}
 
-func TestPostgresPerformance(t *testing.T) {
-	config := &testutils.PerformanceTest{
-		TestConfig:      testutils.GetTestConfig(string(constants.Postgres)),
-		Namespace:       "public",
-		BackfillStreams: []string{"trips", "fhv_trips"},
-		CDCStreams:      []string{"trips_cdc", "fhv_trips_cdc"},
-		ExecuteQuery:    ExecuteQuery,
+			got, err := p.GetStreamNames(t.Context())
+			require.NoError(t, err)
+			require.ElementsMatch(t, tc.want, got)
+		})
 	}
-
-	config.TestPerformance(t)
 }

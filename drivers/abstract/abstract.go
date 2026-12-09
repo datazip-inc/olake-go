@@ -2,7 +2,10 @@ package abstract
 
 import (
 	"context"
+	"errors"
 	"fmt"
+	"maps"
+	"slices"
 	"sync"
 	"time"
 
@@ -10,7 +13,12 @@ import (
 	"github.com/datazip-inc/olake/destination"
 	"github.com/datazip-inc/olake/types"
 	"github.com/datazip-inc/olake/utils"
+	"github.com/datazip-inc/olake/utils/errs"
+	"github.com/datazip-inc/olake/utils/logger"
 )
+
+// codeWriterPanicRecovered names a panic recovered inside a writer thread, distinct from sync command.
+const codeWriterPanicRecovered = "sync.writer_panic_recovered"
 
 type CDCChange struct {
 	Stream       types.StreamInterface
@@ -18,6 +26,22 @@ type CDCChange struct {
 	Kind         string
 	Data         map[string]any
 	ExtraColumns map[string]any // Driver-specific CDC metadata (e.g., LSN, binlog position, resume token)
+	Bytes        int64
+	// UnavailableColumns lists columns the source could not send (Postgres unchanged
+	// TOAST); Data holds constants.UnavailableValue for them. Nil for other drivers.
+	UnavailableColumns []string
+}
+
+func NewCDCChange(stream types.StreamInterface, timestamp time.Time, kind string, data, extraColumns map[string]any, sourceBytes int64, unavailableColumns []string) CDCChange {
+	return CDCChange{
+		Stream:             stream,
+		Timestamp:          timestamp,
+		Kind:               kind,
+		Data:               data,
+		ExtraColumns:       extraColumns,
+		Bytes:              sourceBytes,
+		UnavailableColumns: unavailableColumns,
+	}
 }
 
 type AbstractDriver struct { //nolint:gosec,revive
@@ -59,10 +83,28 @@ func (a *AbstractDriver) Type() string {
 	return a.driver.Type()
 }
 
-func (a *AbstractDriver) Discover(ctx context.Context, maxDiscoverThreads int, isSync bool) ([]*types.Stream, error) {
+// SupportedUpdateTypes returns the delete formats the source can feed, nil when it has no restriction.
+func (a *AbstractDriver) SupportedUpdateTypes() []types.UpdateType {
+	if restricter, ok := a.driver.(UpdateTypeRestricter); ok {
+		return restricter.SupportedUpdateTypes()
+	}
+
+	return nil
+}
+
+// SupportedWriteModes returns the write modes the source allows, nil when it has no restriction.
+func (a *AbstractDriver) SupportedWriteModes() []types.WriteMode {
+	if restricter, ok := a.driver.(WriteModeRestricter); ok {
+		return restricter.SupportedWriteModes()
+	}
+
+	return nil
+}
+
+func (a *AbstractDriver) Discover(ctx context.Context, maxDiscoverThreads int, skipSchema bool) ([]*types.Stream, error) {
 	streams, err := a.driver.GetStreamNames(ctx)
 	if err != nil {
-		return nil, fmt.Errorf("failed to get stream names: %s", err)
+		return nil, fmt.Errorf("failed to get stream names: %w", err)
 	}
 
 	// During sync, skip ProduceSchema entirely streams.json already holds
@@ -70,30 +112,38 @@ func (a *AbstractDriver) Discover(ctx context.Context, maxDiscoverThreads int, i
 	// above because S3 uses it to populate discoveredFiles (needed for chunking
 	// and incremental sync). Returning nil signals classifyStreams to skip
 	// source-side validation and trust the catalog directly.
-	if isSync {
+	//
+	// Pass --discover-schema to re-discover and validate.
+	if skipSchema {
 		return nil, nil
-	}
-
-	// Set max connections for the ProduceSchema
-	if maxDiscoverThreads > 0 {
-		a.GlobalConnGroup = utils.NewCGroupWithLimit(ctx, maxDiscoverThreads)
-	} else if a.driver.MaxConnections() > 0 {
-		a.GlobalConnGroup = utils.NewCGroupWithLimit(ctx, a.driver.MaxConnections())
 	}
 
 	var streamMap sync.Map
 
-	utils.ConcurrentInGroupWithRetry(a.GlobalConnGroup, streams, a.driver.MaxRetries(), func(ctx context.Context, _ int, stream string) error {
-		streamSchema, err := a.driver.ProduceSchema(ctx, stream) // use conn group context which is discoverCtx
-		if err != nil {
-			return fmt.Errorf("%w: failed to produce schema for stream %s: %s", constants.ErrNonRetryable, stream, err)
+	if sampler, ok := a.driver.(SampledSchemaProducer); ok {
+		if err := a.produceSampledSchemas(ctx, sampler, maxDiscoverThreads, streams, &streamMap); err != nil {
+			return nil, err
 		}
-		streamMap.Store(streamSchema.ID(), streamSchema)
-		return nil
-	})
+	} else {
+		// Set max connections for the ProduceSchema
+		if maxDiscoverThreads > 0 {
+			a.GlobalConnGroup = utils.NewCGroupWithLimit(ctx, maxDiscoverThreads)
+		} else if a.driver.MaxConnections() > 0 {
+			a.GlobalConnGroup = utils.NewCGroupWithLimit(ctx, a.driver.MaxConnections())
+		}
 
-	if err := a.GlobalConnGroup.Block(); err != nil {
-		return nil, fmt.Errorf("error occurred while waiting for connection group: %s", err)
+		utils.ConcurrentInGroupWithRetry(a.GlobalConnGroup, streams, a.driver.MaxRetries(), func(ctx context.Context, _ int, stream types.StreamID) error {
+			streamSchema, err := a.driver.ProduceSchema(ctx, stream) // use conn group context which is discoverCtx
+			if err != nil {
+				return fmt.Errorf("%w: failed to produce schema for stream %s: %w", constants.ErrNonRetryable, stream, err)
+			}
+			streamMap.Store(streamSchema.ID(), streamSchema)
+			return nil
+		})
+
+		if err := a.GlobalConnGroup.Block(); err != nil {
+			return nil, fmt.Errorf("error occurred while waiting for connection group: %w", err)
+		}
 	}
 
 	var finalStreams []*types.Stream
@@ -113,16 +163,21 @@ func (a *AbstractDriver) Discover(ctx context.Context, maxDiscoverThreads int, i
 			convStream.SyncMode = types.CDC
 		} else if convStream.SupportedSyncModes.Exists(types.INCREMENTAL) {
 			convStream.SyncMode = types.INCREMENTAL
+			// Default cursor field: lexicographically smallest available field, for deterministic output.
+			if convStream.AvailableCursorFields.Len() > 0 {
+				convStream.CursorField = slices.Min(convStream.AvailableCursorFields.Array())
+			}
 		} else if convStream.SupportedSyncModes.Exists(types.STRICTCDC) {
 			convStream.SyncMode = types.STRICTCDC
 		} else {
 			convStream.SyncMode = types.FULLREFRESH
 		}
 
-		// add default stream properties
+		// add default stream properties; the update type is chosen by types.ApplyDestinationDefaults
 		convStream.DefaultStreamProperties = &types.DefaultStreamProperties{
 			Normalization: types.IsDriverRelational(a.driver.Type()),
-			AppendMode:    a.driver.Type() == string(constants.Kafka),
+			AppendMode:    types.IsDriverAppendOnly(a.driver.Type()),
+			UpdateType:    types.UpdateTypeEquality,
 		}
 
 		finalStreams = append(finalStreams, convStream)
@@ -132,6 +187,88 @@ func (a *AbstractDriver) Discover(ctx context.Context, maxDiscoverThreads int, i
 	return finalStreams, nil
 }
 
+// produceSampledSchemas fills streamMap with each stream's schema, built from DiscoverSampleBuckets
+// records one bucket at a time: every stream finishes a bucket before any stream starts the next, and
+// a stream's schema from a bucket replaces its schema from the previous bucket. When the discover
+// timeout hits after the first bucket, each stream keeps the last bucket it completed. A timeout during
+// the first bucket fails discover: returning without the unfinished streams would drop them from a
+// merged catalog (--streams), losing their selection.
+func (a *AbstractDriver) produceSampledSchemas(ctx context.Context, sampler SampledSchemaProducer, maxDiscoverThreads int, streams []types.StreamID, streamMap *sync.Map) error {
+	threads := constants.DefaultThreadCount
+	if maxDiscoverThreads > 0 {
+		threads = maxDiscoverThreads
+	} else if a.driver.MaxConnections() > 0 {
+		threads = a.driver.MaxConnections()
+	}
+
+	for bucket, limit := range DiscoverSampleBuckets {
+		// the context can end between buckets, when no running sample is left to report it
+		if bucket > 0 && ctx.Err() != nil {
+			return stopAfterFirstBucket(ctx, limit, ctx.Err())
+		}
+		logger.Infof("discover: sampling up to %d records for %d streams", limit, len(streams))
+
+		// a finished errgroup cannot be reused, so every bucket gets a new group
+		a.GlobalConnGroup = utils.NewCGroupWithLimit(ctx, threads)
+		utils.ConcurrentInGroupWithRetry(a.GlobalConnGroup, streams, a.driver.MaxRetries(), func(ctx context.Context, _ int, streamID types.StreamID) error {
+			stream, err := sampler.ProduceSampledSchema(ctx, streamID, limit)
+			// a sample that returns after the timeout may be cut short without an error (Kafka
+			// reads a poll deadline as "caught up"), so it never replaces the previous bucket
+			if err == nil && ctx.Err() != nil {
+				err = ctx.Err()
+			}
+			if err != nil {
+				return fmt.Errorf("%w: failed to produce schema for stream %s: %w", constants.ErrNonRetryable, streamID, err)
+			}
+
+			streamMap.Store(stream.ID(), stream) // replaces the previous bucket's schema
+			return nil
+		})
+
+		err := a.GlobalConnGroup.Block()
+		// the context can stop scheduling a bucket without failing any started sample, so Block
+		// returns nil: a first bucket still has to cover every stream, a later one ended early
+		if err == nil && ctx.Err() != nil {
+			if bucket > 0 {
+				err = ctx.Err()
+			} else if unsampled := unsampledStreams(streams, streamMap); len(unsampled) > 0 {
+				logger.Errorf("discover timeout reached before sampling streams: %v", unsampled)
+				err = fmt.Errorf("%d streams were not sampled: %w", len(unsampled), ctx.Err())
+			}
+		}
+		if err != nil {
+			if bucket > 0 {
+				return stopAfterFirstBucket(ctx, limit, err)
+			}
+			return fmt.Errorf("error occurred while waiting for connection group: %w", err)
+		}
+	}
+	return nil
+}
+
+// stopAfterFirstBucket ends sampling after the first bucket. Every stream then has a schema, so the
+// discover timeout keeps each stream's last completed bucket instead of failing discover; any other
+// error, including a canceled parent context, still fails it.
+func stopAfterFirstBucket(ctx context.Context, limit int, err error) error {
+	if errors.Is(ctx.Err(), context.DeadlineExceeded) {
+		logger.Warnf("discover timeout reached before completing the %d-record bucket; streams keep their last completed bucket (increase --timeout for a larger sample)", limit)
+		return nil
+	}
+	return fmt.Errorf("error occurred while waiting for connection group: %w", err)
+}
+
+// unsampledStreams returns the streams that have no schema in streamMap.
+func unsampledStreams(streams []types.StreamID, streamMap *sync.Map) []string {
+	var unsampled []string
+	for _, streamID := range streams {
+		if _, found := streamMap.Load(streamID.String()); !found {
+			unsampled = append(unsampled, streamID.String())
+		}
+	}
+	return unsampled
+}
+
+// TODO: move prerequisite handling out of each driver's Setup and into this layer.
 func (a *AbstractDriver) Setup(ctx context.Context) error {
 	return a.driver.Setup(ctx)
 }
@@ -174,17 +311,19 @@ func (a *AbstractDriver) Read(ctx context.Context, pool *destination.WriterPool,
 	if len(cdcStreams) > 0 {
 		if a.driver.CDCSupported() {
 			if err := a.RunChangeStream(ctx, pool, cdcStreams...); err != nil {
-				return fmt.Errorf("failed to run change stream: %s", err)
+				return fmt.Errorf("failed to run change stream: %w", err)
 			}
 		} else {
-			return fmt.Errorf("%s cdc configuration not provided, use full refresh for all streams", a.driver.Type())
+			return errs.Precondition(errs.CDCPreconditionFailed,
+				fmt.Sprintf("%s.cdc_not_configured", a.driver.Type()),
+				fmt.Errorf("%s cdc configuration not provided, use full refresh for all streams", a.driver.Type()))
 		}
 	}
 
 	// run incremental sync
 	if len(incrementalStreams) > 0 {
 		if err := a.Incremental(ctx, pool, incrementalStreams...); err != nil {
-			return fmt.Errorf("failed to run incremental sync: %s", err)
+			return fmt.Errorf("failed to run incremental sync: %w", err)
 		}
 	}
 
@@ -197,12 +336,12 @@ func (a *AbstractDriver) Read(ctx context.Context, pool *destination.WriterPool,
 
 	// wait for all threads to finish
 	if err := a.GlobalCtxGroup.Block(); err != nil {
-		return fmt.Errorf("error occurred while waiting for context groups: %s", err)
+		return fmt.Errorf("error occurred while waiting for context groups: %w", err)
 	}
 
 	// wait for all threads to finish
 	if err := a.GlobalConnGroup.Block(); err != nil {
-		return fmt.Errorf("error occurred while waiting for connections: %s", err)
+		return fmt.Errorf("error occurred while waiting for connections: %w", err)
 	}
 	return nil
 }
@@ -240,48 +379,85 @@ func generateThreadID(streamID, hash string) string {
 	return fmt.Sprintf("%s_%s", streamID, suffix)
 }
 
+// cdcWriters are the writers of one CDC change stream, keyed by stream ID, and how many of them
+// handleWriterCleanup closes at once (values below 1 close them one at a time).
+type cdcWriters struct {
+	writers    map[string]*destination.WriterThread
+	closeLimit int
+}
+
 // handleWriterCleanup is a helper that creates a defer function for common writer cleanup operations
 // It handles writer close (single or multiple), panic recovery, and calls the provided postProcess function
 // The err parameter should be a pointer to the error variable that will be returned from the function
 // The cancel parameter is used to cancel the context when an error occurs, so other threads can detect the failure
 // The writer parameter can be either:
 //   - *destination.WriterThread for a single writer
-//   - map[string]*destination.WriterThread for multiple writers keyed by stream ID
+//   - cdcWriters for the writers of a CDC change stream, closed up to their closeLimit at once
+//
+// A close that fails or panics sets *err and cancels ctx once every close has returned, so a deferred
+// step that checks ctx (CDC's PostCDC ack) does not run as if the run had succeeded.
 func handleWriterCleanup(ctx context.Context, cancel context.CancelFunc, err *error, writer any, threadID string, mtState *any, dedupInserts *bool) {
 	if r := recover(); r != nil {
-		*err = utils.Ternary(*err == nil, fmt.Errorf("panic recovered: %v", r), fmt.Errorf("%s: panic recovered: %v", *err, r)).(error)
+		// panic is classified as internal error
+		*err = utils.Ternary(*err == nil,
+			errs.Precondition(errs.InternalError, codeWriterPanicRecovered, fmt.Errorf("panic recovered: %v", r)),
+			fmt.Errorf("%w: panic recovered: %v", *err, r)).(error)
 	}
 
 	if *err != nil {
 		cancel()
 	}
 
-	var metadataState any
 	var closeErr error
-	if mtState != nil {
-		ms, setErr := types.SetMetadataState(*mtState, threadID)
-		if setErr != nil {
-			closeErr = fmt.Errorf("failed to set metadata state: %s", setErr)
-			cancel()
+
+	// closeWriter closes one writer under its own child context. A metadata failure cancels only
+	// that context, so this writer's Close rolls back instead of committing while writers closing
+	// next to it still commit; the shared context is canceled below, once every close has
+	// returned and the error is known.
+	closeWriter := func(w *destination.WriterThread, metadataValue any) error {
+		var metadataState any
+		var setErr error
+
+		closeCtx, closeCancel := context.WithCancel(ctx)
+		defer closeCancel()
+
+		if metadataValue != nil {
+			ms, err := types.SetMetadataState(metadataValue, threadID)
+			if err != nil {
+				setErr = fmt.Errorf("failed to set metadata state: %w", err)
+				closeCancel()
+			}
+			types.SetDedupInserts(ms, dedupInserts)
+			metadataState = ms
 		}
-		types.SetDedupInserts(ms, dedupInserts)
-		metadataState = ms
+		if threadErr := w.Close(closeCtx, metadataState); threadErr != nil {
+			setErr = errors.Join(setErr, fmt.Errorf("failed to close writer: %w", threadErr))
+		}
+
+		return setErr
 	}
 
 	switch w := writer.(type) {
 	case *destination.WriterThread:
-		if threadErr := w.Close(ctx, metadataState); threadErr != nil {
-			closeErr = fmt.Errorf("failed to close writer: %s", threadErr)
+		var mtStateValue any
+		if mtState != nil {
+			// Incremental stores cursor metadata as map[string]any; use *mtState directly (not per-stream lookup).
+			mtStateValue = *mtState
 		}
-	case map[string]*destination.WriterThread:
+		closeErr = closeWriter(w, mtStateValue)
+	case cdcWriters:
 		// Multiple writers keyed by stream ID
-		for streamID, inserter := range w {
-			if inserter != nil {
-				if threadErr := inserter.Close(ctx, metadataState); threadErr != nil {
-					closeErr = fmt.Errorf("%s; failed closing writer[%s]: %s", closeErr, streamID, threadErr)
+		closeErr = closeWriters(w.writers, w.closeLimit, func(streamID string, inserter *destination.WriterThread) error {
+			var mtStateValue any
+			if mtState != nil {
+				if mtStateValueByStream, ok := (*mtState).(map[string]any); ok {
+					mtStateValue = mtStateValueByStream[streamID]
+				} else {
+					mtStateValue = *mtState
 				}
 			}
-		}
+			return closeWriter(inserter, mtStateValue)
+		})
 	default:
 		closeErr = fmt.Errorf("unsupported writer type")
 	}
@@ -294,8 +470,27 @@ func handleWriterCleanup(ctx context.Context, cancel context.CancelFunc, err *er
 	}
 
 	if *err != nil && threadID != "" {
-		*err = fmt.Errorf("thread[%s]: %s", threadID, *err)
+		*err = fmt.Errorf("thread[%s]: %w", threadID, *err)
 	}
+}
+
+// closeWriters calls closeFn for every non-nil writer, running at most limit calls at once (one at a
+// time when limit < 1). Each close is a separate destination commit, so a failed close does not stop
+// the others; all errors are joined. A panic in closeFn is recovered and returned as an internal error
+// naming the stream rather than re-raised: the caller then fails the run and cancels its context, so a
+// deferred post-step (the CDC position ack) sees the failure instead of running during the unwind and
+// acknowledging changes whose table never committed.
+func closeWriters(writers map[string]*destination.WriterThread, limit int, closeFn func(streamID string, w *destination.WriterThread) error) error {
+	streamIDs := slices.DeleteFunc(slices.Sorted(maps.Keys(writers)), func(streamID string) bool { return writers[streamID] == nil })
+	return utils.ConcurrentAll(streamIDs, limit, func(streamID string, _ int) (err error) {
+		defer func() {
+			if r := recover(); r != nil {
+				err = errs.Precondition(errs.InternalError, codeWriterPanicRecovered,
+					fmt.Errorf("stream[%s]: panic recovered while closing writer: %v", streamID, r))
+			}
+		}()
+		return closeFn(streamID, writers[streamID])
+	})
 }
 
 func (a *AbstractDriver) supportsCdcColumn() bool {

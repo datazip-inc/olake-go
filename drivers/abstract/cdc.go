@@ -4,6 +4,7 @@ import (
 	"context"
 	"fmt"
 	"maps"
+	"slices"
 	"time"
 
 	"github.com/datazip-inc/olake/constants"
@@ -23,7 +24,7 @@ import (
 func (a *AbstractDriver) RunChangeStream(mainCtx context.Context, pool *destination.WriterPool, streams ...types.StreamInterface) error {
 	// run pre cdc of drivers
 	if err := a.driver.PreCDC(mainCtx, streams); err != nil {
-		return fmt.Errorf("failed in pre cdc run for driver[%s]: %s", a.driver.Type(), err)
+		return fmt.Errorf("failed in pre cdc run for driver[%s]: %w", a.driver.Type(), err)
 	}
 
 	isSequentialMode, isParallelMode, isConcurrentMode := a.driver.ChangeStreamConfig()
@@ -35,7 +36,7 @@ func (a *AbstractDriver) RunChangeStream(mainCtx context.Context, pool *destinat
 	backfillCompletionChannel := make(chan string, len(streams))
 	defer close(backfillCompletionChannel)
 	err := utils.ForEach(streams, func(stream types.StreamInterface) error {
-		isStrictCDC := stream.GetStream().SyncMode == types.STRICTCDC
+		isStrictCDC := stream.GetSyncMode() == types.STRICTCDC
 		if a.state.HasCompletedBackfill(stream.Self()) || isStrictCDC {
 			logger.Infof("backfill %s for stream[%s], skipping", utils.Ternary(isStrictCDC, "not enabled", "completed").(string), stream.ID())
 			backfillCompletionChannel <- stream.ID()
@@ -48,7 +49,7 @@ func (a *AbstractDriver) RunChangeStream(mainCtx context.Context, pool *destinat
 		return nil
 	})
 	if err != nil {
-		return fmt.Errorf("%w: failed to run backfill: %s", constants.ErrNonRetryable, err)
+		return fmt.Errorf("%w: failed to run backfill: %w", constants.ErrNonRetryable, err)
 	}
 
 	// Wait for all backfill processes to complete
@@ -57,7 +58,9 @@ func (a *AbstractDriver) RunChangeStream(mainCtx context.Context, pool *destinat
 		if isConcurrentMode {
 			a.GlobalConnGroup.AddWithRetry(a.driver.MaxRetries(), func(connGroupCtx context.Context) error {
 				streamIndex, _ := utils.ArrayContains(streams, func(s types.StreamInterface) bool { return s.ID() == streamID })
-				return a.streamChanges(connGroupCtx, pool, streamIndex, streams)
+				// a concurrent change stream reads only its own stream, so it gets only that stream's writer;
+				// writers for the other streams would commit this stream's position into their tables
+				return a.streamChanges(connGroupCtx, pool, streamIndex, streams[streamIndex:streamIndex+1])
 			})
 		} else {
 			// In sequential/parallel modes, track completion but don't start CDC yet
@@ -71,7 +74,7 @@ func (a *AbstractDriver) RunChangeStream(mainCtx context.Context, pool *destinat
 			// err will be captured in err group block statement
 			return nil
 		}
-		return fmt.Errorf("failed to process cdc streams: %s", err)
+		return fmt.Errorf("failed to process cdc streams: %w", err)
 	}
 
 	// TODO: cdc will not start until backfill get finished, need to study alternate ways (watermarking used by debezium) to do cdc sync parallelly to reduce backpressure on db
@@ -106,7 +109,7 @@ func (a *AbstractDriver) streamChanges(mainCtx context.Context, pool *destinatio
 
 	defer func() {
 		if postCDCErr := a.driver.PostCDC(cdcCtx, streamIndex); postCDCErr != nil {
-			err = utils.Ternary(err == nil, fmt.Errorf("post cdc error: %s", postCDCErr), fmt.Errorf("%s: post cdc error: %s", err, postCDCErr)).(error)
+			err = utils.Ternary(err == nil, fmt.Errorf("post cdc error: %w", postCDCErr), fmt.Errorf("%w: post cdc error: %w", err, postCDCErr)).(error)
 		}
 	}()
 
@@ -120,9 +123,9 @@ func (a *AbstractDriver) streamChanges(mainCtx context.Context, pool *destinatio
 
 	for _, stream := range streams {
 		threadID := generateThreadID(stream.ID(), "")
-		w, writerMeta, createErr := pool.NewWriter(cdcCtx, stream, destination.WithThreadID(threadID), destination.WithApplyFilter(true))
+		w, writerMeta, createErr := pool.NewWriter(cdcCtx, stream, destination.WithThreadID(threadID), destination.WithApplyFilter(true), destination.WithKeepDeletesThroughFilter(slices.Contains(constants.CDCKeepDeletesThroughFilterDrivers, constants.DriverType(a.driver.Type()))))
 		if createErr != nil {
-			return fmt.Errorf("failed to create CDC writer for stream %s: %s", stream.ID(), createErr)
+			return fmt.Errorf("failed to create CDC writer for stream %s: %w", stream.ID(), createErr)
 		}
 		writers[stream.ID()] = w
 		var writerMetaState any
@@ -137,13 +140,15 @@ func (a *AbstractDriver) streamChanges(mainCtx context.Context, pool *destinatio
 		metadataStates[stream.ID()] = writerMetaState
 	}
 
-	defer handleWriterCleanup(cdcCtx, cdcCtxCancel, &err, writers, "", &finalMetadataState, &clearDedup)
+	// each writer close is a final flush and a commit to its own table; run up to max_threads of them
+	// at once, the same bound backfill uses for its chunk writers
+	defer handleWriterCleanup(cdcCtx, cdcCtxCancel, &err, cdcWriters{writers: writers, closeLimit: a.driver.MaxConnections()}, "", &finalMetadataState, &clearDedup)
 
 	finalMetadataState, err = a.driver.StreamChanges(cdcCtx, streamIndex, metadataStates, func(ctx context.Context, change CDCChange) error {
 		writer := writers[change.Stream.ID()]
 		olakeColumns := map[string]any{
 			constants.OlakeID:        utils.GetKeysHash(change.Data, change.Stream.GetStream().SourceDefinedPrimaryKey.Array()...),
-			constants.OpType:         mapChangeKindToOperationType(change.Kind, dedupInserts[change.Stream.ID()]),
+			constants.OpType:         mapChangeKindToOperationType(change.Kind, dedupInserts[change.Stream.ID()], change.Stream),
 			constants.CdcTimestamp:   change.Timestamp,
 			constants.OlakeTimestamp: time.Now().UTC(),
 		}
@@ -156,7 +161,7 @@ func (a *AbstractDriver) streamChanges(mainCtx context.Context, pool *destinatio
 		}
 		filteredData := filterDataBySelectedColumnsFn(change.Data)
 
-		return writer.Push(ctx, types.CreateRawRecord(filteredData, olakeColumns))
+		return writer.Push(ctx, types.CreateRawRecord(filteredData, olakeColumns, change.UnavailableColumns), change.Bytes)
 	})
 
 	return err
@@ -164,10 +169,14 @@ func (a *AbstractDriver) streamChanges(mainCtx context.Context, pool *destinatio
 
 // mapInsertOpType returns the _op_type string for a CDC change.
 // Inserts emit "i" during the backfill overlap window (dedupInserts=true) and "c" otherwise.
-func mapChangeKindToOperationType(kind string, dedupInserts bool) string {
-	switch kind {
-	case "delete":
+func mapChangeKindToOperationType(kind string, dedupInserts bool, stream types.StreamInterface) string {
+	if kind == "delete" {
 		return "d"
+	}
+	if stream.ResolveUpsertOp() {
+		return "u"
+	}
+	switch kind {
 	case "update":
 		return "u"
 	default:

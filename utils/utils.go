@@ -9,21 +9,22 @@ import (
 	"crypto/sha256"
 	"encoding/hex"
 	"fmt"
-	"io"
+	"math"
 	"os"
 	"reflect"
 	"sort"
+	"strconv"
 	"strings"
 	"sync"
 	"time"
 
 	"github.com/datazip-inc/olake/constants"
+	"github.com/datazip-inc/olake/utils/errs"
 	"github.com/datazip-inc/olake/utils/logger"
 	"github.com/goccy/go-json"
 	"github.com/oklog/ulid"
 	"github.com/spf13/cobra"
 	"github.com/spf13/viper"
-	"github.com/testcontainers/testcontainers-go"
 )
 
 var (
@@ -73,6 +74,26 @@ func Ternary(cond bool, a, b any) any {
 		return a
 	}
 	return b
+}
+
+// HumanDuration renders a duration for display in the largest unit it reaches, rounded to one
+// decimal: "45 seconds", "12.5 minutes", "1 hour", "7.5 days". Days is the largest unit.
+func HumanDuration(d time.Duration) string {
+	unit, n := "second", d.Seconds()
+	switch {
+	case d >= 24*time.Hour:
+		unit, n = "day", d.Hours()/24
+	case d >= time.Hour:
+		unit, n = "hour", d.Hours()
+	case d >= time.Minute:
+		unit, n = "minute", d.Minutes()
+	}
+	n = math.Round(n*10) / 10
+	s := strconv.FormatFloat(n, 'f', -1, 64) + " " + unit
+	if n != 1 {
+		s += "s"
+	}
+	return s
 }
 
 // return the average of the given values.
@@ -169,27 +190,49 @@ func CheckIfFilesExists(files ...string) error {
 // }
 
 func UnmarshalFile(file string, dest any, credsFile bool) error {
+	// Classified here because nothing further up can tell a missing file from an unreadable
+	// one from a wrong encryption key.
 	if err := CheckIfFilesExists(file); err != nil {
-		return err
+		return errs.Precondition(errs.ConfigInvalid, "config.file_unreadable", err)
 	}
 	data, err := os.ReadFile(file)
 	if err != nil {
-		return fmt.Errorf("file not found : %s", err)
+		return errs.Precondition(errs.ConfigInvalid, "config.file_unreadable",
+			fmt.Errorf("file not found : %w", err))
 	}
 	decryptedJSON := data
 	// Use the encryption package to decrypt JSON
 	if credsFile && viper.GetString(constants.EncryptionKey) != "" {
 		dConfig, err := Decrypt(string(data))
 		if err != nil {
-			return fmt.Errorf("failed to decrypt config file[%s]: %s", file, err)
+			// A wrong or missing --encryption-key, not a malformed config.
+			return errs.Precondition(errs.ConfigDecryptFailed, "config.decrypt_failed",
+				fmt.Errorf("failed to decrypt config file[%s]: %w", file, err))
 		}
 		decryptedJSON = []byte(dConfig)
 	}
 	err = json.Unmarshal(decryptedJSON, dest)
 	if err != nil {
-		return fmt.Errorf("failed to unmarshal file[%s]: %s", file, err)
+		return errs.Precondition(errs.ConfigInvalid, "config.malformed_json",
+			fmt.Errorf("failed to unmarshal file[%s]: %w", file, err))
 	}
 	return nil
+}
+
+// UpdateMethodType returns the "type" of an update_method config object, so a driver can tell
+// CDC from standard replication. It returns "" when the field is absent, which is how configs
+// saved before the driver had an update_method read: the driver decides what to do with that.
+func UpdateMethodType(updateMethod any) string {
+	if updateMethod == nil {
+		return ""
+	}
+	var method struct {
+		Type string `json:"type"`
+	}
+	if err := Unmarshal(updateMethod, &method); err != nil {
+		return ""
+	}
+	return method.Type
 }
 
 func IsOfType(object any, decidingKey string) (bool, error) {
@@ -261,12 +304,25 @@ func IsJSON(str string) bool {
 	return json.Unmarshal([]byte(str), &js) == nil
 }
 
+// keyString renders one primary key value for the olake id. Byte values (binary keys) are hex encoded
+func keyString(v any) string {
+	switch {
+	case !IsBinarySupported():
+		return fmt.Sprint(v)
+	default:
+		if b, ok := v.([]byte); ok {
+			return hex.EncodeToString(b)
+		}
+		return fmt.Sprint(v)
+	}
+}
+
 // GetKeysHash returns md5 hashsum of concatenated map values (sort keys before)
 func GetKeysHash(m map[string]interface{}, keys ...string) string {
 	// if single primary key is present use as it is
 	if len(keys) == 1 {
 		if _, ok := m[keys[0]]; ok {
-			return fmt.Sprint(m[keys[0]])
+			return keyString(m[keys[0]])
 		}
 	}
 
@@ -278,7 +334,7 @@ func GetKeysHash(m map[string]interface{}, keys ...string) string {
 
 	var str strings.Builder
 	for _, k := range keys {
-		str.WriteString(fmt.Sprint(m[k]))
+		str.WriteString(keyString(m[k]))
 		str.WriteRune('|')
 	}
 	//nolint:gosec // G115: overflow not applicable for md5.Sum input size
@@ -341,20 +397,6 @@ func ComputeConfigHash(srcPath, destPath string) string {
 	}
 	sum := sha256.Sum256(append(a, b...))
 	return hex.EncodeToString(sum[:])
-}
-
-// Helper function to execute container commands
-func ExecCommand(
-	ctx context.Context,
-	c testcontainers.Container,
-	cmd string,
-) (int, []byte, error) {
-	code, reader, err := c.Exec(ctx, []string{"/bin/sh", "-c", cmd})
-	if err != nil {
-		return code, nil, err
-	}
-	output, _ := io.ReadAll(reader)
-	return code, output, nil
 }
 
 func NormalizedEqual(strune1, strune2 string) bool {
@@ -455,6 +497,66 @@ func SplitAndTrim(s string) []string {
 	return result
 }
 
+// maxTypeParamDigits bounds a type parameter to 9 digits, which always fits an int, even a 32-bit one.
+const maxTypeParamDigits = 9
+
+// IsType reports whether dataType is an instance of pattern, a type whose non-negative integer
+// parameters are written %d (fixed_binary(%d), fixed[%d]), with exactly numParams of them, and
+// returns the parameters in order. dataType must be spelled exactly as the pattern renders.
+func IsType[T ~string](dataType, pattern T, numParams int) (bool, []int) {
+	var scratch [4]int
+	params := scratch[:0]
+	if numParams > len(scratch) {
+		params = make([]int, 0, numParams)
+	}
+	params = params[:numParams]
+	if !ScanType(dataType, pattern, params) {
+		return false, nil
+	}
+	return true, append([]int(nil), params...)
+}
+
+// ScanType is IsType writing the parameters into params, whose length is the number expected, so
+// a per-value caller can scan into an array on its stack without allocating.
+// For example:
+//
+//	var width [1]int
+//	ScanType("fixed_binary(16)", "fixed_binary(%d)", width[:]) // true, width == [16]
+//	ScanType("fixed[16]", "fixed_binary(%d)", width[:])        // false, another family
+//
+//	var precisionScale [2]int32
+//	ScanType("decimal(9,2)", "decimal(%d,%d)", precisionScale[:])  // true, precisionScale == [9 2]
+//	ScanType("decimal(9, 2)", "decimal(%d,%d)", precisionScale[:]) // false, the pattern has no space
+func ScanType[T ~string, N int | int32](dataType, pattern T, params []N) bool {
+	s, p := string(dataType), string(pattern)
+	found := 0
+	for {
+		literal, rest, hasParam := strings.Cut(p, "%d")
+		var matched bool
+		if s, matched = strings.CutPrefix(s, literal); !matched {
+			return false
+		}
+		if !hasParam {
+			return s == "" && found == len(params)
+		}
+		if found == len(params) {
+			return false
+		}
+		var param N
+		digits := 0
+		for digits < len(s) && s[digits] >= '0' && s[digits] <= '9' {
+			param = param*10 + N(s[digits]-'0')
+			digits++
+		}
+		if digits == 0 || digits > maxTypeParamDigits {
+			return false
+		}
+		params[found] = param
+		found++
+		s, p = s[digits:], rest
+	}
+}
+
 // RetryWithSkip calls f once and retries up to maxRetries more times on error,
 // using linear backoff ((retry+1)*sleep) between each attempt.
 // shouldRetry is called on each non-nil error: return true to keep retrying, false to surface the
@@ -487,8 +589,10 @@ func RetryWithSkip(ctx context.Context, maxRetries int, sleep time.Duration, sho
 	return err
 }
 
-// RetryOnBackoff retries the function f up to attempts times with a backoff sleep between attempts.
+// RetryOnBackoff invokes f once and retries it up to attempts times with a backoff
+// sleep between attempts (i.e. at most attempts+1 total invocations).
 func RetryOnBackoff(ctx context.Context, attempts int, sleep time.Duration, f func(ctx context.Context) error) (err error) {
+	attempts = attempts + 1
 	for cur := range attempts {
 		select {
 		case <-ctx.Done():
@@ -542,4 +646,15 @@ func ExtractColumnName(groups ...string) string {
 		}
 	}
 	return ""
+}
+
+// ComputeSamplePercent returns the TABLESAMPLE / SAMPLE BLOCK percentage to use
+// for chunk boundary estimation. The result is clamped to
+// [constants.SamplePercentMin, constants.SamplePercentMax] so callers never
+// request a near-zero or near-full scan regardless of row-count estimates.
+// TODO: Improve the sampling percentage formula for huge tables and near to consistent chunks.
+func ComputeSamplePercent(approxRowCount, numberOfChunks int64) float64 {
+	minSampleRows := numberOfChunks * constants.SampleRowsPerChunkMultiplier
+	samplingPercentage := float64(minSampleRows) / float64(approxRowCount) * 100.0
+	return max(constants.SamplePercentMin, min(constants.SamplePercentMax, samplingPercentage))
 }

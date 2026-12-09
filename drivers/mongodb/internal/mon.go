@@ -78,6 +78,12 @@ var safeDecodeRegistry = func() *bsoncodec.Registry {
 
 const (
 	cdcCursorField = "_data"
+	// cdcResumeTokenField is the state key of the whole resume token, as the server issued it. Next
+	// to _data the server adds what it needs to match the token on resume (the number types of an
+	// _id above the int32 range, for example). _data stays under its own key as well, for versions
+	// that read only that.
+	// TODO: remove _data from the state file as well, the whole token under _resume_token holds it.
+	cdcResumeTokenField = "_resume_token" //nolint:gosec // false positive: a state key, not a credential
 )
 
 type Mongo struct {
@@ -88,6 +94,9 @@ type Mongo struct {
 	state      *types.State // reference to globally present state
 	streams    []types.StreamInterface
 	sshDialer  *MongoSSHDialer
+	// prerequisites holds the CDC setup checks evaluated in Setup; when the config selects CDC,
+	// unmet required checks fail Setup via abstract.RequireCDCPrerequisites.
+	prerequisites types.PrerequisiteResults
 }
 
 // MongoSSHDialer implements a custom dialer for SSH tunnel connections.
@@ -98,7 +107,7 @@ type MongoSSHDialer struct {
 	sshClient *ssh.Client
 }
 
-func (d *MongoSSHDialer) DialContext(ctx context.Context, network, address string) (net.Conn, error) {
+func (d *MongoSSHDialer) DialContext(ctx context.Context, _, address string) (net.Conn, error) {
 	if d.sshClient == nil {
 		return nil, fmt.Errorf("SSH client is not initialized")
 	}
@@ -124,12 +133,15 @@ func (m *Mongo) CDCSupported() bool {
 }
 
 func (m *Mongo) Setup(ctx context.Context) error {
+	if err := m.config.Validate(); err != nil {
+		return fmt.Errorf("failed to validate config: %w", err)
+	}
 
 	if m.config.SSHConfig != nil && m.config.SSHConfig.Host != "" {
 		logger.Info("Found SSH Configuration")
 		sshClient, err := m.config.SSHConfig.SetupSSHConnection()
 		if err != nil {
-			return fmt.Errorf("failed to setup SSH connection: %s", err)
+			return fmt.Errorf("failed to setup SSH connection: %w", err)
 		}
 		m.sshDialer = &MongoSSHDialer{sshClient: sshClient}
 	}
@@ -137,12 +149,22 @@ func (m *Mongo) Setup(ctx context.Context) error {
 	opts := options.Client()
 
 	opts.ApplyURI(m.config.URI())
-	opts.SetCompressors([]string{"snappy"}) // using Snappy compression; read here https://en.wikipedia.org/wiki/Snappy_(compression)
+	tlsConfig, err := m.config.buildTLSConfig()
+	if err != nil {
+		return fmt.Errorf("failed to build tls config: %w", err)
+	}
+	if tlsConfig != nil {
+		opts.SetTLSConfig(tlsConfig)
+	}
+	applyDefaultCompressors(opts)
+	logger.Infof("MongoDB network compressors requested: %s", strings.Join(opts.Compressors, ","))
 	opts.SetRegistry(safeDecodeRegistry)
 	if m.sshDialer != nil {
 		opts.SetDialer(m.sshDialer)
 	}
-	opts.SetMaxPoolSize(uint64(m.config.MaxThreads))
+	if maxPoolSize := m.config.MaxThreads; maxPoolSize > 0 {
+		opts.SetMaxPoolSize(uint64(maxPoolSize))
+	}
 	connectCtx, cancel := context.WithTimeout(ctx, 1*time.Minute)
 	defer cancel()
 
@@ -153,18 +175,58 @@ func (m *Mongo) Setup(ctx context.Context) error {
 
 	// Validate the connection by pinging the database
 	if err := conn.Ping(connectCtx, nil); err != nil {
-		return fmt.Errorf("failed to connect to MongoDB: %s", err)
+		return fmt.Errorf("failed to connect to MongoDB: %w", err)
 	}
 
 	m.client = conn
-	// no need to check from discover if it have cdc support or not
-	m.CDCSupport = true
-	// check for default backoff count
-	m.config.RetryCount = utils.Ternary(m.config.RetryCount == 0, 1, m.config.RetryCount+1).(int)
+
+	if err := m.setupCDC(ctx); err != nil {
+		return err
+	}
 	pingCtx, cancel := context.WithTimeout(ctx, 1*time.Minute)
 	defer cancel()
 
 	return m.client.Ping(pingCtx, options.Client().ReadPreference)
+}
+
+// applyDefaultCompressors keeps the network compressors the user chose with the "compressors"
+// connection string option in additional_params (for example "zstd,snappy"), which ApplyURI has
+// already parsed into opts. Only when the user chose none does it fall back to snappy.
+// The client and server pick the first compressor in this list that the server also supports.
+func applyDefaultCompressors(opts *options.ClientOptions) {
+	if len(opts.Compressors) == 0 {
+		opts.SetCompressors([]string{"snappy"})
+	}
+}
+
+// setupCDC evaluates the change-stream prerequisites and records whether CDC can run.
+func (m *Mongo) setupCDC(ctx context.Context) error {
+	var cdcSelected bool
+	switch utils.UpdateMethodType(m.config.UpdateMethod) {
+	case constants.UpdateMethodStandalone:
+		logger.Info("Standard Replication is selected")
+		return nil
+	case constants.UpdateMethodCDC:
+		logger.Info("Found CDC Configuration")
+		cdcSelected = true
+	default:
+		// Config predates update_method: change streams stay available, and the prerequisites
+		// are reported without blocking anything (legacy sources must keep syncing).
+		logger.Info("No update method configured, keeping change streams available for this source")
+	}
+
+	m.prerequisites = abstract.RunPrerequisites(ctx, m.prerequisiteChecks(cdcSelected))
+	if cdcSelected {
+		// The config selects CDC, so an unmet requirement fails the connection test rather than
+		// leaving a source that cannot sync.
+		if err := abstract.RequireCDCPrerequisites(m.Type(), m.prerequisites); err != nil {
+			return err
+		}
+	}
+	// Reached only once the required checks pass, or for a legacy config whose checks are
+	// advisory: those sources kept change streams before update_method existed.
+	m.CDCSupport = true
+	return nil
 }
 
 func (m *Mongo) Close(ctx context.Context) error {
@@ -199,7 +261,7 @@ func (m *Mongo) MaxRetries() int {
 	return m.config.RetryCount
 }
 
-func (m *Mongo) GetStreamNames(ctx context.Context) ([]string, error) {
+func (m *Mongo) GetStreamNames(ctx context.Context) ([]types.StreamID, error) {
 	logger.Infof("Starting discover for MongoDB database %s", m.config.Database)
 	database := m.client.Database(m.config.Database)
 	collections, err := database.ListCollections(ctx, bson.M{})
@@ -207,12 +269,12 @@ func (m *Mongo) GetStreamNames(ctx context.Context) ([]string, error) {
 		return nil, err
 	}
 
-	var streamNames []string
+	var streamNames []types.StreamID
 	// Iterate through collections and check if they are views
 	for collections.Next(ctx) {
 		var collectionInfo bson.M
 		if err := collections.Decode(&collectionInfo); err != nil {
-			return nil, fmt.Errorf("failed to decode collection: %s", err)
+			return nil, fmt.Errorf("failed to decode collection: %w", err)
 		}
 
 		// Skip if collection is a view
@@ -225,29 +287,39 @@ func (m *Mongo) GetStreamNames(ctx context.Context) ([]string, error) {
 			continue
 		}
 
-		streamNames = append(streamNames, collectionInfo["name"].(string))
+		streamNames = append(streamNames, types.StreamID{Namespace: m.config.Database, Name: collectionInfo["name"].(string)})
 	}
 	return streamNames, collections.Err()
 }
 
+// discover samples collections in buckets through ProduceSampledSchema
+var _ abstract.SampledSchemaProducer = (*Mongo)(nil)
+
+func (m *Mongo) ProduceSchema(ctx context.Context, streamID types.StreamID) (*types.Stream, error) {
+	buckets := abstract.DiscoverSampleBuckets
+	return m.ProduceSampledSchema(ctx, streamID, buckets[len(buckets)-1])
+}
+
 // TODO: Add support for time series mongodb collections
-func (m *Mongo) ProduceSchema(ctx context.Context, streamName string) (*types.Stream, error) {
+// ProduceSampledSchema builds the collection's schema from its first and last limit documents in
+// natural order.
+func (m *Mongo) ProduceSampledSchema(ctx context.Context, streamID types.StreamID, limit int) (*types.Stream, error) {
 	produceCollectionSchema := func(ctx context.Context, db *mongo.Database, streamName string) (*types.Stream, error) {
-		logger.Infof("producing type schema for stream [%s]", streamName)
+		logger.Infof("producing type schema for stream [%s] from %d documents", streamName, limit)
 
 		// initialize stream
 		collection := db.Collection(streamName)
-		stream := types.NewStream(streamName, db.Name(), nil)
+		stream := types.NewStream(streamName, streamID.Namespace, nil)
 		// _id is the guaranteed unique, mandatory field in every MongoDB collection.
 		stream.WithPrimaryKey(constants.MongoPrimaryID)
 
 		// Define find options for fetching documents in ascending and descending order.
 		findOpts := []*options.FindOptions{
-			options.Find().SetLimit(10000).SetSort(bson.D{{Key: "$natural", Value: 1}}),
-			options.Find().SetLimit(10000).SetSort(bson.D{{Key: "$natural", Value: -1}}),
+			options.Find().SetLimit(int64(limit)).SetSort(bson.D{{Key: "$natural", Value: 1}}),
+			options.Find().SetLimit(int64(limit)).SetSort(bson.D{{Key: "$natural", Value: -1}}),
 		}
 
-		return stream, utils.Concurrent(ctx, findOpts, len(findOpts), func(ctx context.Context, findOpt *options.FindOptions, execNumber int) error {
+		return stream, utils.Concurrent(ctx, findOpts, len(findOpts), func(ctx context.Context, findOpt *options.FindOptions, _ int) error {
 			cursor, err := collection.Find(ctx, bson.D{}, findOpt)
 			if err != nil {
 				return err
@@ -270,17 +342,17 @@ func (m *Mongo) ProduceSchema(ctx context.Context, streamName string) (*types.St
 		})
 	}
 	database := m.client.Database(m.config.Database)
-	// Either wait for covering 100k records from both sides for all streams
+	// Either wait for covering limit records from both sides for all streams
 	// Or wait till discoverCtx exits
-	stream, err := produceCollectionSchema(ctx, database, streamName)
+	stream, err := produceCollectionSchema(ctx, database, streamID.Name)
 	if err != nil {
 		if ctx.Err() != nil {
-			return nil, fmt.Errorf("failed to produce schema context deadline exceeded: %s", ctx.Err())
+			return nil, fmt.Errorf("failed to produce schema context deadline exceeded: %w", ctx.Err())
 		}
-		return nil, fmt.Errorf("failed to process collection[%s]: %s", streamName, err)
+		return nil, fmt.Errorf("failed to process collection[%s]: %w", streamID.Name, err)
 	}
 	// Add all discovered fields as potential cursor fields
-	stream.Schema.Properties.Range(func(key, value interface{}) bool {
+	stream.Schema.Properties.Range(func(key, _ interface{}) bool {
 		if fieldName, ok := key.(string); ok {
 			stream.WithCursorField(fieldName)
 		}
@@ -293,7 +365,7 @@ func (m *Mongo) ProduceSchema(ctx context.Context, streamName string) (*types.St
 		stream.WithSyncMode(types.CDC, types.STRICTCDC)
 	}
 
-	return stream, err
+	return stream, nil
 }
 
 func filterMongoObject(doc bson.M) {

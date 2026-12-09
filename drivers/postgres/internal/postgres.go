@@ -10,7 +10,8 @@ import (
 
 	"github.com/datazip-inc/olake/constants"
 	"github.com/datazip-inc/olake/drivers/abstract"
-	"github.com/datazip-inc/olake/pkg/waljs"
+	"github.com/datazip-inc/olake/drivers/postgres/internal/waljs"
+	"github.com/datazip-inc/olake/pkg/jdbc"
 	"github.com/datazip-inc/olake/types"
 	"github.com/datazip-inc/olake/utils"
 	"github.com/datazip-inc/olake/utils/logger"
@@ -20,6 +21,13 @@ import (
 	"github.com/jmoiron/sqlx"
 	"github.com/lib/pq"
 	"golang.org/x/crypto/ssh"
+)
+
+const (
+	// minCDCInitialWaitTime is the minimum wait time in seconds for CDC sync.
+	minCDCInitialWaitTime = 120
+	// defaultCDCInitialWaitTime is the default wait time in seconds for CDC sync.
+	defaultCDCInitialWaitTime = 10800
 )
 
 const (
@@ -38,7 +46,7 @@ const (
 	getPrivilegedTablesFilteredTmpl = getPrivilegedTablesTmpl + `
 		AND nspname = ANY($1)`
 	// get table schema
-	getTableSchemaTmpl = `SELECT column_name, data_type, is_nullable FROM information_schema.columns WHERE table_schema = $1 AND table_name = $2 ORDER BY ordinal_position`
+	getTableSchemaTmpl = `SELECT column_name, data_type, is_nullable, numeric_precision, numeric_scale FROM information_schema.columns WHERE table_schema = $1 AND table_name = $2 ORDER BY ordinal_position`
 	// get primary key columns, query copied from pgjdbc's PgDatabaseMetaData.getPrimaryKeys() with the always-NULL TABLE_CAT column omitted
 	// ref: https://github.com/pgjdbc/pgjdbc/blob/master/pgjdbc/src/main/java/org/postgresql/jdbc/PgDatabaseMetaData.java#L2134
 	getTablePrimaryKey = `SELECT result.column_name
@@ -64,6 +72,8 @@ const (
 
 type Postgres struct {
 	client     *sqlx.DB
+	version    int // server_version_num of the connected server (e.g. 140005), read in Setup
+	sizer      ctidSizer
 	sshClient  *ssh.Client
 	config     *Config // postgres driver connection config
 	CDCSupport bool    // indicates if the Postgres instance supports CDC
@@ -71,6 +81,9 @@ type Postgres struct {
 	replicator waljs.Replicator
 	state      *types.State // reference to globally present state
 	streams    []types.StreamInterface
+	// prerequisites holds the CDC setup checks evaluated in Setup; when the config selects CDC,
+	// unmet required checks fail Setup via abstract.RequireCDCPrerequisites.
+	prerequisites types.PrerequisiteResults
 }
 
 func (p *Postgres) CDCSupported() bool {
@@ -80,25 +93,25 @@ func (p *Postgres) CDCSupported() bool {
 func (p *Postgres) Setup(ctx context.Context) error {
 	err := p.config.Validate()
 	if err != nil {
-		return fmt.Errorf("failed to validate config: %s", err)
+		return fmt.Errorf("failed to validate config: %w", err)
 	}
 
 	if p.config.SSHConfig != nil && p.config.SSHConfig.Host != "" {
 		logger.Info("Found SSH Configuration")
 		p.sshClient, err = p.config.SSHConfig.SetupSSHConnection()
 		if err != nil {
-			return fmt.Errorf("failed to setup SSH connection: %s", err)
+			return fmt.Errorf("failed to setup SSH connection: %w", err)
 		}
 	}
 
 	var db *sql.DB
 	pgCfg, err := pgx.ParseConfig(p.config.Connection.String())
 	if err != nil {
-		return fmt.Errorf("failed to parse postgres connection string: %s", err)
+		return fmt.Errorf("failed to parse postgres connection string: %w", err)
 	}
 	tlsConfig, err := p.config.buildTLSConfig()
 	if err != nil {
-		return fmt.Errorf("failed to build tls config: %s", err)
+		return fmt.Errorf("failed to build tls config: %w", err)
 	}
 	if tlsConfig != nil {
 		pgCfg.TLSConfig = tlsConfig
@@ -110,7 +123,6 @@ func (p *Postgres) Setup(ctx context.Context) error {
 		pgCfg.DialFunc = func(_ context.Context, _, addr string) (net.Conn, error) {
 			return p.sshClient.Dial("tcp", addr)
 		}
-
 	}
 
 	db = stdlib.OpenDB(*pgCfg)
@@ -123,8 +135,15 @@ func (p *Postgres) Setup(ctx context.Context) error {
 	// force a connection and test that it worked
 	err = pgClient.PingContext(ctx)
 	if err != nil {
-		return fmt.Errorf("failed to ping database: %s", err)
+		return fmt.Errorf("failed to ping database: %w", err)
 	}
+	p.client = pgClient
+	p.version, err = serverVersionNum(ctx, pgClient)
+	if err != nil {
+		return fmt.Errorf("failed to detect postgres server version: %w", err)
+	}
+	p.sizer = newCTIDSizer(p.version)
+	logger.Infof("Connected to Postgres server_version_num=%d", p.version)
 	// TODO: correct cdc setup
 	found, _ := utils.IsOfType(p.config.UpdateMethod, "replication_slot")
 	if found {
@@ -133,36 +152,31 @@ func (p *Postgres) Setup(ctx context.Context) error {
 		if err := utils.Unmarshal(p.config.UpdateMethod, cdc); err != nil {
 			return err
 		}
-		// set default value
-		cdc.InitialWaitTime = utils.Ternary(cdc.InitialWaitTime == 0, 10800, cdc.InitialWaitTime).(int)
 
-		// check if initial wait time is valid or not
-		if cdc.InitialWaitTime < 120 {
-			return fmt.Errorf("the CDC initial wait time must be at least 120 seconds")
+		if cdc.InitialWaitTime < minCDCInitialWaitTime {
+			logger.Warnf("initial_wait_time %d is below the minimum of %d seconds; using default %d", cdc.InitialWaitTime, minCDCInitialWaitTime, defaultCDCInitialWaitTime)
+			cdc.InitialWaitTime = defaultCDCInitialWaitTime
 		}
 
-		logger.Infof("CDC initial wait time set to: %d", cdc.InitialWaitTime)
-
-		exists, err := doesReplicationSlotExists(ctx, pgClient, cdc.ReplicationSlot, cdc.Publication, p.config.Database)
-		if err != nil {
-			if strings.Contains(err.Error(), "sql: no rows in result set") {
-				err = fmt.Errorf("no record found")
-			}
-			return fmt.Errorf("failed to validate cdc configuration for slot %s: %s", cdc.ReplicationSlot, err)
+		// The config selects CDC, so an unmet requirement fails the connection test rather than
+		// leaving a source that cannot sync.
+		p.prerequisites = abstract.RunPrerequisites(ctx, p.prerequisiteChecks(cdc))
+		if err := abstract.RequireCDCPrerequisites(p.Type(), p.prerequisites); err != nil {
+			return err
 		}
-
-		if !exists {
-			return fmt.Errorf("replication slot '%s' does not exist in the current database '%s'", cdc.ReplicationSlot, p.config.Database)
-		}
-		// no use of it if check not being called while sync run
 		p.CDCSupport = true
 		p.cdcConfig = *cdc
 	} else {
 		logger.Info("Standard Replication is selected")
 	}
-	p.client = pgClient
-	p.config.RetryCount = utils.Ternary(p.config.RetryCount <= 0, 1, p.config.RetryCount+1).(int)
 	return nil
+}
+
+// serverVersionNum returns the server's server_version_num, e.g. 140005 for PG 14.5.
+func serverVersionNum(ctx context.Context, db *sqlx.DB) (int, error) {
+	var version int
+	err := db.QueryRowContext(ctx, jdbc.PostgresServerVersionNum()).Scan(&version)
+	return version, err
 }
 
 func (p *Postgres) StateType() types.StateType {
@@ -183,6 +197,26 @@ func (p *Postgres) Spec() any {
 	return Config{}
 }
 
+// SupportedUpdateTypes excludes equality when preserve_toast_values is on: unchanged TOAST values
+// are read back through the destination's table index, which only pos and dv maintain.
+func (p *Postgres) SupportedUpdateTypes() []types.UpdateType {
+	// p.cdcConfig is filled in Setup, which discover runs after this, so parse the raw config
+	cdc := &CDC{}
+	if err := utils.Unmarshal(p.config.UpdateMethod, cdc); err != nil || !cdc.PreserveToastValues {
+		return nil // no restriction: every update type is supported
+	}
+	return []types.UpdateType{types.UpdateTypePosition, types.UpdateTypeDeletionVector}
+}
+
+// SupportedWriteModes excludes append when preserve_toast_values is on: unchanged TOAST values are
+// copied from the row an upsert replaces, and an append replaces none.
+func (p *Postgres) SupportedWriteModes() []types.WriteMode {
+	if !p.cdcConfig.PreserveToastValues {
+		return nil // no restriction: every write mode is supported
+	}
+	return []types.WriteMode{types.WriteModeUpsert}
+}
+
 func (p *Postgres) CloseConnection() {
 	if p.client != nil {
 		err := p.client.Close()
@@ -199,7 +233,7 @@ func (p *Postgres) CloseConnection() {
 	}
 }
 
-func (p *Postgres) GetStreamNames(ctx context.Context) ([]string, error) {
+func (p *Postgres) GetStreamNames(ctx context.Context) ([]types.StreamID, error) {
 	logger.Infof("Starting discover for Postgres database %s", p.config.Database)
 
 	var (
@@ -215,25 +249,24 @@ func (p *Postgres) GetStreamNames(ctx context.Context) ([]string, error) {
 	}
 
 	if err != nil {
-		return nil, fmt.Errorf("failed to retrieve table names: %s", err)
+		return nil, fmt.Errorf("failed to retrieve table names: %w", err)
 	}
 
-	tablesNames := make([]string, 0, len(tableNamesOutput))
+	tablesNames := make([]types.StreamID, 0, len(tableNamesOutput))
 	for _, table := range tableNamesOutput {
-		tablesNames = append(tablesNames, fmt.Sprintf("%s.%s", table.Schema, table.Name))
+		tablesNames = append(tablesNames, types.StreamID{Namespace: table.Schema, Name: table.Name})
 	}
 	return tablesNames, nil
 }
 
-func (p *Postgres) ProduceSchema(ctx context.Context, streamName string) (*types.Stream, error) {
-	populateStream := func(streamName string) (*types.Stream, error) {
-		streamParts := strings.Split(streamName, ".")
-		schemaName, streamName := streamParts[0], streamParts[1]
+func (p *Postgres) ProduceSchema(ctx context.Context, streamID types.StreamID) (*types.Stream, error) {
+	populateStream := func(streamID types.StreamID) (*types.Stream, error) {
+		schemaName, streamName := streamID.Namespace, streamID.Name
 		stream := types.NewStream(streamName, schemaName, &p.config.Database)
 		var columnSchemaOutput []ColumnDetails
 		err := p.client.SelectContext(ctx, &columnSchemaOutput, getTableSchemaTmpl, schemaName, streamName)
 		if err != nil {
-			return stream, fmt.Errorf("failed to retrieve column details for table %s: %s", streamName, err)
+			return stream, fmt.Errorf("failed to retrieve column details for table %s: %w", streamName, err)
 		}
 
 		if len(columnSchemaOutput) == 0 {
@@ -244,14 +277,19 @@ func (p *Postgres) ProduceSchema(ctx context.Context, streamName string) (*types
 		var primaryKeyOutput []ColumnDetails
 		err = p.client.SelectContext(ctx, &primaryKeyOutput, getTablePrimaryKey, schemaName, streamName)
 		if err != nil {
-			return stream, fmt.Errorf("failed to retrieve primary key columns for table %s: %s", streamName, err)
+			return stream, fmt.Errorf("failed to retrieve primary key columns for table %s: %w", streamName, err)
 		}
 
 		for _, column := range columnSchemaOutput {
 			stream.WithCursorField(column.Name)
-			datatype := types.Unknown
+			var datatype types.DataType
 			if val, found := pgTypeToDataTypes[*column.DataType]; found {
 				datatype = val
+				// numeric_precision is also set for integer and float columns, in binary digits; numeric_scale is
+				// the type modifier's unsigned scale bits, 2046 for a scale of -2
+				if *column.DataType == "numeric" && column.NumericPrecision.Valid && column.NumericScale.Valid {
+					datatype = types.NumericOf(column.NumericPrecision.Int64, waljs.NumericScale(column.NumericScale.Int64))
+				}
 			} else {
 				logger.Debugf("failed to get respective type in datatypes for column: %s[%s]", column.Name, *column.DataType)
 				datatype = types.String
@@ -274,10 +312,10 @@ func (p *Postgres) ProduceSchema(ctx context.Context, streamName string) (*types
 		return stream, nil
 	}
 
-	stream, err := populateStream(streamName)
+	stream, err := populateStream(streamID)
 	if err != nil {
 		if ctx.Err() != nil {
-			return nil, fmt.Errorf("failed to produce schema context deadline exceeded: %s", ctx.Err())
+			return nil, fmt.Errorf("failed to produce schema context deadline exceeded: %w", ctx.Err())
 		}
 		return nil, err
 	}
