@@ -1,0 +1,104 @@
+{
+  "type": "object",
+  "properties": {
+    "host": {
+      "type": "string",
+      "title": "ClickHouse Host",
+      "description": "ClickHouse server host address"
+    },
+    "port": {
+      "type": "integer",
+      "title": "ClickHouse Port",
+      "description": "ClickHouse native TCP port",
+      "default": 9000,
+      "minimum": 1,
+      "maximum": 65535
+    },
+    "database": {
+      "type": "string",
+      "title": "Database Name",
+      "description": "ClickHouse database to connect to",
+      "default": "default"
+    },
+    "username": {
+      "type": "string",
+      "title": "Username",
+      "description": "Username used to authenticate with ClickHouse",
+      "default": "default"
+    },
+    "password": {
+      "type": "string",
+      "title": "Password",
+      "description": "Password for ClickHouse authentication",
+      "format": "password"
+    },
+   "ssl": {
+  "type": "object",
+  "properties": {
+    "mode": {
+      "type": "string",
+      "title": "SSL Mode",
+      "description": "TLS encryption and server certificate verification mode",
+      "default": "disable",
+      "enum": [
+        "disable",
+        "require",
+        "verify-ca",
+        "verify-full"
+      ]
+    },
+    "cert_source": {
+      "type": "string",
+      "title": "Certificate Source",
+      "default": "inline",
+      "enum": ["inline", "path"]
+    },
+    "server_ca": {
+      "type": "string",
+      "title": "Server CA Certificate"
+    },
+    "client_cert": {
+      "type": "string",
+      "title": "Client Certificate"
+    },
+    "client_key": {
+      "type": "string",
+      "title": "Client Private Key",
+      "format": "password"
+    },
+    "server_ca_path": {
+      "type": "string",
+      "title": "Server CA Certificate Path"
+    },
+    "client_cert_path": {
+      "type": "string",
+      "title": "Client Certificate Path"
+    },
+    "client_key_path": {
+      "type": "string",
+      "title": "Client Private Key Path"
+    }
+  },
+  "required": ["mode"]
+},
+    "max_threads": {
+      "type": "integer",
+      "title": "Max Threads",
+      "description": "Maximum number of database connections",
+      "default": 3
+    },
+    "retry_count": {
+      "type": "integer",
+      "title": "Retry Count",
+      "description": "Number of sync retry attempts using exponential backoff",
+      "default": 3
+    }
+  },
+  "required": [
+    "host",
+    "port",
+    "database",
+    "username",
+    "password"
+  ]
+}

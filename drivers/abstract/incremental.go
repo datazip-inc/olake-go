@@ -238,6 +238,12 @@ func (a *AbstractDriver) FormatCursorValue(cursorValue any) any {
 	case typeutils.Decimal:
 		// exact text: a JSON number reads back from state as a float64, rounding the cursor
 		return v.String()
+	case int64:
+		// Preserve exact ClickHouse integer cursors across state restoration.
+		if a.driver.Type() == string(constants.ClickHouse) {
+			return fmt.Sprint(v)
+		}
+		return cursorValue
 	case []byte:
 		switch {
 		case !utils.IsBinarySupported():

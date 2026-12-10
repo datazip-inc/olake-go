@@ -1,0 +1,132 @@
+{
+  "selected_streams": {
+    "olake_integration": [
+      {
+        "stream_name": "test_table_olake_${suite}",
+        "normalization": true,
+        "use_source_column_names": false,
+        "selected_columns": [
+          "id",
+          "name",
+          "age",
+          "amount",
+          "updated_at",
+          "excludedcolumn"
+        ],
+        "sync_new_columns": true
+      }
+    ]
+  },
+  "streams": [
+    {
+      "stream": {
+        "name": "test_table_olake_${suite}",
+        "namespace": "olake_integration",
+        "type_schema": {
+          "properties": {
+            "id": {
+              "type": [
+                "integer"
+              ],
+              "destination_column_name": "id"
+            },
+            "name": {
+              "type": [
+                "string"
+              ],
+              "destination_column_name": "name"
+            },
+            "age": {
+              "type": [
+                "integer_small"
+              ],
+              "destination_column_name": "age"
+            },
+            "amount": {
+              "type": [
+                "decimal(10,2)"
+              ],
+              "destination_column_name": "amount"
+            },
+            "updated_at": {
+              "type": [
+                "timestamp_micro"
+              ],
+              "destination_column_name": "updated_at"
+            },
+            "excludedcolumn": {
+              "type": [
+                "integer_small"
+              ],
+              "destination_column_name": "excludedcolumn"
+            },
+            "_olake_id": {
+              "type": [
+                "null",
+                "string"
+              ],
+              "destination_column_name": "_olake_id",
+              "olake_column": true
+            },
+            "_olake_timestamp": {
+              "type": [
+                "null",
+                "timestamp_micro"
+              ],
+              "destination_column_name": "_olake_timestamp",
+              "olake_column": true
+            },
+            "_op_type": {
+              "type": [
+                "null",
+                "string"
+              ],
+              "destination_column_name": "_op_type",
+              "olake_column": true
+            }
+          }
+        },
+        "supported_sync_modes": [
+          "full_refresh",
+          "incremental"
+        ],
+        "source_defined_primary_key": [],
+        "available_cursor_fields": [
+          "age",
+          "excludedcolumn",
+          "id",
+          "updated_at"
+        ],
+        "cursor_field": "age",
+        "sync_mode": "incremental",
+        "destination_database": "clickhouse:olake_integration",
+        "destination_table": "test_table_olake_${suite}",
+        "default_stream_properties": {
+          "normalization": true,
+          "append_mode": false,
+          "update_type": "eq"
+        },
+        "available_update_types": [
+          "eq",
+          "pos",
+          "dv"
+        ],
+        "available_write_modes": [
+          "append",
+          "upsert"
+        ],
+        "selectable_columns": [
+          "_olake_id",
+          "_olake_timestamp",
+          "_op_type",
+          "age",
+          "amount",
+          "excludedcolumn",
+          "id",
+          "name",
+          "updated_at"
+        ]
+      }
+    }
+  ]
+}

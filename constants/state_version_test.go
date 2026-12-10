@@ -91,7 +91,7 @@ func TestStateVersionDriversAreKnown(t *testing.T) {
 	_, baselines := parseStateVersionManifest(t)
 
 	known := map[string]bool{}
-	for _, driver := range []DriverType{MongoDB, Postgres, MySQL, Oracle, DB2, S3, Kafka, MSSQL} {
+	for _, driver := range []DriverType{MongoDB, Postgres, MySQL, Oracle, DB2, S3, Kafka, MSSQL, ClickHouse} {
 		known[string(driver)] = true
 	}
 

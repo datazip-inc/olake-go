@@ -45,3 +45,78 @@ func TestAbstractDriverFormatCursorValue(t *testing.T) {
 		})
 	}
 }
+
+func TestClickHouseIntegerCursorFormatting(t *testing.T) {
+	cursor := int64(9007199254740993)
+
+	clickhouseDriver := NewAbstractDriver(
+		context.Background(),
+		stubDriver{typ: "clickhouse"},
+	)
+
+	require.Equal(
+		t,
+		"9007199254740993",
+		clickhouseDriver.FormatCursorValue(cursor),
+	)
+
+	postgresDriver := NewAbstractDriver(
+		context.Background(),
+		stubDriver{typ: "postgres"},
+	)
+
+	require.Equal(
+		t,
+		cursor,
+		postgresDriver.FormatCursorValue(cursor),
+	)
+}
+
+func TestClickHouseCursorAdvancement(t *testing.T) {
+	driver := NewAbstractDriver(
+		context.Background(),
+		stubDriver{typ: "clickhouse"},
+	)
+
+	var cursor any
+
+	ids := []int64{1, 3, 2, 5, 4}
+
+	for _, id := range ids {
+		cursor, _ = driver.getMaxIncrementCursorFromData(
+			"id",
+			"",
+			cursor,
+			nil,
+			map[string]any{"id": id},
+		)
+	}
+
+	require.Equal(t, int64(5), cursor)
+	require.Equal(t, "5", driver.FormatCursorValue(cursor))
+
+	t.Log("Cursor advancement successful")
+
+	// Verify large integer precision.
+	cursor = int64(9007199254740992)
+
+	cursor, _ = driver.getMaxIncrementCursorFromData(
+		"id",
+		"",
+		cursor,
+		nil,
+		map[string]any{
+			"id": int64(9007199254740993),
+		},
+	)
+
+	require.Equal(t, int64(9007199254740993), cursor)
+
+	require.Equal(
+		t,
+		"9007199254740993",
+		driver.FormatCursorValue(cursor),
+	)
+
+	t.Log("Large integer cursor advancement successful")
+}

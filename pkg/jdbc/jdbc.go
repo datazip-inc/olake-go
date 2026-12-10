@@ -21,6 +21,10 @@ import (
 // QuoteIdentifier returns the properly quoted identifier based on database driver
 func QuoteIdentifier(identifier string, driver constants.DriverType) string {
 	switch driver {
+	case constants.ClickHouse:
+		escaped := strings.ReplaceAll(identifier, "\\", "\\\\")
+		escaped = strings.ReplaceAll(escaped, "`", "\\`")
+		return "`" + escaped + "`"
 	case constants.MySQL:
 		return fmt.Sprintf("`%s`", identifier) // MySQL uses backticks for quoting identifiers
 	case constants.Postgres, constants.DB2, constants.Oracle:
@@ -1522,6 +1526,22 @@ func BuildIncrementalQuery(ctx context.Context, opts DriverOptions) (string, []a
 	primaryCursor, secondaryCursor := opts.Stream.Cursor()
 	lastPrimaryCursorValue := opts.State.GetCursor(opts.Stream.Self(), primaryCursor)
 	lastSecondaryCursorValue := opts.State.GetCursor(opts.Stream.Self(), secondaryCursor)
+	// ClickHouse may have no cursor when the initial table is empty.
+	if opts.Driver == constants.ClickHouse &&
+		lastPrimaryCursorValue == nil &&
+		secondaryCursor == "" {
+
+		quotedTable := QuoteTable(
+			opts.Stream.Namespace(),
+			opts.Stream.Name(),
+			opts.Driver,
+		)
+
+		return fmt.Sprintf(
+			"SELECT * FROM %s WHERE (1 = 1)",
+			quotedTable,
+		), nil, nil
+	}
 	// cursor values cannot contain only nil values
 	if lastPrimaryCursorValue == nil {
 		logger.Warnf("last primary cursor value is nil for stream[%s]", opts.Stream.ID())
@@ -1541,7 +1561,17 @@ func BuildIncrementalQuery(ctx context.Context, opts DriverOptions) (string, []a
 		if err != nil {
 			return "", nil, fmt.Errorf("cursor field %s not found in schema: %w", cursorField, err)
 		}
-		cursorValue, err := abstract.DecodeCursorValue(cursorField, cursorType, lastCursorValue)
+		var cursorValue any
+
+		if opts.Driver == constants.ClickHouse {
+			cursorValue, err = abstract.ReformatCursorValue(
+				cursorField, lastCursorValue, opts.Stream,
+			)
+		} else {
+			cursorValue, err = abstract.DecodeCursorValue(
+				cursorField, cursorType, lastCursorValue,
+			)
+		}
 		if err != nil {
 			return "", nil, err
 		}
@@ -1644,7 +1674,15 @@ func ThresholdFilter(ctx context.Context, opts DriverOptions) (string, []any, er
 		if err != nil {
 			return "", nil, fmt.Errorf("cursor field %s not found in schema: %w", cursorField, err)
 		}
-		cursorValue, err = abstract.DecodeCursorValue(cursorField, cursorType, cursorValue)
+		if opts.Driver == constants.ClickHouse {
+			cursorValue, err = abstract.ReformatCursorValue(
+				cursorField, cursorValue, opts.Stream,
+			)
+		} else {
+			cursorValue, err = abstract.DecodeCursorValue(
+				cursorField, cursorType, cursorValue,
+			)
+		}
 		if err != nil {
 			return "", nil, err
 		}
