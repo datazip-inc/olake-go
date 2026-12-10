@@ -98,7 +98,7 @@ func (th *TestHandler) TestMemory(t *testing.T) {
 		return
 	}
 
-	th.ExecuteQuery(ctx, t, th.TestConfig, th.Driver, testutils.Ternary(th.Toast, "memory_toast_update", "memory_update").(string))
+	th.ExecuteQuery(ctx, t, th.TestConfig, testutils.Ternary(th.Toast, "memory_toast_update", "memory_update").(string))
 	t.Run("Changes", func(t *testing.T) { th.runCappedSync(ctx, t, true, th.ChangesMemoryLimitMiB, th.ChangesGoMiB) })
 }
 

@@ -30,7 +30,94 @@ var (
 // performance.TestHandler config and the perf operations below.
 var performanceCDCStreams = []string{"tweets_cdc"}
 
-func ExecuteQuery(ctx context.Context, t *testing.T, conf *testutils.TestConfig, tableKey, operation string) {
+// ExecuteQuery runs operation on the source. A source-wide operation (the cases below) runs
+// once; any other operation is a table operation and runs on every table in conf.Tables, in key
+// order, through ExecuteTableQuery.
+func ExecuteQuery(ctx context.Context, t *testing.T, conf *testutils.TestConfig, operation string) {
+	t.Helper()
+
+	// directConnection because the replica set advertises its member as host.docker.internal,
+	// which only the driver's container resolves; the harness dials the published port directly.
+	config := conf.SourceBaseConfig
+	connStr := fmt.Sprintf(
+		"mongodb://%s:%s@%s/?authSource=%s&readPreference=%s&directConnection=true",
+		config.String("username"),
+		config.String("password"),
+		strings.Join(config.Hosts("hosts"), ","),
+		config.String("authdb"),
+		config.String("read_preference"),
+	)
+	client, err := mongo.Connect(ctx, options.Client().ApplyURI(connStr))
+	require.NoError(t, err, "failed to connect to mongodb at %s", strings.Join(config.Hosts("hosts"), ","))
+	defer func() {
+		if err := client.Disconnect(ctx); err != nil {
+			t.Logf("warning: failed to disconnect from MongoDB: %v", err)
+		}
+	}()
+	db := client.Database(config.String("database"))
+
+	switch operation {
+	case "drop-all":
+		require.NoError(t, db.Drop(ctx), "Failed to drop database")
+
+	case "setup_cdc":
+		// truncate the cdc tables
+		for _, cdcStream := range performanceCDCStreams {
+			_, err := client.Database(config.String("database")).Collection(cdcStream).DeleteMany(ctx, bson.D{})
+			require.NoError(t, err, fmt.Sprintf("failed to execute %s operation", operation), err)
+		}
+		return
+
+	case "bulk_cdc_data_insert":
+		backfillStreams := performance.GetBackfillStreamsFromCDC(performanceCDCStreams)
+		totalRows := 15000000
+
+		// TODO: insert data in batch
+		// insert the data into the cdc tables concurrently
+		err := testutils.Concurrent(ctx, performanceCDCStreams, len(performanceCDCStreams), func(ctx context.Context, cdcStream string, executionNumber int) error {
+			srcColl := client.Database(config.String("database")).Collection(backfillStreams[executionNumber])
+			destColl := client.Database(config.String("database")).Collection(cdcStream)
+
+			cursor, err := srcColl.Find(ctx, bson.D{}, options.Find().SetLimit(int64(totalRows)))
+			if err != nil {
+				return fmt.Errorf("stream: %s, error: %s", cdcStream, err)
+			}
+			defer cursor.Close(ctx)
+
+			var docs []interface{}
+			for cursor.Next(ctx) {
+				var doc bson.M
+				if err := cursor.Decode(&doc); err != nil {
+					return err
+				}
+				docs = append(docs, doc)
+			}
+			if err := cursor.Err(); err != nil {
+				return err
+			}
+			if len(docs) == 0 {
+				return nil
+			}
+			_, err = destColl.InsertMany(ctx, docs)
+			if err != nil {
+				return fmt.Errorf("stream: %s, error: %s", cdcStream, err)
+			}
+			return nil
+		})
+		require.NoError(t, err, fmt.Sprintf("failed to execute %s operation", operation), err)
+		return
+
+	default:
+		for _, tableKey := range conf.TableKeys(t) {
+			ExecuteTableQuery(ctx, t, conf, tableKey, operation)
+		}
+		return
+	}
+}
+
+// ExecuteTableQuery runs a table operation on the one table keyed by tableKey, named with
+// conf.TableName(tableKey).
+func ExecuteTableQuery(ctx context.Context, t *testing.T, conf *testutils.TestConfig, tableKey, operation string) {
 	t.Helper()
 
 	// directConnection because the replica set advertises its member as host.docker.internal,
@@ -68,9 +155,6 @@ func ExecuteQuery(ctx context.Context, t *testing.T, conf *testutils.TestConfig,
 	case "drop":
 		err := collection.Drop(ctx)
 		require.NoError(t, err, "Failed to drop collection")
-
-	case "drop-all":
-		require.NoError(t, db.Drop(ctx), "Failed to drop database")
 
 	case "clean":
 		_, err := collection.DeleteMany(ctx, bson.M{})
@@ -136,53 +220,6 @@ func ExecuteQuery(ctx context.Context, t *testing.T, conf *testutils.TestConfig,
 		filter := bson.M{"id": 1}
 		_, err := collection.DeleteOne(ctx, filter)
 		require.NoError(t, err, "Failed to delete document")
-
-	case "setup_cdc":
-		// truncate the cdc tables
-		for _, cdcStream := range performanceCDCStreams {
-			_, err := client.Database(config.String("database")).Collection(cdcStream).DeleteMany(ctx, bson.D{})
-			require.NoError(t, err, fmt.Sprintf("failed to execute %s operation", operation), err)
-		}
-		return
-
-	case "bulk_cdc_data_insert":
-		backfillStreams := performance.GetBackfillStreamsFromCDC(performanceCDCStreams)
-		totalRows := 15000000
-
-		// TODO: insert data in batch
-		// insert the data into the cdc tables concurrently
-		err := testutils.Concurrent(ctx, performanceCDCStreams, len(performanceCDCStreams), func(ctx context.Context, cdcStream string, executionNumber int) error {
-			srcColl := client.Database(config.String("database")).Collection(backfillStreams[executionNumber])
-			destColl := client.Database(config.String("database")).Collection(cdcStream)
-
-			cursor, err := srcColl.Find(ctx, bson.D{}, options.Find().SetLimit(int64(totalRows)))
-			if err != nil {
-				return fmt.Errorf("stream: %s, error: %s", cdcStream, err)
-			}
-			defer cursor.Close(ctx)
-
-			var docs []interface{}
-			for cursor.Next(ctx) {
-				var doc bson.M
-				if err := cursor.Decode(&doc); err != nil {
-					return err
-				}
-				docs = append(docs, doc)
-			}
-			if err := cursor.Err(); err != nil {
-				return err
-			}
-			if len(docs) == 0 {
-				return nil
-			}
-			_, err = destColl.InsertMany(ctx, docs)
-			if err != nil {
-				return fmt.Errorf("stream: %s, error: %s", cdcStream, err)
-			}
-			return nil
-		})
-		require.NoError(t, err, fmt.Sprintf("failed to execute %s operation", operation), err)
-		return
 	}
 }
 

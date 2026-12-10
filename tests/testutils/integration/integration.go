@@ -184,11 +184,9 @@ func (th *TestHandler) catalogTables(withSettings bool) []testutils.CatalogTable
 
 // resetTable drops, creates and seeds every table, then resets the catalog so the scenario starts fresh
 func (th *TestHandler) resetTable(ctx context.Context, t *testing.T) {
-	for _, spec := range th.tables() {
-		th.ExecuteQuery(ctx, t, th.TestConfig, spec.Key, "drop")
-		th.ExecuteQuery(ctx, t, th.TestConfig, spec.Key, "create")
-		th.ExecuteQuery(ctx, t, th.TestConfig, spec.Key, testutils.Ternary(len(th.DedupKeys) > 0, testutils.Ternary(th.UpsertAddOp != "", th.UpsertAddOp, "upsert_add"), "add").(string))
-	}
+	th.ExecuteQuery(ctx, t, th.TestConfig, "drop")
+	th.ExecuteQuery(ctx, t, th.TestConfig, "create")
+	th.ExecuteQuery(ctx, t, th.TestConfig, testutils.Ternary(len(th.DedupKeys) > 0, testutils.Ternary(th.UpsertAddOp != "", th.UpsertAddOp, "upsert_add"), "add").(string))
 	th.resetCatalog(t)
 }
 
@@ -270,9 +268,7 @@ func (th *TestHandler) runSyncAndVerify(
 ) error {
 	active := scenario.active()
 	if useState && operation != "" {
-		for _, spec := range active {
-			th.ExecuteQuery(ctx, t, th.TestConfig, spec.Key, operation)
-		}
+		th.ExecuteQuery(ctx, t, th.TestConfig, operation)
 	}
 	if err := testutils.RunSync(ctx, t, th.TestConfig, th.destinationFile(destinationType), useState); err != nil {
 		scenario.syncFailed = true
@@ -280,18 +276,11 @@ func (th *TestHandler) runSyncAndVerify(
 	}
 	t.Logf("Sync successful for %s driver", th.Driver)
 
-	single := len(th.tables()) == 1
+	// Each table is verified in its own subtest, so a failed table is marked and the others are
+	// still verified; later cases skip a marked table (see scenarioState.active).
 	for _, spec := range active {
 		verify := func(t *testing.T) {
 			th.verifyTable(t, spec, th.TableName(spec.Key), destinationType, operation, opSymbol, expected[spec.Key], isCDC)
-		}
-		if single {
-			// Inline, so the subtest names of a single-table suite stay as they were. A failed
-			// verify ends this goroutine before the mark below is cleared.
-			scenario.failed[spec.Key] = true
-			verify(t)
-			delete(scenario.failed, spec.Key)
-			continue
 		}
 		if !t.Run(testutils.Combine("table", spec.Key), verify) {
 			scenario.failed[spec.Key] = true

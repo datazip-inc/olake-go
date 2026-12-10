@@ -137,13 +137,13 @@ func prepareSourceTable(
 
 	// Dropped when the side finishes all its cases; t.Context() is already canceled by then.
 	if !testutils.KeepTestData() {
-		t.Cleanup(func() { cfg.ExecuteQuery(context.Background(), t, cfg, cfg.Driver, "drop") })
+		t.Cleanup(func() { cfg.ExecuteQuery(context.Background(), t, cfg, "drop") })
 	}
 
 	// Seed the source: the same reset every TestSync scenario starts from.
-	cfg.ExecuteQuery(ctx, t, cfg, cfg.Driver, "drop")
-	cfg.ExecuteQuery(ctx, t, cfg, cfg.Driver, "create")
-	cfg.ExecuteQuery(ctx, t, cfg, cfg.Driver, "add")
+	cfg.ExecuteQuery(ctx, t, cfg, "drop")
+	cfg.ExecuteQuery(ctx, t, cfg, "create")
+	cfg.ExecuteQuery(ctx, t, cfg, "add")
 
 	discoverCatalog(t, cfg)
 
@@ -308,18 +308,18 @@ func runSync(
 	ctx := t.Context()
 
 	if syncCase.operation == "update" && !cfg.SkipSchemaEvolution {
-		// cfg.Driver is used as a table key here, not as the driver: it is the key of the suite's
-		// default (first) table, which the harness requires to be the driver's name.
-		cfg.ExecuteQuery(ctx, t, cfg, cfg.Driver, "evolve-schema")
+		cfg.ExecuteQuery(ctx, t, cfg, "evolve-schema")
 	}
 	if syncCase.useState && syncCase.operation != "" {
-		cfg.ExecuteQuery(ctx, t, cfg, cfg.Driver, syncCase.operation)
+		cfg.ExecuteQuery(ctx, t, cfg, syncCase.operation)
 	}
 
 	// Successive syncs write the same parquet column with different types, which Spark refuses
 	// to read together (CANNOT_MERGE_SCHEMAS; F2 in docs/backward-compatibility.md) -- so a
 	// parquet sync mode holds, and compares, only its last case's files.
 	if group.destination == "parquet" {
+		// cfg.Driver is used as a table key here, not as the driver: it is the key of the suite's
+		// default (first) table, which the harness requires to be the driver's name.
 		require.NoErrorf(t, testutils.DeleteParquetFiles(t, cfg.DestinationDB, cfg.TableName(cfg.Driver)), "failed to clear parquet files before %q", syncCase.operation)
 	}
 

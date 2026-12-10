@@ -46,7 +46,66 @@ func execCDCMetadata(ctx context.Context, t *testing.T, db *sqlx.DB, query strin
 	return err
 }
 
-func ExecuteQuery(ctx context.Context, t *testing.T, conf *testutils.TestConfig, tableKey, operation string) {
+// ExecuteQuery runs operation on the source. A source-wide operation (the cases below) runs
+// once; any other operation is a table operation and runs on every table in conf.Tables, in key
+// order, through ExecuteTableQuery.
+func ExecuteQuery(ctx context.Context, t *testing.T, conf *testutils.TestConfig, operation string) {
+	t.Helper()
+
+	config := conf.SourceBaseConfig
+	dbName := config.String("database")
+	ensureSuiteDatabase(ctx, t, config, dbName)
+	connStr := fmt.Sprintf("sqlserver://%s:%s@%s:%d?database=%s&encrypt=disable",
+		config.String("username"),
+		config.String("password"),
+		config.Host("host"),
+		config.Int("port"),
+		dbName,
+	)
+	db, err := sqlx.ConnectContext(ctx, "sqlserver", connStr)
+	require.NoError(t, err, "failed to connect to mssql")
+	defer func() {
+		require.NoError(t, db.Close())
+	}()
+
+	switch operation {
+	case "drop-all":
+		require.NoError(t, execCDCMetadata(ctx, t, db, `
+			DECLARE @schema SYSNAME, @table SYSNAME, @capture SYSNAME, @drop NVARCHAR(MAX);
+			DECLARE tables CURSOR LOCAL FAST_FORWARD FOR
+				SELECT TABLE_SCHEMA, TABLE_NAME FROM INFORMATION_SCHEMA.TABLES
+				WHERE TABLE_TYPE = 'BASE TABLE'
+				AND TABLE_SCHEMA NOT IN ('INFORMATION_SCHEMA', 'sys', 'cdc')
+				AND NOT (TABLE_SCHEMA = 'dbo' AND TABLE_NAME = 'systranschemas');
+			OPEN tables;
+			FETCH NEXT FROM tables INTO @schema, @table;
+			WHILE @@FETCH_STATUS = 0
+			BEGIN
+				SET @capture = NULL;
+				IF OBJECT_ID('cdc.change_tables') IS NOT NULL
+					SELECT @capture = capture_instance FROM cdc.change_tables
+					WHERE source_object_id = OBJECT_ID(QUOTENAME(@schema) + '.' + QUOTENAME(@table));
+				IF @capture IS NOT NULL
+					EXEC sys.sp_cdc_disable_table
+						@source_schema = @schema, @source_name = @table, @capture_instance = @capture;
+				SET @drop = N'DROP TABLE ' + QUOTENAME(@schema) + N'.' + QUOTENAME(@table);
+				EXEC sys.sp_executesql @drop;
+				FETCH NEXT FROM tables INTO @schema, @table;
+			END
+			CLOSE tables;
+			DEALLOCATE tables;`), "failed to drop all tables")
+
+	default:
+		for _, tableKey := range conf.TableKeys(t) {
+			ExecuteTableQuery(ctx, t, conf, tableKey, operation)
+		}
+		return
+	}
+}
+
+// ExecuteTableQuery runs a table operation on the one table keyed by tableKey, named with
+// conf.TableName(tableKey).
+func ExecuteTableQuery(ctx context.Context, t *testing.T, conf *testutils.TestConfig, tableKey, operation string) {
 	t.Helper()
 
 	// The suite picks the database, not just the table: separate tables still race on DDL like
@@ -202,32 +261,6 @@ func ExecuteQuery(ctx context.Context, t *testing.T, conf *testutils.TestConfig,
 
 		// Wait until current_max_lsn >= start_lsn of the capture instance so CDC is ready for sync
 		verifyCDCEnabled(ctx, t, db, captureInstance)
-
-	case "drop-all":
-		require.NoError(t, execCDCMetadata(ctx, t, db, `
-			DECLARE @schema SYSNAME, @table SYSNAME, @capture SYSNAME, @drop NVARCHAR(MAX);
-			DECLARE tables CURSOR LOCAL FAST_FORWARD FOR
-				SELECT TABLE_SCHEMA, TABLE_NAME FROM INFORMATION_SCHEMA.TABLES
-				WHERE TABLE_TYPE = 'BASE TABLE'
-				AND TABLE_SCHEMA NOT IN ('INFORMATION_SCHEMA', 'sys', 'cdc')
-				AND NOT (TABLE_SCHEMA = 'dbo' AND TABLE_NAME = 'systranschemas');
-			OPEN tables;
-			FETCH NEXT FROM tables INTO @schema, @table;
-			WHILE @@FETCH_STATUS = 0
-			BEGIN
-				SET @capture = NULL;
-				IF OBJECT_ID('cdc.change_tables') IS NOT NULL
-					SELECT @capture = capture_instance FROM cdc.change_tables
-					WHERE source_object_id = OBJECT_ID(QUOTENAME(@schema) + '.' + QUOTENAME(@table));
-				IF @capture IS NOT NULL
-					EXEC sys.sp_cdc_disable_table
-						@source_schema = @schema, @source_name = @table, @capture_instance = @capture;
-				SET @drop = N'DROP TABLE ' + QUOTENAME(@schema) + N'.' + QUOTENAME(@table);
-				EXEC sys.sp_executesql @drop;
-				FETCH NEXT FROM tables INTO @schema, @table;
-			END
-			CLOSE tables;
-			DEALLOCATE tables;`), "failed to drop all tables")
 
 	case "drop":
 		// Disable CDC before dropping table to ensure capture instance is cleaned up

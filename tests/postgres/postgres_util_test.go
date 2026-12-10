@@ -64,10 +64,127 @@ func connectSource(ctx context.Context, t *testing.T, conf *testutils.TestConfig
 	return db
 }
 
-func ExecuteQuery(ctx context.Context, t *testing.T, conf *testutils.TestConfig, tableKey, operation string) {
+// ExecuteQuery runs operation on the source. A source-wide operation (the cases below) runs
+// once; any other operation is a table operation and runs on every table in conf.Tables, in key
+// order, through ExecuteTableQuery.
+func ExecuteQuery(ctx context.Context, t *testing.T, conf *testutils.TestConfig, operation string) {
 	t.Helper()
 
-	config := conf.SourceBaseConfig
+	db := connectSource(ctx, t, conf)
+	defer func() {
+		require.NoError(t, db.Close(), "failed to close postgres connection")
+	}()
+	replicationSlot := conf.SourceBaseConfig.Sub("update_method").String("replication_slot")
+	var query string
+
+	switch operation {
+	case "drop-all":
+		query = `
+			DO $$
+			DECLARE r record;
+			BEGIN
+				FOR r IN
+					SELECT n.nspname, c.relname, c.relkind
+					FROM pg_class c
+					JOIN pg_namespace n ON c.relnamespace = n.oid
+					WHERE c.relkind IN ('r', 'm', 't', 'f', 'p')
+					AND n.nspname NOT LIKE 'pg_%'
+					AND n.nspname != 'information_schema'
+				LOOP
+					EXECUTE format('DROP %s IF EXISTS %I.%I CASCADE',
+						CASE r.relkind
+							WHEN 'm' THEN 'MATERIALIZED VIEW'
+							WHEN 'f' THEN 'FOREIGN TABLE'
+							ELSE 'TABLE'
+						END, r.nspname, r.relname);
+				END LOOP;
+			END $$`
+
+	case "reset_cdc_config":
+		dropQuery := fmt.Sprintf(`SELECT pg_drop_replication_slot('%s')
+						WHERE EXISTS (SELECT 1 FROM pg_replication_slots WHERE slot_name = '%s');`, replicationSlot, replicationSlot)
+		_, err := db.ExecContext(ctx, dropQuery)
+		require.NoError(t, err, fmt.Sprintf("failed to execute %s operation", operation), err)
+
+		createQuery := fmt.Sprintf(`SELECT pg_create_logical_replication_slot('%s', 'pgoutput');`, replicationSlot)
+		_, err = db.ExecContext(ctx, createQuery)
+		require.NoError(t, err, fmt.Sprintf("failed to execute %s operation", operation), err)
+
+		_, err = db.ExecContext(ctx, fmt.Sprintf("DROP PUBLICATION IF EXISTS %s;", cdcPublicationName))
+		require.NoError(t, err, fmt.Sprintf("failed to drop publication %s", cdcPublicationName))
+
+		_, err = db.ExecContext(ctx, fmt.Sprintf("CREATE PUBLICATION %s FOR ALL TABLES;", cdcPublicationName))
+		require.NoError(t, err, fmt.Sprintf("failed to create publication %s", cdcPublicationName))
+		return
+
+	case "setup_cdc":
+		for _, cdcStream := range performanceCDCStreams {
+			_, err := db.ExecContext(ctx, fmt.Sprintf("TRUNCATE TABLE %s", cdcStream))
+			require.NoError(t, err, fmt.Sprintf("failed to execute %s operation", operation), err)
+		}
+		return
+
+	case "bulk_cdc_data_insert":
+		// insert records in batches
+		batchSize := 300_000
+		totalRows := 15_000_000
+		backfillStreams := performance.GetBackfillStreamsFromCDC(performanceCDCStreams)
+
+		err := testutils.Concurrent(ctx, performanceCDCStreams, len(performanceCDCStreams), func(ctx context.Context, cdcStream string, executionNumber int) error {
+			for offset := 0; offset < totalRows; offset += batchSize {
+				query := fmt.Sprintf(
+					`INSERT INTO %s
+					 SELECT * FROM %s
+					 ORDER BY id
+					 LIMIT %d OFFSET %d`,
+					cdcStream, backfillStreams[executionNumber], batchSize, offset,
+				)
+				if _, err := db.ExecContext(ctx, query); err != nil {
+					return fmt.Errorf("stream: %s, offset: %d, error: %s", cdcStream, offset, err)
+				}
+			}
+			return nil
+		})
+		require.NoError(t, err, fmt.Sprintf("failed to execute %s operation", operation), err)
+		return
+
+	case "create-slot":
+		_, _ = db.ExecContext(ctx, fmt.Sprintf(`SELECT pg_drop_replication_slot(slot_name) FROM pg_replication_slots WHERE slot_name = '%s' AND NOT active`, replicationSlot))
+		query = fmt.Sprintf(`SELECT pg_create_logical_replication_slot('%s', 'pgoutput')`, replicationSlot)
+
+	case "release-wal":
+		// The postgres compose stack's olake_slot, which no test reads, keeps all WAL: move it to the end so the seeds' WAL
+		// is freed. A logical slot frees WAL only up to a point the previous advance found, so it is advanced twice,
+		// after a CHECKPOINT that writes such a point; the last CHECKPOINT removes the freed WAL.
+		query = `CHECKPOINT;
+			SELECT pg_replication_slot_advance(slot_name, pg_current_wal_lsn()) FROM pg_replication_slots
+			WHERE slot_name = 'olake_slot' AND NOT active;
+			CHECKPOINT;
+			SELECT pg_replication_slot_advance(slot_name, pg_current_wal_lsn()) FROM pg_replication_slots
+			WHERE slot_name = 'olake_slot' AND NOT active;
+			CHECKPOINT`
+
+	case "drop-slot":
+		// Asserted like every other op: the NOT-active guard makes "nothing to drop" a no-op,
+		// so an error here means the cleanup itself is broken.
+		query = fmt.Sprintf(`SELECT pg_drop_replication_slot(slot_name) FROM pg_replication_slots WHERE slot_name = '%s' AND NOT active`, replicationSlot)
+
+	default:
+		for _, tableKey := range conf.TableKeys(t) {
+			ExecuteTableQuery(ctx, t, conf, tableKey, operation)
+		}
+		return
+	}
+
+	_, err := db.ExecContext(ctx, query)
+	require.NoError(t, err, "Failed to execute %s operation", operation)
+}
+
+// ExecuteTableQuery runs a table operation on the one table keyed by tableKey, named with
+// conf.TableName(tableKey).
+func ExecuteTableQuery(ctx context.Context, t *testing.T, conf *testutils.TestConfig, tableKey, operation string) {
+	t.Helper()
+
 	db := connectSource(ctx, t, conf)
 	defer func() {
 		require.NoError(t, db.Close(), "failed to close postgres connection")
@@ -75,7 +192,6 @@ func ExecuteQuery(ctx context.Context, t *testing.T, conf *testutils.TestConfig,
 
 	// integration test uses only one stream for testing
 	integrationTestTable := conf.TableName(tableKey)
-	replicationSlot := config.Sub("update_method").String("replication_slot")
 	var query string
 
 	switch operation {
@@ -183,28 +299,6 @@ func ExecuteQuery(ctx context.Context, t *testing.T, conf *testutils.TestConfig,
 	case "drop":
 		query = fmt.Sprintf("DROP TABLE IF EXISTS %s", integrationTestTable)
 
-	case "drop-all":
-		query = `
-			DO $$
-			DECLARE r record;
-			BEGIN
-				FOR r IN
-					SELECT n.nspname, c.relname, c.relkind
-					FROM pg_class c
-					JOIN pg_namespace n ON c.relnamespace = n.oid
-					WHERE c.relkind IN ('r', 'm', 't', 'f', 'p')
-					AND n.nspname NOT LIKE 'pg_%'
-					AND n.nspname != 'information_schema'
-				LOOP
-					EXECUTE format('DROP %s IF EXISTS %I.%I CASCADE',
-						CASE r.relkind
-							WHEN 'm' THEN 'MATERIALIZED VIEW'
-							WHEN 'f' THEN 'FOREIGN TABLE'
-							ELSE 'TABLE'
-						END, r.nspname, r.relname);
-				END LOOP;
-			END $$`
-
 	case "clean":
 		query = fmt.Sprintf("DELETE FROM %s", integrationTestTable)
 
@@ -247,54 +341,6 @@ func ExecuteQuery(ctx context.Context, t *testing.T, conf *testutils.TestConfig,
 
 	case "delete":
 		query = fmt.Sprintf("DELETE FROM %s WHERE col_bigserial = 1", integrationTestTable)
-
-	case "reset_cdc_config":
-		dropQuery := fmt.Sprintf(`SELECT pg_drop_replication_slot('%s')
-						WHERE EXISTS (SELECT 1 FROM pg_replication_slots WHERE slot_name = '%s');`, replicationSlot, replicationSlot)
-		_, err := db.ExecContext(ctx, dropQuery)
-		require.NoError(t, err, fmt.Sprintf("failed to execute %s operation", operation), err)
-
-		createQuery := fmt.Sprintf(`SELECT pg_create_logical_replication_slot('%s', 'pgoutput');`, replicationSlot)
-		_, err = db.ExecContext(ctx, createQuery)
-		require.NoError(t, err, fmt.Sprintf("failed to execute %s operation", operation), err)
-
-		_, err = db.ExecContext(ctx, fmt.Sprintf("DROP PUBLICATION IF EXISTS %s;", cdcPublicationName))
-		require.NoError(t, err, fmt.Sprintf("failed to drop publication %s", cdcPublicationName))
-
-		_, err = db.ExecContext(ctx, fmt.Sprintf("CREATE PUBLICATION %s FOR ALL TABLES;", cdcPublicationName))
-		require.NoError(t, err, fmt.Sprintf("failed to create publication %s", cdcPublicationName))
-		return
-
-	case "setup_cdc":
-		for _, cdcStream := range performanceCDCStreams {
-			_, err := db.ExecContext(ctx, fmt.Sprintf("TRUNCATE TABLE %s", cdcStream))
-			require.NoError(t, err, fmt.Sprintf("failed to execute %s operation", operation), err)
-		}
-		return
-
-	case "bulk_cdc_data_insert":
-		// insert records in batches
-		batchSize := 300_000
-		totalRows := 15_000_000
-		backfillStreams := performance.GetBackfillStreamsFromCDC(performanceCDCStreams)
-
-		err := testutils.Concurrent(ctx, performanceCDCStreams, len(performanceCDCStreams), func(ctx context.Context, cdcStream string, executionNumber int) error {
-			for offset := 0; offset < totalRows; offset += batchSize {
-				query := fmt.Sprintf(
-					`INSERT INTO %s
-					 SELECT * FROM %s
-					 ORDER BY id
-					 LIMIT %d OFFSET %d`,
-					cdcStream, backfillStreams[executionNumber], batchSize, offset,
-				)
-				if _, err := db.ExecContext(ctx, query); err != nil {
-					return fmt.Errorf("stream: %s, offset: %d, error: %s", cdcStream, offset, err)
-				}
-			}
-			return nil
-		})
-		require.NoError(t, err, fmt.Sprintf("failed to execute %s operation", operation), err)
-		return
 
 	case "evolve-schema":
 		// col_decimal widens its precision, which iceberg promotes in place, its identity partitions included
@@ -346,27 +392,6 @@ func ExecuteQuery(ctx context.Context, t *testing.T, conf *testutils.TestConfig,
 
 	case "memory_toast_update":
 		query = fmt.Sprintf("UPDATE %s SET col_ts = now()", integrationTestTable)
-
-	case "create-slot":
-		_, _ = db.ExecContext(ctx, fmt.Sprintf(`SELECT pg_drop_replication_slot(slot_name) FROM pg_replication_slots WHERE slot_name = '%s' AND NOT active`, replicationSlot))
-		query = fmt.Sprintf(`SELECT pg_create_logical_replication_slot('%s', 'pgoutput')`, replicationSlot)
-
-	case "release-wal":
-		// The postgres compose stack's olake_slot, which no test reads, keeps all WAL: move it to the end so the seeds' WAL
-		// is freed. A logical slot frees WAL only up to a point the previous advance found, so it is advanced twice,
-		// after a CHECKPOINT that writes such a point; the last CHECKPOINT removes the freed WAL.
-		query = `CHECKPOINT;
-			SELECT pg_replication_slot_advance(slot_name, pg_current_wal_lsn()) FROM pg_replication_slots
-			WHERE slot_name = 'olake_slot' AND NOT active;
-			CHECKPOINT;
-			SELECT pg_replication_slot_advance(slot_name, pg_current_wal_lsn()) FROM pg_replication_slots
-			WHERE slot_name = 'olake_slot' AND NOT active;
-			CHECKPOINT`
-
-	case "drop-slot":
-		// Asserted like every other op: the NOT-active guard makes "nothing to drop" a no-op,
-		// so an error here means the cleanup itself is broken.
-		query = fmt.Sprintf(`SELECT pg_drop_replication_slot(slot_name) FROM pg_replication_slots WHERE slot_name = '%s' AND NOT active`, replicationSlot)
 
 	default:
 		t.Fatalf("Unsupported operation: %s", operation)

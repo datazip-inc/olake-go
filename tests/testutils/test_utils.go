@@ -24,12 +24,12 @@ const (
 	KeepTestDataEnvVar = "OLAKE_TEST_KEEP_DATA"
 )
 
-// ExecuteQueryFn drives the driver's source: the suites call it with the key of the table to act on
-// and an operation name, and the driver's own implementation knows what that means for its source.
-// The driver names the table with cfg.TableName(tableKey). A driver that needs more of the table
-// (MySQL's PrimaryKey) reads cfg.Tables[tableKey], which is nil outside the integration suites and
-// the compatibility suite.
-type ExecuteQueryFn func(ctx context.Context, t *testing.T, cfg *TestConfig, tableKey, operation string)
+// ExecuteQueryFn drives the driver's source: the suites call it with an operation name, and the
+// driver's own implementation knows what that means for its source. A source-wide operation (such
+// as "drop-all") runs once; a table operation (such as "create" or "add") runs on every table in
+// cfg.Tables, in key order (see TableKeys), named with cfg.TableName(tableKey). A driver that needs
+// more of a table (MySQL's PrimaryKey) reads cfg.Tables[tableKey].
+type ExecuteQueryFn func(ctx context.Context, t *testing.T, cfg *TestConfig, operation string)
 
 // TableSpec is one source table of a suite: its key, the data a verify expects of it, and its
 // stream settings. The suites hold them in TestConfig.Tables, keyed by table key.
@@ -40,8 +40,8 @@ type TableSpec struct {
 	//
 	// The default (first) table is keyed by the driver's name, so shared harness code that means that
 	// table writes cfg.Driver (or th.Driver) where a table key goes, for example cfg.Tables[cfg.Driver]
-	// or ExecuteQuery(..., th.Driver, ...). There it is a table key, not the driver. Driver tests use
-	// their <driver>DefaultTableKey constant instead.
+	// or cfg.TableName(cfg.Driver). There it is a table key, not the driver. Driver tests use their
+	// <driver>DefaultTableKey constant instead.
 	Key                              string
 	ExpectedData                     map[string]interface{}
 	ExpectedUpdatedData              map[string]interface{}
@@ -107,9 +107,10 @@ type TestConfig struct {
 	// rather than per test.
 	Namespace    string
 	ExecuteQuery ExecuteQueryFn `json:"-"`
-	// Tables are the tables the integration suites drive, keyed by table key, named after the driver for
-	// a single-table suite. They run in key order. integration.NewHandler sets them; the other suites
-	// (compatibility, memory, performance) leave them nil and hold their one TableSpec themselves.
+	// Tables are the tables the suite drives, keyed by table key; the default (first) table is keyed by
+	// the driver's name. A table operation of ExecuteQuery runs on all of them, in key order. Every suite
+	// sets them: integration.NewHandler, the compatibility suite for each side, and the driver tests for
+	// memory, performance and their own suites.
 	Tables map[string]*TableSpec `json:"-"`
 }
 
@@ -232,10 +233,21 @@ func (c *TestConfig) resolveImage(t *testing.T) error {
 
 func (c *TestConfig) addTimingLogsMiddleware() {
 	executeFunc := c.ExecuteQuery
-	c.ExecuteQuery = func(ctx context.Context, t *testing.T, cfg *TestConfig, tableKey, operation string) {
-		defer TrackPhaseTiming(t, c.Driver, fmt.Sprintf("query %q of %s", operation, tableKey))()
-		executeFunc(ctx, t, cfg, tableKey, operation)
+	c.ExecuteQuery = func(ctx context.Context, t *testing.T, cfg *TestConfig, operation string) {
+		defer TrackPhaseTiming(t, c.Driver, fmt.Sprintf("query %q", operation))()
+		executeFunc(ctx, t, cfg, operation)
 	}
+}
+
+// TableKeys are the keys of the config's tables in key order: the tables a table operation of
+// ExecuteQuery runs on. It fails the test when the config has no tables, so a table operation can
+// never quietly run on none; every suite gives its config at least its default table.
+func (c *TestConfig) TableKeys(t *testing.T) []string {
+	t.Helper()
+	if len(c.Tables) == 0 {
+		t.Fatalf("the %s config has no tables: set cfg.Tables (at least the default table) before a table operation", c.Driver)
+	}
+	return slices.Sorted(maps.Keys(c.Tables))
 }
 
 // SetExecuteQuery replaces the config's query function, timed like the one NewTestConfig was

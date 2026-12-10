@@ -201,7 +201,7 @@ func binaryCursorOlakeID(n int) string {
 }
 
 // seedPrimaryKey is the column the suite keys its table on: the table's PrimaryKey, else id. The
-// table is looked up in conf.Tables, which only the integration and compatibility suites set.
+// table is looked up in conf.Tables, which every suite sets.
 func seedPrimaryKey(conf *testutils.TestConfig, tableKey string) string {
 	if spec := conf.Tables[tableKey]; spec != nil && spec.PrimaryKey != "" {
 		return spec.PrimaryKey
@@ -273,14 +273,12 @@ func sourceConnString(conf *testutils.TestConfig) string {
 		config.String("database"))
 }
 
-// ExecuteQuery executes MySQL queries for testing based on the operation type. Columns named in
-// conf.SeedExcludedColumns are left out of the seed DDL and DML entirely.
-func ExecuteQuery(ctx context.Context, t *testing.T, conf *testutils.TestConfig, tableKey, operation string) {
+// ExecuteQuery runs operation on the source. A source-wide operation (the cases below, which
+// include the DDL and deletion-vector suites' operations on their own fixed tables) runs once; any
+// other operation is a table operation and runs on every table in conf.Tables, in key order,
+// through ExecuteTableQuery.
+func ExecuteQuery(ctx context.Context, t *testing.T, conf *testutils.TestConfig, operation string) {
 	t.Helper()
-
-	excludedColumns := conf.SeedExcludedColumns
-	seedCols := filterSeedColumns(t, excludedColumns)
-	seedKey := seedPrimaryKey(conf, tableKey)
 
 	database := conf.SourceBaseConfig.String("database")
 	connStr := sourceConnString(conf)
@@ -289,43 +287,13 @@ func ExecuteQuery(ctx context.Context, t *testing.T, conf *testutils.TestConfig,
 	defer func() {
 		require.NoError(t, db.Close())
 	}()
-
-	// integration test uses only one stream for testing
-	integrationTestTable := conf.TableName(tableKey)
 	var query string
 
 	switch operation {
-	case "create":
-		query = createTableQuery(integrationTestTable, seedCols, seedKey)
-
-	case "drop":
-		query = fmt.Sprintf("DROP TABLE IF EXISTS %s", integrationTestTable)
-
 	case "drop-all":
 		_, err = db.ExecContext(ctx, fmt.Sprintf("DROP DATABASE IF EXISTS `%s`", database))
 		require.NoError(t, err, "failed to drop database %s", database)
 		query = fmt.Sprintf("CREATE DATABASE `%s`", database)
-
-	case "clean":
-		query = fmt.Sprintf("DELETE FROM %s", integrationTestTable)
-
-	case "add":
-		insertTestData(ctx, t, db, integrationTestTable, excludedColumns, "'varchar_val'")
-		return // Early return since we handle all inserts in the helper function
-
-	case "insert":
-		insertCDCRows(ctx, t, db, integrationTestTable, seedCols, "'varchar_val'")
-		return
-
-	case "insert_2pc":
-		query = insertRowQuery(integrationTestTable, seedCols, false,
-			map[string]string{"id": "7", "id_cursor": "7", "id_cursor_binary": binaryCursor(7), "id_cursor_decimal": "7"})
-
-	case "update":
-		query = updateRowQuery(integrationTestTable, seedCols, seedKey, map[string]string{"name_varchar": "'updated varchar'"})
-
-	case "delete":
-		query = fmt.Sprintf("DELETE FROM %s WHERE id = 1", integrationTestTable)
 
 	case "setup_cdc":
 		backfillStreams := performance.GetBackfillStreamsFromCDC(performanceCDCStreams)
@@ -360,10 +328,6 @@ func ExecuteQuery(ctx context.Context, t *testing.T, conf *testutils.TestConfig,
 		})
 		require.NoError(t, err, fmt.Sprintf("failed to execute %s operation", operation), err)
 		return
-
-	case "evolve-schema":
-		// price_decimal widens its precision, which iceberg promotes in place, its identity partitions included
-		query = fmt.Sprintf("ALTER TABLE %s MODIFY COLUMN id_int BIGINT, MODIFY COLUMN price_float DOUBLE, MODIFY COLUMN price_decimal DECIMAL(20,4), ADD COLUMN includedColumn INT;", integrationTestTable)
 
 	case "ddl-create", "ddl-drop":
 		for _, table := range ddlTables {
@@ -541,6 +505,70 @@ func ExecuteQuery(ctx context.Context, t *testing.T, conf *testutils.TestConfig,
 
 	case "dv-part-delete-id3":
 		query = fmt.Sprintf("DELETE FROM %s WHERE id = 3", integration.DVPartTable)
+
+	default:
+		for _, tableKey := range conf.TableKeys(t) {
+			ExecuteTableQuery(ctx, t, conf, tableKey, operation)
+		}
+		return
+	}
+
+	_, err = db.ExecContext(ctx, query)
+	require.NoError(t, err, "Failed to execute %s operation", operation)
+}
+
+// ExecuteTableQuery runs a table operation on the one table keyed by tableKey, named with
+// conf.TableName(tableKey).
+// Columns named in conf.SeedExcludedColumns are left out of the seed DDL and DML entirely.
+func ExecuteTableQuery(ctx context.Context, t *testing.T, conf *testutils.TestConfig, tableKey, operation string) {
+	t.Helper()
+
+	excludedColumns := conf.SeedExcludedColumns
+	seedCols := filterSeedColumns(t, excludedColumns)
+	seedKey := seedPrimaryKey(conf, tableKey)
+
+	connStr := sourceConnString(conf)
+	db, err := sqlx.ConnectContext(ctx, "mysql", connStr)
+	require.NoError(t, err, "failed to connect to  mysql")
+	defer func() {
+		require.NoError(t, db.Close())
+	}()
+
+	// integration test uses only one stream for testing
+	integrationTestTable := conf.TableName(tableKey)
+	var query string
+
+	switch operation {
+	case "create":
+		query = createTableQuery(integrationTestTable, seedCols, seedKey)
+
+	case "drop":
+		query = fmt.Sprintf("DROP TABLE IF EXISTS %s", integrationTestTable)
+
+	case "clean":
+		query = fmt.Sprintf("DELETE FROM %s", integrationTestTable)
+
+	case "add":
+		insertTestData(ctx, t, db, integrationTestTable, excludedColumns, "'varchar_val'")
+		return // Early return since we handle all inserts in the helper function
+
+	case "insert":
+		insertCDCRows(ctx, t, db, integrationTestTable, seedCols, "'varchar_val'")
+		return
+
+	case "insert_2pc":
+		query = insertRowQuery(integrationTestTable, seedCols, false,
+			map[string]string{"id": "7", "id_cursor": "7", "id_cursor_binary": binaryCursor(7), "id_cursor_decimal": "7"})
+
+	case "update":
+		query = updateRowQuery(integrationTestTable, seedCols, seedKey, map[string]string{"name_varchar": "'updated varchar'"})
+
+	case "delete":
+		query = fmt.Sprintf("DELETE FROM %s WHERE id = 1", integrationTestTable)
+
+	case "evolve-schema":
+		// price_decimal widens its precision, which iceberg promotes in place, its identity partitions included
+		query = fmt.Sprintf("ALTER TABLE %s MODIFY COLUMN id_int BIGINT, MODIFY COLUMN price_float DOUBLE, MODIFY COLUMN price_decimal DECIMAL(20,4), ADD COLUMN includedColumn INT;", integrationTestTable)
 
 	default:
 		t.Fatalf("Unsupported operation: %s", operation)

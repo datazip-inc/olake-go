@@ -157,7 +157,7 @@ func TestMSSQLDecimalSync(t *testing.T) {
 			tc.configure(cfg)
 			cfg.TestCommonSync(t)
 			if !testutils.KeepTestData() {
-				cfg.ExecuteQuery(t.Context(), t, cfg.TestConfig, mssqlDefaultTableKey, "drop")
+				cfg.ExecuteQuery(t.Context(), t, cfg.TestConfig, "drop")
 			}
 		})
 	}
@@ -178,9 +178,10 @@ func TestMSSQLCompatibility(t *testing.T) {
 	t.Parallel()
 
 	testHandler := &compatibility.TestHandler{
-		StreamSettings: mssqlStreamSettings(),
 		NewConfig: func(t *testing.T, version string) *testutils.TestConfig {
-			return mssqlTestConfig(t, testutils.WithDriverVersion(version))
+			cfg := mssqlTestConfig(t, testutils.WithDriverVersion(version))
+			cfg.Tables = map[string]*testutils.TableSpec{mssqlDefaultTableKey: {StreamSettings: mssqlStreamSettings()}}
+			return cfg
 		},
 		DestinationSchema: MSSQLToDestinationSchema,
 		CDCColumnsSchema:  ExpectedMSSQLDefaultCDCColumnsSchema,

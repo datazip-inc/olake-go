@@ -101,6 +101,8 @@ func TestMongodb2PC(t *testing.T) {
 func TestMongodbPerformance(t *testing.T) {
 	cfg, err := testutils.NewTestConfig(t, constants.MongoDB, "twitter_data", ExecuteQuery)
 	require.NoError(t, err, "failed to build the test config")
+	// the default table, so the config lists its tables like every other suite
+	cfg.Tables = map[string]*testutils.TableSpec{mongodbDefaultTableKey: {}}
 
 	perf := &performance.TestHandler{
 		TestConfig:      cfg,
@@ -117,9 +119,10 @@ func TestMongodbPerformance(t *testing.T) {
 func TestMongodbCompatibility(t *testing.T) {
 	t.Parallel()
 	testHandler := &compatibility.TestHandler{
-		StreamSettings: mongodbStreamSettings(),
 		NewConfig: func(t *testing.T, version string) *testutils.TestConfig {
-			return mongodbTestConfig(t, testutils.WithDriverVersion(version))
+			cfg := mongodbTestConfig(t, testutils.WithDriverVersion(version))
+			cfg.Tables = map[string]*testutils.TableSpec{mongodbDefaultTableKey: {StreamSettings: mongodbStreamSettings()}}
+			return cfg
 		},
 		DestinationSchema: MongoToDestinationSchema,
 		ColumnTypes:       seedColumnTypes(),

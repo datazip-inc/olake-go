@@ -59,9 +59,7 @@ func (th *TestHandler) TestSync(t *testing.T) {
 		t.Logf("keeping %s source data for Sync as (%s) is set", th.Driver, testutils.KeepTestDataEnvVar)
 		return
 	}
-	for _, spec := range th.tables() {
-		th.ExecuteQuery(ctx, t, th.TestConfig, spec.Key, "drop")
-	}
+	th.ExecuteQuery(ctx, t, th.TestConfig, "drop")
 	t.Logf("%s sync test cleanup", th.Driver)
 }
 
@@ -73,12 +71,10 @@ func (th *TestHandler) TestCommonSync(t *testing.T) {
 
 	// 1. Query on test table; drop first so an aborted run's leftovers cannot survive
 	// the CREATE IF NOT EXISTS
-	for _, spec := range th.tables() {
-		th.ExecuteQuery(ctx, t, th.TestConfig, spec.Key, "drop")
-		th.ExecuteQuery(ctx, t, th.TestConfig, spec.Key, "create")
-		th.ExecuteQuery(ctx, t, th.TestConfig, spec.Key, "clean")
-		th.ExecuteQuery(ctx, t, th.TestConfig, spec.Key, testutils.Ternary(len(th.DedupKeys) > 0, testutils.Ternary(th.UpsertAddOp != "", th.UpsertAddOp, "upsert_add"), "add").(string))
-	}
+	th.ExecuteQuery(ctx, t, th.TestConfig, "drop")
+	th.ExecuteQuery(ctx, t, th.TestConfig, "create")
+	th.ExecuteQuery(ctx, t, th.TestConfig, "clean")
+	th.ExecuteQuery(ctx, t, th.TestConfig, testutils.Ternary(len(th.DedupKeys) > 0, testutils.Ternary(th.UpsertAddOp != "", th.UpsertAddOp, "upsert_add"), "add").(string))
 
 	// 2. Give the catalog this suite's own destination namespace, then enable normalization,
 	// partition regex, filter and column exclusion in the catalog
@@ -227,9 +223,7 @@ func (th *TestHandler) IcebergFullLoadAndCDC(
 			// schema evolution
 			if tc.operation == "update" {
 				if !th.SkipSchemaEvolution {
-					for _, spec := range scenario.active() {
-						th.ExecuteQuery(ctx, t, th.TestConfig, spec.Key, "evolve-schema")
-					}
+					th.ExecuteQuery(ctx, t, th.TestConfig, "evolve-schema")
 				}
 			}
 
@@ -366,9 +360,7 @@ func (th *TestHandler) ParquetFullLoadAndCDC(
 			// schema evolution
 			if tc.operation == "update" {
 				if !th.SkipSchemaEvolution {
-					for _, spec := range scenario.active() {
-						th.ExecuteQuery(ctx, t, th.TestConfig, spec.Key, "evolve-schema")
-					}
+					th.ExecuteQuery(ctx, t, th.TestConfig, "evolve-schema")
 				}
 			}
 
@@ -450,9 +442,7 @@ func (th *TestHandler) IcebergFullLoadAndIncremental(
 			// schema evolution
 			if tc.operation == "update" {
 				if !th.SkipSchemaEvolution {
-					for _, spec := range scenario.active() {
-						th.ExecuteQuery(ctx, t, th.TestConfig, spec.Key, "evolve-schema")
-					}
+					th.ExecuteQuery(ctx, t, th.TestConfig, "evolve-schema")
 				}
 			}
 
@@ -542,9 +532,7 @@ func (th *TestHandler) ParquetFullLoadAndIncremental(
 			// schema evolution
 			if tc.operation == "update" {
 				if !th.SkipSchemaEvolution {
-					for _, spec := range scenario.active() {
-						th.ExecuteQuery(ctx, t, th.TestConfig, spec.Key, "evolve-schema")
-					}
+					th.ExecuteQuery(ctx, t, th.TestConfig, "evolve-schema")
 				}
 			}
 

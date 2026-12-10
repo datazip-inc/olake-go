@@ -862,10 +862,12 @@ func (v S3TestVariant) applySourceConfig(t *testing.T, config *testutils.TestCon
 // "insert"/"update" upload a further file each, and "clean"/"drop" remove everything under
 // the prefix.
 // Columns named in conf.SeedExcludedColumns are left out of the files this uploads entirely.
-func ExecuteQueryFactory(variant S3TestVariant, cfg *integration.TestHandler) func(ctx context.Context, t *testing.T, conf *testutils.TestConfig, tableKey, operation string) {
-	return func(ctx context.Context, t *testing.T, conf *testutils.TestConfig, tableKey, operation string) {
+//
+// A source-wide operation ("drop-all") runs once; any other operation is a table operation and runs on
+// every table in conf.Tables, in key order, through executeTableQuery.
+func ExecuteQueryFactory(variant S3TestVariant, cfg *integration.TestHandler) func(ctx context.Context, t *testing.T, conf *testutils.TestConfig, operation string) {
+	return func(ctx context.Context, t *testing.T, conf *testutils.TestConfig, operation string) {
 		t.Helper()
-		excluded := conf.SeedExcludedColumns
 
 		// Every destination block starts by re-seeding the source through this hook, so
 		// the expectations are merged here, before the first verification of the block.
@@ -874,7 +876,6 @@ func ExecuteQueryFactory(variant S3TestVariant, cfg *integration.TestHandler) fu
 		variant.applySourceConfig(t, conf)
 
 		src := variant.source(t, conf)
-		prefix := src.prefix + "/" + conf.TableName(tableKey) + "/"
 
 		switch operation {
 		case "drop-all":
@@ -884,32 +885,47 @@ func ExecuteQueryFactory(variant S3TestVariant, cfg *integration.TestHandler) fu
 			// suite -- variants sharing a DataFormat share this prefix (see TestDiscover).
 			src.removeUnder(ctx, t, src.prefix+"/")
 
-		case "create":
-			if err := src.client.MakeBucket(ctx, src.bucket, minio.MakeBucketOptions{}); err != nil {
-				code := minio.ToErrorResponse(err).Code
-				if code != "BucketAlreadyOwnedByYou" && code != "BucketAlreadyExists" {
-					require.NoError(t, err, "failed to create bucket %s", src.bucket)
-				}
-			}
-
-		case "clean", "drop":
-			src.removeUnder(ctx, t, prefix)
-
-		case "add":
-			variant.seedFiles(ctx, t, src, prefix, seedValues, excluded)
-
-		case "insert":
-			variant.insertFile(ctx, t, src, prefix, seedValues, excluded)
-
-		case "update":
-			variant.updateFile(ctx, t, src, prefix, updatedValues, excluded)
-
-		case "evolve-schema":
-			variant.evolveFile(ctx, t, src, prefix, updatedValues, excluded)
-
 		default:
-			t.Fatalf("unsupported operation: %s", operation)
+			for _, tableKey := range conf.TableKeys(t) {
+				variant.executeTableQuery(ctx, t, conf, src, tableKey, operation)
+			}
 		}
+	}
+}
+
+// executeTableQuery runs a table operation on the one stream keyed by tableKey: the files under its
+// folder, named with conf.TableName(tableKey).
+func (v S3TestVariant) executeTableQuery(ctx context.Context, t *testing.T, conf *testutils.TestConfig, src s3Source, tableKey, operation string) {
+	t.Helper()
+	excluded := conf.SeedExcludedColumns
+	prefix := src.prefix + "/" + conf.TableName(tableKey) + "/"
+
+	switch operation {
+	case "create":
+		if err := src.client.MakeBucket(ctx, src.bucket, minio.MakeBucketOptions{}); err != nil {
+			code := minio.ToErrorResponse(err).Code
+			if code != "BucketAlreadyOwnedByYou" && code != "BucketAlreadyExists" {
+				require.NoError(t, err, "failed to create bucket %s", src.bucket)
+			}
+		}
+
+	case "clean", "drop":
+		src.removeUnder(ctx, t, prefix)
+
+	case "add":
+		v.seedFiles(ctx, t, src, prefix, seedValues, excluded)
+
+	case "insert":
+		v.insertFile(ctx, t, src, prefix, seedValues, excluded)
+
+	case "update":
+		v.updateFile(ctx, t, src, prefix, updatedValues, excluded)
+
+	case "evolve-schema":
+		v.evolveFile(ctx, t, src, prefix, updatedValues, excluded)
+
+	default:
+		t.Fatalf("unsupported operation: %s", operation)
 	}
 }
 

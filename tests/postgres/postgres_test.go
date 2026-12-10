@@ -75,9 +75,9 @@ func postgresBaseConfig(t *testing.T, opts ...testutils.TestConfigOption) *integ
 func createReplicationSlot(t *testing.T, cfg *testutils.TestConfig) {
 	t.Helper()
 	ctx := t.Context()
-	ExecuteQuery(ctx, t, cfg, postgresDefaultTableKey, "create-slot")
+	ExecuteQuery(ctx, t, cfg, "create-slot")
 	t.Cleanup(func() {
-		ExecuteQuery(context.WithoutCancel(ctx), t, cfg, postgresDefaultTableKey, "drop-slot")
+		ExecuteQuery(context.WithoutCancel(ctx), t, cfg, "drop-slot")
 	})
 }
 
@@ -185,7 +185,7 @@ func TestPostgresDecimalSync(t *testing.T) {
 			tc.configure(cfg)
 			cfg.TestCommonSync(t)
 			if !testutils.KeepTestData() {
-				cfg.ExecuteQuery(t.Context(), t, cfg.TestConfig, postgresDefaultTableKey, "drop")
+				cfg.ExecuteQuery(t.Context(), t, cfg.TestConfig, "drop")
 			}
 		})
 	}
@@ -223,6 +223,8 @@ func TestPostgresIcebergPosIncremental(t *testing.T) {
 func TestPostgresPerformance(t *testing.T) {
 	cfg, err := testutils.NewTestConfig(t, constants.Postgres, "public", ExecuteQuery)
 	require.NoError(t, err, "failed to build the test config")
+	// the default table, so the config lists its tables like every other suite
+	cfg.Tables = map[string]*testutils.TableSpec{postgresDefaultTableKey: {}}
 
 	perf := &performance.TestHandler{
 		TestConfig:      cfg,
@@ -266,15 +268,15 @@ func TestPostgresMemory(t *testing.T) {
 				require.NoError(t, integration.EnablePreserveToastValues(cfg), "failed to turn on preserve_toast_values")
 			}
 			// A table kept or left by an earlier run would fail the seed's CREATE TABLE.
-			cfg.ExecuteQuery(t.Context(), t, cfg, postgresDefaultTableKey, "drop")
-			cfg.ExecuteQuery(t.Context(), t, cfg, postgresDefaultTableKey, seed)
+			cfg.ExecuteQuery(t.Context(), t, cfg, "drop")
+			cfg.ExecuteQuery(t.Context(), t, cfg, seed)
 			// Cleanups run last first: the WAL is released after the table and the slot are dropped.
 			t.Cleanup(func() {
-				cfg.ExecuteQuery(context.WithoutCancel(t.Context()), t, cfg, postgresDefaultTableKey, "release-wal")
+				cfg.ExecuteQuery(context.WithoutCancel(t.Context()), t, cfg, "release-wal")
 			})
 			if !testutils.KeepTestData() {
 				t.Cleanup(func() {
-					cfg.ExecuteQuery(context.WithoutCancel(t.Context()), t, cfg, postgresDefaultTableKey, "drop")
+					cfg.ExecuteQuery(context.WithoutCancel(t.Context()), t, cfg, "drop")
 				})
 			}
 			// Every case needs the slot, since source.json selects CDC. It is made after the seed, so that the cdc
@@ -295,9 +297,9 @@ func TestPostgresCompatibility(t *testing.T) {
 	t.Parallel()
 	// No column rules: postgres compares clean on every reachable baseline (COMPAT_RESULTS_v2.md).
 	testHandler := &compatibility.TestHandler{
-		StreamSettings: postgresStreamSettings(),
 		NewConfig: func(t *testing.T, version string) *testutils.TestConfig {
 			cfg := postgresTestConfig(t, testutils.WithDriverVersion(version))
+			cfg.Tables = map[string]*testutils.TableSpec{postgresDefaultTableKey: {StreamSettings: postgresStreamSettings()}}
 			createReplicationSlot(t, cfg)
 			return cfg
 		},

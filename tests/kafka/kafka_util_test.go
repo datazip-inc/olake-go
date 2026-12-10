@@ -216,8 +216,35 @@ var (
 	}
 )
 
-// ExecuteQueryJSON executes Kafka queries for testing based on the operation type
-func ExecuteQueryJSON(ctx context.Context, t *testing.T, conf *testutils.TestConfig, tableKey, operation string) {
+// ExecuteQueryJSON runs operation on the JSON topics. A source-wide operation (the cases below) runs
+// once; any other operation is a topic operation and runs on every table in conf.Tables, in key
+// order, through ExecuteTableQueryJSON.
+func ExecuteQueryJSON(ctx context.Context, t *testing.T, conf *testutils.TestConfig, operation string) {
+	t.Helper()
+
+	client, err := kgo.NewClient(kgo.SeedBrokers(kafkaJSONIntegrationBroker))
+	require.NoError(t, err)
+	defer client.Close()
+
+	switch operation {
+	case "drop-all":
+		deleteAllKafkaTopics(ctx, t, client)
+
+	case "stop_rebalance":
+		stopRebalanceTrigger()
+		t.Logf("stopped rebalance trigger consumer")
+
+	default:
+		for _, tableKey := range conf.TableKeys(t) {
+			ExecuteTableQueryJSON(ctx, t, conf, tableKey, operation)
+		}
+		return
+	}
+}
+
+// ExecuteTableQueryJSON runs a topic operation on the one topic keyed by tableKey, named with
+// conf.TableName(tableKey).
+func ExecuteTableQueryJSON(ctx context.Context, t *testing.T, conf *testutils.TestConfig, tableKey, operation string) {
 	t.Helper()
 
 	topic := conf.TableName(tableKey)
@@ -243,9 +270,6 @@ func ExecuteQueryJSON(ctx context.Context, t *testing.T, conf *testutils.TestCon
 	case "drop":
 		deleteKafkaTopic(ctx, t, client, topic)
 
-	case "drop-all":
-		deleteAllKafkaTopics(ctx, t, client)
-
 	case "add":
 		addJSONMessages(ctx, t, client, topic, jsonValue)
 
@@ -266,10 +290,6 @@ func ExecuteQueryJSON(ctx context.Context, t *testing.T, conf *testutils.TestCon
 	case "insert_rebalance":
 		addRebalanceBulkMessages(ctx, t, client, topic)
 		startRebalanceTrigger(ctx, t, suiteConsumerGroup(t, conf), topic, conf.GetFilePath("stats.json"))
-
-	case "stop_rebalance":
-		stopRebalanceTrigger()
-		t.Logf("stopped rebalance trigger consumer")
 
 	case "upsert_add":
 		writeMessagesWithRetry(ctx, t, client, &kgo.Record{Key: upsertKey, Value: upsertAdd, Partition: 0})
@@ -453,8 +473,31 @@ func stopRebalanceTrigger() {
 	}
 }
 
-// ExecuteQueryAvro executes Kafka queries for testing based on the operation type
-func ExecuteQueryAvro(ctx context.Context, t *testing.T, conf *testutils.TestConfig, tableKey, operation string) {
+// ExecuteQueryAvro runs operation on the Avro topics. A source-wide operation (the cases below) runs
+// once; any other operation is a topic operation and runs on every table in conf.Tables, in key
+// order, through ExecuteTableQueryAvro.
+func ExecuteQueryAvro(ctx context.Context, t *testing.T, conf *testutils.TestConfig, operation string) {
+	t.Helper()
+
+	client, err := kgo.NewClient(kgo.SeedBrokers(kafkaAvroIntegrationBroker))
+	require.NoError(t, err)
+	defer client.Close()
+
+	switch operation {
+	case "drop-all":
+		deleteAllKafkaTopics(ctx, t, client)
+
+	default:
+		for _, tableKey := range conf.TableKeys(t) {
+			ExecuteTableQueryAvro(ctx, t, conf, tableKey, operation)
+		}
+		return
+	}
+}
+
+// ExecuteTableQueryAvro runs a topic operation on the one topic keyed by tableKey, named with
+// conf.TableName(tableKey).
+func ExecuteTableQueryAvro(ctx context.Context, t *testing.T, conf *testutils.TestConfig, tableKey, operation string) {
 	t.Helper()
 
 	topic := conf.TableName(tableKey)
@@ -478,9 +521,6 @@ func ExecuteQueryAvro(ctx context.Context, t *testing.T, conf *testutils.TestCon
 
 	case "drop":
 		deleteKafkaTopic(ctx, t, client, topic)
-
-	case "drop-all":
-		deleteAllKafkaTopics(ctx, t, client)
 
 	case "add":
 		addAvroMessages(ctx, t, client, topic, avroValue)

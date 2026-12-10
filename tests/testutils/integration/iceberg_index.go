@@ -129,10 +129,8 @@ func (th *TestHandler) prepareTableIndexSync(ctx context.Context, t *testing.T, 
 // applyCDCUpdate runs evolve-schema (adds includedColumn) then update, matching the main CDC suite.
 func (th *TestHandler) applyCDCUpdate(ctx context.Context, t *testing.T) {
 	t.Helper()
-	// th.Driver is used as a table key here, not as the driver: it is the key of the suite's
-	// default (first) table, which the harness requires to be the driver's name.
-	th.ExecuteQuery(ctx, t, th.TestConfig, th.Driver, "evolve-schema")
-	th.ExecuteQuery(ctx, t, th.TestConfig, th.Driver, "update")
+	th.ExecuteQuery(ctx, t, th.TestConfig, "evolve-schema")
+	th.ExecuteQuery(ctx, t, th.TestConfig, "update")
 }
 
 // testIcebergEqToPosConversion tests conversion of equality delete files to positional delete files
@@ -170,7 +168,7 @@ func (th *TestHandler) testIcebergEqToPosConversion(ctx context.Context, t *test
 	require.Equal(t, int64(1), countByOpType(ctx, t, spark, fullTableName, "u"), "expected 1 updated row before conversion")
 
 	// Step 2: CDC insert with positional deletes (triggers eq -> pos conversion)
-	th.ExecuteQuery(ctx, t, th.TestConfig, th.Driver, "insert")
+	th.ExecuteQuery(ctx, t, th.TestConfig, "insert")
 
 	if err := setUpdateType(th.TestConfig, th.Namespace, testTable, "pos"); err != nil {
 		return fmt.Errorf("failed setting delete type: %w", err)
@@ -304,7 +302,7 @@ func (th *TestHandler) TestUnchangedToastRecovery(t *testing.T) {
 			require.NoError(t, th.runSyncAndVerify(ctx, t, scenario, false, "iceberg", "", "r", expected, false))
 
 			// the update does not touch col_toast, so Postgres leaves it out of the change
-			th.ExecuteQuery(ctx, t, th.TestConfig, th.Driver, "evolve-schema")
+			th.ExecuteQuery(ctx, t, th.TestConfig, "evolve-schema")
 			require.NoError(t, th.runSyncAndVerify(ctx, t, scenario, true, "iceberg", "update", "u", expected, true))
 
 			require.Greaterf(t, countDeleteFilesByFormat(ctx, t, getSparkSession(ctx, t), fullTableName, 1, tc.deleteFormat), int64(0),
@@ -316,7 +314,7 @@ func (th *TestHandler) TestUnchangedToastRecovery(t *testing.T) {
 		t.Logf("keeping %s source data for UnchangedToastRecovery as (%s) is set", th.Driver, testutils.KeepTestDataEnvVar)
 		return
 	}
-	th.ExecuteQuery(ctx, t, th.TestConfig, th.Driver, "drop")
+	th.ExecuteQuery(ctx, t, th.TestConfig, "drop")
 }
 
 // EnablePreserveToastValues turns preserve_toast_values on in the suite's own copy of source.json.
@@ -353,9 +351,7 @@ func (th *TestHandler) TestIcebergPosIncremental(t *testing.T) {
 		t.Logf("keeping %s source data for PosIncremental as (%s) is set", th.Driver, testutils.KeepTestDataEnvVar)
 		return
 	}
-	// th.Driver is used as a table key here, not as the driver: it is the key of the suite's
-	// default (first) table, which the harness requires to be the driver's name.
-	th.ExecuteQuery(ctx, t, th.TestConfig, th.Driver, "drop")
+	th.ExecuteQuery(ctx, t, th.TestConfig, "drop")
 }
 
 // testIcebergPosIncrementalInsert full-loads the seed rows in pos mode, then syncs one inserted row incrementally.
@@ -380,7 +376,7 @@ func (th *TestHandler) testIcebergPosIncrementalInsert(ctx context.Context, t *t
 		return err
 	}
 
-	th.ExecuteQuery(ctx, t, th.TestConfig, th.Driver, "insert")
+	th.ExecuteQuery(ctx, t, th.TestConfig, "insert")
 	if err := th.runIcebergSync(ctx, t, "incremental sync", true); err != nil {
 		return err
 	}

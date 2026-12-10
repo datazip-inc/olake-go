@@ -154,7 +154,7 @@ func TestOracleDecimalSync(t *testing.T) {
 			tc.configure(cfg)
 			cfg.TestCommonSync(t)
 			if !testutils.KeepTestData() {
-				cfg.ExecuteQuery(t.Context(), t, cfg.TestConfig, oracleDefaultTableKey, "drop")
+				cfg.ExecuteQuery(t.Context(), t, cfg.TestConfig, "drop")
 			}
 		})
 	}
@@ -174,9 +174,10 @@ func TestOracle2PC(t *testing.T) {
 func TestOracleCompatibility(t *testing.T) {
 	t.Parallel()
 	testHandler := &compatibility.TestHandler{
-		StreamSettings: oracleStreamSettings(),
 		NewConfig: func(t *testing.T, version string) *testutils.TestConfig {
-			return oracleTestConfig(t, testutils.WithDriverVersion(version))
+			cfg := oracleTestConfig(t, testutils.WithDriverVersion(version))
+			cfg.Tables = map[string]*testutils.TableSpec{oracleDefaultTableKey: {StreamSettings: oracleStreamSettings()}}
+			return cfg
 		},
 		DestinationSchema: OracleToDestinationSchema,
 	}

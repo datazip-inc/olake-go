@@ -155,7 +155,7 @@ func TestDB2DecimalSync(t *testing.T) {
 			tc.configure(cfg)
 			cfg.TestCommonSync(t)
 			if !testutils.KeepTestData() {
-				cfg.ExecuteQuery(t.Context(), t, cfg.TestConfig, db2DefaultTableKey, "drop")
+				cfg.ExecuteQuery(t.Context(), t, cfg.TestConfig, "drop")
 			}
 		})
 	}
@@ -175,9 +175,10 @@ func TestDB22PC(t *testing.T) {
 func TestDB2Compatibility(t *testing.T) {
 	t.Parallel()
 	testHandler := &compatibility.TestHandler{
-		StreamSettings: db2StreamSettings(),
 		NewConfig: func(t *testing.T, version string) *testutils.TestConfig {
-			return db2TestConfig(t, testutils.WithDriverVersion(version))
+			cfg := db2TestConfig(t, testutils.WithDriverVersion(version))
+			cfg.Tables = map[string]*testutils.TableSpec{db2DefaultTableKey: {StreamSettings: db2StreamSettings()}}
+			return cfg
 		},
 		DestinationSchema: DB2ToDestinationSchema,
 		ColumnTypes:       seedColumnTypes(),

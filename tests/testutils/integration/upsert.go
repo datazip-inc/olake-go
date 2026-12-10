@@ -37,9 +37,9 @@ func (th *TestHandler) RunUpsertIceberg(t *testing.T, seedOp string, steps []Ups
 
 	if err := th.IcebergWriter(ctx, t, true, func(ctx context.Context, t *testing.T) error {
 		testutils.DropIcebergTable(t, testTable, th.DestinationDB)
-		th.ExecuteQuery(ctx, t, th.TestConfig, th.Driver, "drop")
-		th.ExecuteQuery(ctx, t, th.TestConfig, th.Driver, "create")
-		th.ExecuteQuery(ctx, t, th.TestConfig, th.Driver, seedOp)
+		th.ExecuteQuery(ctx, t, th.TestConfig, "drop")
+		th.ExecuteQuery(ctx, t, th.TestConfig, "create")
+		th.ExecuteQuery(ctx, t, th.TestConfig, seedOp)
 		if err := os.RemoveAll(th.tableIndexHostDir()); err != nil {
 			return fmt.Errorf("failed to clear table index: %w", err)
 		}
@@ -76,9 +76,9 @@ func (th *TestHandler) RunUpsertIcebergExpectFail(t *testing.T, seedOp, wantErr 
 
 	if err := th.IcebergWriter(ctx, t, true, func(ctx context.Context, t *testing.T) error {
 		testutils.DropIcebergTable(t, testTable, th.DestinationDB)
-		th.ExecuteQuery(ctx, t, th.TestConfig, th.Driver, "drop")
-		th.ExecuteQuery(ctx, t, th.TestConfig, th.Driver, "create")
-		th.ExecuteQuery(ctx, t, th.TestConfig, th.Driver, seedOp)
+		th.ExecuteQuery(ctx, t, th.TestConfig, "drop")
+		th.ExecuteQuery(ctx, t, th.TestConfig, "create")
+		th.ExecuteQuery(ctx, t, th.TestConfig, seedOp)
 		if err := os.RemoveAll(th.tableIndexHostDir()); err != nil {
 			return fmt.Errorf("failed to clear table index: %w", err)
 		}

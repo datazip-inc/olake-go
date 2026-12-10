@@ -157,7 +157,7 @@ func TestS3DecimalSync(t *testing.T) {
 				tc.configure(cfg)
 				cfg.TestCommonSync(t)
 				if !testutils.KeepTestData() {
-					cfg.ExecuteQuery(t.Context(), t, cfg.TestConfig, s3DefaultTableKey, "drop")
+					cfg.ExecuteQuery(t.Context(), t, cfg.TestConfig, "drop")
 				}
 			})
 		}
@@ -172,11 +172,12 @@ func TestS3Compatibility(t *testing.T) {
 		t.Run(variant.Name, func(t *testing.T) {
 			t.Parallel()
 			testHandler := &compatibility.TestHandler{
-				StreamSettings:    s3StreamSettings(variant),
 				DestinationSchema: variant.DestinationSchema,
 			}
 			testHandler.NewConfig = func(t *testing.T, version string) *testutils.TestConfig {
-				return s3TestConfig(t, variant, testutils.WithDriverVersion(version))
+				cfg := s3TestConfig(t, variant, testutils.WithDriverVersion(version))
+				cfg.Tables = map[string]*testutils.TableSpec{s3DefaultTableKey: {StreamSettings: s3StreamSettings(variant)}}
+				return cfg
 			}
 			testHandler.RunBackwardCompatibility(t)
 		})

@@ -134,12 +134,14 @@ func TestMongodbMixedIDSync(t *testing.T) {
 	t.Parallel()
 	ctx := t.Context()
 	cfg := mongodbTestConfig(t)
+	// the default table: the table operations below run on every table the config lists
+	cfg.Tables = map[string]*testutils.TableSpec{mongodbDefaultTableKey: {}}
 	table := cfg.TableName(mongodbDefaultTableKey)
 	defer func() {
 		if testutils.KeepTestData() {
 			return
 		}
-		cfg.ExecuteQuery(context.WithoutCancel(ctx), t, cfg, mongodbDefaultTableKey, "drop")
+		cfg.ExecuteQuery(context.WithoutCancel(ctx), t, cfg, "drop")
 		for _, dest := range mixedIDDestinations {
 			if err := dest.reset(t, cfg.DestinationDB, table); err != nil {
 				t.Logf("cleanup: failed to reset the %s table: %v", dest.name, err)
@@ -197,9 +199,9 @@ func TestMongodbMixedIDSync(t *testing.T) {
 		t.Run(dest.name, func(t *testing.T) {
 			for _, tc := range testCases {
 				t.Run(tc.name, func(t *testing.T) {
-					cfg.ExecuteQuery(ctx, t, cfg, mongodbDefaultTableKey, "drop")
-					cfg.ExecuteQuery(ctx, t, cfg, mongodbDefaultTableKey, "create")
-					cfg.ExecuteQuery(ctx, t, cfg, mongodbDefaultTableKey, tc.seed.seedOp)
+					cfg.ExecuteQuery(ctx, t, cfg, "drop")
+					cfg.ExecuteQuery(ctx, t, cfg, "create")
+					cfg.ExecuteQuery(ctx, t, cfg, tc.seed.seedOp)
 					docs := tc.seed.docs()
 
 					require.NoError(t, dest.reset(t, cfg.DestinationDB, table), "failed to reset the %s table", dest.name)

@@ -48,13 +48,15 @@ func (th *TestHandler) testAzureBlob(ctx context.Context, t *testing.T) error {
 	// th.Driver is used as a table key here, not as the driver: it is the key of the suite's
 
 	// default (first) table, which the harness requires to be the driver's name.
+	// th.Driver is used as a table key here, not as the driver: it is the key of the suite's
+	// default (first) table, which the harness requires to be the driver's name.
 	testTable := th.TableName(th.Driver)
 	client := requireAzurite(t)
 	seed := testutils.Ternary(len(th.DedupKeys) > 0, testutils.Ternary(th.UpsertAddOp != "", th.UpsertAddOp, "upsert_add"), "add").(string)
-	th.ExecuteQuery(ctx, t, th.TestConfig, th.Driver, "drop")
-	th.ExecuteQuery(ctx, t, th.TestConfig, th.Driver, "create")
-	th.ExecuteQuery(ctx, t, th.TestConfig, th.Driver, "clean")
-	th.ExecuteQuery(ctx, t, th.TestConfig, th.Driver, seed)
+	th.ExecuteQuery(ctx, t, th.TestConfig, "drop")
+	th.ExecuteQuery(ctx, t, th.TestConfig, "create")
+	th.ExecuteQuery(ctx, t, th.TestConfig, "clean")
+	th.ExecuteQuery(ctx, t, th.TestConfig, seed)
 
 	th.resetCatalog(t)
 	// This sync runs with no partition regex and no filter.

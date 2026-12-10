@@ -217,7 +217,37 @@ func exec(ctx context.Context, db *sqlx.DB, query string) error {
 	return err
 }
 
-func ExecuteQuery(ctx context.Context, t *testing.T, conf *testutils.TestConfig, tableKey, operation string) {
+// ExecuteQuery runs operation on the source. A source-wide operation (the cases below) runs
+// once; any other operation is a table operation and runs on every table in conf.Tables, in key
+// order, through ExecuteTableQuery.
+func ExecuteQuery(ctx context.Context, t *testing.T, conf *testutils.TestConfig, operation string) {
+	t.Helper()
+
+	db := getDB(ctx, t, buildDSN(conf.SourceBaseConfig))
+	var query string
+
+	switch operation {
+	case "drop-all":
+		query = `
+			BEGIN
+				FOR t AS SELECT TABNAME FROM SYSCAT.TABLES WHERE TYPE = 'T' AND TABSCHEMA = CURRENT SCHEMA DO
+					EXECUTE IMMEDIATE 'DROP TABLE "' || t.TABNAME || '"';
+				END FOR;
+			END`
+
+	default:
+		for _, tableKey := range conf.TableKeys(t) {
+			ExecuteTableQuery(ctx, t, conf, tableKey, operation)
+		}
+		return
+	}
+
+	require.NoError(t, exec(ctx, db, query), "Failed to execute %s operation", operation)
+}
+
+// ExecuteTableQuery runs a table operation on the one table keyed by tableKey, named with
+// conf.TableName(tableKey).
+func ExecuteTableQuery(ctx context.Context, t *testing.T, conf *testutils.TestConfig, tableKey, operation string) {
 	t.Helper()
 
 	dsn := buildDSN(conf.SourceBaseConfig)
@@ -231,14 +261,6 @@ func ExecuteQuery(ctx context.Context, t *testing.T, conf *testutils.TestConfig,
 	var query string
 
 	switch operation {
-	case "drop-all":
-		query = `
-			BEGIN
-				FOR t AS SELECT TABNAME FROM SYSCAT.TABLES WHERE TYPE = 'T' AND TABSCHEMA = CURRENT SCHEMA DO
-					EXECUTE IMMEDIATE 'DROP TABLE "' || t.TABNAME || '"';
-				END FOR;
-			END`
-
 	case "create":
 		query = createTableQuery(integrationTestTable, seedCols)
 		// DB2 has no CREATE TABLE IF NOT EXISTS; tolerate an existing table (SQL0601N,

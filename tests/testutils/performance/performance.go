@@ -65,9 +65,7 @@ func (th *TestHandler) TestPerformance(t *testing.T) {
 	// The CDC configuration a previous run left behind (a slot holding its own WAL, a binlog
 	// position) is what the next backfill would have to read past, so start from a clean one.
 	if th.Driver == string(constants.Postgres) || th.Driver == string(constants.MySQL) {
-		// th.Driver is used as a table key here, not as the driver: it is the key of the suite's
-		// default (first) table, which the harness requires to be the driver's name.
-		th.ExecuteQuery(ctx, t, th.TestConfig, th.Driver, "reset_cdc_config")
+		th.ExecuteQuery(ctx, t, th.TestConfig, "reset_cdc_config")
 		t.Log("CDC config reset completed")
 	}
 
@@ -116,9 +114,7 @@ func (th *TestHandler) runBackfill(ctx context.Context, t *testing.T) error {
 // runCDC measures a read of the changes bulk_cdc_data_insert leaves behind. The stateless sync
 // before it is what puts the driver's CDC cursor ahead of them.
 func (th *TestHandler) runCDC(ctx context.Context, t *testing.T) error {
-	// th.Driver is used as a table key here, not as the driver: it is the key of the suite's
-	// default (first) table, which the harness requires to be the driver's name.
-	th.ExecuteQuery(ctx, t, th.TestConfig, th.Driver, "setup_cdc")
+	th.ExecuteQuery(ctx, t, th.TestConfig, "setup_cdc")
 
 	if err := th.discoverStreams(ctx, th.CDCStreams); err != nil {
 		return err
@@ -128,7 +124,7 @@ func (th *TestHandler) runCDC(ctx context.Context, t *testing.T) error {
 		return fmt.Errorf("failed to write the initial CDC state: %s\n%s", err, out)
 	}
 
-	th.ExecuteQuery(ctx, t, th.TestConfig, th.Driver, "bulk_cdc_data_insert")
+	th.ExecuteQuery(ctx, t, th.TestConfig, "bulk_cdc_data_insert")
 
 	defer testutils.TrackPhaseTiming(t, th.Driver, "cdc sync")()
 	if out, err := th.timedSync(ctx, true); err != nil {

@@ -18,12 +18,10 @@ func (th *TestHandler) Test2PCIntegration(t *testing.T) {
 	ctx := t.Context()
 
 	t.Run("Sync", func(t *testing.T) {
-		// th.Driver is used as a table key here, not as the driver: it is the key of the suite's
-		// default (first) table, which the harness requires to be the driver's name.
-		th.ExecuteQuery(ctx, t, th.TestConfig, th.Driver, "drop")
-		th.ExecuteQuery(ctx, t, th.TestConfig, th.Driver, "create")
-		th.ExecuteQuery(ctx, t, th.TestConfig, th.Driver, "clean")
-		th.ExecuteQuery(ctx, t, th.TestConfig, th.Driver, "add")
+		th.ExecuteQuery(ctx, t, th.TestConfig, "drop")
+		th.ExecuteQuery(ctx, t, th.TestConfig, "create")
+		th.ExecuteQuery(ctx, t, th.TestConfig, "clean")
+		th.ExecuteQuery(ctx, t, th.TestConfig, "add")
 
 		if err := th.IsolateDestinationDB(); err != nil {
 			t.Fatalf("failed to isolate the destination database in the catalog: %s", err)
@@ -65,7 +63,7 @@ func (th *TestHandler) Test2PCIntegration(t *testing.T) {
 			t.Logf("keeping %s 2PC sync test data (%s) is set", th.Driver, testutils.KeepTestDataEnvVar)
 			return
 		}
-		th.ExecuteQuery(ctx, t, th.TestConfig, th.Driver, "drop")
+		th.ExecuteQuery(ctx, t, th.TestConfig, "drop")
 		t.Logf("%s 2PC sync test cleanup", th.Driver)
 	})
 }

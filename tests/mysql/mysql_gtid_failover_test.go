@@ -137,6 +137,8 @@ type gtidFailoverTest struct {
 func newGTIDFailoverTest(t *testing.T) *gtidFailoverTest {
 	t.Helper()
 	cfg := mysqlTestConfig(t)
+	// the default table, so the config lists its tables like every other suite
+	cfg.Tables = map[string]*testutils.TableSpec{mysqlDefaultTableKey: {}}
 	f := &gtidFailoverTest{cfg: cfg, table: cfg.TableName(mysqlDefaultTableKey), ports: make(map[*sqlx.DB]int)}
 	project := fmt.Sprintf("olake-%s-%d", cfg.Suite, os.Getpid())
 	compose := func(args ...string) string {

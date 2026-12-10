@@ -163,7 +163,7 @@ func TestMySQLBinarySync(t *testing.T) {
 			tc.configure(cfg)
 			cfg.TestCommonSync(t)
 			if !testutils.KeepTestData() {
-				cfg.ExecuteQuery(t.Context(), t, cfg.TestConfig, mysqlDefaultTableKey, "drop")
+				cfg.ExecuteQuery(t.Context(), t, cfg.TestConfig, "drop")
 			}
 		})
 	}
@@ -242,7 +242,7 @@ func TestMySQLDecimalSync(t *testing.T) {
 			tc.configure(cfg)
 			cfg.TestCommonSync(t)
 			if !testutils.KeepTestData() {
-				cfg.ExecuteQuery(t.Context(), t, cfg.TestConfig, mysqlDefaultTableKey, "drop")
+				cfg.ExecuteQuery(t.Context(), t, cfg.TestConfig, "drop")
 			}
 		})
 	}
@@ -279,6 +279,8 @@ func TestMySQLDDL(t *testing.T) {
 func TestMySQLPerformance(t *testing.T) {
 	cfg, err := testutils.NewTestConfig(t, constants.MySQL, "benchmark", ExecuteQuery)
 	require.NoError(t, err, "failed to build the test config")
+	// the default table, so the config lists its tables like every other suite
+	cfg.Tables = map[string]*testutils.TableSpec{mysqlDefaultTableKey: {}}
 
 	perf := &performance.TestHandler{
 		TestConfig:      cfg,
@@ -295,13 +297,14 @@ func TestMySQLPerformance(t *testing.T) {
 func TestMySQLCompatibility(t *testing.T) {
 	t.Parallel()
 	testHandler := &compatibility.TestHandler{
-		StreamSettings:    mysqlStreamSettings(),
 		DestinationSchema: MySQLToDestinationSchema,
 		CDCColumnsSchema:  ExpectedMySQLDefaultCDCColumnsSchema,
 		ColumnTypes:       seedColumnTypes(),
 	}
 	testHandler.NewConfig = func(t *testing.T, version string) *testutils.TestConfig {
-		return mysqlTestConfig(t, testutils.WithDriverVersion(version))
+		cfg := mysqlTestConfig(t, testutils.WithDriverVersion(version))
+		cfg.Tables = map[string]*testutils.TableSpec{mysqlDefaultTableKey: {StreamSettings: mysqlStreamSettings()}}
+		return cfg
 	}
 	testHandler.RunBackwardCompatibility(t)
 }

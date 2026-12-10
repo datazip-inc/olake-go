@@ -41,11 +41,11 @@ const (
 )
 
 type TestHandler struct {
-	NewConfig func(t *testing.T, DriverVersion string) *testutils.TestConfig
-	// StreamSettings are the driver table's stream settings; each side puts them in its config's
-	// Tables for ExecuteQuery. The suite reads only the partition regex, the cursor and the primary
-	// key: no filter and no column selection, since either would narrow both sides equally.
-	testutils.StreamSettings
+	// NewConfig builds one side's config, with cfg.Tables listing the driver's default table and its
+	// stream settings. It runs once per side, so each side has its own config and its own tables. Of
+	// those settings the suite reads only the partition regex, the cursor and the primary key: no
+	// filter and no column selection, since either would narrow both sides equally.
+	NewConfig         func(t *testing.T, DriverVersion string) *testutils.TestConfig
 	DestinationSchema map[string]string
 	ColumnTypes       map[string][]string
 	CDCColumnsSchema  map[string]string
@@ -192,11 +192,6 @@ func (th *TestHandler) runSyncMode(t *testing.T, conf *testutils.TestConfig, bas
 				cfg := th.NewConfig(t, baselineVersion)
 				// A baseline reads streams.json (--catalog) only, so both sides run on streams v1.
 				cfg.StreamsV1 = true
-				// The driver's table, with the handler's settings: ExecuteQuery looks it up by key, so a driver
-				// that keys its seed on PrimaryKey (MySQL) sees it. Each side has its own config and map.
-				// cfg.Driver is used as a table key here, not as the driver: it is the key of the suite's
-				// default (first) table, which the harness requires to be the driver's name.
-				cfg.Tables = map[string]*testutils.TableSpec{cfg.Driver: {StreamSettings: th.StreamSettings}}
 				configs[i] = cfg
 				prepareSourceTable(t, cfg, group, v, policies)
 				for _, c := range cases {

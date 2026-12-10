@@ -26,14 +26,11 @@ type kafkaFormat struct {
 	// destinationSchema is the format's destination column types, which the compatibility suite
 	// resolves its type-keyed rules against.
 	destinationSchema map[string]string
-	// streamSettings are the format's topic settings, which the compatibility suite selects the
-	// topic with.
-	streamSettings func() testutils.StreamSettings
 }
 
 var kafkaFormats = []kafkaFormat{
-	{name: "JSON-Format", newTestHandler: kafkaJSONBaseConfig, newSyncTestHandler: kafkaJSONSyncConfig, destinationSchema: KafkaToDestinationJSONSchema, streamSettings: kafkaJSONStreamSettings},
-	{name: "AVRO-Format", newTestHandler: kafkaAvroBaseConfig, newSyncTestHandler: kafkaAvroSyncConfig, destinationSchema: KafkaToDestinationAvroSchema, streamSettings: kafkaAvroStreamSettings},
+	{name: "JSON-Format", newTestHandler: kafkaJSONBaseConfig, newSyncTestHandler: kafkaJSONSyncConfig, destinationSchema: KafkaToDestinationJSONSchema},
+	{name: "AVRO-Format", newTestHandler: kafkaAvroBaseConfig, newSyncTestHandler: kafkaAvroSyncConfig, destinationSchema: KafkaToDestinationAvroSchema},
 }
 
 // kafkaJSONTestConfig builds the config every kafka JSON suite shares: the source and the namespace.
@@ -204,7 +201,6 @@ func TestKafkaCompatibility(t *testing.T) {
 				NewConfig: func(t *testing.T, version string) *testutils.TestConfig {
 					return format.newTestHandler(t, testutils.WithDriverVersion(version)).TestConfig
 				},
-				StreamSettings:    format.streamSettings(),
 				DestinationSchema: format.destinationSchema,
 				CDCColumnsSchema:  ExpectedKafkaDefaultCDCColumnsSchema,
 			}
