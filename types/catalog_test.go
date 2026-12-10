@@ -1900,6 +1900,22 @@ func TestGetStreamsDelta(t *testing.T) {
 			},
 		},
 		{
+			name:            "parquet: partition_regex change on an append_mode stream is a delta",
+			destinationType: Parquet,
+			oldCatalog: &Catalog{
+				Streams:         []*ConfiguredStream{{Stream: &Stream{Name: "users", Namespace: "public", SyncMode: CDC}}},
+				SelectedStreams: map[string][]StreamMetadata{"public": {{StreamName: "users", AppendMode: new(true), PartitionRegex: "/{created_at,day}"}}},
+			},
+			newCatalog: &Catalog{
+				Streams:         []*ConfiguredStream{{Stream: &Stream{Name: "users", Namespace: "public", SyncMode: CDC}}},
+				SelectedStreams: map[string][]StreamMetadata{"public": {{StreamName: "users", AppendMode: new(true), PartitionRegex: "/{created_at,month}"}}},
+			},
+			expectedDelta: &Catalog{
+				Streams:         []*ConfiguredStream{{Stream: &Stream{Name: "users", Namespace: "public", SyncMode: CDC}}},
+				SelectedStreams: map[string][]StreamMetadata{"public": {{StreamName: "users", AppendMode: new(true), PartitionRegex: "/{created_at,month}"}}},
+			},
+		},
+		{
 			name:            "iceberg: switching to append_mode with a partition_regex change is a delta",
 			destinationType: Iceberg,
 			oldCatalog: &Catalog{

@@ -286,8 +286,13 @@ public class OlakeRowsIngester extends RecordIngestServiceGrpc.RecordIngestServi
 
         try {
             // no need to check if the table already exists, because the table is created by the thread that calls the get_or_create_table method
-            return IcebergUtil.createIcebergTable(icebergCatalog, tableId, schema, "parquet", partitionTransforms,
+            Table table = IcebergUtil.createIcebergTable(icebergCatalog, tableId, schema, "parquet", partitionTransforms,
                     deleteMode.minimumFormatVersion());
+            if (evolvePartitionSpec) {
+                // from now on a spec change that does not come through partition_regex is detected
+                IcebergUtil.recordPartitionSpecId(table);
+            }
+            return table;
         } catch (Exception e) {
             String errorMessage = String.format("Failed to create table %s from record schema. Error: %s",
                                                 tableId, e.getMessage());

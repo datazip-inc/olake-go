@@ -68,6 +68,9 @@ public class IcebergUtil {
   // a partition spec commit only races other writer threads of the same stream, which all
   // ask for the same spec, so a retry almost always finds the spec already evolved
   private static final int PARTITION_SPEC_COMMIT_ATTEMPTS = 5;
+  // table property holding the id of the partition spec OLake last applied, to tell a spec
+  // changed outside OLake apart from a partition_regex changed in OLake
+  public static final String PARTITION_SPEC_ID_PROP = "olake.partition-spec-id";
 
 
   /** Creates the namespace if it does not already exist, ignoring transient catalog conflicts. */
@@ -287,6 +290,13 @@ public class IcebergUtil {
    * commit wins; the others fail with {@link CommitFailedException}, refresh, and find the spec
    * already matching.
    *
+   * <p>OLake owns the spec: the id it last applied is kept in {@link #PARTITION_SPEC_ID_PROP}. A table
+   * whose spec id moved past it and no longer matches the desired fields was repartitioned outside
+   * OLake, and is rejected instead of being evolved back. A moved spec id that matches the desired
+   * fields is adopted: the user aligned partition_regex with it, or a sync stopped between the spec
+   * commit and the property commit. A table without the property (created by an older OLake) is
+   * evolved as before.
+   *
    * @return whether this call committed a new spec
    */
   public static boolean evolvePartitionSpec(Table table, Schema requestedSchema, List<Map<String, String>> desired) {
@@ -294,7 +304,12 @@ public class IcebergUtil {
       table.refresh();
       PartitionSpec current = table.spec();
       if (specMatches(current, table.schema(), desired)) {
+        recordPartitionSpecId(table);
         return false;
+      }
+      Integer applied = appliedPartitionSpecId(table);
+      if (applied != null && applied != current.specId()) {
+        throw new IllegalStateException(externalSpecChangeMessage(table, applied, desired));
       }
       if (hasDeleteFiles(table)) {
         throw new UnsupportedOperationException(String.format(
@@ -327,6 +342,7 @@ public class IcebergUtil {
         LOGGER.warn("Evolved partition spec of {} from {} (id {}) to {} (id {}); existing files keep their spec",
             table.name(), currentFields, current.specId(), partitionFields(table.spec(), table.schema()),
             table.spec().specId());
+        recordPartitionSpecId(table);
         return true;
       } catch (CommitFailedException e) {
         if (attempt >= PARTITION_SPEC_COMMIT_ATTEMPTS) {
@@ -336,6 +352,41 @@ public class IcebergUtil {
             e.getMessage());
       }
     }
+  }
+
+  /** Records the table's current spec id as the one OLake applied, unless it already is. */
+  public static void recordPartitionSpecId(Table table) {
+    String specId = String.valueOf(table.spec().specId());
+    if (specId.equals(table.properties().get(PARTITION_SPEC_ID_PROP))) {
+      return;
+    }
+    table.updateProperties().set(PARTITION_SPEC_ID_PROP, specId).commit();
+    table.refresh();
+  }
+
+  /** The spec id OLake last applied to the table, or null when it never recorded one. */
+  private static Integer appliedPartitionSpecId(Table table) {
+    String value = table.properties().get(PARTITION_SPEC_ID_PROP);
+    if (value == null) {
+      return null;
+    }
+    try {
+      return Integer.valueOf(value);
+    } catch (NumberFormatException e) {
+      LOGGER.warn("Ignoring invalid {}={} on {}", PARTITION_SPEC_ID_PROP, value, table.name());
+      return null;
+    }
+  }
+
+  private static String externalSpecChangeMessage(Table table, int applied, List<Map<String, String>> desired) {
+    PartitionSpec appliedSpec = table.specs().get(applied);
+    return String.format(
+        "partition spec of %s was changed outside OLake: OLake last applied spec id %d %s, the table now has spec id %d %s, "
+            + "which does not match the stream's partition_regex %s. OLake manages this table's partitioning through "
+            + "partition_regex, so it does not overwrite the external change. Either revert the change in the engine that "
+            + "made it, or set partition_regex to match the table's partitioning, then re-run the sync",
+        table.name(), applied, appliedSpec == null ? "(unknown)" : partitionFields(appliedSpec, table.schema()),
+        table.spec().specId(), partitionFields(table.spec(), table.schema()), desired);
   }
 
   /** Adds desired partition source columns the table does not have yet, typed as the requested schema has them. */
