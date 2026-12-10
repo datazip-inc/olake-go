@@ -173,23 +173,8 @@ func (i *Iceberg) Setup(ctx context.Context, stream types.StreamInterface, _ any
 	return schema, &metadataState, nil
 }
 
-func (i *Iceberg) FlattenOnPush() func(record types.RawRecord) (types.Record, error) {
-	if i.pushFlattener == nil {
-		return nil
-	}
-	return func(record types.RawRecord) (types.Record, error) {
-		return flattenRecord(i.pushFlattener, record)
-	}
-}
-
-// flattenRecord flattens a record and merges in its olake columns.
-func flattenRecord(flattener typeutils.Flattener, record types.RawRecord) (types.Record, error) {
-	data, err := flattener.Flatten(record.Data)
-	if err != nil {
-		return nil, fmt.Errorf("failed to flatten record, iceberg writer: %w", err)
-	}
-	maps.Copy(data, record.OlakeColumns)
-	return data, nil
+func (i *Iceberg) FlattenOnPush() typeutils.Flattener {
+	return i.pushFlattener
 }
 
 func (i *Iceberg) Write(ctx context.Context, records []types.RawRecord) error {
@@ -369,13 +354,14 @@ func (i *Iceberg) FlattenAndCleanData(ctx context.Context, records []types.RawRe
 		batchFlattener := typeutils.NewFlattener(i.stream.ResolveColumnName)
 		diffThreadSchema := atomic.Bool{}
 		err := utils.Concurrent(ctx, records, runtime.GOMAXPROCS(0)*16, func(_ context.Context, record types.RawRecord, idx int) error {
-			if i.pushFlattener == nil {
-				data, err := flattenRecord(batchFlattener, record)
+			if i.pushFlattener == nil { // else the record was flattened on push
+				flattenRecord, err := batchFlattener.Flatten(record.Data)
 				if err != nil {
-					return err
+					return fmt.Errorf("failed to flatten record, iceberg writer: %w", err)
 				}
-				records[idx].Data = data
+				records[idx].Data = flattenRecord
 			}
+			maps.Copy(records[idx].Data, record.OlakeColumns)
 			// if schema difference is not detected, detect schema difference
 			if !diffThreadSchema.Load() {
 				// when detectChange is true, the function does not modify schema parameter

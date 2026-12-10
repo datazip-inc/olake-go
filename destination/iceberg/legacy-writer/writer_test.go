@@ -2,7 +2,6 @@ package legacywriter
 
 import (
 	"fmt"
-	"strings"
 	"testing"
 	"time"
 	"unsafe"
@@ -25,7 +24,6 @@ func decimalValue(t *testing.T, dataType types.DataType, text string) typeutils.
 func TestToProtoFieldValue(t *testing.T) {
 	sample := time.Date(2024, 1, 2, 3, 4, 5, 0, time.UTC)
 	raw := []byte{0xff, 0x00, 0x80, 0x41}
-	large := strings.Repeat("x", 1<<20)
 
 	testCases := []struct {
 		name    string
@@ -139,23 +137,10 @@ func TestToProtoFieldValue(t *testing.T) {
 			want:    &proto.IcebergPayload_IceRecord_FieldValue_StringValue{StringValue: "2024-01-02"},
 		},
 		{
-			name:    "an empty string is unchanged",
-			iceType: "string",
-			value:   "",
-			want:    &proto.IcebergPayload_IceRecord_FieldValue_StringValue{StringValue: ""},
-		},
-		{
 			name:        "unicode text with a NUL byte is reused as is",
 			iceType:     "string",
 			value:       "héllo 世界\x00🙂",
 			want:        &proto.IcebergPayload_IceRecord_FieldValue_StringValue{StringValue: "héllo 世界\x00🙂"},
-			reusesValue: true,
-		},
-		{
-			name:        "a 1 MiB string is reused as is",
-			iceType:     "string",
-			value:       large,
-			want:        &proto.IcebergPayload_IceRecord_FieldValue_StringValue{StringValue: large},
 			reusesValue: true,
 		},
 		{

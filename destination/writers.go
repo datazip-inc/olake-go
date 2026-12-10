@@ -13,6 +13,7 @@ import (
 	"github.com/datazip-inc/olake/utils"
 	"github.com/datazip-inc/olake/utils/errs"
 	"github.com/datazip-inc/olake/utils/logger"
+	"github.com/datazip-inc/olake/utils/typeutils"
 )
 
 type (
@@ -310,19 +311,19 @@ func (wt *WriterThread) bufferRecord(record types.RawRecord, sourceBytes int64) 
 
 // startFlattening starts the flatten goroutine when the writer flattens records on push.
 func (wt *WriterThread) startFlattening(ctx context.Context) {
-	flatten := wt.writer.FlattenOnPush()
-	if flatten == nil {
+	flattener := wt.writer.FlattenOnPush()
+	if flattener == nil {
 		return
 	}
 	wt.flattenQueue = make(chan pushedRecord, flattenQueueSize)
 	wt.flattenGroup = utils.NewCGroup(ctx)
 	wt.flattenGroup.Add(func(context.Context) error {
-		return wt.flattenPushed(flatten)
+		return wt.flattenPushed(flattener)
 	})
 }
 
 // flattenPushed flattens the records Push sends and buffers them in order, until Close closes the queue.
-func (wt *WriterThread) flattenPushed(flatten func(types.RawRecord) (types.Record, error)) (err error) {
+func (wt *WriterThread) flattenPushed(flattener typeutils.Flattener) (err error) {
 	defer func() {
 		if rec := recover(); rec != nil {
 			err = fmt.Errorf("panic recovered in flattenPushed: %v", rec)
@@ -338,9 +339,9 @@ func (wt *WriterThread) flattenPushed(flatten func(types.RawRecord) (types.Recor
 			if !ok {
 				return nil
 			}
-			data, flattenErr := flatten(pushed.record)
+			data, flattenErr := flattener.Flatten(pushed.record.Data)
 			if flattenErr != nil {
-				return flattenErr
+				return fmt.Errorf("failed to flatten record: %w", flattenErr)
 			}
 			pushed.record.Data = data
 			wt.bufferRecord(pushed.record, pushed.sourceBytes)

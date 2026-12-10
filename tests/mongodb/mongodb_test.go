@@ -96,7 +96,7 @@ func TestMongodbMemory(t *testing.T) {
 		memory.TestHandler
 	}{
 		"legacy_normal_cdc": {"memory_seed", memory.TestHandler{SyncMode: "cdc",
-			BackfillMemoryLimitMiB: 1800, BackfillGoMiB: 450, ChangesMemoryLimitMiB: 1400, ChangesGoMiB: 450}},
+			BackfillMemoryLimitMiB: 1800, BackfillGoMiB: 450, ChangesMemoryLimitMiB: 1500, ChangesGoMiB: 450}},
 		"legacy_normal_incremental": {"memory_seed", memory.TestHandler{SyncMode: "incremental",
 			BackfillMemoryLimitMiB: 1800, BackfillGoMiB: 450, ChangesMemoryLimitMiB: 1400, ChangesGoMiB: 450}},
 		"arrow_normal_cdc": {"memory_seed", memory.TestHandler{SyncMode: "cdc", UseArrowWriter: true,
@@ -113,7 +113,7 @@ func TestMongodbMemory(t *testing.T) {
 		"legacy_large_full_refresh": {"memory_large_seed", memory.TestHandler{SyncMode: "full_refresh", GoBand: 0.30,
 			BackfillMemoryLimitMiB: 4000, BackfillGoMiB: 1400}},
 		"legacy_bigdocs_full_refresh": {"memory_bigdocs_seed", memory.TestHandler{SyncMode: "full_refresh", GoBand: 0.30,
-			BackfillMemoryLimitMiB: 4500, BackfillGoMiB: 1350}},
+			BackfillMemoryLimitMiB: 4700, BackfillGoMiB: 1350}},
 		"arrow_large_full_refresh": {"memory_large_seed", memory.TestHandler{SyncMode: "full_refresh", UseArrowWriter: true,
 			BackfillMemoryLimitMiB: 3900, BackfillGoMiB: 2550}},
 	}

@@ -566,23 +566,8 @@ func (p *Parquet) Close(ctx context.Context, finalMetadataState any) error {
 	return p.finalizeStreamStaging(ctx, p.currentStagingPrefix(), metadataState)
 }
 
-func (p *Parquet) FlattenOnPush() func(record types.RawRecord) (types.Record, error) {
-	if p.pushFlattener == nil {
-		return nil
-	}
-	return func(record types.RawRecord) (types.Record, error) {
-		return flattenRecord(p.pushFlattener, record)
-	}
-}
-
-// flattenRecord merges the olake columns into a record's data and flattens it.
-func flattenRecord(flattener typeutils.Flattener, record types.RawRecord) (types.Record, error) {
-	maps.Copy(record.Data, record.OlakeColumns)
-	data, err := flattener.Flatten(record.Data)
-	if err != nil {
-		return nil, fmt.Errorf("failed to flatten record, pq writer: %w", err)
-	}
-	return data, nil
+func (p *Parquet) FlattenOnPush() typeutils.Flattener {
+	return p.pushFlattener
 }
 
 // validate schema change & evolution and removes null records
@@ -601,10 +586,11 @@ func (p *Parquet) FlattenAndCleanData(ctx context.Context, records []types.RawRe
 	// across all records so each column name is resolved only once.
 	batchFlattener := typeutils.NewFlattener(p.stream.ResolveColumnName)
 	err := utils.Concurrent(ctx, records, runtime.GOMAXPROCS(0)*16, func(_ context.Context, record types.RawRecord, idx int) error {
+		maps.Copy(records[idx].Data, record.OlakeColumns)
 		if p.pushFlattener == nil {
-			flattenedRecord, err := flattenRecord(batchFlattener, record)
+			flattenedRecord, err := batchFlattener.Flatten(record.Data)
 			if err != nil {
-				return err
+				return fmt.Errorf("failed to flatten record at index %d, pq writer: %w", idx, err)
 			}
 			records[idx].Data = flattenedRecord
 		}

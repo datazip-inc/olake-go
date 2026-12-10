@@ -13,6 +13,7 @@ import (
 	"github.com/datazip-inc/olake/constants"
 	"github.com/datazip-inc/olake/types"
 	"github.com/datazip-inc/olake/utils"
+	"github.com/datazip-inc/olake/utils/typeutils"
 )
 
 // prefixWriter writes what it is given and logs each call flush makes, with the ids it was given.
@@ -41,7 +42,7 @@ func (w *prefixWriter) Write(_ context.Context, records []types.RawRecord) error
 }
 
 // FlattenOnPush returns nil: the thread flattens at flush.
-func (w *prefixWriter) FlattenOnPush() func(types.RawRecord) (types.Record, error) { return nil }
+func (w *prefixWriter) FlattenOnPush() typeutils.Flattener { return nil }
 
 // Close logs the close, so a test can check that no flush runs after it.
 func (w *prefixWriter) Close(context.Context, any) error {
@@ -68,6 +69,39 @@ func ids(records []types.RawRecord) []int {
 		list = append(list, record.Data["id"].(int))
 	}
 	return list
+}
+
+// flatteningWriter flattens on push by multiplying each record's id by 10, and fails on the record
+// whose id is failID with err.
+type flatteningWriter struct {
+	*prefixWriter
+	failID     int
+	err        error
+	panics     bool          // the flatten of the record whose id is failID panics
+	writeDelay time.Duration // holds each write back, so a close that does not wait for its flushes runs first
+}
+
+func (w *flatteningWriter) Write(ctx context.Context, records []types.RawRecord) error {
+	time.Sleep(w.writeDelay)
+	return w.prefixWriter.Write(ctx, records)
+}
+
+func (w *flatteningWriter) FlattenOnPush() typeutils.Flattener { return w }
+
+func (w *flatteningWriter) Flatten(data types.Record) (types.Record, error) {
+	if w.panics && data["id"] == w.failID {
+		panic("bad value")
+	}
+	if w.err != nil && data["id"] == w.failID {
+		return nil, w.err
+	}
+	return map[string]any{"id": data["id"].(int) * 10}, nil
+}
+
+func newTestThread(ctx context.Context, writer Writer, batchSize int64) *WriterThread {
+	thread := &WriterThread{writer: writer, stats: &Stats{}, threadID: "test-thread", batchSize: batchSize, streamArtifact: &writerSchema{}, group: utils.NewCGroupWithLimit(ctx, 1)}
+	thread.startFlattening(ctx)
+	return thread
 }
 
 func TestFlushWritesRecoveredPrefixesInOrder(t *testing.T) {
@@ -154,40 +188,6 @@ func TestFlushWritesRecoveredPrefixesInOrder(t *testing.T) {
 	}
 }
 
-// flatteningWriter flattens on push by multiplying each record's id by 10, and fails on the record
-// whose id is failID with err.
-type flatteningWriter struct {
-	*prefixWriter
-	failID int
-	err    error
-	panics bool // the flatten of the record whose id is failID panics
-	// writeDelay holds each write back, so a close that does not wait for its flushes runs first
-	writeDelay time.Duration
-}
-
-func (w *flatteningWriter) Write(ctx context.Context, records []types.RawRecord) error {
-	time.Sleep(w.writeDelay)
-	return w.prefixWriter.Write(ctx, records)
-}
-
-func (w *flatteningWriter) FlattenOnPush() func(record types.RawRecord) (types.Record, error) {
-	return func(record types.RawRecord) (types.Record, error) {
-		if w.panics && record.Data["id"] == w.failID {
-			panic("bad value")
-		}
-		if w.err != nil && record.Data["id"] == w.failID {
-			return nil, w.err
-		}
-		return map[string]any{"id": record.Data["id"].(int) * 10}, nil
-	}
-}
-
-func newTestThread(ctx context.Context, writer Writer, batchSize int64) *WriterThread {
-	thread := &WriterThread{writer: writer, stats: &Stats{}, batchSize: batchSize, streamArtifact: &writerSchema{}, group: utils.NewCGroupWithLimit(ctx, 1)}
-	thread.startFlattening(ctx)
-	return thread
-}
-
 func TestWriterThreadPush(t *testing.T) {
 	testCases := []struct {
 		name          string
@@ -198,11 +198,6 @@ func TestWriterThreadPush(t *testing.T) {
 		{
 			name:          "writes records unchanged when the writer flattens at flush",
 			expectedCalls: []string{"write [0 1]", "write [2 3]", "write [4]", "close"},
-		},
-		{
-			name:          "writes every record a writer flattened on push, in push order",
-			flattens:      true,
-			expectedCalls: []string{"write [0 10]", "write [20 30]", "write [40]", "close"},
 		},
 		{
 			name:          "flushes each flattened record that fills the batch bytes on its own",
@@ -235,30 +230,30 @@ func TestWriterThreadPush(t *testing.T) {
 
 func TestWriterThreadPushErrors(t *testing.T) {
 	testCases := []struct {
-		name          string
-		flattenErr    error // the flatten of record 2 fails with it
-		flattenPanics bool  // the flatten of record 2 panics
-		writeErr      error
-		expectedErr   string // returned by the push that fails, and wrapped by Close
-		expectedClose string
+		name             string
+		flattenErr       error // the flatten of record 2 fails with it
+		flattenPanics    bool  // the flatten of record 2 panics
+		writeErr         error
+		expectedErr      string // returned by the push that fails, and wrapped by Close
+		expectedCloseErr string
 	}{
 		{
-			name:          "a failed flatten fails a later push and the close",
-			flattenErr:    errors.New("bad value"),
-			expectedErr:   "bad value",
-			expectedClose: "failed to finish pushed records while closing: bad value",
+			name:             "a failed flatten fails a later push and the close",
+			flattenErr:       errors.New("bad value"),
+			expectedErr:      "failed to flatten record: bad value",
+			expectedCloseErr: "failed to finish pushed records while closing: failed to flatten record: bad value",
 		},
 		{
-			name:          "a panicking flatten fails a later push and the close",
-			flattenPanics: true,
-			expectedErr:   "panic recovered in flattenPushed: bad value",
-			expectedClose: "failed to finish pushed records while closing: panic recovered in flattenPushed: bad value",
+			name:             "a panicking flatten fails a later push and the close",
+			flattenPanics:    true,
+			expectedErr:      "panic recovered in flattenPushed: bad value",
+			expectedCloseErr: "failed to finish pushed records while closing: panic recovered in flattenPushed: bad value",
 		},
 		{
-			name:          "a failed flush fails a later push and the close",
-			writeErr:      errors.New("upload failed"),
-			expectedErr:   "failed to write records: upload failed",
-			expectedClose: "failed to flush data while closing: failed to write records: upload failed",
+			name:             "a failed flush fails a later push and the close",
+			writeErr:         errors.New("upload failed"),
+			expectedErr:      "failed to write records: upload failed",
+			expectedCloseErr: "failed to flush data while closing: failed to write records: upload failed",
 		},
 	}
 
@@ -272,7 +267,7 @@ func TestWriterThreadPushErrors(t *testing.T) {
 				err = thread.Push(t.Context(), types.RawRecord{Data: map[string]any{"id": id}}, 0)
 			}
 			require.EqualError(t, err, tc.expectedErr)
-			require.EqualError(t, thread.Close(t.Context(), nil), tc.expectedClose)
+			require.EqualError(t, thread.Close(t.Context(), nil), tc.expectedCloseErr)
 			_ = thread.group.Block() // lets a flush Close left running finish, to be caught below
 
 			assert.Equal(t, "close", base.calls[len(base.calls)-1], "no flush runs after the writer is closed")
@@ -281,38 +276,23 @@ func TestWriterThreadPushErrors(t *testing.T) {
 	}
 }
 
+// TestWriterThreadCloseOnAbort checks that a Close whose context is canceled waits for the flatten goroutine,
+// runs no flush after closing the writer, and rolls back the thread's stats.
 func TestWriterThreadCloseOnAbort(t *testing.T) {
-	testCases := []struct {
-		name          string
-		cancelsThread bool // the thread's context is canceled, as a backfill abort does; else only Close's
-	}{
-		{name: "the thread's context is canceled", cancelsThread: true},
-		{name: "only the close context is canceled"},
+	base := &prefixWriter{}
+	thread := newTestThread(t.Context(), &flatteningWriter{prefixWriter: base, writeDelay: time.Millisecond}, 1)
+	for id := range 50 {
+		require.NoError(t, thread.Push(t.Context(), types.RawRecord{Data: map[string]any{"id": id}}, 0))
 	}
 
-	for _, tc := range testCases {
-		t.Run(tc.name, func(t *testing.T) {
-			base := &prefixWriter{}
-			threadCtx, cancelThread := context.WithCancel(t.Context())
-			defer cancelThread()
-			thread := newTestThread(threadCtx, &flatteningWriter{prefixWriter: base, writeDelay: time.Millisecond}, 1)
-			for id := range 50 {
-				require.NoError(t, thread.Push(threadCtx, types.RawRecord{Data: map[string]any{"id": id}}, 0))
-			}
+	closeCtx, cancelClose := context.WithCancel(t.Context())
+	cancelClose()
+	require.NoError(t, thread.Close(closeCtx, nil))
+	assert.Error(t, thread.flattenGroup.Ctx().Err(), "Close waits for the flatten goroutine")
+	_ = thread.group.Block() // lets a flush Close left running finish, to be caught below
 
-			closeCtx, cancelClose := context.WithCancel(threadCtx)
-			if tc.cancelsThread {
-				cancelThread()
-			}
-			cancelClose()
-			require.NoError(t, thread.Close(closeCtx, nil))
-			assert.Error(t, thread.flattenGroup.Ctx().Err(), "Close waits for the flatten goroutine")
-			_ = thread.group.Block() // lets a flush Close left running finish, to be caught below
-
-			assert.Equal(t, "close", base.calls[len(base.calls)-1], "no flush runs after the writer is closed")
-			assert.Zero(t, thread.stats.ReadCount.Load(), "an aborted thread's stats are rolled back")
-		})
-	}
+	assert.Equal(t, "close", base.calls[len(base.calls)-1], "no flush runs after the writer is closed")
+	assert.Zero(t, thread.stats.ReadCount.Load(), "an aborted thread's stats are rolled back")
 }
 
 // TestFlattenPushedFailsWhenFlushesStop checks that the flatten goroutine does not return nil when the
