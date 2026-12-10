@@ -2,6 +2,8 @@ package mongodb
 
 import (
 	"context"
+	"crypto/rand"
+	"encoding/hex"
 	"fmt"
 	"math"
 	"strings"
@@ -24,6 +26,25 @@ var (
 		"nested_int":       42,
 		"nested_timestamp": time.Date(2023, 1, 1, 12, 0, 0, 0, time.UTC),
 	}
+)
+
+const (
+	// memorySeedDocs documents of about 460 bytes of BSON each make about 0.9 GB.
+	memorySeedDocs = 2_000_000
+	// memoryUpdateDocs is how many seeded documents memory_update changes. The CDC and incremental syncs' memory
+	// grows with it, so their ChangesMemoryLimitMiB holds for this count only.
+	memoryUpdateDocs = 600_000
+	// memoryNestedDocs, memoryLargeDocs and memoryBigDocs documents of their shape make 0.55 to 0.62 GB each. More
+	// bigdocs let the Java writer grow its heap to its 75% of the limit, which beside Go's 1.5 GiB needs over 7 GiB.
+	memoryNestedDocs = 250_000
+	memoryLargeDocs  = 3_500
+	memoryBigDocs    = 40
+)
+
+var (
+	// memorySeedTime is the time the memory seeds' col_ts and created_at count back from, one second per id.
+	memorySeedTime = time.Date(2026, 1, 1, 0, 0, 0, 0, time.UTC)
+	memoryCities   = []string{"Mumbai", "San Francisco", "Berlin", "Sao Paulo", "Tokyo", "Toronto"}
 )
 
 // performanceCDCStreams is the CDC stream set the performance suite drives, shared between the
@@ -278,7 +299,174 @@ func ExecuteQuery(ctx context.Context, t *testing.T, conf *testutils.TestConfig,
 		})
 		require.NoError(t, err, fmt.Sprintf("failed to execute %s operation", operation), err)
 		return
+
+	case "memory_seed":
+		seedMemoryDocs(ctx, t, collection, memorySeedDocs, 20_000, normalMemoryDoc)
+
+	case "memory_nested_seed":
+		seedMemoryDocs(ctx, t, collection, memoryNestedDocs, 5_000, nestedMemoryDoc)
+
+	case "memory_large_seed":
+		seedMemoryDocs(ctx, t, collection, memoryLargeDocs, 100, largeMemoryDoc)
+
+	case "memory_bigdocs_seed":
+		seedMemoryDocs(ctx, t, collection, memoryBigDocs, 2, bigMemoryDoc)
+
+	case "memory_update":
+		// col_ts = now puts the documents past the incremental cursor, the highest col_ts the backfill read.
+		_, err := collection.UpdateMany(ctx, bson.M{"_id": bson.M{"$lte": memoryUpdateDocs}}, bson.M{"$set": bson.M{"col_ts": time.Now().UTC()}})
+		require.NoError(t, err, "failed to update the memory test documents")
 	}
+}
+
+// seedMemoryDocs inserts the documents newDoc builds for ids 1 to count, batchDocs at a time, four batches at once.
+func seedMemoryDocs(ctx context.Context, t *testing.T, collection *mongo.Collection, count, batchDocs int, newDoc func(id int) bson.D) {
+	t.Helper()
+	var firstIDs []int
+	for id := 1; id <= count; id += batchDocs {
+		firstIDs = append(firstIDs, id)
+	}
+	err := testutils.Concurrent(ctx, firstIDs, 4, func(ctx context.Context, first int, _ int) error {
+		docs := make([]any, 0, batchDocs)
+		for id := first; id < min(first+batchDocs, count+1); id++ {
+			docs = append(docs, newDoc(id))
+		}
+		_, err := collection.InsertMany(ctx, docs, options.InsertMany().SetOrdered(false))
+		return err
+	})
+	require.NoError(t, err, "failed to seed %d documents into %s", count, collection.Name())
+	// Flushing the seed to disk settles storageSize, which sets the backfill's chunk count, whatever mongod's cache holds.
+	err = collection.Database().Client().Database("admin").RunCommand(ctx, bson.D{{Key: "fsync", Value: 1}}).Err()
+	require.NoError(t, err, "failed to flush the seeded documents to disk")
+}
+
+// memoryText is n random hex characters: text the writers cannot compress away.
+func memoryText(n int) string {
+	raw := make([]byte, (n+1)/2)
+	_, _ = rand.Read(raw) // crypto/rand.Read never returns an error.
+	return hex.EncodeToString(raw)[:n]
+}
+
+// normalMemoryDoc is an orders-style document of 15 fields and about 250 bytes of values: the postgres memory_seed
+// row as a document, its JSON column a nested document.
+func normalMemoryDoc(id int) bson.D {
+	doc := bson.D{
+		{Key: "_id", Value: int64(id)},
+		//nolint:gosec // G115: ids stop at memorySeedDocs, well inside int32
+		{Key: "col_int", Value: int32(id)},
+		{Key: "col_bigint", Value: int64(id) * 7},
+		{Key: "col_text", Value: memoryText(32)},
+		{Key: "col_ts", Value: memorySeedTime.Add(-time.Duration(id) * time.Second)},
+		{Key: "col_numeric", Value: float64(id) / 3},
+		{Key: "col_bool", Value: id%2 == 0},
+		{Key: "col_uuid", Value: memoryText(32)},
+		{Key: "col_status", Value: []string{"pending", "paid", "shipped", "delivered", "canceled", "refunded"}[id%6]},
+		{Key: "col_email", Value: fmt.Sprintf("user%d@mail%d.example.com", id, id%97)},
+		{Key: "col_name", Value: memoryText(10 + id%13)},
+		{Key: "col_address", Value: fmt.Sprintf("%d %s Street", id%9999+1, memoryText(20+id%41))},
+		{Key: "col_city", Value: memoryCities[id%len(memoryCities)]},
+		{Key: "col_postal_code", Value: fmt.Sprintf("%06d", id%1_000_000)},
+	}
+	if id%10 >= 3 {
+		doc = append(doc, bson.E{Key: "col_json", Value: bson.D{
+			{Key: "source", Value: []string{"web", "ios", "android"}[id%3]},
+			{Key: "device", Value: []string{"mobile", "desktop", "tablet"}[id%3]},
+			{Key: "coupon", Value: fmt.Sprintf("SAVE%d", id%50)},
+		}})
+	}
+	return doc
+}
+
+// nestedMemoryDoc is a tweet-like document of about 2.2 KB: short values in nested documents and arrays.
+func nestedMemoryDoc(id int) bson.D {
+	createdAt := memorySeedTime.Add(-time.Duration(id) * time.Second)
+	user := func(userID int64) bson.D {
+		return bson.D{
+			{Key: "id", Value: userID},
+			{Key: "name", Value: memoryText(14)},
+			{Key: "screen_name", Value: memoryText(10)},
+			{Key: "location", Value: memoryCities[id%len(memoryCities)]},
+			{Key: "description", Value: memoryText(160)},
+			{Key: "url", Value: "https://example.com/" + memoryText(12)},
+			{Key: "followers_count", Value: userID % 50_000},
+			{Key: "friends_count", Value: userID % 2_000},
+			{Key: "verified", Value: userID%50 == 0},
+			{Key: "created_at", Value: createdAt.Add(-1000 * time.Hour)},
+			{Key: "profile_image_url", Value: "https://images.example.com/profile/" + memoryText(24) + ".jpg"},
+		}
+	}
+	return bson.D{
+		{Key: "_id", Value: int64(id)},
+		{Key: "created_at", Value: createdAt},
+		{Key: "text", Value: memoryText(140 + id%141)},
+		{Key: "lang", Value: []string{"en", "hi", "es", "pt", "ja"}[id%5]},
+		{Key: "retweet_count", Value: int64(id % 1_000)},
+		{Key: "favorite_count", Value: int64(id % 5_000)},
+		{Key: "possibly_sensitive", Value: id%17 == 0},
+		{Key: "user", Value: user(int64(id % 100_000))},
+		{Key: "entities", Value: bson.D{
+			{Key: "hashtags", Value: bson.A{
+				bson.D{{Key: "text", Value: memoryText(8)}, {Key: "indices", Value: bson.A{int32(0), int32(8)}}},
+				bson.D{{Key: "text", Value: memoryText(12)}, {Key: "indices", Value: bson.A{int32(20), int32(32)}}},
+			}},
+			{Key: "urls", Value: bson.A{bson.D{
+				{Key: "url", Value: "https://t.example.com/" + memoryText(10)},
+				{Key: "expanded_url", Value: "https://news.example.com/" + memoryText(60)},
+				{Key: "display_url", Value: "news.example.com/" + memoryText(20)},
+			}}},
+			{Key: "user_mentions", Value: bson.A{bson.D{
+				{Key: "id", Value: int64(id % 77_777)},
+				{Key: "screen_name", Value: memoryText(10)},
+				{Key: "name", Value: memoryText(14)},
+			}}},
+		}},
+		{Key: "place", Value: bson.D{
+			{Key: "country_code", Value: "IN"},
+			{Key: "full_name", Value: memoryCities[id%len(memoryCities)]},
+			{Key: "place_type", Value: "city"},
+		}},
+		{Key: "quoted_status", Value: bson.D{
+			{Key: "id", Value: int64(id) * 3},
+			{Key: "created_at", Value: createdAt.Add(-time.Hour)},
+			{Key: "text", Value: memoryText(300)},
+			{Key: "user", Value: user(int64(id % 33_333))},
+		}},
+	}
+}
+
+// largeMemoryDoc is a document of about 165 KiB that large text values dominate: a body, and eight attachments in a
+// nested document.
+func largeMemoryDoc(id int) bson.D {
+	attachments := make(bson.D, 0, 8)
+	for part := range 8 {
+		attachments = append(attachments, bson.E{Key: fmt.Sprintf("part_%d", part), Value: memoryText(8 << 10)})
+	}
+	return bson.D{
+		{Key: "_id", Value: int64(id)},
+		{Key: "created_at", Value: memorySeedTime.Add(-time.Duration(id) * time.Second)},
+		{Key: "title", Value: memoryText(64)},
+		{Key: "body", Value: memoryText(100 << 10)},
+		{Key: "attachments", Value: attachments},
+		{Key: "author", Value: bson.D{{Key: "id", Value: int64(id % 1_000)}, {Key: "name", Value: memoryText(16)}}},
+		{Key: "views", Value: int64(id) * 13},
+	}
+}
+
+// bigMemoryDoc is a document of about 14.9 MiB, near MongoDB's 16 MiB limit: 1,000 text fields of 15,600 bytes,
+// 250 at the top level and 750 in 15 nested documents.
+func bigMemoryDoc(id int) bson.D {
+	fields := func(count int) bson.D {
+		doc := make(bson.D, 0, count)
+		for field := range count {
+			doc = append(doc, bson.E{Key: fmt.Sprintf("field_%03d", field), Value: memoryText(15_600)})
+		}
+		return doc
+	}
+	doc := append(bson.D{{Key: "_id", Value: int64(id)}}, fields(250)...)
+	for nested := range 15 {
+		doc = append(doc, bson.E{Key: fmt.Sprintf("nested_%02d", nested), Value: fields(50)})
+	}
+	return doc
 }
 
 // seedDocument is the document every seeded row starts from; callers set the per-row fields, and

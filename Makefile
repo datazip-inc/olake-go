@@ -399,6 +399,7 @@ $(foreach d,$(DRIVERS),$(eval $(call DRIVER_SUITE_template,$(d),discover,Discove
 $(foreach d,$(DRIVERS),$(eval $(call DRIVER_SUITE_template,$(d),sync,Sync)))
 $(foreach d,$(CDC_DRIVERS),$(eval $(call DRIVER_SUITE_template,$(d),2pc,2PC)))
 $(eval $(call DRIVER_SUITE_template,postgres,memory,Memory))
+$(eval $(call DRIVER_SUITE_template,mongodb,memory,Memory))
 
 # Benchmarks. Deliberately no stack prerequisites: these run against the remote instances named
 # in the driver's testdata/source.json (CI reaches them over a VPN), never the local compose
@@ -494,6 +495,7 @@ help:
 	@$(foreach d,$(CDC_DRIVERS),printf "  %-44s %s\n" "test.2pc.$(d)" "2PC recovery suite for $(d)";)
 	@$(foreach d,$(DRIVERS),printf "  %-44s %s\n" "test.performance.$(d)" "benchmark suite for $(d) (remote instances, no local stack)";)
 	@printf "  %-44s %s\n" "test.memory.postgres" "postgres memory cases as miniature syncs, one at a time, under fixed memory limits"
+	@printf "  %-44s %s\n" "test.memory.mongodb" "mongodb memory cases as miniature syncs, one at a time, under fixed memory limits"
 	@$(foreach d,$(DRIVERS),printf "  %-44s %s\n" "test.compatibility.$(d)" "backward-compatibility suite for $(d)";)
 	@printf "  %-44s %s\n" "test.discover | test.sync | test.2pc | test.unit" "aggregate runs (all drivers at once)"
 	@printf "  %-44s %s\n" "test.compatibility" "backward-compatibility for every driver (add -j to run them at once)"
