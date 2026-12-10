@@ -18,10 +18,12 @@ func (th *TestHandler) Test2PCIntegration(t *testing.T) {
 	ctx := t.Context()
 
 	t.Run("Sync", func(t *testing.T) {
-		th.ExecuteQuery(ctx, t, th.TestConfig, testutils.SourceTable{Key: th.Driver}, "drop")
-		th.ExecuteQuery(ctx, t, th.TestConfig, testutils.SourceTable{Key: th.Driver}, "create")
-		th.ExecuteQuery(ctx, t, th.TestConfig, testutils.SourceTable{Key: th.Driver}, "clean")
-		th.ExecuteQuery(ctx, t, th.TestConfig, testutils.SourceTable{Key: th.Driver}, "add")
+		// th.Driver is used as a table key here, not as the driver: it is the key of the suite's
+		// default (first) table, which the harness requires to be the driver's name.
+		th.ExecuteQuery(ctx, t, th.TestConfig, th.Driver, "drop")
+		th.ExecuteQuery(ctx, t, th.TestConfig, th.Driver, "create")
+		th.ExecuteQuery(ctx, t, th.TestConfig, th.Driver, "clean")
+		th.ExecuteQuery(ctx, t, th.TestConfig, th.Driver, "add")
 
 		if err := th.IsolateDestinationDB(); err != nil {
 			t.Fatalf("failed to isolate the destination database in the catalog: %s", err)
@@ -63,7 +65,7 @@ func (th *TestHandler) Test2PCIntegration(t *testing.T) {
 			t.Logf("keeping %s 2PC sync test data (%s) is set", th.Driver, testutils.KeepTestDataEnvVar)
 			return
 		}
-		th.ExecuteQuery(ctx, t, th.TestConfig, testutils.SourceTable{Key: th.Driver}, "drop")
+		th.ExecuteQuery(ctx, t, th.TestConfig, th.Driver, "drop")
 		t.Logf("%s 2PC sync test cleanup", th.Driver)
 	})
 }
@@ -77,6 +79,8 @@ func (th *TestHandler) Iceberg2PCCDCRecovery(
 	t *testing.T,
 ) error {
 	t.Log("Starting Iceberg 2PC CDC Recovery tests")
+	// th.Driver is used as a table key here, not as the driver: it is the key of the suite's
+	// default (first) table, which the harness requires to be the driver's name.
 	testTable := th.TableName(th.Driver)
 
 	th.resetTable(ctx, t)
@@ -175,6 +179,8 @@ func (th *TestHandler) Iceberg2PCIncrementalRecovery(
 	t *testing.T,
 ) error {
 	t.Log("Starting Iceberg 2PC Incremental Recovery tests")
+	// th.Driver is used as a table key here, not as the driver: it is the key of the suite's
+	// default (first) table, which the harness requires to be the driver's name.
 	testTable := th.TableName(th.Driver)
 
 	th.resetTable(ctx, t)
@@ -184,7 +190,7 @@ func (th *TestHandler) Iceberg2PCIncrementalRecovery(
 	testutils.DropIcebergTable(t, testTable, th.DestinationDB)
 
 	// Patch the catalog: set sync_mode = incremental, cursor_field
-	if err := updateStreamConfig(th.TestConfig, th.Namespace, testTable, "incremental", th.Tables[th.Driver].Settings.CursorField); err != nil {
+	if err := updateStreamConfig(th.TestConfig, th.Namespace, testTable, "incremental", th.Tables[th.Driver].CursorField); err != nil {
 		return fmt.Errorf("failed to patch the catalog for incremental: %s", err)
 	}
 

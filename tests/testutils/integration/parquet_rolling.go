@@ -53,6 +53,8 @@ func hasParquetRollingTest(driver string) bool {
 // 2GB), so the whole table is one chunk handled by one writer — multiple bounded files can
 // only come from rolling, not from chunk fan-out.
 func (th *TestHandler) testParquetRolling(ctx context.Context, t *testing.T) error {
+	// th.Driver is used as a table key here, not as the driver: it is the key of the suite's
+	// default (first) table, which the harness requires to be the driver's name.
 	testTable := th.TableName(th.Driver)
 
 	// Rolling needs the whole table to land in a single writer, so drop the partition regex
@@ -65,8 +67,8 @@ func (th *TestHandler) testParquetRolling(ctx context.Context, t *testing.T) err
 	}
 
 	// Swap the handful of datatype rows for a bulk payload. Both destinations read this seed.
-	th.ExecuteQuery(ctx, t, th.TestConfig, testutils.SourceTable{Key: th.Driver}, "clean")
-	th.ExecuteQuery(ctx, t, th.TestConfig, testutils.SourceTable{Key: th.Driver}, "rolling_seed")
+	th.ExecuteQuery(ctx, t, th.TestConfig, th.Driver, "clean")
+	th.ExecuteQuery(ctx, t, th.TestConfig, th.Driver, "rolling_seed")
 
 	if err := th.rollToMinIO(ctx, t, testTable); err != nil {
 		return err

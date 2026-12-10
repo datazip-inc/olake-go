@@ -26,7 +26,7 @@ import (
 const icebergMaxInferredMetricColumns = 100
 
 // compareSyncMode asserts the upgrade run's destination for one scenario is indistinguishable from the reference run's.
-func compareSyncMode(t *testing.T, diag *diagnostics, policies *assertionPolicies, reference, upgraded *testutils.TestConfig, settings testutils.StreamSettings, group compatibilityGroup, v compatibilitySyncMode, baselineRelease string) {
+func compareSyncMode(t *testing.T, diag *diagnostics, policies *assertionPolicies, reference, upgraded *testutils.TestConfig, group compatibilityGroup, v compatibilitySyncMode, baselineRelease string) {
 	if reference.DriverVersion == upgraded.DriverVersion {
 		// Both sides ran this case on the same image so skipping comparison
 		t.Logf("both sides ran %s on %s; nothing to compare until the upgrade side switches to the candidate",
@@ -39,6 +39,8 @@ func compareSyncMode(t *testing.T, diag *diagnostics, policies *assertionPolicie
 	require.NoError(t, err, "failed to connect to Spark Connect server")
 
 	referenceDB, upgradedDB := reference.DestinationDB, upgraded.DestinationDB
+	// reference.Driver is used as a table key here, not as the driver: it is the key of the suite's
+	// default (first) table, which the harness requires to be the driver's name.
 	referenceTable, upgradedTable := reference.TableName(reference.Driver), upgraded.TableName(upgraded.Driver)
 	var referenceOutput, upgradedOutput string
 	switch group.destination {
@@ -86,7 +88,9 @@ func compareSyncMode(t *testing.T, diag *diagnostics, policies *assertionPolicie
 	case "parquet":
 		referenceMetadata = testutils.ReadParquetMetadata(ctx, t, referenceDB, referenceTable)
 		upgradedMetadata = testutils.ReadParquetMetadata(ctx, t, upgradedDB, upgradedTable)
-		partitionColumns = settings.PartitionColumns()
+		// both sides were set up from the same settings, so the reference side's stand for both
+		// reference.Driver is the default (first) table's key, not the driver itself (see above)
+		partitionColumns = reference.Tables[reference.Driver].PartitionColumns()
 	}
 	compareDestinationMetadata(t, diag, referenceMetadata, upgradedMetadata, opaquePartitions(partitionColumns, typeOnly), typeOnly)
 }

@@ -30,7 +30,7 @@ var (
 // performance.TestHandler config and the perf operations below.
 var performanceCDCStreams = []string{"tweets_cdc"}
 
-func ExecuteQuery(ctx context.Context, t *testing.T, conf *testutils.TestConfig, table testutils.SourceTable, operation string) {
+func ExecuteQuery(ctx context.Context, t *testing.T, conf *testutils.TestConfig, tableKey, operation string) {
 	t.Helper()
 
 	// directConnection because the replica set advertises its member as host.docker.internal,
@@ -52,7 +52,7 @@ func ExecuteQuery(ctx context.Context, t *testing.T, conf *testutils.TestConfig,
 		}
 	}()
 
-	integrationTestCollection := conf.TableName(table.Key)
+	integrationTestCollection := conf.TableName(tableKey)
 	db := client.Database(config.String("database"))
 	collection := db.Collection(integrationTestCollection)
 

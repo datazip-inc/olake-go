@@ -25,10 +25,12 @@ func (th *TestHandler) TestDiscover(t *testing.T) {
 	// alone, while every parallel suite owns a table drop-all would take with it.
 	// Every table the handler lists is seeded, because the expected catalog holds a stream for each
 	// of them and the compare below is an equality one.
-	th.ExecuteQuery(ctx, t, th.TestConfig, testutils.SourceTable{Key: th.Driver}, "drop-all")
+	// th.Driver is used as a table key here, not as the driver: it is the key of the suite's
+	// default (first) table, which the harness requires to be the driver's name.
+	th.ExecuteQuery(ctx, t, th.TestConfig, th.Driver, "drop-all")
 	for _, spec := range th.tables() {
-		th.ExecuteQuery(ctx, t, th.TestConfig, testutils.SourceTable{Key: spec.Key, PrimaryKey: spec.Settings.PrimaryKey}, "create")
-		th.ExecuteQuery(ctx, t, th.TestConfig, testutils.SourceTable{Key: spec.Key, PrimaryKey: spec.Settings.PrimaryKey}, "add")
+		th.ExecuteQuery(ctx, t, th.TestConfig, spec.Key, "create")
+		th.ExecuteQuery(ctx, t, th.TestConfig, spec.Key, "add")
 	}
 	// Deferred, so a failed discover still hands the parallel suites behind it a clean source.
 	defer func() {
@@ -37,7 +39,7 @@ func (th *TestHandler) TestDiscover(t *testing.T) {
 			return
 		}
 		for _, spec := range th.tables() {
-			th.ExecuteQuery(ctx, t, th.TestConfig, testutils.SourceTable{Key: spec.Key, PrimaryKey: spec.Settings.PrimaryKey}, "drop")
+			th.ExecuteQuery(ctx, t, th.TestConfig, spec.Key, "drop")
 		}
 	}()
 

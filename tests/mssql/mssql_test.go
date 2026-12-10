@@ -10,6 +10,12 @@ import (
 	"github.com/datazip-inc/olake/tests/testutils/require"
 )
 
+// mssqlDefaultTableKey is the key of the mssql suite's default (first) table: its entry in
+// cfg.Tables and the tableKey every ExecuteQuery call names. It is a table key, not the driver
+// name; the harness requires the first table to be keyed by the driver's name, which is why the
+// value matches it.
+const mssqlDefaultTableKey = "mssql"
+
 // mssqlTestConfig builds the config every mssql suite shares: the source, the namespace and the stream settings.
 func mssqlTestConfig(t *testing.T, opts ...testutils.TestConfigOption) *testutils.TestConfig {
 	cfg, err := testutils.NewTestConfig(t, constants.MSSQL, "dbo", ExecuteQuery, opts...)
@@ -47,17 +53,14 @@ func mssqlStreamSettings() testutils.StreamSettings {
 // mssqlTables lists the tables of the mssql catalog templates. The driver-named key is the first table; add a
 // table by adding an entry here, keyed by its table key. It builds a new map on every call, because a suite assigns into
 // the handler's tables and parallel suites must not share them.
-func mssqlTables() map[string]*integration.TableSpec {
-	return map[string]*integration.TableSpec{
-		"mssql": {
-			Settings:                  mssqlStreamSettings(),
-			ExpectedData:              ExpectedMSSQLData,
-			DestinationDataTypeSchema: MSSQLToDestinationSchema,
-		},
+func mssqlTables() map[string]*testutils.TableSpec {
+	return map[string]*testutils.TableSpec{
+		mssqlDefaultTableKey: {StreamSettings: mssqlStreamSettings()},
 	}
 }
 
-// mssqlBaseConfig is mssqlTestConfig with the integration suites' expected data.
+// mssqlBaseConfig is mssqlTestConfig with its tables, which hold only their stream settings; a suite
+// that verifies rows sets their expected data.
 func mssqlBaseConfig(t *testing.T, opts ...testutils.TestConfigOption) *integration.TestHandler {
 	cfg := integration.NewHandler(t, mssqlTestConfig(t, opts...), mssqlTables())
 	cfg.TypeMapping = MSSQLTypeMapping
@@ -69,11 +72,14 @@ func TestMSSQLDiscover(t *testing.T) {
 	mssqlBaseConfig(t).TestDiscover(t)
 }
 
-// mssqlSyncConfig adds to mssqlBaseConfig what the sync suites verify after the update sync.
+// mssqlSyncConfig adds to mssqlBaseConfig what the sync suites verify: the rows before and after the
+// update sync, and their destination types.
 func mssqlSyncConfig(t *testing.T, opts ...testutils.TestConfigOption) *integration.TestHandler {
 	cfg := mssqlBaseConfig(t, opts...)
-	cfg.Tables[cfg.Driver].ExpectedUpdatedData = ExpectedUpdatedMSSQLData
-	cfg.Tables[cfg.Driver].UpdatedDestinationDataTypeSchema = MSSQLToDestinationSchema
+	cfg.Tables[mssqlDefaultTableKey].ExpectedData = ExpectedMSSQLData
+	cfg.Tables[mssqlDefaultTableKey].DestinationDataTypeSchema = MSSQLToDestinationSchema
+	cfg.Tables[mssqlDefaultTableKey].ExpectedUpdatedData = ExpectedUpdatedMSSQLData
+	cfg.Tables[mssqlDefaultTableKey].UpdatedDestinationDataTypeSchema = MSSQLToDestinationSchema
 	return cfg
 }
 
@@ -93,7 +99,7 @@ func TestMSSQLDecimalSync(t *testing.T) {
 		{
 			name: "partition",
 			configure: func(cfg *integration.TestHandler) {
-				cfg.Tables[cfg.Driver].Settings.PartitionRegex = "/{col_decimal,identity}"
+				cfg.Tables[mssqlDefaultTableKey].PartitionRegex = "/{col_decimal,identity}"
 			},
 		},
 		{
@@ -101,8 +107,8 @@ func TestMSSQLDecimalSync(t *testing.T) {
 			// ten-thousandth below the filtered value
 			name: "filter_inclusive",
 			configure: func(cfg *integration.TestHandler) {
-				cfg.Tables[cfg.Driver].Settings.CursorField = "col_cursor_decimal:id_cursor"
-				cfg.Tables[cfg.Driver].Settings.FilterConfig = `{
+				cfg.Tables[mssqlDefaultTableKey].CursorField = "col_cursor_decimal:id_cursor"
+				cfg.Tables[mssqlDefaultTableKey].FilterConfig = `{
                     "logical_operator": "Or",
                     "conditions": [
                         {
@@ -117,7 +123,7 @@ func TestMSSQLDecimalSync(t *testing.T) {
                         }
                     ]
                 }`
-				cfg.Tables[cfg.Driver].ExpectedData = ExpectedFilteredMSSQLData()
+				cfg.Tables[mssqlDefaultTableKey].ExpectedData = ExpectedFilteredMSSQLData()
 			},
 		},
 		{
@@ -125,8 +131,8 @@ func TestMSSQLDecimalSync(t *testing.T) {
 			// through a double
 			name: "filter_exclusive",
 			configure: func(cfg *integration.TestHandler) {
-				cfg.Tables[cfg.Driver].Settings.CursorField = "col_cursor_decimal:id_cursor"
-				cfg.Tables[cfg.Driver].Settings.FilterConfig = `{
+				cfg.Tables[mssqlDefaultTableKey].CursorField = "col_cursor_decimal:id_cursor"
+				cfg.Tables[mssqlDefaultTableKey].FilterConfig = `{
                     "logical_operator": "Or",
                     "conditions": [
                         {
@@ -151,7 +157,7 @@ func TestMSSQLDecimalSync(t *testing.T) {
 			tc.configure(cfg)
 			cfg.TestCommonSync(t)
 			if !testutils.KeepTestData() {
-				cfg.ExecuteQuery(t.Context(), t, cfg.TestConfig, testutils.SourceTable{Key: "mssql"}, "drop")
+				cfg.ExecuteQuery(t.Context(), t, cfg.TestConfig, mssqlDefaultTableKey, "drop")
 			}
 		})
 	}
@@ -159,7 +165,10 @@ func TestMSSQLDecimalSync(t *testing.T) {
 
 func TestMSSQL2PC(t *testing.T) {
 	t.Parallel()
-	mssqlBaseConfig(t).Test2PCIntegration(t)
+	cfg := mssqlBaseConfig(t)
+	cfg.Tables[mssqlDefaultTableKey].ExpectedData = ExpectedMSSQLData
+	cfg.Tables[mssqlDefaultTableKey].DestinationDataTypeSchema = MSSQLToDestinationSchema
+	cfg.Test2PCIntegration(t)
 }
 
 // TestMSSQLCompatibility pins the backward-compatibility contract: the same scenarios run on a released
@@ -169,7 +178,7 @@ func TestMSSQLCompatibility(t *testing.T) {
 	t.Parallel()
 
 	testHandler := &compatibility.TestHandler{
-		Settings: mssqlStreamSettings(),
+		StreamSettings: mssqlStreamSettings(),
 		NewConfig: func(t *testing.T, version string) *testutils.TestConfig {
 			return mssqlTestConfig(t, testutils.WithDriverVersion(version))
 		},

@@ -10,6 +10,12 @@ import (
 	"github.com/datazip-inc/olake/tests/testutils/require"
 )
 
+// oracleDefaultTableKey is the key of the oracle suite's default (first) table: its entry in
+// cfg.Tables and the tableKey every ExecuteQuery call names. It is a table key, not the driver
+// name; the harness requires the first table to be keyed by the driver's name, which is why the
+// value matches it.
+const oracleDefaultTableKey = "oracle"
+
 // oracleTestConfig builds the config every oracle suite shares: the source, the namespace and the stream settings.
 func oracleTestConfig(t *testing.T, opts ...testutils.TestConfigOption) *testutils.TestConfig {
 	cfg, err := testutils.NewTestConfig(t, constants.Oracle, "MYUSER", ExecuteQuery, opts...)
@@ -45,17 +51,14 @@ func oracleStreamSettings() testutils.StreamSettings {
 // oracleTables lists the tables of the oracle catalog templates. The driver-named key is the first table; add a
 // table by adding an entry here, keyed by its table key. It builds a new map on every call, because a suite assigns into
 // the handler's tables and parallel suites must not share them.
-func oracleTables() map[string]*integration.TableSpec {
-	return map[string]*integration.TableSpec{
-		"oracle": {
-			Settings:                  oracleStreamSettings(),
-			ExpectedData:              ExpectedOracleData,
-			DestinationDataTypeSchema: OracleToDestinationSchema,
-		},
+func oracleTables() map[string]*testutils.TableSpec {
+	return map[string]*testutils.TableSpec{
+		oracleDefaultTableKey: {StreamSettings: oracleStreamSettings()},
 	}
 }
 
-// oracleBaseConfig is oracleTestConfig with the integration suites' expected data.
+// oracleBaseConfig is oracleTestConfig with its tables, which hold only their stream settings; a suite
+// that verifies rows sets their expected data.
 func oracleBaseConfig(t *testing.T, opts ...testutils.TestConfigOption) *integration.TestHandler {
 	cfg := integration.NewHandler(t, oracleTestConfig(t, opts...), oracleTables())
 	cfg.TypeMapping = OracleTypeMapping
@@ -66,11 +69,14 @@ func TestOracleDiscover(t *testing.T) {
 	oracleBaseConfig(t).TestDiscover(t)
 }
 
-// oracleSyncConfig adds to oracleBaseConfig what the sync suites verify after the update sync.
+// oracleSyncConfig adds to oracleBaseConfig what the sync suites verify: the rows before and after the
+// update sync, and their destination types.
 func oracleSyncConfig(t *testing.T, opts ...testutils.TestConfigOption) *integration.TestHandler {
 	cfg := oracleBaseConfig(t, opts...)
-	cfg.Tables[cfg.Driver].ExpectedUpdatedData = ExpectedUpdatedOracleData
-	cfg.Tables[cfg.Driver].UpdatedDestinationDataTypeSchema = UpdatedOracleToDestinationSchema
+	cfg.Tables[oracleDefaultTableKey].ExpectedData = ExpectedOracleData
+	cfg.Tables[oracleDefaultTableKey].DestinationDataTypeSchema = OracleToDestinationSchema
+	cfg.Tables[oracleDefaultTableKey].ExpectedUpdatedData = ExpectedUpdatedOracleData
+	cfg.Tables[oracleDefaultTableKey].UpdatedDestinationDataTypeSchema = UpdatedOracleToDestinationSchema
 	return cfg
 }
 
@@ -90,7 +96,7 @@ func TestOracleDecimalSync(t *testing.T) {
 		{
 			name: "partition",
 			configure: func(cfg *integration.TestHandler) {
-				cfg.Tables[cfg.Driver].Settings.PartitionRegex = "/{col_decimal, identity}"
+				cfg.Tables[oracleDefaultTableKey].PartitionRegex = "/{col_decimal, identity}"
 			},
 		},
 		{
@@ -98,8 +104,8 @@ func TestOracleDecimalSync(t *testing.T) {
 			// ten-thousandth from a kept value
 			name: "filter_inclusive",
 			configure: func(cfg *integration.TestHandler) {
-				cfg.Tables[cfg.Driver].Settings.CursorField = "COL_CURSOR_DECIMAL:COL_SMALLINT"
-				cfg.Tables[cfg.Driver].Settings.FilterConfig = `{
+				cfg.Tables[oracleDefaultTableKey].CursorField = "COL_CURSOR_DECIMAL:COL_SMALLINT"
+				cfg.Tables[oracleDefaultTableKey].FilterConfig = `{
                     "logical_operator": "Or",
                     "conditions": [
                         {
@@ -114,7 +120,7 @@ func TestOracleDecimalSync(t *testing.T) {
                         }
                     ]
                 }`
-				cfg.Tables[cfg.Driver].ExpectedData = ExpectedFilteredOracleData
+				cfg.Tables[oracleDefaultTableKey].ExpectedData = ExpectedFilteredOracleData
 			},
 		},
 		{
@@ -122,8 +128,8 @@ func TestOracleDecimalSync(t *testing.T) {
 			// through a double
 			name: "filter_exclusive",
 			configure: func(cfg *integration.TestHandler) {
-				cfg.Tables[cfg.Driver].Settings.CursorField = "COL_CURSOR_DECIMAL:COL_SMALLINT"
-				cfg.Tables[cfg.Driver].Settings.FilterConfig = `{
+				cfg.Tables[oracleDefaultTableKey].CursorField = "COL_CURSOR_DECIMAL:COL_SMALLINT"
+				cfg.Tables[oracleDefaultTableKey].FilterConfig = `{
                     "logical_operator": "Or",
                     "conditions": [
                         {
@@ -148,7 +154,7 @@ func TestOracleDecimalSync(t *testing.T) {
 			tc.configure(cfg)
 			cfg.TestCommonSync(t)
 			if !testutils.KeepTestData() {
-				cfg.ExecuteQuery(t.Context(), t, cfg.TestConfig, testutils.SourceTable{Key: "oracle"}, "drop")
+				cfg.ExecuteQuery(t.Context(), t, cfg.TestConfig, oracleDefaultTableKey, "drop")
 			}
 		})
 	}
@@ -156,7 +162,10 @@ func TestOracleDecimalSync(t *testing.T) {
 
 func TestOracle2PC(t *testing.T) {
 	t.Parallel()
-	oracleBaseConfig(t).Test2PCIntegration(t)
+	cfg := oracleBaseConfig(t)
+	cfg.Tables[oracleDefaultTableKey].ExpectedData = ExpectedOracleData
+	cfg.Tables[oracleDefaultTableKey].DestinationDataTypeSchema = OracleToDestinationSchema
+	cfg.Test2PCIntegration(t)
 }
 
 // TestOracleCompatibility pins the backward-compatibility contract: the same scenarios run on a released
@@ -165,7 +174,7 @@ func TestOracle2PC(t *testing.T) {
 func TestOracleCompatibility(t *testing.T) {
 	t.Parallel()
 	testHandler := &compatibility.TestHandler{
-		Settings: oracleStreamSettings(),
+		StreamSettings: oracleStreamSettings(),
 		NewConfig: func(t *testing.T, version string) *testutils.TestConfig {
 			return oracleTestConfig(t, testutils.WithDriverVersion(version))
 		},

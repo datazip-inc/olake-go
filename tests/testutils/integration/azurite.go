@@ -45,13 +45,16 @@ func azureParquetPrefix(destDB, table string) string {
 func (th *TestHandler) testAzureBlob(ctx context.Context, t *testing.T) error {
 	t.Helper()
 
+	// th.Driver is used as a table key here, not as the driver: it is the key of the suite's
+
+	// default (first) table, which the harness requires to be the driver's name.
 	testTable := th.TableName(th.Driver)
 	client := requireAzurite(t)
 	seed := testutils.Ternary(len(th.DedupKeys) > 0, testutils.Ternary(th.UpsertAddOp != "", th.UpsertAddOp, "upsert_add"), "add").(string)
-	th.ExecuteQuery(ctx, t, th.TestConfig, testutils.SourceTable{Key: th.Driver}, "drop")
-	th.ExecuteQuery(ctx, t, th.TestConfig, testutils.SourceTable{Key: th.Driver}, "create")
-	th.ExecuteQuery(ctx, t, th.TestConfig, testutils.SourceTable{Key: th.Driver}, "clean")
-	th.ExecuteQuery(ctx, t, th.TestConfig, testutils.SourceTable{Key: th.Driver}, seed)
+	th.ExecuteQuery(ctx, t, th.TestConfig, th.Driver, "drop")
+	th.ExecuteQuery(ctx, t, th.TestConfig, th.Driver, "create")
+	th.ExecuteQuery(ctx, t, th.TestConfig, th.Driver, "clean")
+	th.ExecuteQuery(ctx, t, th.TestConfig, th.Driver, seed)
 
 	th.resetCatalog(t)
 	// This sync runs with no partition regex and no filter.

@@ -21,6 +21,8 @@ type Upsert struct {
 // RunUpsertIceberg seeds a Kafka upsert stream's topic with seedOp and runs steps as Arrow Iceberg sync+verify rounds.
 func (th *TestHandler) RunUpsertIceberg(t *testing.T, seedOp string, steps []Upsert) {
 	ctx := t.Context()
+	// th.Driver is used as a table key here, not as the driver: it is the key of the suite's
+	// default (first) table, which the harness requires to be the driver's name.
 	testTable := th.TableName(th.Driver)
 
 	if err := th.IsolateDestinationDB(); err != nil {
@@ -35,9 +37,9 @@ func (th *TestHandler) RunUpsertIceberg(t *testing.T, seedOp string, steps []Ups
 
 	if err := th.IcebergWriter(ctx, t, true, func(ctx context.Context, t *testing.T) error {
 		testutils.DropIcebergTable(t, testTable, th.DestinationDB)
-		th.ExecuteQuery(ctx, t, th.TestConfig, testutils.SourceTable{Key: th.Driver}, "drop")
-		th.ExecuteQuery(ctx, t, th.TestConfig, testutils.SourceTable{Key: th.Driver}, "create")
-		th.ExecuteQuery(ctx, t, th.TestConfig, testutils.SourceTable{Key: th.Driver}, seedOp)
+		th.ExecuteQuery(ctx, t, th.TestConfig, th.Driver, "drop")
+		th.ExecuteQuery(ctx, t, th.TestConfig, th.Driver, "create")
+		th.ExecuteQuery(ctx, t, th.TestConfig, th.Driver, seedOp)
 		if err := os.RemoveAll(th.tableIndexHostDir()); err != nil {
 			return fmt.Errorf("failed to clear table index: %w", err)
 		}
@@ -58,6 +60,8 @@ func (th *TestHandler) RunUpsertIceberg(t *testing.T, seedOp string, steps []Ups
 // RunUpsertIcebergExpectFail seeds the topic with seedOp and asserts the first Arrow Iceberg sync fails with wantErr.
 func (th *TestHandler) RunUpsertIcebergExpectFail(t *testing.T, seedOp, wantErr string) {
 	ctx := t.Context()
+	// th.Driver is used as a table key here, not as the driver: it is the key of the suite's
+	// default (first) table, which the harness requires to be the driver's name.
 	testTable := th.TableName(th.Driver)
 
 	if err := th.IsolateDestinationDB(); err != nil {
@@ -72,9 +76,9 @@ func (th *TestHandler) RunUpsertIcebergExpectFail(t *testing.T, seedOp, wantErr 
 
 	if err := th.IcebergWriter(ctx, t, true, func(ctx context.Context, t *testing.T) error {
 		testutils.DropIcebergTable(t, testTable, th.DestinationDB)
-		th.ExecuteQuery(ctx, t, th.TestConfig, testutils.SourceTable{Key: th.Driver}, "drop")
-		th.ExecuteQuery(ctx, t, th.TestConfig, testutils.SourceTable{Key: th.Driver}, "create")
-		th.ExecuteQuery(ctx, t, th.TestConfig, testutils.SourceTable{Key: th.Driver}, seedOp)
+		th.ExecuteQuery(ctx, t, th.TestConfig, th.Driver, "drop")
+		th.ExecuteQuery(ctx, t, th.TestConfig, th.Driver, "create")
+		th.ExecuteQuery(ctx, t, th.TestConfig, th.Driver, seedOp)
 		if err := os.RemoveAll(th.tableIndexHostDir()); err != nil {
 			return fmt.Errorf("failed to clear table index: %w", err)
 		}

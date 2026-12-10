@@ -13,12 +13,12 @@ import (
 // still hold every message exactly once.
 func testRebalance(t *testing.T, cfg *integration.TestHandler) {
 	ctx := t.Context()
-	testTable := cfg.TableName(cfg.Driver)
+	testTable := cfg.TableName(kafkaDefaultTableKey)
 
 	t.Run("Sync", func(t *testing.T) {
 		// 1. Query on test table
-		cfg.ExecuteQuery(ctx, t, cfg.TestConfig, testutils.SourceTable{Key: "kafka"}, "create")
-		cfg.ExecuteQuery(ctx, t, cfg.TestConfig, testutils.SourceTable{Key: "kafka"}, "clean")
+		cfg.ExecuteQuery(ctx, t, cfg.TestConfig, kafkaDefaultTableKey, "create")
+		cfg.ExecuteQuery(ctx, t, cfg.TestConfig, kafkaDefaultTableKey, "clean")
 
 		// 2. Give the catalog this suite's own destination namespace, then enable normalization,
 		// partition regex, filter and column exclusion in the catalog
@@ -41,7 +41,7 @@ func testRebalance(t *testing.T, cfg *integration.TestHandler) {
 		}
 
 		// 4. Clean up
-		cfg.ExecuteQuery(ctx, t, cfg.TestConfig, testutils.SourceTable{Key: "kafka"}, "drop")
+		cfg.ExecuteQuery(ctx, t, cfg.TestConfig, kafkaDefaultTableKey, "drop")
 		t.Logf("%s rebalance test cleanup", cfg.Driver)
 	})
 }
@@ -65,7 +65,7 @@ func rebalanceRecovery(ctx context.Context, t *testing.T, cfg *integration.TestH
 
 	for _, tc := range rebalanceTestCases {
 		t.Run(tc.name, func(t *testing.T) {
-			cfg.ExecuteQuery(ctx, t, cfg.TestConfig, testutils.SourceTable{Key: "kafka"}, tc.operation)
+			cfg.ExecuteQuery(ctx, t, cfg.TestConfig, kafkaDefaultTableKey, tc.operation)
 
 			if err := runRebalanceSync(ctx, t, cfg, tc.useState); err != nil {
 				t.Fatalf("%s failed: %v", tc.name, err)

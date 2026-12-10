@@ -130,9 +130,12 @@ func dvCatalogDoc(namespace, destinationDatabase, updateType string) map[string]
 func (th *TestHandler) prepareDVSync(ctx context.Context, t *testing.T, updateType string) error {
 	t.Helper()
 
-	th.ExecuteQuery(ctx, t, th.TestConfig, testutils.SourceTable{Key: th.Driver}, "dv-drop")
-	th.ExecuteQuery(ctx, t, th.TestConfig, testutils.SourceTable{Key: th.Driver}, "dv-create")
-	th.ExecuteQuery(ctx, t, th.TestConfig, testutils.SourceTable{Key: th.Driver}, "dv-seed")
+	// th.Driver is used as a table key here, not as the driver: it is the key of the suite's
+
+	// default (first) table, which the harness requires to be the driver's name.
+	th.ExecuteQuery(ctx, t, th.TestConfig, th.Driver, "dv-drop")
+	th.ExecuteQuery(ctx, t, th.TestConfig, th.Driver, "dv-create")
+	th.ExecuteQuery(ctx, t, th.TestConfig, th.Driver, "dv-seed")
 
 	doc := dvCatalogDoc(th.Namespace, th.DestinationDB, updateType)
 	if err := th.Catalog().Write(doc); err != nil {
@@ -336,10 +339,13 @@ func (th *TestHandler) testIcebergDVBackfillAndCore(ctx context.Context, t *test
 		require.Zerof(t, state.posOrDVDeleteFiles, "%s: fresh backfill should have no deletes yet", table)
 	}
 
-	th.ExecuteQuery(ctx, t, th.TestConfig, testutils.SourceTable{Key: th.Driver}, "dv-unpart-update-id1")
-	th.ExecuteQuery(ctx, t, th.TestConfig, testutils.SourceTable{Key: th.Driver}, "dv-part-update-id1")
-	th.ExecuteQuery(ctx, t, th.TestConfig, testutils.SourceTable{Key: th.Driver}, "dv-unpart-delete-id5")
-	th.ExecuteQuery(ctx, t, th.TestConfig, testutils.SourceTable{Key: th.Driver}, "dv-part-delete-id5")
+	// th.Driver is used as a table key here, not as the driver: it is the key of the suite's
+
+	// default (first) table, which the harness requires to be the driver's name.
+	th.ExecuteQuery(ctx, t, th.TestConfig, th.Driver, "dv-unpart-update-id1")
+	th.ExecuteQuery(ctx, t, th.TestConfig, th.Driver, "dv-part-update-id1")
+	th.ExecuteQuery(ctx, t, th.TestConfig, th.Driver, "dv-unpart-delete-id5")
+	th.ExecuteQuery(ctx, t, th.TestConfig, th.Driver, "dv-part-delete-id5")
 	th.dvSync(ctx, t, useArrow, true, "cdc update+delete")
 
 	// A delete does not remove its id from a plain SELECT: the old row is removed via the
@@ -377,12 +383,15 @@ func (th *TestHandler) testIcebergDVMergeAcrossSyncs(ctx context.Context, t *tes
 	}
 	th.dvSync(ctx, t, useArrow, false, "backfill")
 
-	th.ExecuteQuery(ctx, t, th.TestConfig, testutils.SourceTable{Key: th.Driver}, "dv-unpart-delete-id2")
-	th.ExecuteQuery(ctx, t, th.TestConfig, testutils.SourceTable{Key: th.Driver}, "dv-part-delete-id2")
+	// th.Driver is used as a table key here, not as the driver: it is the key of the suite's
+
+	// default (first) table, which the harness requires to be the driver's name.
+	th.ExecuteQuery(ctx, t, th.TestConfig, th.Driver, "dv-unpart-delete-id2")
+	th.ExecuteQuery(ctx, t, th.TestConfig, th.Driver, "dv-part-delete-id2")
 	th.dvSync(ctx, t, useArrow, true, "delete id=2")
 
-	th.ExecuteQuery(ctx, t, th.TestConfig, testutils.SourceTable{Key: th.Driver}, "dv-unpart-delete-id3")
-	th.ExecuteQuery(ctx, t, th.TestConfig, testutils.SourceTable{Key: th.Driver}, "dv-part-delete-id3")
+	th.ExecuteQuery(ctx, t, th.TestConfig, th.Driver, "dv-unpart-delete-id3")
+	th.ExecuteQuery(ctx, t, th.TestConfig, th.Driver, "dv-part-delete-id3")
 	th.dvSync(ctx, t, useArrow, true, "delete id=3")
 
 	spark := getSparkSession(ctx, t)
@@ -425,10 +434,13 @@ func (th *TestHandler) testIcebergEqToDVMigration(ctx context.Context, t *testin
 	}
 	th.dvSync(ctx, t, useArrow, false, "eq backfill")
 
-	th.ExecuteQuery(ctx, t, th.TestConfig, testutils.SourceTable{Key: th.Driver}, "dv-unpart-update-id1")
-	th.ExecuteQuery(ctx, t, th.TestConfig, testutils.SourceTable{Key: th.Driver}, "dv-part-update-id1")
-	th.ExecuteQuery(ctx, t, th.TestConfig, testutils.SourceTable{Key: th.Driver}, "dv-unpart-delete-id5")
-	th.ExecuteQuery(ctx, t, th.TestConfig, testutils.SourceTable{Key: th.Driver}, "dv-part-delete-id5")
+	// th.Driver is used as a table key here, not as the driver: it is the key of the suite's
+
+	// default (first) table, which the harness requires to be the driver's name.
+	th.ExecuteQuery(ctx, t, th.TestConfig, th.Driver, "dv-unpart-update-id1")
+	th.ExecuteQuery(ctx, t, th.TestConfig, th.Driver, "dv-part-update-id1")
+	th.ExecuteQuery(ctx, t, th.TestConfig, th.Driver, "dv-unpart-delete-id5")
+	th.ExecuteQuery(ctx, t, th.TestConfig, th.Driver, "dv-part-delete-id5")
 	th.dvSync(ctx, t, useArrow, true, "eq cdc")
 
 	spark := getSparkSession(ctx, t)
@@ -457,8 +469,8 @@ func (th *TestHandler) testIcebergEqToDVMigration(ctx context.Context, t *testin
 
 	// A further sync after migration should behave exactly like a table that was native dv
 	// from the start - re-run the merge-across-syncs style check once more.
-	th.ExecuteQuery(ctx, t, th.TestConfig, testutils.SourceTable{Key: th.Driver}, "dv-unpart-delete-id2")
-	th.ExecuteQuery(ctx, t, th.TestConfig, testutils.SourceTable{Key: th.Driver}, "dv-part-delete-id2")
+	th.ExecuteQuery(ctx, t, th.TestConfig, th.Driver, "dv-unpart-delete-id2")
+	th.ExecuteQuery(ctx, t, th.TestConfig, th.Driver, "dv-part-delete-id2")
 	th.dvSync(ctx, t, useArrow, true, "post-migration delete")
 	for _, table := range []string{DVUnpartTable, DVPartTable} {
 		state := dvState(ctx, t, spark, dvFullTableName(th, table))

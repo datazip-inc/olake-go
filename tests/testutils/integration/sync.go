@@ -60,7 +60,7 @@ func (th *TestHandler) TestSync(t *testing.T) {
 		return
 	}
 	for _, spec := range th.tables() {
-		th.ExecuteQuery(ctx, t, th.TestConfig, testutils.SourceTable{Key: spec.Key, PrimaryKey: spec.Settings.PrimaryKey}, "drop")
+		th.ExecuteQuery(ctx, t, th.TestConfig, spec.Key, "drop")
 	}
 	t.Logf("%s sync test cleanup", th.Driver)
 }
@@ -74,10 +74,10 @@ func (th *TestHandler) TestCommonSync(t *testing.T) {
 	// 1. Query on test table; drop first so an aborted run's leftovers cannot survive
 	// the CREATE IF NOT EXISTS
 	for _, spec := range th.tables() {
-		th.ExecuteQuery(ctx, t, th.TestConfig, testutils.SourceTable{Key: spec.Key, PrimaryKey: spec.Settings.PrimaryKey}, "drop")
-		th.ExecuteQuery(ctx, t, th.TestConfig, testutils.SourceTable{Key: spec.Key, PrimaryKey: spec.Settings.PrimaryKey}, "create")
-		th.ExecuteQuery(ctx, t, th.TestConfig, testutils.SourceTable{Key: spec.Key, PrimaryKey: spec.Settings.PrimaryKey}, "clean")
-		th.ExecuteQuery(ctx, t, th.TestConfig, testutils.SourceTable{Key: spec.Key, PrimaryKey: spec.Settings.PrimaryKey}, testutils.Ternary(len(th.DedupKeys) > 0, testutils.Ternary(th.UpsertAddOp != "", th.UpsertAddOp, "upsert_add"), "add").(string))
+		th.ExecuteQuery(ctx, t, th.TestConfig, spec.Key, "drop")
+		th.ExecuteQuery(ctx, t, th.TestConfig, spec.Key, "create")
+		th.ExecuteQuery(ctx, t, th.TestConfig, spec.Key, "clean")
+		th.ExecuteQuery(ctx, t, th.TestConfig, spec.Key, testutils.Ternary(len(th.DedupKeys) > 0, testutils.Ternary(th.UpsertAddOp != "", th.UpsertAddOp, "upsert_add"), "add").(string))
 	}
 
 	// 2. Give the catalog this suite's own destination namespace, then enable normalization,
@@ -228,7 +228,7 @@ func (th *TestHandler) IcebergFullLoadAndCDC(
 			if tc.operation == "update" {
 				if !th.SkipSchemaEvolution {
 					for _, spec := range scenario.active() {
-						th.ExecuteQuery(ctx, t, th.TestConfig, testutils.SourceTable{Key: spec.Key, PrimaryKey: spec.Settings.PrimaryKey}, "evolve-schema")
+						th.ExecuteQuery(ctx, t, th.TestConfig, spec.Key, "evolve-schema")
 					}
 				}
 			}
@@ -367,7 +367,7 @@ func (th *TestHandler) ParquetFullLoadAndCDC(
 			if tc.operation == "update" {
 				if !th.SkipSchemaEvolution {
 					for _, spec := range scenario.active() {
-						th.ExecuteQuery(ctx, t, th.TestConfig, testutils.SourceTable{Key: spec.Key, PrimaryKey: spec.Settings.PrimaryKey}, "evolve-schema")
+						th.ExecuteQuery(ctx, t, th.TestConfig, spec.Key, "evolve-schema")
 					}
 				}
 			}
@@ -412,7 +412,7 @@ func (th *TestHandler) IcebergFullLoadAndIncremental(
 
 	// Patch the catalog: set sync_mode = incremental, cursor_field = "id"
 	for _, spec := range th.tables() {
-		if err := updateStreamConfig(th.TestConfig, th.Namespace, th.TableName(spec.Key), "incremental", spec.Settings.CursorField); err != nil {
+		if err := updateStreamConfig(th.TestConfig, th.Namespace, th.TableName(spec.Key), "incremental", spec.CursorField); err != nil {
 			return fmt.Errorf("failed to patch the catalog for incremental: %s", err)
 		}
 	}
@@ -451,7 +451,7 @@ func (th *TestHandler) IcebergFullLoadAndIncremental(
 			if tc.operation == "update" {
 				if !th.SkipSchemaEvolution {
 					for _, spec := range scenario.active() {
-						th.ExecuteQuery(ctx, t, th.TestConfig, testutils.SourceTable{Key: spec.Key, PrimaryKey: spec.Settings.PrimaryKey}, "evolve-schema")
+						th.ExecuteQuery(ctx, t, th.TestConfig, spec.Key, "evolve-schema")
 					}
 				}
 			}
@@ -504,7 +504,7 @@ func (th *TestHandler) ParquetFullLoadAndIncremental(
 
 	// Patch the catalog: set sync_mode = incremental, cursor_field = "id"
 	for _, spec := range th.tables() {
-		if err := updateStreamConfig(th.TestConfig, th.Namespace, th.TableName(spec.Key), "incremental", spec.Settings.CursorField); err != nil {
+		if err := updateStreamConfig(th.TestConfig, th.Namespace, th.TableName(spec.Key), "incremental", spec.CursorField); err != nil {
 			return fmt.Errorf("failed to patch the catalog for incremental: %s", err)
 		}
 	}
@@ -543,7 +543,7 @@ func (th *TestHandler) ParquetFullLoadAndIncremental(
 			if tc.operation == "update" {
 				if !th.SkipSchemaEvolution {
 					for _, spec := range scenario.active() {
-						th.ExecuteQuery(ctx, t, th.TestConfig, testutils.SourceTable{Key: spec.Key, PrimaryKey: spec.Settings.PrimaryKey}, "evolve-schema")
+						th.ExecuteQuery(ctx, t, th.TestConfig, spec.Key, "evolve-schema")
 					}
 				}
 			}

@@ -800,16 +800,21 @@ func (v S3TestVariant) applyWriterExpectations(cfg *integration.TestHandler) {
 		return
 	}
 
-	v.mergeWriterExpectations(cfg.Tables[cfg.Driver], seedValues, updatedValues)
+	v.mergeWriterExpectations(cfg.Tables[s3DefaultTableKey], seedValues, updatedValues)
 }
 
 // mergeWriterExpectations merges the writer expectations of the rows a table's files carry into its expected rows.
-func (v S3TestVariant) mergeWriterExpectations(table *integration.TableSpec, seed, updated rowValues) {
+func (v S3TestVariant) mergeWriterExpectations(table *testutils.TableSpec, seed, updated rowValues) {
 	if table == nil {
 		return
 	}
-	maps.Copy(table.ExpectedData, v.WriterExpectedData(seed))
-	maps.Copy(table.ExpectedUpdatedData, v.WriterExpectedData(updated))
+	// a handler that verifies no rows (discover) has no expected rows to merge into
+	if table.ExpectedData != nil {
+		maps.Copy(table.ExpectedData, v.WriterExpectedData(seed))
+	}
+	if table.ExpectedUpdatedData != nil {
+		maps.Copy(table.ExpectedUpdatedData, v.WriterExpectedData(updated))
+	}
 }
 
 // applyParquetStreamingMode pins parquet.streaming_enabled in this config's source.json
@@ -857,8 +862,8 @@ func (v S3TestVariant) applySourceConfig(t *testing.T, config *testutils.TestCon
 // "insert"/"update" upload a further file each, and "clean"/"drop" remove everything under
 // the prefix.
 // Columns named in conf.SeedExcludedColumns are left out of the files this uploads entirely.
-func ExecuteQueryFactory(variant S3TestVariant, cfg *integration.TestHandler) func(ctx context.Context, t *testing.T, conf *testutils.TestConfig, table testutils.SourceTable, operation string) {
-	return func(ctx context.Context, t *testing.T, conf *testutils.TestConfig, table testutils.SourceTable, operation string) {
+func ExecuteQueryFactory(variant S3TestVariant, cfg *integration.TestHandler) func(ctx context.Context, t *testing.T, conf *testutils.TestConfig, tableKey, operation string) {
+	return func(ctx context.Context, t *testing.T, conf *testutils.TestConfig, tableKey, operation string) {
 		t.Helper()
 		excluded := conf.SeedExcludedColumns
 
@@ -869,7 +874,7 @@ func ExecuteQueryFactory(variant S3TestVariant, cfg *integration.TestHandler) fu
 		variant.applySourceConfig(t, conf)
 
 		src := variant.source(t, conf)
-		prefix := src.prefix + "/" + conf.TableName(table.Key) + "/"
+		prefix := src.prefix + "/" + conf.TableName(tableKey) + "/"
 
 		switch operation {
 		case "drop-all":

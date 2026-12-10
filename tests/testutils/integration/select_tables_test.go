@@ -31,10 +31,11 @@ func TestSelectTablesKeepsOnlyGivenTables(t *testing.T) {
 	}
 	cfg := &testutils.TestConfig{Driver: "postgres", Suite: "s", Namespace: "ns", StreamsV1: true, TestWorkingDir: dir}
 	settings := testutils.StreamSettings{PartitionRegex: "/{id,identity}", ExcludedColumns: []string{"x"}}
-	th := &TestHandler{TestConfig: cfg, Tables: map[string]*TableSpec{
-		"":       {ExpectedData: rowOf("a"), Settings: settings},
-		"events": {ExpectedData: rowOf("b"), Settings: settings},
-	}}
+	cfg.Tables = map[string]*testutils.TableSpec{
+		"":       {ExpectedData: rowOf("a"), StreamSettings: settings},
+		"events": {ExpectedData: rowOf("b"), StreamSettings: settings},
+	}
+	th := &TestHandler{TestConfig: cfg}
 
 	if err := th.selectTablesWith(th.tables(), false); err != nil {
 		t.Fatal(err)
@@ -86,12 +87,13 @@ func TestSelectTablesUsesPerTableSettings(t *testing.T) {
 		t.Fatal(err)
 	}
 	cfg := &testutils.TestConfig{Driver: "postgres", Suite: "s", Namespace: "ns", StreamsV1: true, TestWorkingDir: dir}
-	th := &TestHandler{TestConfig: cfg, Tables: map[string]*TableSpec{
+	cfg.Tables = map[string]*testutils.TableSpec{
 		"": {ExpectedData: rowOf("a"),
-			Settings: testutils.StreamSettings{PartitionRegex: "/{id,identity}", ExcludedColumns: []string{"x"}}},
+			StreamSettings: testutils.StreamSettings{PartitionRegex: "/{id,identity}", ExcludedColumns: []string{"x"}}},
 		"events": {ExpectedData: rowOf("b"),
-			Settings: testutils.StreamSettings{PartitionRegex: "/{event_id,bucket[4]}", ExcludedColumns: []string{"y"}}},
-	}}
+			StreamSettings: testutils.StreamSettings{PartitionRegex: "/{event_id,bucket[4]}", ExcludedColumns: []string{"y"}}},
+	}
+	th := &TestHandler{TestConfig: cfg}
 	if err := th.selectTablesWith(th.tables(), false); err != nil {
 		t.Fatal(err)
 	}

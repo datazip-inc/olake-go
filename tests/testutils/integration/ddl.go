@@ -134,23 +134,25 @@ func (th *TestHandler) TestDDL(t *testing.T) {
 	defer testutils.DropIcebergTable(t, DDLBacklogTable, th.DestinationDB)
 	defer testutils.DropIcebergTable(t, DDLSwapTable, th.DestinationDB)
 	if !testutils.KeepTestData() {
-		defer th.ExecuteQuery(ctx, t, th.TestConfig, testutils.SourceTable{Key: th.Driver}, "ddl-drop")
+		// th.Driver is used as a table key here, not as the driver: it is the key of the suite's
+		// default (first) table, which the harness requires to be the driver's name.
+		defer th.ExecuteQuery(ctx, t, th.TestConfig, th.Driver, "ddl-drop")
 	}
 
-	th.ExecuteQuery(ctx, t, th.TestConfig, testutils.SourceTable{Key: th.Driver}, "ddl-create")
+	th.ExecuteQuery(ctx, t, th.TestConfig, th.Driver, "ddl-create")
 	require.NoError(t, th.Catalog().Write(ddlCatalogDoc(th.Namespace, th.DestinationDB)), "failed to write the DDL catalog")
 
 	th.ddlSync(ctx, t, false, "initial")
 
 	// Writes elsewhere during the saving sync move the server past the position it stops at, so
 	// the metadata it loads is anchored after that position: the busy-server case.
-	th.ExecuteQuery(ctx, t, th.TestConfig, testutils.SourceTable{Key: th.Driver}, "ddl-seed")
-	th.ExecuteQuery(ctx, t, th.TestConfig, testutils.SourceTable{Key: th.Driver}, "ddl-noise-start")
-	defer th.ExecuteQuery(ctx, t, th.TestConfig, testutils.SourceTable{Key: th.Driver}, "ddl-noise-stop")
+	th.ExecuteQuery(ctx, t, th.TestConfig, th.Driver, "ddl-seed")
+	th.ExecuteQuery(ctx, t, th.TestConfig, th.Driver, "ddl-noise-start")
+	defer th.ExecuteQuery(ctx, t, th.TestConfig, th.Driver, "ddl-noise-stop")
 	th.ddlSync(ctx, t, true, "saving")
-	th.ExecuteQuery(ctx, t, th.TestConfig, testutils.SourceTable{Key: th.Driver}, "ddl-noise-stop")
+	th.ExecuteQuery(ctx, t, th.TestConfig, th.Driver, "ddl-noise-stop")
 
-	th.ExecuteQuery(ctx, t, th.TestConfig, testutils.SourceTable{Key: th.Driver}, "ddl-backlog")
+	th.ExecuteQuery(ctx, t, th.TestConfig, th.Driver, "ddl-backlog")
 	th.ddlSync(ctx, t, true, "backlog")
 
 	spark := getSparkSession(ctx, t)

@@ -10,6 +10,12 @@ import (
 	"github.com/datazip-inc/olake/tests/testutils/require"
 )
 
+// db2DefaultTableKey is the key of the db2 suite's default (first) table: its entry in
+// cfg.Tables and the tableKey every ExecuteQuery call names. It is a table key, not the driver
+// name; the harness requires the first table to be keyed by the driver's name, which is why the
+// value matches it.
+const db2DefaultTableKey = "db2"
+
 // db2TestConfig builds the config every db2 suite shares: the source, the namespace and the stream settings.
 func db2TestConfig(t *testing.T, opts ...testutils.TestConfigOption) *testutils.TestConfig {
 	cfg, err := testutils.NewTestConfig(t, constants.DB2, "DB2INST1", ExecuteQuery,
@@ -46,17 +52,14 @@ func db2StreamSettings() testutils.StreamSettings {
 // db2Tables lists the tables of the db2 catalog templates. The driver-named key is the first table; add a
 // table by adding an entry here, keyed by its table key. It builds a new map on every call, because a suite assigns into
 // the handler's tables and parallel suites must not share them.
-func db2Tables() map[string]*integration.TableSpec {
-	return map[string]*integration.TableSpec{
-		"db2": {
-			Settings:                  db2StreamSettings(),
-			ExpectedData:              ExpectedDB2Data,
-			DestinationDataTypeSchema: DB2ToDestinationSchema,
-		},
+func db2Tables() map[string]*testutils.TableSpec {
+	return map[string]*testutils.TableSpec{
+		db2DefaultTableKey: {StreamSettings: db2StreamSettings()},
 	}
 }
 
-// db2BaseConfig is db2TestConfig with the integration suites' expected data.
+// db2BaseConfig is db2TestConfig with its tables, which hold only their stream settings; a suite
+// that verifies rows sets their expected data.
 func db2BaseConfig(t *testing.T, opts ...testutils.TestConfigOption) *integration.TestHandler {
 	cfg := integration.NewHandler(t, db2TestConfig(t, opts...), db2Tables())
 	cfg.TypeMapping = DB2TypeMapping
@@ -67,11 +70,14 @@ func TestDB2Discover(t *testing.T) {
 	db2BaseConfig(t).TestDiscover(t)
 }
 
-// db2SyncConfig adds to db2BaseConfig what the sync suites verify after the update sync.
+// db2SyncConfig adds to db2BaseConfig what the sync suites verify: the rows before and after the
+// update sync, and their destination types.
 func db2SyncConfig(t *testing.T, opts ...testutils.TestConfigOption) *integration.TestHandler {
 	cfg := db2BaseConfig(t, opts...)
-	cfg.Tables[cfg.Driver].ExpectedUpdatedData = ExpectedUpdatedDB2Data
-	cfg.Tables[cfg.Driver].UpdatedDestinationDataTypeSchema = UpdatedDB2ToDestinationSchema
+	cfg.Tables[db2DefaultTableKey].ExpectedData = ExpectedDB2Data
+	cfg.Tables[db2DefaultTableKey].DestinationDataTypeSchema = DB2ToDestinationSchema
+	cfg.Tables[db2DefaultTableKey].ExpectedUpdatedData = ExpectedUpdatedDB2Data
+	cfg.Tables[db2DefaultTableKey].UpdatedDestinationDataTypeSchema = UpdatedDB2ToDestinationSchema
 	return cfg
 }
 
@@ -91,7 +97,7 @@ func TestDB2DecimalSync(t *testing.T) {
 		{
 			name: "partition",
 			configure: func(cfg *integration.TestHandler) {
-				cfg.Tables[cfg.Driver].Settings.PartitionRegex = "/{col_decimal, identity}"
+				cfg.Tables[db2DefaultTableKey].PartitionRegex = "/{col_decimal, identity}"
 			},
 		},
 		{
@@ -99,8 +105,8 @@ func TestDB2DecimalSync(t *testing.T) {
 			// ten-thousandth from a kept value
 			name: "filter_inclusive",
 			configure: func(cfg *integration.TestHandler) {
-				cfg.Tables[cfg.Driver].Settings.CursorField = "COL_CURSOR_DECIMAL:COL_TIMESTAMP"
-				cfg.Tables[cfg.Driver].Settings.FilterConfig = `{
+				cfg.Tables[db2DefaultTableKey].CursorField = "COL_CURSOR_DECIMAL:COL_TIMESTAMP"
+				cfg.Tables[db2DefaultTableKey].FilterConfig = `{
                     "logical_operator": "Or",
                     "conditions": [
                         {
@@ -115,7 +121,7 @@ func TestDB2DecimalSync(t *testing.T) {
                         }
                     ]
                 }`
-				cfg.Tables[cfg.Driver].ExpectedData = ExpectedFilteredDB2Data
+				cfg.Tables[db2DefaultTableKey].ExpectedData = ExpectedFilteredDB2Data
 			},
 		},
 		{
@@ -123,8 +129,8 @@ func TestDB2DecimalSync(t *testing.T) {
 			// through a double
 			name: "filter_exclusive",
 			configure: func(cfg *integration.TestHandler) {
-				cfg.Tables[cfg.Driver].Settings.CursorField = "COL_CURSOR_DECIMAL:COL_TIMESTAMP"
-				cfg.Tables[cfg.Driver].Settings.FilterConfig = `{
+				cfg.Tables[db2DefaultTableKey].CursorField = "COL_CURSOR_DECIMAL:COL_TIMESTAMP"
+				cfg.Tables[db2DefaultTableKey].FilterConfig = `{
                     "logical_operator": "Or",
                     "conditions": [
                         {
@@ -149,7 +155,7 @@ func TestDB2DecimalSync(t *testing.T) {
 			tc.configure(cfg)
 			cfg.TestCommonSync(t)
 			if !testutils.KeepTestData() {
-				cfg.ExecuteQuery(t.Context(), t, cfg.TestConfig, testutils.SourceTable{Key: "db2"}, "drop")
+				cfg.ExecuteQuery(t.Context(), t, cfg.TestConfig, db2DefaultTableKey, "drop")
 			}
 		})
 	}
@@ -157,7 +163,10 @@ func TestDB2DecimalSync(t *testing.T) {
 
 func TestDB22PC(t *testing.T) {
 	t.Parallel()
-	db2BaseConfig(t).Test2PCIntegration(t)
+	cfg := db2BaseConfig(t)
+	cfg.Tables[db2DefaultTableKey].ExpectedData = ExpectedDB2Data
+	cfg.Tables[db2DefaultTableKey].DestinationDataTypeSchema = DB2ToDestinationSchema
+	cfg.Test2PCIntegration(t)
 }
 
 // TestDB2Compatibility pins the backward-compatibility contract: the same scenarios run on a released
@@ -166,7 +175,7 @@ func TestDB22PC(t *testing.T) {
 func TestDB2Compatibility(t *testing.T) {
 	t.Parallel()
 	testHandler := &compatibility.TestHandler{
-		Settings: db2StreamSettings(),
+		StreamSettings: db2StreamSettings(),
 		NewConfig: func(t *testing.T, version string) *testutils.TestConfig {
 			return db2TestConfig(t, testutils.WithDriverVersion(version))
 		},

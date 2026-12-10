@@ -26,10 +26,7 @@ type TestHandler struct {
 
 	// icebergDestination is the destination config the next iceberg sync runs against, which is how
 	// IcebergWriter selects between the legacy and the arrow writer.
-	icebergDestination string
-	// Tables are the tables the suite drives, keyed by table key, named after the driver for
-	// a single-table suite. They run in key order. Build the handler with NewHandler.
-	Tables                  map[string]*TableSpec
+	icebergDestination      string
 	DefaultCDCColumnsSchema map[string]string
 	TypeMapping             map[string]string
 	ParquetTypeMapping      map[string]string
@@ -40,45 +37,27 @@ type TestHandler struct {
 	MultiTableSource        *MultiTableSource // the driver's source access for TestMultiTableCDC; nil for drivers that do not run it
 }
 
-// TableSpec is one table of a suite: the data a verify expects of it. A single-table suite has one
-// entry, keyed by its driver's name.
-type TableSpec struct {
-	// Key is the table's part of its name (see TestConfig.TableName): lowercase letters,
-	// digits and underscores. tables() fills it from the key of the Tables
-	// map on every spec it returns; the entry stored in Tables keeps the zero value, so
-	// read Key only from a tables() result. Do not set it.
-	Key                              string
-	ExpectedData                     map[string]interface{}
-	ExpectedUpdatedData              map[string]interface{}
-	ExpectedCDCUpdatedData           map[string]interface{} // expected row after the CDC update when CDC leaves columns out; nil means use ExpectedUpdatedData
-	DestinationDataTypeSchema        map[string]string
-	UpdatedDestinationDataTypeSchema map[string]string
-	// Settings is this table's stream settings: what the catalog selects the table with, the cursor
-	// its incremental syncs read, and what the verify expects of it. An empty field means "none".
-	Settings testutils.StreamSettings
-}
-
 // ExpectedData is every table's ExpectedData.
 func (th *TestHandler) ExpectedData() map[string]map[string]interface{} {
-	return th.rows(func(spec TableSpec) map[string]interface{} { return spec.ExpectedData })
+	return th.rows(func(spec testutils.TableSpec) map[string]interface{} { return spec.ExpectedData })
 }
 
 // ExpectedUpdatedData is every table's ExpectedUpdatedData.
 func (th *TestHandler) ExpectedUpdatedData() map[string]map[string]interface{} {
-	return th.rows(func(spec TableSpec) map[string]interface{} { return spec.ExpectedUpdatedData })
+	return th.rows(func(spec testutils.TableSpec) map[string]interface{} { return spec.ExpectedUpdatedData })
 }
 
 // ExpectedCDCUpdatedData is every table's ExpectedCDCUpdatedData, else its ExpectedUpdatedData.
 func (th *TestHandler) ExpectedCDCUpdatedData() map[string]map[string]interface{} {
-	return th.rows(func(spec TableSpec) map[string]interface{} {
+	return th.rows(func(spec testutils.TableSpec) map[string]interface{} {
 		return testutils.Ternary(spec.ExpectedCDCUpdatedData != nil, spec.ExpectedCDCUpdatedData, spec.ExpectedUpdatedData).(map[string]interface{})
 	})
 }
 
-// rows picks one expected row per table, keyed by TableSpec.Key, reading the field pick names. An
+// rows picks one expected row per table, keyed by testutils.TableSpec.Key, reading the field pick names. An
 // entry is nil when the table leaves that field unset; verify accepts a nil row only for a delete
 // ("d") and fails any other op.
-func (th *TestHandler) rows(pick func(TableSpec) map[string]interface{}) map[string]map[string]interface{} {
+func (th *TestHandler) rows(pick func(testutils.TableSpec) map[string]interface{}) map[string]map[string]interface{} {
 	rows := map[string]map[string]interface{}{}
 	for _, spec := range th.tables() {
 		rows[spec.Key] = pick(spec)
@@ -90,11 +69,12 @@ var tableKeyPattern = regexp.MustCompile(`^[a-z0-9_]+$`)
 
 // NewHandler builds a driver's handler from its config and the tables it drives, keyed by table
 // key, and fails the test when the tables are unusable: none, a key spelled outside [a-z0-9_], a
-// table without expected data, or a keyed table the rendered catalog has no stream for.
-func NewHandler(t *testing.T, cfg *testutils.TestConfig, tables map[string]*TableSpec) *TestHandler {
+// nil table, or a keyed table the rendered catalog has no stream for. The tables hold only their
+// settings here; a suite that verifies rows sets each table's expected data before it runs.
+func NewHandler(t *testing.T, cfg *testutils.TestConfig, tables map[string]*testutils.TableSpec) *TestHandler {
 	t.Helper()
-	// The handler keeps its own copy: suites assign into cfg.Tables[key] after construction.
-	own := make(map[string]*TableSpec, len(tables))
+	// The config keeps its own copy: suites assign into cfg.Tables[key] after construction.
+	own := make(map[string]*testutils.TableSpec, len(tables))
 	for key, spec := range tables {
 		if spec != nil {
 			copied := *spec
@@ -103,7 +83,8 @@ func NewHandler(t *testing.T, cfg *testutils.TestConfig, tables map[string]*Tabl
 			own[key] = nil
 		}
 	}
-	th := &TestHandler{TestConfig: cfg, Tables: own}
+	cfg.Tables = own
+	th := &TestHandler{TestConfig: cfg}
 	if err := th.validateTables(); err != nil {
 		t.Fatalf("invalid tables for the %s suite: %s", cfg.Driver, err)
 	}
@@ -119,12 +100,14 @@ func (th *TestHandler) validateTables() error {
 		if !tableKeyPattern.MatchString(key) {
 			return fmt.Errorf("table key %q must hold only lowercase letters, digits and underscores", key)
 		}
-		if spec == nil || spec.ExpectedData == nil {
-			return fmt.Errorf("table %q has no ExpectedData", key)
+		if spec == nil {
+			return fmt.Errorf("table %q is nil", key)
 		}
 	}
 	// The driver's table is the first table. Every table's stream is rendered from the same
 	// committed template (see RenderCatalog), so the source tables must share its schema.
+	// th.Driver is used as a table key here, not as the driver: it is the key of the suite's
+	// default (first) table, which the harness requires to be the driver's name.
 	if _, ok := th.Tables[th.Driver]; !ok {
 		return fmt.Errorf("the first table must be keyed by the driver name %q", th.Driver)
 	}
@@ -143,15 +126,15 @@ func (th *TestHandler) validateTables() error {
 // and every run drives them in the same order. A handler must have at least one: a bare
 // TestHandler literal with no Tables is a mistake, so it fails loudly here instead of quietly
 // driving an empty table. Build handlers with NewHandler.
-func (th *TestHandler) tables() []TableSpec {
+func (th *TestHandler) tables() []testutils.TableSpec {
 	if len(th.Tables) == 0 {
-		panic("integration.TestHandler has no Tables: build it with integration.NewHandler(t, cfg, map[string]*TableSpec{...}), or list its Tables")
+		panic("integration.TestHandler has no Tables: build it with integration.NewHandler(t, cfg, map[string]*testutils.TableSpec{...}), or list its Tables")
 	}
-	specs := make([]TableSpec, 0, len(th.Tables))
+	specs := make([]testutils.TableSpec, 0, len(th.Tables))
 	for _, key := range slices.Sorted(maps.Keys(th.Tables)) {
 		entry := th.Tables[key]
 		if entry == nil {
-			panic(fmt.Sprintf("integration.TestHandler has a nil table %q: build it with integration.NewHandler(t, cfg, map[string]*TableSpec{...}), which rejects nil entries", key))
+			panic(fmt.Sprintf("integration.TestHandler has a nil table %q: build it with integration.NewHandler(t, cfg, map[string]*testutils.TableSpec{...}), which rejects nil entries", key))
 		}
 		spec := *entry
 		spec.Key = key
@@ -181,7 +164,7 @@ func (th *TestHandler) catalogTables(withSettings bool) []testutils.CatalogTable
 	for _, spec := range th.tables() {
 		table := testutils.CatalogTable{Key: spec.Key}
 		if withSettings {
-			settings := spec.Settings
+			settings := spec.StreamSettings
 			normalized, upsert := true, false
 			table.PartitionRegex = settings.PartitionRegex
 			table.FilterConfig = settings.FilterConfig
@@ -202,9 +185,9 @@ func (th *TestHandler) catalogTables(withSettings bool) []testutils.CatalogTable
 // resetTable drops, creates and seeds every table, then resets the catalog so the scenario starts fresh
 func (th *TestHandler) resetTable(ctx context.Context, t *testing.T) {
 	for _, spec := range th.tables() {
-		th.ExecuteQuery(ctx, t, th.TestConfig, testutils.SourceTable{Key: spec.Key, PrimaryKey: spec.Settings.PrimaryKey}, "drop")
-		th.ExecuteQuery(ctx, t, th.TestConfig, testutils.SourceTable{Key: spec.Key, PrimaryKey: spec.Settings.PrimaryKey}, "create")
-		th.ExecuteQuery(ctx, t, th.TestConfig, testutils.SourceTable{Key: spec.Key, PrimaryKey: spec.Settings.PrimaryKey}, testutils.Ternary(len(th.DedupKeys) > 0, testutils.Ternary(th.UpsertAddOp != "", th.UpsertAddOp, "upsert_add"), "add").(string))
+		th.ExecuteQuery(ctx, t, th.TestConfig, spec.Key, "drop")
+		th.ExecuteQuery(ctx, t, th.TestConfig, spec.Key, "create")
+		th.ExecuteQuery(ctx, t, th.TestConfig, spec.Key, testutils.Ternary(len(th.DedupKeys) > 0, testutils.Ternary(th.UpsertAddOp != "", th.UpsertAddOp, "upsert_add"), "add").(string))
 	}
 	th.resetCatalog(t)
 }
@@ -220,7 +203,7 @@ func (th *TestHandler) resetCatalog(t *testing.T) {
 	require.NoError(t, th.IsolateDestinationDB(), "failed to isolate the destination database in the catalog")
 	for _, spec := range th.tables() {
 		name := th.TableName(spec.Key)
-		if primaryKey := spec.Settings.PrimaryKey; primaryKey != "" {
+		if primaryKey := spec.PrimaryKey; primaryKey != "" {
 			require.NoError(t, updateStreamPrimaryKey(th.TestConfig, th.Namespace, name, primaryKey), "failed to key the stream on %s in the catalog", primaryKey)
 		}
 		if len(th.DedupKeys) > 0 {
@@ -245,8 +228,8 @@ func (th *TestHandler) newScenario() *scenarioState {
 }
 
 // active are the tables still being driven.
-func (s *scenarioState) active() []TableSpec {
-	var specs []TableSpec
+func (s *scenarioState) active() []testutils.TableSpec {
+	var specs []testutils.TableSpec
 	for _, spec := range s.th.tables() {
 		if !s.failed[spec.Key] {
 			specs = append(specs, spec)
@@ -288,7 +271,7 @@ func (th *TestHandler) runSyncAndVerify(
 	active := scenario.active()
 	if useState && operation != "" {
 		for _, spec := range active {
-			th.ExecuteQuery(ctx, t, th.TestConfig, testutils.SourceTable{Key: spec.Key, PrimaryKey: spec.Settings.PrimaryKey}, operation)
+			th.ExecuteQuery(ctx, t, th.TestConfig, spec.Key, operation)
 		}
 	}
 	if err := testutils.RunSync(ctx, t, th.TestConfig, th.destinationFile(destinationType), useState); err != nil {
@@ -321,7 +304,7 @@ func (th *TestHandler) runSyncAndVerify(
 // schemas and settings of its spec.
 func (th *TestHandler) verifyTable(
 	t *testing.T,
-	spec TableSpec,
+	spec testutils.TableSpec,
 	testTable string,
 	destinationType string,
 	operation string,
@@ -338,7 +321,7 @@ func (th *TestHandler) verifyTable(
 	// Verification reads the destination back through Spark Connect (with retries), a real slice of
 	// sync wall-clock; time it as its own phase.
 	defer testutils.TrackPhaseTiming(t, th.Driver, destinationType+" verify")()
-	settings := spec.Settings
+	settings := spec.StreamSettings
 
 	switch destinationType {
 	case "iceberg":

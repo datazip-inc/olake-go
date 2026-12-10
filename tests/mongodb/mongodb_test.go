@@ -11,6 +11,12 @@ import (
 	"github.com/datazip-inc/olake/tests/testutils/require"
 )
 
+// mongodbDefaultTableKey is the key of the mongodb suite's default (first) table: its entry in
+// cfg.Tables and the tableKey every ExecuteQuery call names. It is a table key, not the driver
+// name; the harness requires the first table to be keyed by the driver's name, which is why the
+// value matches it.
+const mongodbDefaultTableKey = "mongodb"
+
 // mongodbTestConfig builds the config every mongodb suite shares: the source, the namespace and the stream settings.
 func mongodbTestConfig(t *testing.T, opts ...testutils.TestConfigOption) *testutils.TestConfig {
 	cfg, err := testutils.NewTestConfig(t, constants.MongoDB, "olake_mongodb_test", ExecuteQuery, opts...)
@@ -48,17 +54,14 @@ func mongodbStreamSettings() testutils.StreamSettings {
 // mongodbTables lists the tables of the mongodb catalog templates. The driver-named key is the first table; add a
 // table by adding an entry here, keyed by its table key. It builds a new map on every call, because a suite assigns into
 // the handler's tables and parallel suites must not share them.
-func mongodbTables() map[string]*integration.TableSpec {
-	return map[string]*integration.TableSpec{
-		"mongodb": {
-			Settings:                  mongodbStreamSettings(),
-			ExpectedData:              ExpectedMongoData,
-			DestinationDataTypeSchema: MongoToDestinationSchema,
-		},
+func mongodbTables() map[string]*testutils.TableSpec {
+	return map[string]*testutils.TableSpec{
+		mongodbDefaultTableKey: {StreamSettings: mongodbStreamSettings()},
 	}
 }
 
-// mongodbBaseConfig is mongodbTestConfig with the integration suites' expected data.
+// mongodbBaseConfig is mongodbTestConfig with its tables, which hold only their stream settings; a suite
+// that verifies rows sets their expected data.
 func mongodbBaseConfig(t *testing.T, opts ...testutils.TestConfigOption) *integration.TestHandler {
 	cfg := integration.NewHandler(t, mongodbTestConfig(t, opts...), mongodbTables())
 	cfg.TypeMapping = MongoTypeMapping()
@@ -71,11 +74,14 @@ func TestMongodbDiscover(t *testing.T) {
 	mongodbBaseConfig(t).TestDiscover(t)
 }
 
-// mongodbSyncConfig adds to mongodbBaseConfig what the sync suites verify after the update sync.
+// mongodbSyncConfig adds to mongodbBaseConfig what the sync suites verify: the rows before and after the
+// update sync, and their destination types.
 func mongodbSyncConfig(t *testing.T, opts ...testutils.TestConfigOption) *integration.TestHandler {
 	cfg := mongodbBaseConfig(t, opts...)
-	cfg.Tables[cfg.Driver].ExpectedUpdatedData = ExpectedUpdatedData
-	cfg.Tables[cfg.Driver].UpdatedDestinationDataTypeSchema = UpdatedMongoToDestinationSchema
+	cfg.Tables[mongodbDefaultTableKey].ExpectedData = ExpectedMongoData
+	cfg.Tables[mongodbDefaultTableKey].DestinationDataTypeSchema = MongoToDestinationSchema
+	cfg.Tables[mongodbDefaultTableKey].ExpectedUpdatedData = ExpectedUpdatedData
+	cfg.Tables[mongodbDefaultTableKey].UpdatedDestinationDataTypeSchema = UpdatedMongoToDestinationSchema
 	return cfg
 }
 
@@ -86,7 +92,10 @@ func TestMongodbSync(t *testing.T) {
 
 func TestMongodb2PC(t *testing.T) {
 	t.Parallel()
-	mongodbBaseConfig(t).Test2PCIntegration(t)
+	cfg := mongodbBaseConfig(t)
+	cfg.Tables[mongodbDefaultTableKey].ExpectedData = ExpectedMongoData
+	cfg.Tables[mongodbDefaultTableKey].DestinationDataTypeSchema = MongoToDestinationSchema
+	cfg.Test2PCIntegration(t)
 }
 
 func TestMongodbPerformance(t *testing.T) {
@@ -108,7 +117,7 @@ func TestMongodbPerformance(t *testing.T) {
 func TestMongodbCompatibility(t *testing.T) {
 	t.Parallel()
 	testHandler := &compatibility.TestHandler{
-		Settings: mongodbStreamSettings(),
+		StreamSettings: mongodbStreamSettings(),
 		NewConfig: func(t *testing.T, version string) *testutils.TestConfig {
 			return mongodbTestConfig(t, testutils.WithDriverVersion(version))
 		},

@@ -16,6 +16,12 @@ import (
 	_ "github.com/lib/pq"
 )
 
+// postgresDefaultTableKey is the key of the postgres suite's default (first) table: its entry in
+// cfg.Tables and the tableKey every ExecuteQuery call names. It is a table key, not the driver
+// name; the harness requires the first table to be keyed by the driver's name, which is why the
+// value matches it.
+const postgresDefaultTableKey = "postgres"
+
 // postgresTestConfig builds the config every postgres suite shares: the source, the namespace and the stream settings.
 func postgresTestConfig(t *testing.T, opts ...testutils.TestConfigOption) *testutils.TestConfig {
 	cfg, err := testutils.NewTestConfig(t, constants.Postgres, "public", ExecuteQuery, opts...)
@@ -51,17 +57,14 @@ func postgresStreamSettings() testutils.StreamSettings {
 // postgresTables lists the tables of the postgres catalog templates. The driver-named key is the first table; add a
 // table by adding an entry here, keyed by its table key. It builds a new map on every call, because a suite assigns into
 // the handler's tables and parallel suites must not share them.
-func postgresTables() map[string]*integration.TableSpec {
-	return map[string]*integration.TableSpec{
-		"postgres": {
-			Settings:                  postgresStreamSettings(),
-			ExpectedData:              ExpectedPostgresData,
-			DestinationDataTypeSchema: PostgresToDestinationSchema,
-		},
+func postgresTables() map[string]*testutils.TableSpec {
+	return map[string]*testutils.TableSpec{
+		postgresDefaultTableKey: {StreamSettings: postgresStreamSettings()},
 	}
 }
 
-// postgresBaseConfig is postgresTestConfig with the integration suites' expected data.
+// postgresBaseConfig is postgresTestConfig with its tables, which hold only their stream settings; a suite
+// that verifies rows sets their expected data.
 func postgresBaseConfig(t *testing.T, opts ...testutils.TestConfigOption) *integration.TestHandler {
 	cfg := integration.NewHandler(t, postgresTestConfig(t, opts...), postgresTables())
 	cfg.TypeMapping = PostgresTypeMapping
@@ -72,9 +75,9 @@ func postgresBaseConfig(t *testing.T, opts ...testutils.TestConfigOption) *integ
 func createReplicationSlot(t *testing.T, cfg *testutils.TestConfig) {
 	t.Helper()
 	ctx := t.Context()
-	ExecuteQuery(ctx, t, cfg, testutils.SourceTable{Key: "postgres"}, "create-slot")
+	ExecuteQuery(ctx, t, cfg, postgresDefaultTableKey, "create-slot")
 	t.Cleanup(func() {
-		ExecuteQuery(context.WithoutCancel(ctx), t, cfg, testutils.SourceTable{Key: "postgres"}, "drop-slot")
+		ExecuteQuery(context.WithoutCancel(ctx), t, cfg, postgresDefaultTableKey, "drop-slot")
 	})
 }
 
@@ -87,18 +90,23 @@ func TestPostgresDiscover(t *testing.T) {
 func TestPostgresUnchangedToastRecovery(t *testing.T) {
 	t.Parallel()
 	cfg := postgresBaseConfig(t)
-	cfg.Tables[cfg.Driver].UpdatedDestinationDataTypeSchema = UpdatedPostgresToDestinationSchema
+	cfg.Tables[postgresDefaultTableKey].ExpectedData = ExpectedPostgresData
+	cfg.Tables[postgresDefaultTableKey].DestinationDataTypeSchema = PostgresToDestinationSchema
+	cfg.Tables[postgresDefaultTableKey].UpdatedDestinationDataTypeSchema = UpdatedPostgresToDestinationSchema
 	createReplicationSlot(t, cfg.TestConfig)
 	cfg.TestUnchangedToastRecovery(t)
 }
 
-// postgresSyncConfig adds to postgresBaseConfig what the sync suites verify after the update sync, and
+// postgresSyncConfig adds to postgresBaseConfig what the sync suites verify (the rows before and after
+// the update sync, and their destination types), and
 // the replication slot the suite's source config points at.
 func postgresSyncConfig(t *testing.T, opts ...testutils.TestConfigOption) *integration.TestHandler {
 	cfg := postgresBaseConfig(t, opts...)
-	cfg.Tables[cfg.Driver].ExpectedUpdatedData = ExpectedUpdatedData
-	cfg.Tables[cfg.Driver].ExpectedCDCUpdatedData = ExpectedCDCUpdatedData
-	cfg.Tables[cfg.Driver].UpdatedDestinationDataTypeSchema = UpdatedPostgresToDestinationSchema
+	cfg.Tables[postgresDefaultTableKey].ExpectedData = ExpectedPostgresData
+	cfg.Tables[postgresDefaultTableKey].DestinationDataTypeSchema = PostgresToDestinationSchema
+	cfg.Tables[postgresDefaultTableKey].ExpectedUpdatedData = ExpectedUpdatedData
+	cfg.Tables[postgresDefaultTableKey].ExpectedCDCUpdatedData = ExpectedCDCUpdatedData
+	cfg.Tables[postgresDefaultTableKey].UpdatedDestinationDataTypeSchema = UpdatedPostgresToDestinationSchema
 	createReplicationSlot(t, cfg.TestConfig)
 	return cfg
 }
@@ -119,7 +127,7 @@ func TestPostgresDecimalSync(t *testing.T) {
 		{
 			name: "partition",
 			configure: func(cfg *integration.TestHandler) {
-				cfg.Tables[cfg.Driver].Settings.PartitionRegex = "/{col_decimal,identity}"
+				cfg.Tables[postgresDefaultTableKey].PartitionRegex = "/{col_decimal,identity}"
 			},
 		},
 		{
@@ -127,8 +135,8 @@ func TestPostgresDecimalSync(t *testing.T) {
 			// ten-thousandth from a kept value
 			name: "filter_inclusive",
 			configure: func(cfg *integration.TestHandler) {
-				cfg.Tables[cfg.Driver].Settings.CursorField = "col_cursor_decimal:col_int"
-				cfg.Tables[cfg.Driver].Settings.FilterConfig = `{
+				cfg.Tables[postgresDefaultTableKey].CursorField = "col_cursor_decimal:col_int"
+				cfg.Tables[postgresDefaultTableKey].FilterConfig = `{
                     "logical_operator": "Or",
                     "conditions": [
                         {
@@ -143,7 +151,7 @@ func TestPostgresDecimalSync(t *testing.T) {
                         }
                     ]
                 }`
-				cfg.Tables[cfg.Driver].ExpectedData = ExpectedFilteredData
+				cfg.Tables[postgresDefaultTableKey].ExpectedData = ExpectedFilteredData
 			},
 		},
 		{
@@ -151,8 +159,8 @@ func TestPostgresDecimalSync(t *testing.T) {
 			// through a double
 			name: "filter_exclusive",
 			configure: func(cfg *integration.TestHandler) {
-				cfg.Tables[cfg.Driver].Settings.CursorField = "col_cursor_decimal:col_int"
-				cfg.Tables[cfg.Driver].Settings.FilterConfig = `{
+				cfg.Tables[postgresDefaultTableKey].CursorField = "col_cursor_decimal:col_int"
+				cfg.Tables[postgresDefaultTableKey].FilterConfig = `{
                     "logical_operator": "Or",
                     "conditions": [
                         {
@@ -177,7 +185,7 @@ func TestPostgresDecimalSync(t *testing.T) {
 			tc.configure(cfg)
 			cfg.TestCommonSync(t)
 			if !testutils.KeepTestData() {
-				cfg.ExecuteQuery(t.Context(), t, cfg.TestConfig, testutils.SourceTable{Key: "postgres"}, "drop")
+				cfg.ExecuteQuery(t.Context(), t, cfg.TestConfig, postgresDefaultTableKey, "drop")
 			}
 		})
 	}
@@ -186,6 +194,8 @@ func TestPostgresDecimalSync(t *testing.T) {
 func TestPostgres2PC(t *testing.T) {
 	t.Parallel()
 	cfg := postgresBaseConfig(t)
+	cfg.Tables[postgresDefaultTableKey].ExpectedData = ExpectedPostgresData
+	cfg.Tables[postgresDefaultTableKey].DestinationDataTypeSchema = PostgresToDestinationSchema
 	createReplicationSlot(t, cfg.TestConfig)
 	cfg.Test2PCIntegration(t)
 }
@@ -204,6 +214,8 @@ func TestPostgres2PCMultiTable(t *testing.T) {
 func TestPostgresIcebergPosIncremental(t *testing.T) {
 	t.Parallel()
 	cfg := postgresBaseConfig(t)
+	cfg.Tables[postgresDefaultTableKey].ExpectedData = ExpectedPostgresData
+	cfg.Tables[postgresDefaultTableKey].DestinationDataTypeSchema = PostgresToDestinationSchema
 	createReplicationSlot(t, cfg.TestConfig)
 	cfg.TestIcebergPosIncremental(t)
 }
@@ -245,8 +257,8 @@ func TestPostgresMemory(t *testing.T) {
 			memoryTest := testCases[name]
 			cfg, err := testutils.NewTestConfig(t, constants.Postgres, "public", ExecuteQuery)
 			require.NoError(t, err, "failed to build the test config")
-			// Read by the incremental case only.
-			memoryTest.CursorField = "col_ts"
+			// The cursor is read by the incremental case only.
+			cfg.Tables = map[string]*testutils.TableSpec{postgresDefaultTableKey: {StreamSettings: testutils.StreamSettings{CursorField: "col_ts"}}}
 
 			seed := "memory_seed"
 			if memoryTest.Toast {
@@ -254,15 +266,15 @@ func TestPostgresMemory(t *testing.T) {
 				require.NoError(t, integration.EnablePreserveToastValues(cfg), "failed to turn on preserve_toast_values")
 			}
 			// A table kept or left by an earlier run would fail the seed's CREATE TABLE.
-			cfg.ExecuteQuery(t.Context(), t, cfg, testutils.SourceTable{Key: "postgres"}, "drop")
-			cfg.ExecuteQuery(t.Context(), t, cfg, testutils.SourceTable{Key: "postgres"}, seed)
+			cfg.ExecuteQuery(t.Context(), t, cfg, postgresDefaultTableKey, "drop")
+			cfg.ExecuteQuery(t.Context(), t, cfg, postgresDefaultTableKey, seed)
 			// Cleanups run last first: the WAL is released after the table and the slot are dropped.
 			t.Cleanup(func() {
-				cfg.ExecuteQuery(context.WithoutCancel(t.Context()), t, cfg, testutils.SourceTable{Key: "postgres"}, "release-wal")
+				cfg.ExecuteQuery(context.WithoutCancel(t.Context()), t, cfg, postgresDefaultTableKey, "release-wal")
 			})
 			if !testutils.KeepTestData() {
 				t.Cleanup(func() {
-					cfg.ExecuteQuery(context.WithoutCancel(t.Context()), t, cfg, testutils.SourceTable{Key: "postgres"}, "drop")
+					cfg.ExecuteQuery(context.WithoutCancel(t.Context()), t, cfg, postgresDefaultTableKey, "drop")
 				})
 			}
 			// Every case needs the slot, since source.json selects CDC. It is made after the seed, so that the cdc
@@ -283,7 +295,7 @@ func TestPostgresCompatibility(t *testing.T) {
 	t.Parallel()
 	// No column rules: postgres compares clean on every reachable baseline (COMPAT_RESULTS_v2.md).
 	testHandler := &compatibility.TestHandler{
-		Settings: postgresStreamSettings(),
+		StreamSettings: postgresStreamSettings(),
 		NewConfig: func(t *testing.T, version string) *testutils.TestConfig {
 			cfg := postgresTestConfig(t, testutils.WithDriverVersion(version))
 			createReplicationSlot(t, cfg)

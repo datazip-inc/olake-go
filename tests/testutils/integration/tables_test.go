@@ -30,17 +30,17 @@ func TestValidateTables(t *testing.T) {
 	cfg := catalogWithStream(t, "test_table_olake_postgres_s")
 	for _, tc := range []struct {
 		name    string
-		tables  map[string]*TableSpec
+		tables  map[string]*testutils.TableSpec
 		wantErr string
 	}{
 		{"no table", nil, "at least one table"},
-		{"bad key", map[string]*TableSpec{"Events-1": {ExpectedData: rowOf("a")}}, "lowercase letters"},
-		{"empty key", map[string]*TableSpec{"postgres": {ExpectedData: rowOf("a")}, "": {ExpectedData: rowOf("b")}}, "lowercase letters"},
-		{"no expected data", map[string]*TableSpec{"postgres": {}}, "no ExpectedData"},
-		{"one table", map[string]*TableSpec{"postgres": {ExpectedData: rowOf("a")}}, ""},
+		{"bad key", map[string]*testutils.TableSpec{"Events-1": {ExpectedData: rowOf("a")}}, "lowercase letters"},
+		{"empty key", map[string]*testutils.TableSpec{"postgres": {ExpectedData: rowOf("a")}, "": {ExpectedData: rowOf("b")}}, "lowercase letters"},
+		{"one table", map[string]*testutils.TableSpec{"postgres": {ExpectedData: rowOf("a")}}, ""},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
-			th := &TestHandler{TestConfig: cfg, Tables: tc.tables}
+			cfg.Tables = tc.tables
+			th := &TestHandler{TestConfig: cfg}
 			err := th.validateTables()
 			if tc.wantErr == "" {
 				if err != nil {
@@ -59,12 +59,14 @@ func TestValidateTables(t *testing.T) {
 // rendered.
 func TestValidateTablesNeedsTheFirstTable(t *testing.T) {
 	cfg := catalogWithStream(t, "test_table_olake_postgres_s")
-	th := &TestHandler{TestConfig: cfg, Tables: map[string]*TableSpec{"events": {ExpectedData: rowOf("b")}}}
+	cfg.Tables = map[string]*testutils.TableSpec{"events": {ExpectedData: rowOf("b")}}
+	th := &TestHandler{TestConfig: cfg}
 	err := th.validateTables()
 	if err == nil || !strings.Contains(err.Error(), `keyed by the driver name "postgres"`) {
 		t.Fatalf("error = %v, want one asking for the driver-named first table", err)
 	}
-	th = &TestHandler{TestConfig: cfg, Tables: map[string]*TableSpec{"postgres": {ExpectedData: rowOf("a")}, "events": {ExpectedData: rowOf("b")}}}
+	cfg.Tables = map[string]*testutils.TableSpec{"postgres": {ExpectedData: rowOf("a")}, "events": {ExpectedData: rowOf("b")}}
+	th = &TestHandler{TestConfig: cfg}
 	if err := th.validateTables(); err != nil {
 		t.Fatalf("unexpected error: %v", err)
 	}
@@ -80,7 +82,8 @@ func TestRenderCatalogRendersEveryTable(t *testing.T) {
 		t.Fatal(err)
 	}
 	cfg := &testutils.TestConfig{Driver: "postgres", Suite: "s", Namespace: "ns", StreamsV1: true, TestWorkingDir: dir}
-	th := &TestHandler{TestConfig: cfg, Tables: map[string]*TableSpec{"postgres": {ExpectedData: rowOf("a")}, "events": {ExpectedData: rowOf("b")}}}
+	cfg.Tables = map[string]*testutils.TableSpec{"postgres": {ExpectedData: rowOf("a")}, "events": {ExpectedData: rowOf("b")}}
+	th := &TestHandler{TestConfig: cfg}
 	catalog, err := th.RenderCatalog("", th.catalogTables(false)...)
 	if err != nil {
 		t.Fatal(err)
@@ -115,10 +118,11 @@ func TestRenderCatalogFillsPartitionRegex(t *testing.T) {
 		t.Fatal(err)
 	}
 	cfg := &testutils.TestConfig{Driver: "postgres", Suite: "s", Namespace: "ns", StreamsV1: true, TestWorkingDir: dir}
-	th := &TestHandler{TestConfig: cfg, Tables: map[string]*TableSpec{
-		"postgres": {ExpectedData: rowOf("a"), Settings: testutils.StreamSettings{PartitionRegex: `/{a,identity}`}},
-		"events":   {Settings: testutils.StreamSettings{PartitionRegex: `/{b "q",identity}`}},
-	}}
+	cfg.Tables = map[string]*testutils.TableSpec{
+		"postgres": {ExpectedData: rowOf("a"), StreamSettings: testutils.StreamSettings{PartitionRegex: `/{a,identity}`}},
+		"events":   {StreamSettings: testutils.StreamSettings{PartitionRegex: `/{b "q",identity}`}},
+	}
+	th := &TestHandler{TestConfig: cfg}
 	regexOf := func(catalog testutils.CatalogFiles, table string) interface{} {
 		doc, err := catalog.Read()
 		if err != nil {

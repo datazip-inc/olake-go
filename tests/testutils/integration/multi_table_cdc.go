@@ -298,6 +298,8 @@ func (m *multiTableRun) olakeColumns() (map[string]interface{}, error) {
 	if err != nil {
 		return nil, err
 	}
+	// th.Driver is used as a table key here, not as the driver: it is the key of the suite's
+	// default (first) table, which the harness requires to be the driver's name.
 	stream := testutils.AvailableStreamEntry(doc, th.Namespace, testutils.NormalizeStreamName(th.Driver, th.TableName(th.Driver)))
 	if stream == nil {
 		return nil, fmt.Errorf("stream %s not found in %s", th.TableName(th.Driver), template)

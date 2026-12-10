@@ -200,10 +200,11 @@ func binaryCursorOlakeID(n int) string {
 	return fmt.Sprintf("ff%02x%s", n+4, strings.Repeat("00", 14))
 }
 
-// seedPrimaryKey is the column the suite keys its table on: the table's PrimaryKey, else id.
-func seedPrimaryKey(table testutils.SourceTable) string {
-	if table.PrimaryKey != "" {
-		return table.PrimaryKey
+// seedPrimaryKey is the column the suite keys its table on: the table's PrimaryKey, else id. The
+// table is looked up in conf.Tables, which only the integration and compatibility suites set.
+func seedPrimaryKey(conf *testutils.TestConfig, tableKey string) string {
+	if spec := conf.Tables[tableKey]; spec != nil && spec.PrimaryKey != "" {
+		return spec.PrimaryKey
 	}
 	return "id"
 }
@@ -274,12 +275,12 @@ func sourceConnString(conf *testutils.TestConfig) string {
 
 // ExecuteQuery executes MySQL queries for testing based on the operation type. Columns named in
 // conf.SeedExcludedColumns are left out of the seed DDL and DML entirely.
-func ExecuteQuery(ctx context.Context, t *testing.T, conf *testutils.TestConfig, table testutils.SourceTable, operation string) {
+func ExecuteQuery(ctx context.Context, t *testing.T, conf *testutils.TestConfig, tableKey, operation string) {
 	t.Helper()
 
 	excludedColumns := conf.SeedExcludedColumns
 	seedCols := filterSeedColumns(t, excludedColumns)
-	seedKey := seedPrimaryKey(table)
+	seedKey := seedPrimaryKey(conf, tableKey)
 
 	database := conf.SourceBaseConfig.String("database")
 	connStr := sourceConnString(conf)
@@ -290,7 +291,7 @@ func ExecuteQuery(ctx context.Context, t *testing.T, conf *testutils.TestConfig,
 	}()
 
 	// integration test uses only one stream for testing
-	integrationTestTable := conf.TableName(table.Key)
+	integrationTestTable := conf.TableName(tableKey)
 	var query string
 
 	switch operation {

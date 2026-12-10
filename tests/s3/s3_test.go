@@ -10,6 +10,12 @@ import (
 	"github.com/datazip-inc/olake/tests/testutils/require"
 )
 
+// s3DefaultTableKey is the key of the s3 suite's default (first) table: its entry in
+// cfg.Tables and the tableKey every ExecuteQuery call names. It is a table key, not the driver
+// name; the harness requires the first table to be keyed by the driver's name, which is why the
+// value matches it.
+const s3DefaultTableKey = "s3"
+
 // s3TestConfig builds the config every s3 suite shares for one source format variant. Each variant
 // owns a testdata/<DataFormat>/ directory, which is what DataFormat selects.
 func s3TestConfig(t *testing.T, variant S3TestVariant, opts ...testutils.TestConfigOption) *testutils.TestConfig {
@@ -34,18 +40,14 @@ func s3StreamSettings(variant S3TestVariant) testutils.StreamSettings {
 // s3Tables lists the tables of the s3 catalog templates. The driver-named key is the first table; add a
 // table by adding an entry here, keyed by its table key. It builds a new map on every call, because a suite assigns into
 // the handler's tables and parallel suites must not share them.
-func s3Tables(variant S3TestVariant) map[string]*integration.TableSpec {
-	return map[string]*integration.TableSpec{
-		"s3": {
-			Settings:                  s3StreamSettings(variant),
-			ExpectedData:              variant.ExpectedRowData(seedValues),
-			ExpectedUpdatedData:       variant.ExpectedRowData(updatedValues),
-			DestinationDataTypeSchema: variant.DestinationSchema,
-		},
+func s3Tables(variant S3TestVariant) map[string]*testutils.TableSpec {
+	return map[string]*testutils.TableSpec{
+		s3DefaultTableKey: {StreamSettings: s3StreamSettings(variant)},
 	}
 }
 
-// s3BaseConfig is s3TestConfig with the integration suites' expected data.
+// s3BaseConfig is s3TestConfig with its tables, which hold only their stream settings; a suite
+// that verifies rows sets their expected data.
 func s3BaseConfig(t *testing.T, variant S3TestVariant, opts ...testutils.TestConfigOption) *integration.TestHandler {
 	config := s3TestConfig(t, variant, opts...)
 	cfg := integration.NewHandler(t, config, s3Tables(variant))
@@ -63,13 +65,17 @@ func TestS3Discover(t *testing.T) {
 	}
 }
 
-// s3SyncConfig adds to s3BaseConfig what the sync suites verify after the update sync.
+// s3SyncConfig adds to s3BaseConfig what the sync suites verify: the rows before and after the
+// update sync, and their destination types.
 func s3SyncConfig(t *testing.T, variant S3TestVariant, opts ...testutils.TestConfigOption) *integration.TestHandler {
 	cfg := s3BaseConfig(t, variant, opts...)
+	cfg.Tables[s3DefaultTableKey].ExpectedData = variant.ExpectedRowData(seedValues)
+	cfg.Tables[s3DefaultTableKey].ExpectedUpdatedData = variant.ExpectedRowData(updatedValues)
+	cfg.Tables[s3DefaultTableKey].DestinationDataTypeSchema = variant.DestinationSchema
 	// The "evolve-schema" operation ships a file carrying a column discover has not
 	// seen (see S3TestVariant.BuildEvolvedFile), so the update sync must land it in
 	// the destination as a string column.
-	cfg.Tables[cfg.Driver].UpdatedDestinationDataTypeSchema = variant.UpdatedDestinationSchema
+	cfg.Tables[s3DefaultTableKey].UpdatedDestinationDataTypeSchema = variant.UpdatedDestinationSchema
 	return cfg
 }
 
@@ -94,14 +100,14 @@ func TestS3DecimalSync(t *testing.T) {
 		{
 			name: "partition",
 			configure: func(cfg *integration.TestHandler) {
-				cfg.Tables[cfg.Driver].Settings.PartitionRegex = "/{dec64_col, identity}"
+				cfg.Tables[s3DefaultTableKey].PartitionRegex = "/{dec64_col, identity}"
 			},
 		},
 		{
 			// each bound is a row's exact value, so the rows drop out if >= or <= compares inexactly
 			name: "filter_inclusive",
 			configure: func(cfg *integration.TestHandler) {
-				cfg.Tables[cfg.Driver].Settings.FilterConfig = `{
+				cfg.Tables[s3DefaultTableKey].FilterConfig = `{
 	"logical_operator": "Or",
 	"conditions": [
 		{
@@ -122,7 +128,7 @@ func TestS3DecimalSync(t *testing.T) {
 			// each excluded value is a ten-thousandth off a row's, so the rows drop out if != rounds
 			name: "filter_exclusive",
 			configure: func(cfg *integration.TestHandler) {
-				cfg.Tables[cfg.Driver].Settings.FilterConfig = `{
+				cfg.Tables[s3DefaultTableKey].FilterConfig = `{
 	"logical_operator": "And",
 	"conditions": [
 		{
@@ -151,7 +157,7 @@ func TestS3DecimalSync(t *testing.T) {
 				tc.configure(cfg)
 				cfg.TestCommonSync(t)
 				if !testutils.KeepTestData() {
-					cfg.ExecuteQuery(t.Context(), t, cfg.TestConfig, testutils.SourceTable{Key: "s3"}, "drop")
+					cfg.ExecuteQuery(t.Context(), t, cfg.TestConfig, s3DefaultTableKey, "drop")
 				}
 			})
 		}
@@ -166,7 +172,7 @@ func TestS3Compatibility(t *testing.T) {
 		t.Run(variant.Name, func(t *testing.T) {
 			t.Parallel()
 			testHandler := &compatibility.TestHandler{
-				Settings:          s3StreamSettings(variant),
+				StreamSettings:    s3StreamSettings(variant),
 				DestinationSchema: variant.DestinationSchema,
 			}
 			testHandler.NewConfig = func(t *testing.T, version string) *testutils.TestConfig {

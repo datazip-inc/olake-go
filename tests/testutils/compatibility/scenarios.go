@@ -120,12 +120,14 @@ func syncCasesForDriver(driver, kind string) []syncCase {
 func prepareSourceTable(
 	t *testing.T,
 	cfg *testutils.TestConfig,
-	settings testutils.StreamSettings,
 	group compatibilityGroup,
 	v compatibilitySyncMode,
 	policies *assertionPolicies,
 ) {
 	ctx := t.Context()
+	// cfg.Driver is used as a table key here, not as the driver: it is the key of the suite's
+	// default (first) table, which the harness requires to be the driver's name.
+	settings := cfg.Tables[cfg.Driver].StreamSettings
 	table := cfg.TableName(cfg.Driver)
 	t.Logf("compatibility side %q: source table %s", cfg.Suite, table)
 
@@ -135,13 +137,13 @@ func prepareSourceTable(
 
 	// Dropped when the side finishes all its cases; t.Context() is already canceled by then.
 	if !testutils.KeepTestData() {
-		t.Cleanup(func() { cfg.ExecuteQuery(context.Background(), t, cfg, testutils.SourceTable{Key: cfg.Driver}, "drop") })
+		t.Cleanup(func() { cfg.ExecuteQuery(context.Background(), t, cfg, cfg.Driver, "drop") })
 	}
 
 	// Seed the source: the same reset every TestSync scenario starts from.
-	cfg.ExecuteQuery(ctx, t, cfg, testutils.SourceTable{Key: cfg.Driver}, "drop")
-	cfg.ExecuteQuery(ctx, t, cfg, testutils.SourceTable{Key: cfg.Driver}, "create")
-	cfg.ExecuteQuery(ctx, t, cfg, testutils.SourceTable{Key: cfg.Driver}, "add")
+	cfg.ExecuteQuery(ctx, t, cfg, cfg.Driver, "drop")
+	cfg.ExecuteQuery(ctx, t, cfg, cfg.Driver, "create")
+	cfg.ExecuteQuery(ctx, t, cfg, cfg.Driver, "add")
 
 	discoverCatalog(t, cfg)
 
@@ -226,6 +228,8 @@ func discoveredDestinationDB(cfg *testutils.TestConfig) (string, error) {
 		wrapper, _ := entry.(map[string]any)
 		stream, _ := wrapper["stream"].(map[string]any)
 		name, _ := stream["name"].(string)
+		// cfg.Driver is used as a table key here, not as the driver: it is the key of the suite's
+		// default (first) table, which the harness requires to be the driver's name.
 		if !strings.EqualFold(name, cfg.TableName(cfg.Driver)) || stream["namespace"] != cfg.Namespace {
 			continue
 		}
@@ -304,10 +308,12 @@ func runSync(
 	ctx := t.Context()
 
 	if syncCase.operation == "update" && !cfg.SkipSchemaEvolution {
-		cfg.ExecuteQuery(ctx, t, cfg, testutils.SourceTable{Key: cfg.Driver}, "evolve-schema")
+		// cfg.Driver is used as a table key here, not as the driver: it is the key of the suite's
+		// default (first) table, which the harness requires to be the driver's name.
+		cfg.ExecuteQuery(ctx, t, cfg, cfg.Driver, "evolve-schema")
 	}
 	if syncCase.useState && syncCase.operation != "" {
-		cfg.ExecuteQuery(ctx, t, cfg, testutils.SourceTable{Key: cfg.Driver}, syncCase.operation)
+		cfg.ExecuteQuery(ctx, t, cfg, cfg.Driver, syncCase.operation)
 	}
 
 	// Successive syncs write the same parquet column with different types, which Spark refuses

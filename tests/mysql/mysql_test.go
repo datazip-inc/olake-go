@@ -11,6 +11,12 @@ import (
 	"github.com/datazip-inc/olake/tests/testutils/require"
 )
 
+// mysqlDefaultTableKey is the key of the mysql suite's default (first) table: its entry in
+// cfg.Tables and the tableKey every ExecuteQuery call names. It is a table key, not the driver
+// name; the harness requires the first table to be keyed by the driver's name, which is why the
+// value matches it.
+const mysqlDefaultTableKey = "mysql"
+
 // mysqlTestConfig builds the config every mysql suite shares: the source, the namespace and the stream settings.
 func mysqlTestConfig(t *testing.T, opts ...testutils.TestConfigOption) *testutils.TestConfig {
 	cfg, err := testutils.NewTestConfig(t, constants.MySQL, "olake_mysql_test", ExecuteQuery, opts...)
@@ -46,17 +52,14 @@ func mysqlStreamSettings() testutils.StreamSettings {
 // mysqlTables lists the tables of the mysql catalog templates. The driver-named key is the first table; add a
 // table by adding an entry here, keyed by its table key. It builds a new map on every call, because a suite assigns into
 // the handler's tables and parallel suites must not share them.
-func mysqlTables() map[string]*integration.TableSpec {
-	return map[string]*integration.TableSpec{
-		"mysql": {
-			Settings:                  mysqlStreamSettings(),
-			ExpectedData:              ExpectedMySQLData,
-			DestinationDataTypeSchema: MySQLToDestinationSchema,
-		},
+func mysqlTables() map[string]*testutils.TableSpec {
+	return map[string]*testutils.TableSpec{
+		mysqlDefaultTableKey: {StreamSettings: mysqlStreamSettings()},
 	}
 }
 
-// mysqlBaseConfig is mysqlTestConfig with the integration suites' expected data.
+// mysqlBaseConfig is mysqlTestConfig with its tables, which hold only their stream settings; a suite
+// that verifies rows sets their expected data.
 func mysqlBaseConfig(t *testing.T, opts ...testutils.TestConfigOption) *integration.TestHandler {
 	cfg := integration.NewHandler(t, mysqlTestConfig(t, opts...), mysqlTables())
 	cfg.TypeMapping = MySQLTypeMapping
@@ -68,12 +71,15 @@ func TestMySQLDiscover(t *testing.T) {
 	mysqlBaseConfig(t).TestDiscover(t)
 }
 
-// mysqlSyncConfig adds to mysqlBaseConfig what the sync suites verify after the update sync.
+// mysqlSyncConfig adds to mysqlBaseConfig what the sync suites verify: the rows before and after the
+// update sync, and their destination types.
 func mysqlSyncConfig(t *testing.T, opts ...testutils.TestConfigOption) *integration.TestHandler {
 	cfg := mysqlBaseConfig(t, opts...)
-	cfg.Tables[cfg.Driver].Settings.CursorField = "id_cursor_binary:id_smallint"
-	cfg.Tables[cfg.Driver].ExpectedUpdatedData = ExpectedUpdatedData()
-	cfg.Tables[cfg.Driver].UpdatedDestinationDataTypeSchema = EvolvedMySQLToDestinationSchema
+	cfg.Tables[mysqlDefaultTableKey].ExpectedData = ExpectedMySQLData
+	cfg.Tables[mysqlDefaultTableKey].DestinationDataTypeSchema = MySQLToDestinationSchema
+	cfg.Tables[mysqlDefaultTableKey].CursorField = "id_cursor_binary:id_smallint"
+	cfg.Tables[mysqlDefaultTableKey].ExpectedUpdatedData = ExpectedUpdatedData()
+	cfg.Tables[mysqlDefaultTableKey].UpdatedDestinationDataTypeSchema = EvolvedMySQLToDestinationSchema
 	return cfg
 }
 
@@ -94,9 +100,9 @@ func TestMySQLBinarySync(t *testing.T) {
 			// a binary primary key and partition column
 			name: "partition",
 			configure: func(cfg *integration.TestHandler) {
-				cfg.Tables[cfg.Driver].Settings.PrimaryKey = "id_cursor_binary"
-				cfg.Tables[cfg.Driver].Settings.PartitionRegex = "/{data_fixed_binary,identity}"
-				cfg.Tables[cfg.Driver].ExpectedUpdatedData["_olake_id"] = binaryCursorOlakeID(1)
+				cfg.Tables[mysqlDefaultTableKey].PrimaryKey = "id_cursor_binary"
+				cfg.Tables[mysqlDefaultTableKey].PartitionRegex = "/{data_fixed_binary,identity}"
+				cfg.Tables[mysqlDefaultTableKey].ExpectedUpdatedData["_olake_id"] = binaryCursorOlakeID(1)
 			},
 		},
 		{
@@ -104,8 +110,8 @@ func TestMySQLBinarySync(t *testing.T) {
 			// asserts, whose X'FFFE' is not valid UTF-8
 			name: "filter_inclusive",
 			configure: func(cfg *integration.TestHandler) {
-				cfg.Tables[cfg.Driver].Settings.CursorField = "id_cursor_binary:id_smallint"
-				cfg.Tables[cfg.Driver].Settings.FilterConfig = `{
+				cfg.Tables[mysqlDefaultTableKey].CursorField = "id_cursor_binary:id_smallint"
+				cfg.Tables[mysqlDefaultTableKey].FilterConfig = `{
                     "logical_operator": "Or",
                     "conditions": [
                         {
@@ -120,15 +126,15 @@ func TestMySQLBinarySync(t *testing.T) {
                         }
                     ]
                 }`
-				cfg.Tables[cfg.Driver].ExpectedData = ExpectedFilteredData
+				cfg.Tables[mysqlDefaultTableKey].ExpectedData = ExpectedFilteredData
 			},
 		},
 		{
 			// drops the filtered rows; they come through if "!=" breaks or the unpadded X'00' matches
 			name: "filter_exclusive",
 			configure: func(cfg *integration.TestHandler) {
-				cfg.Tables[cfg.Driver].Settings.CursorField = "id_cursor_binary:id_smallint"
-				cfg.Tables[cfg.Driver].Settings.FilterConfig = `{
+				cfg.Tables[mysqlDefaultTableKey].CursorField = "id_cursor_binary:id_smallint"
+				cfg.Tables[mysqlDefaultTableKey].FilterConfig = `{
                     "logical_operator": "Or",
                     "conditions": [
                         {
@@ -150,12 +156,14 @@ func TestMySQLBinarySync(t *testing.T) {
 		t.Run(tc.name, func(t *testing.T) {
 			t.Parallel()
 			cfg := mysqlBaseConfig(t)
-			cfg.Tables[cfg.Driver].ExpectedUpdatedData = ExpectedUpdatedData()
-			cfg.Tables[cfg.Driver].UpdatedDestinationDataTypeSchema = EvolvedMySQLToDestinationSchema
+			cfg.Tables[mysqlDefaultTableKey].ExpectedData = ExpectedMySQLData
+			cfg.Tables[mysqlDefaultTableKey].DestinationDataTypeSchema = MySQLToDestinationSchema
+			cfg.Tables[mysqlDefaultTableKey].ExpectedUpdatedData = ExpectedUpdatedData()
+			cfg.Tables[mysqlDefaultTableKey].UpdatedDestinationDataTypeSchema = EvolvedMySQLToDestinationSchema
 			tc.configure(cfg)
 			cfg.TestCommonSync(t)
 			if !testutils.KeepTestData() {
-				cfg.ExecuteQuery(t.Context(), t, cfg.TestConfig, testutils.SourceTable{Key: "mysql"}, "drop")
+				cfg.ExecuteQuery(t.Context(), t, cfg.TestConfig, mysqlDefaultTableKey, "drop")
 			}
 		})
 	}
@@ -172,7 +180,7 @@ func TestMySQLDecimalSync(t *testing.T) {
 		{
 			name: "partition",
 			configure: func(cfg *integration.TestHandler) {
-				cfg.Tables[cfg.Driver].Settings.PartitionRegex = "/{price_decimal,identity}"
+				cfg.Tables[mysqlDefaultTableKey].PartitionRegex = "/{price_decimal,identity}"
 			},
 		},
 		{
@@ -180,8 +188,8 @@ func TestMySQLDecimalSync(t *testing.T) {
 			// bound sits a ten-thousandth from a kept value
 			name: "filter_inclusive",
 			configure: func(cfg *integration.TestHandler) {
-				cfg.Tables[cfg.Driver].Settings.CursorField = "id_cursor_decimal:id_smallint"
-				cfg.Tables[cfg.Driver].Settings.FilterConfig = `{
+				cfg.Tables[mysqlDefaultTableKey].CursorField = "id_cursor_decimal:id_smallint"
+				cfg.Tables[mysqlDefaultTableKey].FilterConfig = `{
                     "logical_operator": "Or",
                     "conditions": [
                         {
@@ -196,7 +204,7 @@ func TestMySQLDecimalSync(t *testing.T) {
                         }
                     ]
                 }`
-				cfg.Tables[cfg.Driver].ExpectedData = ExpectedFilteredData
+				cfg.Tables[mysqlDefaultTableKey].ExpectedData = ExpectedFilteredData
 			},
 		},
 		{
@@ -204,8 +212,8 @@ func TestMySQLDecimalSync(t *testing.T) {
 			// through a double
 			name: "filter_exclusive",
 			configure: func(cfg *integration.TestHandler) {
-				cfg.Tables[cfg.Driver].Settings.CursorField = "id_cursor_decimal:id_smallint"
-				cfg.Tables[cfg.Driver].Settings.FilterConfig = `{
+				cfg.Tables[mysqlDefaultTableKey].CursorField = "id_cursor_decimal:id_smallint"
+				cfg.Tables[mysqlDefaultTableKey].FilterConfig = `{
                     "logical_operator": "Or",
                     "conditions": [
                         {
@@ -227,12 +235,14 @@ func TestMySQLDecimalSync(t *testing.T) {
 		t.Run(tc.name, func(t *testing.T) {
 			t.Parallel()
 			cfg := mysqlBaseConfig(t)
-			cfg.Tables[cfg.Driver].ExpectedUpdatedData = ExpectedUpdatedData()
-			cfg.Tables[cfg.Driver].UpdatedDestinationDataTypeSchema = EvolvedMySQLToDestinationSchema
+			cfg.Tables[mysqlDefaultTableKey].ExpectedData = ExpectedMySQLData
+			cfg.Tables[mysqlDefaultTableKey].DestinationDataTypeSchema = MySQLToDestinationSchema
+			cfg.Tables[mysqlDefaultTableKey].ExpectedUpdatedData = ExpectedUpdatedData()
+			cfg.Tables[mysqlDefaultTableKey].UpdatedDestinationDataTypeSchema = EvolvedMySQLToDestinationSchema
 			tc.configure(cfg)
 			cfg.TestCommonSync(t)
 			if !testutils.KeepTestData() {
-				cfg.ExecuteQuery(t.Context(), t, cfg.TestConfig, testutils.SourceTable{Key: "mysql"}, "drop")
+				cfg.ExecuteQuery(t.Context(), t, cfg.TestConfig, mysqlDefaultTableKey, "drop")
 			}
 		})
 	}
@@ -240,7 +250,10 @@ func TestMySQLDecimalSync(t *testing.T) {
 
 func TestMySQL2PC(t *testing.T) {
 	t.Parallel()
-	mysqlBaseConfig(t).Test2PCIntegration(t)
+	cfg := mysqlBaseConfig(t)
+	cfg.Tables[mysqlDefaultTableKey].ExpectedData = ExpectedMySQLData
+	cfg.Tables[mysqlDefaultTableKey].DestinationDataTypeSchema = MySQLToDestinationSchema
+	cfg.Test2PCIntegration(t)
 }
 
 // TestMySQL2PCMultiTable runs one CDC sync over several tables, so every run ends in several
@@ -282,7 +295,7 @@ func TestMySQLPerformance(t *testing.T) {
 func TestMySQLCompatibility(t *testing.T) {
 	t.Parallel()
 	testHandler := &compatibility.TestHandler{
-		Settings:          mysqlStreamSettings(),
+		StreamSettings:    mysqlStreamSettings(),
 		DestinationSchema: MySQLToDestinationSchema,
 		CDCColumnsSchema:  ExpectedMySQLDefaultCDCColumnsSchema,
 		ColumnTypes:       seedColumnTypes(),

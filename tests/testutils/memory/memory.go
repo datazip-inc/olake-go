@@ -44,6 +44,8 @@ var testSizesMB = map[string]int{
 // TestHandler is one memory case: syncs of the table the driver has seeded, each in a container capped
 // at a hardcoded limit.
 type TestHandler struct {
+	// TestConfig holds the driver's table in Tables[Driver]: its CursorField is the cursor an
+	// incremental case syncs on (the other sync modes leave it unset).
 	*testutils.TestConfig
 	SyncMode               string
 	UseArrowWriter         bool
@@ -52,8 +54,6 @@ type TestHandler struct {
 	BackfillGoMiB          int
 	ChangesGoMiB           int
 	Toast                  bool
-	// CursorField is the cursor an incremental case syncs on; the other sync modes leave it unset.
-	CursorField string
 	// MinPeakShare overrides DefaultMinPeakShare, for a case whose peak swings more than the others'.
 	MinPeakShare float64
 	// GoBand overrides DefaultGoBand, for a case whose Go peak swings more than the others'.
@@ -75,6 +75,8 @@ func (th *TestHandler) TestMemory(t *testing.T) {
 		t.Fatal(testutils.RenderOlakeFailure(code, err, out))
 	}
 	require.NoError(t, th.IsolateDestinationDB(), "failed to isolate the destination database in the catalog")
+	// th.Driver is used as a table key here, not as the driver: it is the key of the suite's
+	// default (first) table, which the harness requires to be the driver's name.
 	testutils.DropIcebergTable(t, th.TableName(th.Driver), th.DestinationDB)
 	if !testutils.KeepTestData() {
 		defer testutils.DropIcebergTable(t, th.TableName(th.Driver), th.DestinationDB)
@@ -83,7 +85,7 @@ func (th *TestHandler) TestMemory(t *testing.T) {
 		entry := testutils.SelectedStreamEntry(doc, th.Namespace, th.TableName(th.Driver))
 		entry["sync_mode"] = th.SyncMode
 		if th.SyncMode == "incremental" {
-			entry["cursor_field"] = th.CursorField
+			entry["cursor_field"] = th.Tables[th.Driver].CursorField
 		}
 		return nil
 	})
@@ -96,7 +98,7 @@ func (th *TestHandler) TestMemory(t *testing.T) {
 		return
 	}
 
-	th.ExecuteQuery(ctx, t, th.TestConfig, testutils.SourceTable{Key: th.Driver}, testutils.Ternary(th.Toast, "memory_toast_update", "memory_update").(string))
+	th.ExecuteQuery(ctx, t, th.TestConfig, th.Driver, testutils.Ternary(th.Toast, "memory_toast_update", "memory_update").(string))
 	t.Run("Changes", func(t *testing.T) { th.runCappedSync(ctx, t, true, th.ChangesMemoryLimitMiB, th.ChangesGoMiB) })
 }
 

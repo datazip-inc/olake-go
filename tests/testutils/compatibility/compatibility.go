@@ -4,7 +4,7 @@ package compatibility
 //
 // Upgrading the OLake binary must not change the records or the column types an existing pipeline produces.
 // The state file's `version` pins that, so a candidate binary reading a state file an older binary wrote must keep the older
-// binary's semantics.
+// binary's semantics.th.NewConfig
 //
 // Rather than encode per-version expectations -- which rot, and which nobody remembers to add when
 // the latest state version is bumped -- this suite runs the same scenario twice, concurrently:
@@ -42,10 +42,10 @@ const (
 
 type TestHandler struct {
 	NewConfig func(t *testing.T, DriverVersion string) *testutils.TestConfig
-	// Settings are the driver table's stream settings. The suite reads only the partition regex and
-	// the cursor: no filter and no column selection, since either would narrow both sides equally.
-	// PrimaryKey is not read either: the source table keeps the driver's default key.
-	Settings          testutils.StreamSettings
+	// StreamSettings are the driver table's stream settings; each side puts them in its config's
+	// Tables for ExecuteQuery. The suite reads only the partition regex, the cursor and the primary
+	// key: no filter and no column selection, since either would narrow both sides equally.
+	testutils.StreamSettings
 	DestinationSchema map[string]string
 	ColumnTypes       map[string][]string
 	CDCColumnsSchema  map[string]string
@@ -192,8 +192,13 @@ func (th *TestHandler) runSyncMode(t *testing.T, conf *testutils.TestConfig, bas
 				cfg := th.NewConfig(t, baselineVersion)
 				// A baseline reads streams.json (--catalog) only, so both sides run on streams v1.
 				cfg.StreamsV1 = true
+				// The driver's table, with the handler's settings: ExecuteQuery looks it up by key, so a driver
+				// that keys its seed on PrimaryKey (MySQL) sees it. Each side has its own config and map.
+				// cfg.Driver is used as a table key here, not as the driver: it is the key of the suite's
+				// default (first) table, which the harness requires to be the driver's name.
+				cfg.Tables = map[string]*testutils.TableSpec{cfg.Driver: {StreamSettings: th.StreamSettings}}
 				configs[i] = cfg
-				prepareSourceTable(t, cfg, th.Settings, group, v, policies)
+				prepareSourceTable(t, cfg, group, v, policies)
 				for _, c := range cases {
 					if c.useState {
 						performOlakeVersionUpgrade(t, cfg, side.statefulVersion)
@@ -215,7 +220,7 @@ func (th *TestHandler) runSyncMode(t *testing.T, conf *testutils.TestConfig, bas
 			if !checkpoint.bothDone() {
 				diag.fatalf(t, "a %s side never finished case %q, so the two destinations were never compared%s; the side's own subtest output has why", v.name, c.operation, testutils.Ternary(c.useState, "", "; both sides were still on "+baselineVersion+", before the upgrade, so no state version is implicated").(string))
 			}
-			compareSyncMode(t, diag, policies, configs[0], configs[1], th.Settings, group, v, ruleSpec)
+			compareSyncMode(t, diag, policies, configs[0], configs[1], group, v, ruleSpec)
 			checkpoint.release()
 		}
 	})

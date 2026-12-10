@@ -217,7 +217,7 @@ func exec(ctx context.Context, db *sqlx.DB, query string) error {
 	return err
 }
 
-func ExecuteQuery(ctx context.Context, t *testing.T, conf *testutils.TestConfig, table testutils.SourceTable, operation string) {
+func ExecuteQuery(ctx context.Context, t *testing.T, conf *testutils.TestConfig, tableKey, operation string) {
 	t.Helper()
 
 	dsn := buildDSN(conf.SourceBaseConfig)
@@ -225,7 +225,7 @@ func ExecuteQuery(ctx context.Context, t *testing.T, conf *testutils.TestConfig,
 	db := getDB(ctx, t, dsn)
 	var err error
 
-	integrationTestTable := conf.TableName(table.Key)
+	integrationTestTable := conf.TableName(tableKey)
 	excludedColumns := conf.SeedExcludedColumns
 	seedCols := filterSeedColumns(t, excludedColumns)
 	var query string

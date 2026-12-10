@@ -24,21 +24,33 @@ const (
 	KeepTestDataEnvVar = "OLAKE_TEST_KEEP_DATA"
 )
 
-// ExecuteQueryFn drives the driver's source: the suites call it with the source table to act on
+// ExecuteQueryFn drives the driver's source: the suites call it with the key of the table to act on
 // and an operation name, and the driver's own implementation knows what that means for its source.
-// The driver names the table with cfg.TableName(table.Key).
-type ExecuteQueryFn func(ctx context.Context, t *testing.T, cfg *TestConfig, table SourceTable, operation string)
+// The driver names the table with cfg.TableName(tableKey). A driver that needs more of the table
+// (MySQL's PrimaryKey) reads cfg.Tables[tableKey], which is nil outside the integration suites and
+// the compatibility suite.
+type ExecuteQueryFn func(ctx context.Context, t *testing.T, cfg *TestConfig, tableKey, operation string)
 
-// SourceTable is the source table a query acts on: its key (see TestConfig.TableName) and,
-// optionally, the column it is keyed on when not the driver's default (only MySQL reads it).
-//
-// Set PrimaryKey only where the query needs the key: today that is the multi-table sync and discover
-// paths, which also write it to the catalog. Other suites (2PC, upsert, Azurite, Iceberg index,
-// compatibility) pass only Key, so their tables use the driver's default key. For example, MySQL's
-// binary case keys its table on id_cursor_binary.
-type SourceTable struct {
-	Key        string
-	PrimaryKey string
+// TableSpec is one source table of a suite: its key, the data a verify expects of it, and its
+// stream settings. The suites hold them in TestConfig.Tables, keyed by table key.
+type TableSpec struct {
+	// Key is the table's part of its name (see TestConfig.TableName): lowercase letters, digits
+	// and underscores. The integration handler's tables() fills it from the key of the Tables map
+	// on every spec it returns; the entry stored in Tables keeps the zero value. Do not set it.
+	//
+	// The default (first) table is keyed by the driver's name, so shared harness code that means that
+	// table writes cfg.Driver (or th.Driver) where a table key goes, for example cfg.Tables[cfg.Driver]
+	// or ExecuteQuery(..., th.Driver, ...). There it is a table key, not the driver. Driver tests use
+	// their <driver>DefaultTableKey constant instead.
+	Key                              string
+	ExpectedData                     map[string]interface{}
+	ExpectedUpdatedData              map[string]interface{}
+	ExpectedCDCUpdatedData           map[string]interface{} // expected row after the CDC update when CDC leaves columns out; nil means use ExpectedUpdatedData
+	DestinationDataTypeSchema        map[string]string
+	UpdatedDestinationDataTypeSchema map[string]string
+	// StreamSettings are this table's stream settings: what the catalog selects the table with, the
+	// cursor its incremental syncs read, and what the verify expects of it. An empty field means "none".
+	StreamSettings
 }
 
 // TestConfig holds the configuration for a single test suite run per driver
@@ -95,6 +107,10 @@ type TestConfig struct {
 	// rather than per test.
 	Namespace    string
 	ExecuteQuery ExecuteQueryFn `json:"-"`
+	// Tables are the tables the integration suites drive, keyed by table key, named after the driver for
+	// a single-table suite. They run in key order. integration.NewHandler sets them; the other suites
+	// (compatibility, memory, performance) leave them nil and hold their one TableSpec themselves.
+	Tables map[string]*TableSpec `json:"-"`
 }
 
 type TestConfigOption func(*TestConfig)
@@ -216,9 +232,9 @@ func (c *TestConfig) resolveImage(t *testing.T) error {
 
 func (c *TestConfig) addTimingLogsMiddleware() {
 	executeFunc := c.ExecuteQuery
-	c.ExecuteQuery = func(ctx context.Context, t *testing.T, cfg *TestConfig, table SourceTable, operation string) {
-		defer TrackPhaseTiming(t, c.Driver, fmt.Sprintf("query %q of %s", operation, table.Key))()
-		executeFunc(ctx, t, cfg, table, operation)
+	c.ExecuteQuery = func(ctx context.Context, t *testing.T, cfg *TestConfig, tableKey, operation string) {
+		defer TrackPhaseTiming(t, c.Driver, fmt.Sprintf("query %q of %s", operation, tableKey))()
+		executeFunc(ctx, t, cfg, tableKey, operation)
 	}
 }
 
@@ -338,6 +354,8 @@ func (c *TestConfig) isolateSuiteConfigs() error {
 	}
 
 	if _, err := c.RenderCatalog(""); err != nil {
+		// c.Driver is used as a table key here, not as the driver: it is the key of the suite's
+		// default (first) table, which the harness requires to be the driver's name.
 		return fmt.Errorf("failed to retarget the catalog of driver %q at suite %q table %s: %s", c.Driver, c.Suite, c.TableName(c.Driver), err)
 	}
 	return nil
@@ -555,8 +573,8 @@ type StreamSettings struct {
 	// when it has a fallback. UpdateSelectedStreams does not write it: the incremental cases do.
 	CursorField string
 	// PrimaryKey is the column the stream is keyed on, when the suite needs another than the
-	// driver's default. The catalog render writes it, and the harness passes it to ExecuteQuery in
-	// SourceTable.PrimaryKey, for a driver that creates its source table with it (MySQL).
+	// driver's default. The catalog render writes it, and ExecuteQuery reads it from
+	// cfg.Tables[tableKey], for a driver that creates its source table with it (MySQL).
 	PrimaryKey string
 }
 
