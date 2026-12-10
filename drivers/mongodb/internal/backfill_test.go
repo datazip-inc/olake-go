@@ -1,12 +1,17 @@
 package driver
 
 import (
+	"context"
+	"errors"
+	"fmt"
 	"testing"
 
+	"github.com/datazip-inc/olake/types"
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 	"go.mongodb.org/mongo-driver/bson"
 	"go.mongodb.org/mongo-driver/bson/primitive"
+	"go.mongodb.org/mongo-driver/mongo"
 )
 
 func idClause(op string, v any) bson.D {
@@ -67,6 +72,35 @@ func TestBuildChunkFilter(t *testing.T) {
 				idClause("$type", "timestamp"),
 			}}},
 		},
+		{
+			name: "first sampled chunk (nil min) covers every bracket below max",
+			min:  nil,
+			max:  oid,
+			expected: bson.D{{Key: "$or", Value: bson.A{
+				idClause("$gte", nil),
+				idClause("$type", "number"),
+				idClause("$type", stringBracket),
+				idClause("$type", "object"),
+				idClause("$type", "binData"),
+				idClause("$lt", oid),
+			}}},
+		},
+		{
+			name: "single sampled chunk (nil min and max) covers every bracket",
+			min:  nil,
+			max:  nil,
+			expected: bson.D{{Key: "$or", Value: bson.A{
+				idClause("$gte", nil),
+				idClause("$type", "number"),
+				idClause("$type", stringBracket),
+				idClause("$type", "object"),
+				idClause("$type", "binData"),
+				idClause("$type", "objectId"),
+				idClause("$type", "bool"),
+				idClause("$type", "date"),
+				idClause("$type", "timestamp"),
+			}}},
+		},
 	}
 
 	for _, tc := range testCases {
@@ -98,4 +132,43 @@ func TestDecodeChunkBound(t *testing.T) {
 	assert.Equal(t, "order-1", decodeChunkBound("order-1", true), "non hex string stays a string")
 	assert.Equal(t, float64(48), decodeChunkBound(float64(48), true), "number from state stays a number")
 	assert.Nil(t, decodeChunkBound(nil, true))
+}
+
+func TestTierDone(t *testing.T) {
+	split := []types.Chunk{{Min: nil, Max: "a"}, {Min: "a", Max: nil}}
+	canceled, cancel := context.WithCancel(context.Background())
+	cancel()
+
+	tests := []struct {
+		name      string
+		ctx       context.Context
+		chunks    []types.Chunk
+		err       error
+		done      bool
+		expectErr bool
+	}{
+		{name: "tier split the collection", ctx: context.Background(), chunks: split, done: true},
+		{name: "single chunk moves to the next tier", ctx: context.Background(), chunks: []types.Chunk{{}}, done: false},
+		{name: "no chunks moves to the next tier", ctx: context.Background(), done: false},
+		{name: "rejected read concern moves to the next tier", ctx: context.Background(), err: mongo.CommandError{Code: 72, Name: "InvalidOptions"}, done: false},
+		{name: "unknown pipeline stage moves to the next tier", ctx: context.Background(), err: fmt.Errorf("failed to execute sample aggregation: %w", mongo.CommandError{Code: 40324}), done: false},
+		{name: "missing privilege moves to the next tier", ctx: context.Background(), err: mongo.CommandError{Code: 13, Name: "Unauthorized"}, done: false},
+		{name: "primary stepped down stops for a retry", ctx: context.Background(), err: mongo.CommandError{Code: 189}, done: true, expectErr: true},
+		{name: "time limit exceeded stops for a retry", ctx: context.Background(), err: mongo.CommandError{Code: 262}, done: true, expectErr: true},
+		{name: "timeout stops for a retry", ctx: context.Background(), err: context.DeadlineExceeded, done: true, expectErr: true},
+		{name: "decode error moves to the next tier", ctx: context.Background(), err: errors.New("decode failed"), done: false},
+		{name: "transient error stops for a retry", ctx: context.Background(), err: mongo.CommandError{Labels: []string{"NetworkError"}}, done: true, expectErr: true},
+		{name: "canceled sync stops", ctx: canceled, err: mongo.CommandError{Code: 72}, done: true, expectErr: true},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			done, err := tierDone(tt.ctx, "db.coll", "tier", tt.chunks, tt.err)
+			assert.Equal(t, tt.done, done)
+			if tt.expectErr {
+				require.Error(t, err)
+			} else {
+				require.NoError(t, err)
+			}
+		})
+	}
 }

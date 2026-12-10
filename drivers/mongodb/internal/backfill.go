@@ -2,8 +2,10 @@ package driver
 
 import (
 	"context"
+	"errors"
 	"fmt"
 	"math"
+	"slices"
 	"strings"
 	"time"
 
@@ -68,7 +70,7 @@ func (m *Mongo) ChunkIterator(ctx context.Context, stream types.StreamInterface,
 
 func (m *Mongo) GetOrSplitChunks(ctx context.Context, pool *destination.WriterPool, stream types.StreamInterface) (*types.Set[types.Chunk], error) {
 	collection := m.client.Database(stream.Namespace(), options.Database().SetReadConcern(readconcern.Majority())).Collection(stream.Name())
-	recordCount, storageSize, err := m.totalCountAndStorageSizeInCollection(ctx, collection)
+	recordCount, storageSize, sharded, err := m.collectionStats(ctx, collection)
 	if err != nil {
 		return nil, err
 	}
@@ -84,7 +86,7 @@ func (m *Mongo) GetOrSplitChunks(ctx context.Context, pool *destination.WriterPo
 	var retryErr error
 	var chunksArray []types.Chunk
 	err = utils.RetryOnBackoff(ctx, m.MaxRetries(), constants.RetryWait, func(ctx context.Context) error {
-		chunksArray, retryErr = m.splitChunks(ctx, collection, stream, storageSize)
+		chunksArray, retryErr = m.splitChunks(ctx, collection, stream, recordCount, storageSize, sharded)
 		return retryErr
 	})
 	if err != nil {
@@ -94,7 +96,7 @@ func (m *Mongo) GetOrSplitChunks(ctx context.Context, pool *destination.WriterPo
 	return types.NewSet(chunksArray...), nil
 }
 
-func (m *Mongo) splitChunks(ctx context.Context, collection *mongo.Collection, stream types.StreamInterface, storageSize float64) ([]types.Chunk, error) {
+func (m *Mongo) splitChunks(ctx context.Context, collection *mongo.Collection, stream types.StreamInterface, recordCount int64, storageSize float64, sharded bool) ([]types.Chunk, error) {
 	splitVectorStrategy := func() ([]types.Chunk, error) {
 		// NOTE: split-vector runs only when every _id is an ObjectID (see isObjectIDOnly)
 		// splitVector is designed to compute chunk boundaries based on the internal format of BSON ObjectIDs
@@ -261,20 +263,95 @@ func (m *Mongo) splitChunks(ctx context.Context, collection *mongo.Collection, s
 		return chunks, nil
 	}
 
+	// shardedStrategy plans chunks for a sharded collection from a sample of _id values, trying
+	// the cheapest tier first: a sample of _id index keys, then a $sample of documents, then a
+	// full $bucketAuto that reads every document. Sampled boundaries only decide where chunks
+	// split: the first chunk has no lower bound and the last no upper bound, so every document
+	// still falls in exactly one chunk whatever the sample.
+	shardedStrategy := func() ([]types.Chunk, error) {
+		buckets := int(math.Ceil(storageSize / float64(constants.EffectiveParquetSize)))
+		if buckets <= 1 {
+			// one chunk needs no split points, so skip the sample query
+			return []types.Chunk{{Min: nil, Max: nil}}, nil
+		}
+
+		// Tier 1 reads _id index keys. The _id index uses the collection's default collation, and
+		// under a non-simple one it stores collation sort keys instead of the _id values, so tier 1
+		// runs only when the collection has no default collation or the simple one. When the
+		// options can not be read, tier 1 is skipped rather than risk wrong split points.
+		simpleCollation := false
+		specs, err := collection.Database().ListCollectionSpecifications(ctx, bson.D{{Key: "name", Value: collection.Name()}})
+		if err != nil || len(specs) == 0 {
+			logger.Warnf("failed to read collection options for sharded stream %s, skipping the index key sample: %v", stream.ID(), err)
+		} else {
+			locale, lookupErr := specs[0].Options.LookupErr("collation", "locale")
+			value, _ := locale.StringValueOK()
+			simpleCollation = lookupErr != nil || value == "simple"
+			if !simpleCollation {
+				logger.Infof("sharded stream %s has a non-simple default collation, skipping the index key sample", stream.ID())
+			}
+		}
+
+		if simpleCollation {
+			// Tier 1: indexSamplesPerChunk index keys per bucket. The "available" read concern skips
+			// the shard filter, which would otherwise fetch every document to read its shard key, so
+			// the plan reads the _id index only. The sample may then include orphaned documents,
+			// which only moves a split point; chunk reads still use majority and the shard filter.
+			available, err := collection.Clone(options.Collection().SetReadConcern(readconcern.Available()))
+			if err != nil {
+				return nil, fmt.Errorf("failed to set available read concern: %w", err)
+			}
+			rate := math.Min(1, float64(buckets*indexSamplesPerChunk)/float64(max(recordCount, 1)))
+			// The index key projection must come before $sampleRate, or the plan fetches documents.
+			pipeline := mongo.Pipeline{
+				{{Key: "$project", Value: bson.D{{Key: "_id", Value: 0}, {Key: "k", Value: bson.D{{Key: "$meta", Value: "indexKey"}}}}}},
+				{{Key: "$match", Value: bson.D{{Key: "$sampleRate", Value: rate}}}},
+				{{Key: "$bucketAuto", Value: bson.D{{Key: "groupBy", Value: "$k._id"}, {Key: "buckets", Value: buckets}}}},
+			}
+			opts := options.Aggregate().SetAllowDiskUse(true).SetHint(bson.D{{Key: "_id", Value: 1}})
+			chunks, err := sampleBucketChunks(ctx, available, pipeline, opts)
+			if done, err := tierDone(ctx, stream.ID(), "index key sample", chunks, err); done {
+				return chunks, err
+			}
+		}
+
+		// Tier 2: docSamplesPerChunk documents per bucket, at most maxDocSampleFraction of the
+		// collection and at least one per bucket.
+		size := int64(math.Min(float64(buckets*docSamplesPerChunk), math.Max(float64(buckets), float64(recordCount)*maxDocSampleFraction)))
+		pipeline := mongo.Pipeline{
+			{{Key: "$sample", Value: bson.D{{Key: "size", Value: size}}}},
+			{{Key: "$project", Value: bson.D{{Key: "_id", Value: 1}}}},
+			{{Key: "$bucketAuto", Value: bson.D{{Key: "groupBy", Value: "$_id"}, {Key: "buckets", Value: buckets}}}},
+		}
+		chunks, err := sampleBucketChunks(ctx, collection, pipeline, options.Aggregate().SetAllowDiskUse(true))
+		if done, err := tierDone(ctx, stream.ID(), "document sample", chunks, err); done {
+			return chunks, err
+		}
+
+		// Tier 3
+		logger.Warnf("planning chunks for sharded stream %s with a full bucket-auto scan, which reads every document", stream.ID())
+		return bucketAutoStrategy(storageSize)
+	}
+
 	// splitVector and timestamp chunks cover only ObjectID _id values
 	objectIDOnly, err := isObjectIDOnly(ctx, collection)
 	if err != nil {
 		return nil, fmt.Errorf("failed to check _id types: %w", err)
 	}
-	if !objectIDOnly {
-		logger.Infof("stream %s has _id values that are not ObjectID, using bucket-auto strategy", stream.ID())
-		return bucketAutoStrategy(storageSize)
-	}
 
 	//  compare case-insensitively
-	switch strings.ToLower(strings.TrimSpace(m.config.ChunkingStrategy)) {
-	case "timestamp":
+	timestamp := strings.ToLower(strings.TrimSpace(m.config.ChunkingStrategy)) == "timestamp"
+	switch {
+	case objectIDOnly && timestamp:
 		return timestampStrategy()
+	case sharded:
+		// splitVector does not run through mongos on a sharded collection, and a full
+		// $bucketAuto reads every document there, so plan from a sample instead.
+		logger.Infof("stream %s is sharded, planning chunks from a sample of _id values", stream.ID())
+		return shardedStrategy()
+	case !objectIDOnly:
+		logger.Infof("stream %s has _id values that are not ObjectID, using bucket-auto strategy", stream.ID())
+		return bucketAutoStrategy(storageSize)
 	default:
 		chunks, err := splitVectorStrategy()
 		// fallback to bucket-auto strategy if authorization error occurs,
@@ -289,7 +366,9 @@ func (m *Mongo) splitChunks(ctx context.Context, collection *mongo.Collection, s
 	}
 }
 
-func (m *Mongo) totalCountAndStorageSizeInCollection(ctx context.Context, collection *mongo.Collection) (int64, float64, error) {
+// collectionStats returns the document count, the storage size and whether the collection is
+// sharded. The sharded flag is only set by mongos, so it is false on a replica set.
+func (m *Mongo) collectionStats(ctx context.Context, collection *mongo.Collection) (int64, float64, bool, error) {
 	var statsResult bson.M
 	command := bson.D{{
 		Key:   "collStats",
@@ -298,17 +377,119 @@ func (m *Mongo) totalCountAndStorageSizeInCollection(ctx context.Context, collec
 	// Select the database
 	err := collection.Database().RunCommand(ctx, command).Decode(&statsResult)
 	if err != nil {
-		return 0, 0, fmt.Errorf("failed to fetch collection stats: %w", err)
+		return 0, 0, false, fmt.Errorf("failed to fetch collection stats: %w", err)
 	}
 	count, err := typeutils.ReformatInt64(statsResult["count"])
 	if err != nil {
-		return 0, 0, fmt.Errorf("failed to reformat total count from %T to int64: %w", statsResult["count"], err)
+		return 0, 0, false, fmt.Errorf("failed to reformat total count from %T to int64: %w", statsResult["count"], err)
 	}
 	storageSize, err := typeutils.ReformatFloat64(statsResult["storageSize"])
 	if err != nil {
-		return 0, 0, fmt.Errorf("failed to reformat storage size from %T to float64: %w", statsResult["storageSize"], err)
+		return 0, 0, false, fmt.Errorf("failed to reformat storage size from %T to float64: %w", statsResult["storageSize"], err)
 	}
-	return count, storageSize, nil
+	sharded, _ := statsResult["sharded"].(bool)
+	return count, storageSize, sharded, nil
+}
+
+const (
+	// indexSamplesPerChunk is how many _id index keys the index key sample takes per chunk. Its
+	// cost is the index scan, so a large sample costs little and gives near even chunks.
+	indexSamplesPerChunk = 5000
+	// docSamplesPerChunk is how many documents $sample takes per chunk. Each sample is a
+	// random document read, so the cost grows with the sample.
+	docSamplesPerChunk = 1000
+	// maxDocSampleFraction caps $sample at 1% of the collection. Above about 5% of a shard,
+	// $sample stops using its random cursor and scans the whole collection; 1% leaves room for
+	// shards of uneven size.
+	maxDocSampleFraction = 0.01
+)
+
+// transientServerCodes are MongoDB error codes for a lost host, a primary change, a time limit or a
+// majority read that is not ready yet. A query that fails with one of them can work on a retry.
+var transientServerCodes = []int{6, 7, 89, 91, 134, 189, 262, 9001, 10107, 11600, 11602, 13435, 13436}
+
+// tierDone decides what to do with a planning tier's result. It is done when the tier split the
+// collection, or when planning must stop: on a canceled sync, or on a transient error (network,
+// timeout or a code in transientServerCodes), so RetryOnBackoff retries this cheap tier instead of
+// falling to the full scan. On any other error, or when the tier found no split points, it is not
+// done and planning moves to the next tier, because a later tier can still plan the collection.
+func tierDone(ctx context.Context, streamID, tier string, chunks []types.Chunk, err error) (bool, error) {
+	if ctx.Err() != nil {
+		return true, fmt.Errorf("failed to plan chunks for sharded stream %s: %w", streamID, ctx.Err())
+	}
+	if err == nil && len(chunks) > 1 {
+		logger.Infof("planned %d chunks for sharded stream %s with %s", len(chunks), streamID, tier)
+		return true, nil
+	}
+	if err == nil {
+		logger.Warnf("%s found no split points for sharded stream %s, trying the next method", tier, streamID)
+		return false, nil
+	}
+	var serverErr mongo.ServerError
+	if mongo.IsNetworkError(err) || mongo.IsTimeout(err) ||
+		(errors.As(err, &serverErr) && slices.ContainsFunc(transientServerCodes, serverErr.HasErrorCode)) {
+		return true, fmt.Errorf("failed to plan chunks for sharded stream %s with %s: %w", streamID, tier, err)
+	}
+	logger.Warnf("%s failed for sharded stream %s, trying the next method: %s", tier, streamID, err)
+	return false, nil
+}
+
+// sampleBucketChunks runs a pipeline that ends in $bucketAuto over sampled _id values and turns
+// the bucket starts into chunk boundaries.
+func sampleBucketChunks(ctx context.Context, collection *mongo.Collection, pipeline mongo.Pipeline, opts *options.AggregateOptions) ([]types.Chunk, error) {
+	cursor, err := collection.Aggregate(ctx, pipeline, opts)
+	if err != nil {
+		return nil, fmt.Errorf("failed to execute sample aggregation: %w", err)
+	}
+	defer cursor.Close(ctx)
+
+	var buckets []struct {
+		ID struct {
+			Min any `bson:"min"`
+		} `bson:"_id"`
+	}
+	if err := cursor.All(ctx, &buckets); err != nil {
+		return nil, fmt.Errorf("failed to decode sample buckets: %w", err)
+	}
+	if len(buckets) < 2 {
+		return nil, nil
+	}
+
+	// The bucket starts become split points. The first bucket start is a sampled value, not the
+	// smallest _id, so it is skipped: the first chunk has no lower bound and the last no upper
+	// bound, so the chunks cover every _id of every type whatever the sample.
+	// Each split point is kept in the form chunk state stores it, and only when it reads back the
+	// same after a save and reload of state. Skipping one only merges the two chunks around it.
+	chunks := make([]types.Chunk, 0, len(buckets))
+	var lower any
+	for _, bucket := range buckets[1:] {
+		var boundary any
+		switch v := bucket.ID.Min.(type) {
+		case primitive.ObjectID:
+			// stored as hex and read back as an ObjectID (see decodeChunkBound)
+			boundary = v.Hex()
+		case string:
+			// a 24 hex char string would read back as an ObjectID
+			if _, err := primitive.ObjectIDFromHex(v); err != nil {
+				boundary = v
+			}
+		case int32:
+			// state reads numbers back as float64, so store them that way from the start; the
+			// chunk then prints the same after a reload, which keeps its thread ID
+			boundary = float64(v)
+		case int64:
+			boundary = float64(v)
+		case float64:
+			boundary = v
+		}
+		// other types (dates, decimals, binary, ...) have no exact form in state and are skipped
+		if boundary == nil {
+			continue
+		}
+		chunks = append(chunks, types.Chunk{Min: lower, Max: boundary})
+		lower = boundary
+	}
+	return append(chunks, types.Chunk{Min: lower, Max: nil}), nil
 }
 
 func (m *Mongo) fetchExtremes(ctx context.Context, collection *mongo.Collection) (time.Time, time.Time, error) {
