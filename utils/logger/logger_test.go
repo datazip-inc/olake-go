@@ -79,12 +79,12 @@ func TestStatsLoggerFlush(t *testing.T) {
 	testCases := []struct {
 		name          string
 		runFor        time.Duration // how long the sync runs before its last records
-		cancelled     bool          // the sync context is cancelled before the flush
+		canceled      bool          // the sync context is canceled before the flush
 		expectedTicks bool          // stats.json was already written by a tick
 	}{
 		{name: "sync shorter than one tick", runFor: time.Second},
 		{name: "records synced after the last tick", runFor: 3 * time.Second, expectedTicks: true},
-		{name: "context cancelled before the flush", runFor: 3 * time.Second, cancelled: true, expectedTicks: true},
+		{name: "context canceled before the flush", runFor: 3 * time.Second, canceled: true, expectedTicks: true},
 	}
 
 	for _, tc := range testCases {
@@ -113,7 +113,7 @@ func TestStatsLoggerFlush(t *testing.T) {
 					assert.NoFileExists(t, statsPath)
 				}
 
-				if tc.cancelled {
+				if tc.canceled {
 					cancel()
 					synctest.Wait()
 				}
