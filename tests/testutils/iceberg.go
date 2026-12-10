@@ -103,7 +103,8 @@ func DropIcebergTable(t *testing.T, tableName, icebergDB string) {
 	}
 
 	fullTableName := fmt.Sprintf("%s.%s.%s", IcebergCatalog, icebergDB, tableName)
-	dropQuery := fmt.Sprintf("DROP TABLE IF EXISTS %s", fullTableName)
+	// PURGE deletes the table's committed files too; a plain DROP leaves them in the bucket.
+	dropQuery := fmt.Sprintf("DROP TABLE IF EXISTS %s PURGE", fullTableName)
 	t.Logf("Dropping Iceberg table: %s", dropQuery)
 
 	_, err = spark.Sql(ctx, dropQuery)
@@ -213,6 +214,16 @@ func readIcebergMetadataFile(ctx context.Context, spark sql.SparkSession, fullTa
 		return metadata, location, fmt.Errorf("failed to parse %s: %s", location, err)
 	}
 	return metadata, location, nil
+}
+
+// IcebergTableProperties returns a table's properties (olake_2pc among them) as the metadata file the
+// table's metadata log points at last records them.
+func IcebergTableProperties(ctx context.Context, spark sql.SparkSession, fullTableName string) (map[string]string, error) {
+	metadata, _, err := readIcebergMetadataFile(ctx, spark, fullTableName)
+	if err != nil {
+		return nil, err
+	}
+	return metadata.Properties, nil
 }
 
 // IcebergSchemaTypes returns a table's current schema as column -> Iceberg type ("fixed[16]",

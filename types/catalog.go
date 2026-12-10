@@ -531,7 +531,7 @@ func GetStreamsDelta(oldStreams, newStreams *Catalog, destinationType Destinatio
 
 				// an append-only Iceberg table keeps its data: the new spec applies to newly written files
 				partitionDelta := oldMetadata.PartitionRegex != newMetadata.PartitionRegex &&
-					!(destinationType == Iceberg && WritesOnlyAppends(newConfigured))
+					(destinationType != Iceberg || !WritesOnlyAppends(newConfigured))
 
 				return (oldConfigured.NormalizationEnabled() != newConfigured.NormalizationEnabled()) ||
 					partitionDelta ||

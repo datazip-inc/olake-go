@@ -108,7 +108,7 @@ func TestSendEventCommonProperties(t *testing.T) {
 
 	for _, key := range []string{
 		"os", "arch", "olake_version", "num_cpu", "service", "ip_address",
-		"location", "distinct_id", "time", "event_original_name",
+		"location", "distinct_id", "time", "event_original_name", "is_ai_agent",
 	} {
 		assert.Contains(t, props, key, "common property %q is missing", key)
 	}
@@ -231,6 +231,41 @@ func TestEventPropertyNames(t *testing.T) {
 				assert.EqualValues(t, expected, events[0][key], "property %q", key)
 			}
 		})
+	}
+}
+
+// TestEveryEventCarriesAIAgent pins is_ai_agent on every event an AI agent's run sends, whether
+// the flag came from IS_AI_AGENT (CLI) or from telemetry.json (a run the UI started).
+func TestEveryEventCarriesAIAgent(t *testing.T) {
+	markInitDone()
+
+	destination := &types.WriterConfig{Type: types.Iceberg, WriterConfig: map[string]any{"catalog_type": "glue"}}
+	events := map[string]func(){
+		"discover":       func() { TrackDiscover(1, "postgres") },
+		"sync started":   func() { TrackSyncStarted("sync-1", types.StreamMix{}, "postgres", destination, 1) },
+		"sync completed": func() { TrackSyncCompleted("sync-1", types.StreamMix{}, "postgres", destination, true, 1, 1) },
+		"failure": func() {
+			TrackFailure("sync", "postgres", "sync-1", destination, errs.Failure{Category: errs.AuthFailed, ClassifiedBy: errs.ClassifiedByVendor})
+		},
+	}
+	sources := map[string]func(){
+		"env":            func() { telemetry.isAIAgent = true },
+		"telemetry.json": func() { telemetry.eventProps = map[string]any{"is_ai_agent": true} },
+	}
+
+	for sourceName, setFlag := range sources {
+		for eventName, track := range events {
+			t.Run(sourceName+"/"+eventName, func(t *testing.T) {
+				capture := stubClient(t)
+				setFlag()
+				track()
+				drain()
+
+				sent := capture.events(t)
+				require.Len(t, sent, 1, "exactly one event should have been sent")
+				assert.Equal(t, true, sent[0]["is_ai_agent"], "is_ai_agent must be true on every event")
+			})
+		}
 	}
 }
 
@@ -1029,6 +1064,54 @@ func TestSendEventCallerContext(t *testing.T) {
 			for key, want := range tc.expected {
 				assert.Equal(t, want, events[0][key], "property %q", key)
 			}
+		})
+	}
+}
+
+func TestAIAgentRun(t *testing.T) {
+	testCases := []struct {
+		name     string
+		value    string
+		expected bool
+	}{
+		// the point of the variable: a run started by an AI agent says so
+		{name: "true", value: "true", expected: true},
+		{name: "1", value: "1", expected: true},
+		// a plain CLI run never sets it
+		{name: "unset", value: "", expected: false},
+		{name: "false", value: "false", expected: false},
+		// a typo must not count a run as agent-driven
+		{name: "unparsable", value: "yes", expected: false},
+	}
+
+	for _, tc := range testCases {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Setenv(aiAgentEnv, tc.value)
+			assert.Equal(t, tc.expected, aiAgentRun())
+		})
+	}
+}
+
+func TestGetAIAgent(t *testing.T) {
+	testCases := []struct {
+		name       string
+		env        string
+		eventProps map[string]any
+		expected   bool
+	}{
+		// a UI run: telemetry.json carries the job's flag and wins over the env
+		{name: "props true", env: "false", eventProps: map[string]any{"is_ai_agent": true}, expected: true},
+		{name: "props false", env: "true", eventProps: map[string]any{"is_ai_agent": false}, expected: false},
+		// a CLI run: no telemetry.json, so the env decides
+		{name: "no props", env: "true", eventProps: nil, expected: true},
+		// a non-bool value is ignored, not read as true
+		{name: "props string", env: "false", eventProps: map[string]any{"is_ai_agent": "true"}, expected: false},
+	}
+
+	for _, tc := range testCases {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Setenv(aiAgentEnv, tc.env)
+			assert.Equal(t, tc.expected, getAIAgent(tc.eventProps))
 		})
 	}
 }

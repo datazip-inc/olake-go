@@ -3,8 +3,10 @@ package postgres
 import (
 	"context"
 	"crypto/rand"
+	"encoding/json"
 	"fmt"
 	"maps"
+	"math"
 	"strings"
 	"testing"
 	"time"
@@ -19,13 +21,27 @@ import (
 
 const (
 	cdcPublicationName = "performance_publication"
+
+	// memorySeedRows of about 250 bytes of values each make about 1.15 GiB of table: five chunks of the memory
+	// test's 256 MiB, so two threads stay busy.
+	memorySeedRows = 4_000_000
+	// memoryUpdateRows is how many seeded rows memory_update changes. The CDC and incremental syncs' memory
+	// grows with it, so their ChangesMemoryLimitMiB holds for this count only.
+	memoryUpdateRows = 600_000
+	// memoryToastRows values of memoryToastValueBytes, stored out of line (over Postgres' ~2 KB TOAST threshold),
+	// make about 1.37 GB of table: six chunks. The memory test's 128 MiB byte cap ends a backfill batch at 2048
+	// rows, well before the 10000-row cap, so the backfill writes 11 batches. The update of every row arrives as
+	// two CDC batches of 10000 rows without their values, each read back in rounds within the 128 MiB budget.
+	memoryToastRows       = 20_000
+	memoryToastValueBytes = 64 * 1024
 )
 
 // performanceCDCStreams is the CDC stream set the performance suite drives, shared between the
 // performance.TestHandler config and the perf operations below.
 var performanceCDCStreams = []string{"trips_cdc", "fhv_trips_cdc"}
 
-func ExecuteQuery(ctx context.Context, t *testing.T, conf *testutils.TestConfig, operation string) {
+// connectSource connects to the database the suite's source config points at; the caller closes it.
+func connectSource(ctx context.Context, t *testing.T, conf *testutils.TestConfig) *sqlx.DB {
 	t.Helper()
 
 	config := conf.SourceBaseConfig
@@ -43,8 +59,16 @@ func ExecuteQuery(ctx context.Context, t *testing.T, conf *testutils.TestConfig,
 		config.String("database"),
 		sslMode,
 	)
-	db, ok := sqlx.ConnectContext(ctx, "postgres", connStr)
-	require.NoError(t, ok, "failed to connect to postgres")
+	db, err := sqlx.ConnectContext(ctx, "postgres", connStr)
+	require.NoError(t, err, "failed to connect to postgres")
+	return db
+}
+
+func ExecuteQuery(ctx context.Context, t *testing.T, conf *testutils.TestConfig, operation string) {
+	t.Helper()
+
+	config := conf.SourceBaseConfig
+	db := connectSource(ctx, t, conf)
 	defer func() {
 		require.NoError(t, db.Close(), "failed to close postgres connection")
 	}()
@@ -58,6 +82,9 @@ func ExecuteQuery(ctx context.Context, t *testing.T, conf *testutils.TestConfig,
 	case "create":
 		id := strings.ToLower(rand.Text())
 		query = fmt.Sprintf(`
+			SELECT pg_advisory_xact_lock(7771);
+			CREATE EXTENSION IF NOT EXISTS hstore;
+			DO $$ BEGIN CREATE TYPE olake_mood AS ENUM ('sad', 'ok', 'happy'); EXCEPTION WHEN duplicate_object OR unique_violation THEN NULL; END $$;
 			CREATE TABLE IF NOT EXISTS %[1]s (
 				col_bigint BIGINT,
 				col_cursor INT,
@@ -96,6 +123,56 @@ func ExecuteQuery(ctx context.Context, t *testing.T, conf *testutils.TestConfig,
 				col_point POINT,
 				col_polygon POLYGON,
 				col_circle CIRCLE,
+				col_int2_edge SMALLINT,
+				col_int4_edge INTEGER,
+				col_int8_edge BIGINT,
+				col_float8_max DOUBLE PRECISION,
+				col_float8_tiny DOUBLE PRECISION,
+				col_float8_negzero DOUBLE PRECISION,
+				col_float4_max REAL,
+				col_numeric_38 NUMERIC(38,0),
+				col_text_empty TEXT,
+				col_text_special TEXT,
+				col_text_long TEXT,
+				col_date_edge DATE,
+				col_ts_edge TIMESTAMP,
+				col_tstz_offset TIMESTAMPTZ,
+				col_jsonb_nested JSONB,
+				col_json_nullable JSON,
+				col_bool_null BOOLEAN,
+				col_null_to_val INT,
+				col_val_to_null INT,
+				col_null_stay INT,
+				col_null_bigint BIGINT,
+				col_null_numeric NUMERIC(18,4),
+				col_null_double DOUBLE PRECISION,
+				col_null_text TEXT,
+				col_null_date DATE,
+				col_null_ts TIMESTAMP,
+				col_null_uuid UUID,
+				col_val_to_null_text TEXT,
+				col_val_to_null_ts TIMESTAMP,
+				col_val_to_null_numeric NUMERIC(18,4),
+				col_float_nan DOUBLE PRECISION,
+				col_float_inf DOUBLE PRECISION,
+				col_time TIME,
+				col_timetz TIMETZ,
+				col_money MONEY,
+				col_inet INET,
+				col_cidr CIDR,
+				col_macaddr MACADDR,
+				col_macaddr8 MACADDR8,
+				col_bit BIT(8),
+				col_box BOX,
+				col_line LINE,
+				col_lseg LSEG,
+				col_path PATH,
+				col_tsvector TSVECTOR,
+				col_tsquery TSQUERY,
+				col_tsrange TSRANGE,
+				col_pg_lsn PG_LSN,
+				col_enum olake_mood,
+				col_hstore HSTORE,
 				CONSTRAINT pkey_%[2]s PRIMARY KEY (col_bigserial),
 				CONSTRAINT key_%[2]s UNIQUE (col_bigserial),
 				excludedColumn INT NULL
@@ -145,6 +222,7 @@ func ExecuteQuery(ctx context.Context, t *testing.T, conf *testutils.TestConfig,
 				col_name, col_numeric, col_real, col_text,
 				col_timestamp, col_timestamptz, col_uuid, col_varbit, col_xml,
 				col_point, col_polygon, col_circle, col_numeric_wide, col_numeric_rounded, col_numeric_tiny, col_numeric_rounded_wide,
+				col_int2_edge, col_int4_edge, col_int8_edge, col_float8_max, col_float8_tiny, col_float8_negzero, col_float4_max, col_numeric_38, col_text_empty, col_text_special, col_text_long, col_date_edge, col_ts_edge, col_tstz_offset, col_jsonb_nested, col_json_nullable, col_bool_null, col_null_to_val, col_val_to_null, col_null_stay, col_null_bigint, col_null_numeric, col_null_double, col_null_text, col_null_date, col_null_ts, col_null_uuid, col_val_to_null_text, col_val_to_null_ts, col_val_to_null_numeric, col_float_nan, col_float_inf, col_time, col_timetz, col_money, col_inet, col_cidr, col_macaddr, col_macaddr8, col_bit, col_box, col_line, col_lseg, col_path, col_tsvector, col_tsquery, col_tsrange, col_pg_lsn, col_enum, col_hstore,
 				excludedColumn
 			) VALUES (
 				6, 6, 123456789012345, TRUE, 'c', 'charac_val',
@@ -158,6 +236,7 @@ func ExecuteQuery(ctx context.Context, t *testing.T, conf *testutils.TestConfig,
 				'(10.5,20.5)'::point,
 				'((0,0),(10,0),(10,10),(0,10),(0,0))'::polygon,
 				'<(5,5),3.5>'::circle, 12345678901234567890123456789012345678.12, 12345678, 0.00123, 1234567890123456789012345678901234567800000,
+				-32768, -2147483648, -9223372036854775808, '1.7976931348623157e308', '5e-324', '-0', '3.4028235e38', 99999999999999999999999999999999999999, '', E'line1\nline2\ttab \"q\" ''s'' \\ back 世界🎉', repeat('x', 100000), '0001-01-01', '0001-01-01 00:00:00', '2024-06-15 10:30:00+14:00', '{"a": [1, null, {"b": "c"}], "d": {"e": null}}', NULL, NULL, NULL, 5, NULL, NULL, NULL, NULL, NULL, NULL, NULL, NULL, 'x', '2023-01-01 00:00:00', 2.5, 'NaN', 'Infinity', '12:34:56.123456', '12:34:56.123456+05:30', '1234.56', '192.168.1.5/24', '192.168.100.128/25', '08:00:2b:01:02:03', '08:00:2b:01:02:03:04:05', B'10101010', '((1,2),(3,4))', '{1,2,3}', '[(1,2),(3,4)]', '[(1,2),(3,4)]', 'a fat cat', 'fat & rat', '[2023-01-01 00:00:00,2023-01-02 00:00:00)', '16/B374D848', 'happy', '"a"=>"1", "b"=>"2"',
 				101
 			)`, integrationTestTable)
 		_, err := db.ExecContext(ctx, query)
@@ -200,7 +279,8 @@ func ExecuteQuery(ctx context.Context, t *testing.T, conf *testutils.TestConfig,
 				col_integer, col_interval, col_json, col_jsonb,
 				col_name, col_numeric, col_real, col_text,
 				col_timestamp, col_timestamptz, col_uuid, col_varbit, col_xml,
-				col_point, col_polygon, col_circle, col_numeric_wide, col_numeric_rounded, col_numeric_tiny, col_numeric_rounded_wide
+				col_point, col_polygon, col_circle, col_numeric_wide, col_numeric_rounded, col_numeric_tiny, col_numeric_rounded_wide,
+				col_int2_edge, col_int4_edge, col_int8_edge, col_float8_max, col_float8_tiny, col_float8_negzero, col_float4_max, col_numeric_38, col_text_empty, col_text_special, col_text_long, col_date_edge, col_ts_edge, col_tstz_offset, col_jsonb_nested, col_json_nullable, col_bool_null, col_null_to_val, col_val_to_null, col_null_stay, col_null_bigint, col_null_numeric, col_null_double, col_null_text, col_null_date, col_null_ts, col_null_uuid, col_val_to_null_text, col_val_to_null_ts, col_val_to_null_numeric, col_float_nan, col_float_inf, col_time, col_timetz, col_money, col_inet, col_cidr, col_macaddr, col_macaddr8, col_bit, col_box, col_line, col_lseg, col_path, col_tsvector, col_tsquery, col_tsrange, col_pg_lsn, col_enum, col_hstore
 			) VALUES (
 				7, 7, 123456789012345, TRUE, 'c', 'charac_val',
 				'varchar_val', '2023-01-01', 123.45,
@@ -212,7 +292,8 @@ func ExecuteQuery(ctx context.Context, t *testing.T, conf *testutils.TestConfig,
 				'<tag>value</tag>',
 				'(10.5,20.5)'::point,
 				'((0,0),(10,0),(10,10),(0,10),(0,0))'::polygon,
-				'<(5,5),3.5>'::circle, 12345678901234567890123456789012345678.12, 12345678, 0.00123, 1234567890123456789012345678901234567800000
+				'<(5,5),3.5>'::circle, 12345678901234567890123456789012345678.12, 12345678, 0.00123, 1234567890123456789012345678901234567800000,
+				-32768, -2147483648, -9223372036854775808, '1.7976931348623157e308', '5e-324', '-0', '3.4028235e38', 99999999999999999999999999999999999999, '', E'line1\nline2\ttab \"q\" ''s'' \\ back 世界🎉', repeat('x', 100000), '0001-01-01', '0001-01-01 00:00:00', '2024-06-15 10:30:00+14:00', '{"a": [1, null, {"b": "c"}], "d": {"e": null}}', NULL, NULL, NULL, 5, NULL, NULL, NULL, NULL, NULL, NULL, NULL, NULL, 'x', '2023-01-01 00:00:00', 2.5, 'NaN', 'Infinity', '12:34:56.123456', '12:34:56.123456+05:30', '1234.56', '192.168.1.5/24', '192.168.100.128/25', '08:00:2b:01:02:03', '08:00:2b:01:02:03:04:05', B'10101010', '((1,2),(3,4))', '{1,2,3}', '[(1,2),(3,4)]', '[(1,2),(3,4)]', 'a fat cat', 'fat & rat', '[2023-01-01 00:00:00,2023-01-02 00:00:00)', '16/B374D848', 'happy', '"a"=>"1", "b"=>"2"'
 			)`, integrationTestTable)
 
 	case "update":
@@ -252,7 +333,57 @@ func ExecuteQuery(ctx context.Context, t *testing.T, conf *testutils.TestConfig,
 				col_numeric_tiny = 0.00456,
 				col_numeric_rounded_wide = 9876543210987654321098765432109876543200000,
 				excludedColumn = 102,
-				includedColumn = 202
+				includedColumn = 202,
+				col_int2_edge = 32767,
+				col_int4_edge = 2147483647,
+				col_int8_edge = 9223372036854775807,
+				col_float8_max = '-1.7976931348623157e308',
+				col_float8_tiny = '-5e-324',
+				col_float8_negzero = '0',
+				col_float4_max = '-3.4028235e38',
+				col_numeric_38 = -99999999999999999999999999999999999999,
+				col_text_empty = NULL,
+				col_text_special = '',
+				col_text_long = 'short',
+				col_date_edge = '9999-12-31',
+				col_ts_edge = '9999-12-31 23:59:59.999999',
+				col_tstz_offset = '2024-06-15 10:30:00-12:00',
+				col_jsonb_nested = '{}',
+				col_json_nullable = '{}',
+				col_bool_null = TRUE,
+				col_null_to_val = 5,
+				col_val_to_null = NULL,
+				col_null_stay = NULL,
+				col_null_bigint = 9223372036854775807,
+				col_null_numeric = -1.5,
+				col_null_double = 1.5,
+				col_null_text = '',
+				col_null_date = '2024-01-01',
+				col_null_ts = '2024-01-01 00:00:00',
+				col_null_uuid = '123e4567-e89b-12d3-a456-426614174000',
+				col_val_to_null_text = NULL,
+				col_val_to_null_ts = NULL,
+				col_val_to_null_numeric = NULL,
+				col_float_nan = 'Infinity',
+				col_float_inf = '-Infinity',
+				col_time = '23:59:59',
+				col_timetz = '01:02:03-08:00',
+				col_money = '-99.99',
+				col_inet = '10.0.0.1',
+				col_cidr = '10.1.0.0/16',
+				col_macaddr = '08:00:2b:ff:fe:01',
+				col_macaddr8 = '08:00:2b:ff:fe:01:02:03',
+				col_bit = B'01010101',
+				col_box = '((0,0),(5,5))',
+				col_line = '{4,5,6}',
+				col_lseg = '[(5,6),(7,8)]',
+				col_path = '((1,1),(2,2),(3,1))',
+				col_tsvector = 'sat on mat',
+				col_tsquery = 'cat | dog',
+				col_tsrange = '(2024-01-01 00:00:00,2024-06-01 00:00:00]',
+				col_pg_lsn = '0/16B3748',
+				col_enum = 'sad',
+				col_hstore = '"c"=>"3"'
 			WHERE col_bigserial = 1`, integrationTestTable)
 
 	case "delete":
@@ -317,9 +448,61 @@ func ExecuteQuery(ctx context.Context, t *testing.T, conf *testutils.TestConfig,
 			SELECT md5(random()::text) || md5(random()::text) || md5(random()::text)
 			FROM generate_series(1, %d)`, integrationTestTable, integration.RollingSeedRows)
 
+	case "memory_seed":
+		// An orders-style row of 15 columns and about 250 bytes of values, the width of a typical application table.
+		query = fmt.Sprintf(`
+			CREATE TABLE %[1]s (
+				id BIGSERIAL PRIMARY KEY, col_int INT, col_bigint BIGINT, col_text TEXT,
+				col_ts TIMESTAMPTZ, col_numeric NUMERIC(12, 2), col_bool BOOLEAN, col_uuid UUID,
+				col_status VARCHAR(20), col_email VARCHAR(255), col_name VARCHAR(100), col_address TEXT,
+				col_city VARCHAR(64), col_postal_code VARCHAR(16), col_json JSONB
+			);
+			INSERT INTO %[1]s (col_int, col_bigint, col_text, col_ts, col_numeric, col_bool, col_uuid,
+				col_status, col_email, col_name, col_address, col_city, col_postal_code, col_json)
+			SELECT g, g * 7, md5(g::text), now() - g * interval '1 second', g / 3.0, g %% 2 = 0, gen_random_uuid(),
+				(ARRAY['pending', 'paid', 'shipped', 'delivered', 'cancelled', 'refunded'])[g %% 6 + 1],
+				'user' || g || '@mail' || g %% 97 || '.example.com',
+				left(md5(g::text || 'name'), 10 + g %% 13),
+				g %% 9999 + 1 || ' ' || left(md5(g::text || 'street') || md5(g::text || 'road'), 20 + g %% 41) || ' Street',
+				(ARRAY['Mumbai', 'San Francisco', 'Berlin', 'Sao Paulo', 'Tokyo', 'Toronto'])[g %% 6 + 1],
+				lpad((g %% 1000000)::text, 6, '0'),
+				CASE WHEN g %% 10 >= 3 THEN jsonb_build_object('source', (ARRAY['web', 'ios', 'android'])[g %% 3 + 1],
+					'device', (ARRAY['mobile', 'desktop', 'tablet'])[g %% 3 + 1], 'coupon', 'SAVE' || g %% 50) END
+			FROM generate_series(1, %[2]d) AS g`, integrationTestTable, memorySeedRows)
+
+	case "memory_update":
+		// col_ts = now() puts the rows past the incremental cursor, the highest col_ts the backfill read.
+		query = fmt.Sprintf("UPDATE %s SET col_ts = now() WHERE id <= %d", integrationTestTable, memoryUpdateRows)
+
+	case "memory_toast_seed":
+		query = fmt.Sprintf(`
+			CREATE TABLE %[1]s (id BIGSERIAL PRIMARY KEY, col_ts TIMESTAMPTZ, col_toast TEXT);
+			-- Out of line and uncompressed, so an UPDATE that leaves col_toast unchanged does not resend it.
+			ALTER TABLE %[1]s ALTER COLUMN col_toast SET STORAGE EXTERNAL;
+			-- Distinct md5 blocks, so the writers cannot compress a value away; the subquery must use g to run per row.
+			INSERT INTO %[1]s (col_ts, col_toast)
+			SELECT now() - g * interval '1 second', (SELECT string_agg(md5(g::text || ':' || i::text), '') FROM generate_series(1, %[3]d) AS i)
+			FROM generate_series(1, %[2]d) AS g`,
+			integrationTestTable, memoryToastRows, memoryToastValueBytes/32)
+
+	case "memory_toast_update":
+		query = fmt.Sprintf("UPDATE %s SET col_ts = now()", integrationTestTable)
+
 	case "create-slot":
 		_, _ = db.ExecContext(ctx, fmt.Sprintf(`SELECT pg_drop_replication_slot(slot_name) FROM pg_replication_slots WHERE slot_name = '%s' AND NOT active`, replicationSlot))
 		query = fmt.Sprintf(`SELECT pg_create_logical_replication_slot('%s', 'pgoutput')`, replicationSlot)
+
+	case "release-wal":
+		// The postgres compose stack's olake_slot, which no test reads, keeps all WAL: move it to the end so the seeds' WAL
+		// is freed. A logical slot frees WAL only up to a point the previous advance found, so it is advanced twice,
+		// after a CHECKPOINT that writes such a point; the last CHECKPOINT removes the freed WAL.
+		query = `CHECKPOINT;
+			SELECT pg_replication_slot_advance(slot_name, pg_current_wal_lsn()) FROM pg_replication_slots
+			WHERE slot_name = 'olake_slot' AND NOT active;
+			CHECKPOINT;
+			SELECT pg_replication_slot_advance(slot_name, pg_current_wal_lsn()) FROM pg_replication_slots
+			WHERE slot_name = 'olake_slot' AND NOT active;
+			CHECKPOINT`
 
 	case "drop-slot":
 		// Asserted like every other op: the NOT-active guard makes "nothing to drop" a no-op,
@@ -348,6 +531,7 @@ func insertTestData(ctx context.Context, t *testing.T, db *sqlx.DB, tableName st
 			col_real, col_text, col_toast, col_timestamp, col_timestamptz,
 			col_uuid, col_varbit, col_xml,
 			col_point, col_polygon, col_circle, col_numeric_wide, col_numeric_rounded, col_numeric_tiny, col_numeric_rounded_wide,
+			col_int2_edge, col_int4_edge, col_int8_edge, col_float8_max, col_float8_tiny, col_float8_negzero, col_float4_max, col_numeric_38, col_text_empty, col_text_special, col_text_long, col_date_edge, col_ts_edge, col_tstz_offset, col_jsonb_nested, col_json_nullable, col_bool_null, col_null_to_val, col_val_to_null, col_null_stay, col_null_bigint, col_null_numeric, col_null_double, col_null_text, col_null_date, col_null_ts, col_null_uuid, col_val_to_null_text, col_val_to_null_ts, col_val_to_null_numeric, col_float_nan, col_float_inf, col_time, col_timetz, col_money, col_inet, col_cidr, col_macaddr, col_macaddr8, col_bit, col_box, col_line, col_lseg, col_path, col_tsvector, col_tsquery, col_tsrange, col_pg_lsn, col_enum, col_hstore,
 			excludedColumn
 		) VALUES (
 			%[2]d, %[2]d, 123456789012345, DEFAULT, TRUE, 'c', 'charac_val',
@@ -361,6 +545,7 @@ func insertTestData(ctx context.Context, t *testing.T, db *sqlx.DB, tableName st
 			'(10.5,20.5)'::point,
 			'((0,0),(10,0),(10,10),(0,10),(0,0))'::polygon,
 			'<(5,5),3.5>'::circle, 12345678901234567890123456789012345678.12, 12345678, 0.00123, 1234567890123456789012345678901234567800000,
+			-32768, -2147483648, -9223372036854775808, '1.7976931348623157e308', '5e-324', '-0', '3.4028235e38', 99999999999999999999999999999999999999, '', E'line1\nline2\ttab \"q\" ''s'' \\ back 世界🎉', repeat('x', 100000), '0001-01-01', '0001-01-01 00:00:00', '2024-06-15 10:30:00+14:00', '{"a": [1, null, {"b": "c"}], "d": {"e": null}}', NULL, NULL, NULL, 5, NULL, NULL, NULL, NULL, NULL, NULL, NULL, NULL, 'x', '2023-01-01 00:00:00', 2.5, 'NaN', 'Infinity', '12:34:56.123456', '12:34:56.123456+05:30', '1234.56', '192.168.1.5/24', '192.168.100.128/25', '08:00:2b:01:02:03', '08:00:2b:01:02:03:04:05', B'10101010', '((1,2),(3,4))', '{1,2,3}', '[(1,2),(3,4)]', '[(1,2),(3,4)]', 'a fat cat', 'fat & rat', '[2023-01-01 00:00:00,2023-01-02 00:00:00)', '16/B374D848', 'happy', '"a"=>"1", "b"=>"2"',
 			100
 		)`, tableName, i, integration.ToastValueLength)
 
@@ -428,6 +613,56 @@ var ExpectedPostgresData = map[string]interface{}{
 	"col_point":                "(10.5,20.5)",
 	"col_polygon":              "((0,0),(10,0),(10,10),(0,10),(0,0))",
 	"col_circle":               "<(5,5),3.5>",
+	"col_int2_edge":            int32(-32768),
+	"col_int4_edge":            int32(-2147483648),
+	"col_int8_edge":            int64(-9223372036854775808),
+	"col_float8_max":           float64(1.7976931348623157e308),
+	"col_float8_tiny":          float64(5e-324),
+	"col_float8_negzero":       float64(0),
+	"col_float4_max":           float32(3.4028234663852886e38),
+	"col_numeric_38":           testutils.Decimal("99999999999999999999999999999999999999"),
+	"col_text_empty":           "",
+	"col_text_special":         "line1\nline2\ttab \"q\" 's' \\ back 世界🎉",
+	"col_text_long":            strings.Repeat("x", 100000),
+	"col_date_edge":            arrow.Timestamp(time.Date(1, 1, 1, 0, 0, 0, 0, time.UTC).UnixMicro()),
+	"col_ts_edge":              arrow.Timestamp(time.Date(1, 1, 1, 0, 0, 0, 0, time.UTC).UnixMicro()),
+	"col_tstz_offset":          arrow.Timestamp(time.Date(2024, 6, 14, 20, 30, 0, 0, time.UTC).UnixMicro()),
+	"col_jsonb_nested":         `{"a": [1, null, {"b": "c"}], "d": {"e": null}}`,
+	"col_json_nullable":        nil,
+	"col_bool_null":            nil,
+	"col_null_to_val":          nil,
+	"col_val_to_null":          int32(5),
+	"col_null_stay":            nil,
+	"col_null_bigint":          nil,
+	"col_null_numeric":         nil,
+	"col_null_double":          nil,
+	"col_null_text":            nil,
+	"col_null_date":            nil,
+	"col_null_ts":              nil,
+	"col_null_uuid":            nil,
+	"col_val_to_null_text":     "x",
+	"col_val_to_null_ts":       arrow.Timestamp(time.Date(2023, 1, 1, 0, 0, 0, 0, time.UTC).UnixMicro()),
+	"col_val_to_null_numeric":  testutils.Decimal("2.5000"),
+	"col_float_inf":            math.Inf(1),
+	"col_float_nan":            math.NaN(),
+	"col_time":                 "12:34:56.123456",
+	"col_timetz":               "12:34:56.123456+05:30",
+	"col_money":                "$1,234.56",
+	"col_inet":                 "192.168.1.5/24",
+	"col_cidr":                 "192.168.100.128/25",
+	"col_macaddr":              "08:00:2b:01:02:03",
+	"col_macaddr8":             "08:00:2b:01:02:03:04:05",
+	"col_bit":                  "10101010",
+	"col_box":                  "(3,4),(1,2)",
+	"col_line":                 "{1,2,3}",
+	"col_lseg":                 "[(1,2),(3,4)]",
+	"col_path":                 "[(1,2),(3,4)]",
+	"col_tsvector":             "'a' 'cat' 'fat'",
+	"col_tsquery":              "'fat' & 'rat'",
+	"col_tsrange":              "[\"2023-01-01 00:00:00\",\"2023-01-02 00:00:00\")",
+	"col_pg_lsn":               "16/B374D848",
+	"col_enum":                 "happy",
+	"col_hstore":               "\"a\"=>\"1\", \"b\"=>\"2\"",
 }
 
 // ExpectedFilteredData is what the add and insert filtered rows share, for the decimal filter suites that keep
@@ -490,6 +725,56 @@ var ExpectedUpdatedData = map[string]interface{}{
 	"col_polygon":              "((5,5),(15,5),(15,15),(5,15),(5,5))",
 	"col_circle":               "<(10,10),5.5>",
 	"includedcolumn":           int32(202),
+	"col_int2_edge":            int32(32767),
+	"col_int4_edge":            int32(2147483647),
+	"col_int8_edge":            int64(9223372036854775807),
+	"col_float8_max":           float64(-1.7976931348623157e308),
+	"col_float8_tiny":          float64(-5e-324),
+	"col_float8_negzero":       float64(0),
+	"col_float4_max":           float32(-3.4028234663852886e38),
+	"col_numeric_38":           testutils.Decimal("-99999999999999999999999999999999999999"),
+	"col_text_empty":           nil,
+	"col_text_special":         "",
+	"col_text_long":            "short",
+	"col_date_edge":            arrow.Timestamp(time.Date(9999, 12, 31, 0, 0, 0, 0, time.UTC).UnixMicro()),
+	"col_ts_edge":              arrow.Timestamp(time.Date(9999, 12, 31, 23, 59, 59, 999999000, time.UTC).UnixMicro()),
+	"col_tstz_offset":          arrow.Timestamp(time.Date(2024, 6, 15, 22, 30, 0, 0, time.UTC).UnixMicro()),
+	"col_jsonb_nested":         `{}`,
+	"col_json_nullable":        `{}`,
+	"col_bool_null":            true,
+	"col_null_to_val":          int32(5),
+	"col_val_to_null":          nil,
+	"col_null_stay":            nil,
+	"col_null_bigint":          int64(9223372036854775807),
+	"col_null_numeric":         testutils.Decimal("-1.5000"),
+	"col_null_double":          float64(1.5),
+	"col_null_text":            "",
+	"col_null_date":            arrow.Timestamp(time.Date(2024, 1, 1, 0, 0, 0, 0, time.UTC).UnixMicro()),
+	"col_null_ts":              arrow.Timestamp(time.Date(2024, 1, 1, 0, 0, 0, 0, time.UTC).UnixMicro()),
+	"col_null_uuid":            "123e4567-e89b-12d3-a456-426614174000",
+	"col_val_to_null_text":     nil,
+	"col_val_to_null_ts":       nil,
+	"col_val_to_null_numeric":  nil,
+	"col_float_nan":            math.Inf(1),
+	"col_float_inf":            math.Inf(-1),
+	"col_time":                 "23:59:59",
+	"col_timetz":               "01:02:03-08",
+	"col_money":                "-$99.99",
+	"col_inet":                 "10.0.0.1",
+	"col_cidr":                 "10.1.0.0/16",
+	"col_macaddr":              "08:00:2b:ff:fe:01",
+	"col_macaddr8":             "08:00:2b:ff:fe:01:02:03",
+	"col_bit":                  "01010101",
+	"col_box":                  "(5,5),(0,0)",
+	"col_line":                 "{4,5,6}",
+	"col_lseg":                 "[(5,6),(7,8)]",
+	"col_path":                 "((1,1),(2,2),(3,1))",
+	"col_tsvector":             "'mat' 'on' 'sat'",
+	"col_tsquery":              "'cat' | 'dog'",
+	"col_tsrange":              "(\"2024-01-01 00:00:00\",\"2024-06-01 00:00:00\"]",
+	"col_pg_lsn":               "0/16B3748",
+	"col_enum":                 "sad",
+	"col_hstore":               "\"c\"=>\"3\"",
 }
 
 // ExpectedCDCUpdatedData is the CDC update's row: "update" leaves col_toast unchanged, so Postgres
@@ -534,6 +819,56 @@ var PostgresToDestinationSchema = map[string]string{
 	"col_point":                "point",
 	"col_polygon":              "polygon",
 	"col_circle":               "circle",
+	"col_int2_edge":            "smallint",
+	"col_int4_edge":            "integer",
+	"col_int8_edge":            "bigint",
+	"col_float8_max":           "double precision",
+	"col_float8_tiny":          "double precision",
+	"col_float8_negzero":       "double precision",
+	"col_float4_max":           "real",
+	"col_numeric_38":           "numeric(38,0)",
+	"col_text_empty":           "text",
+	"col_text_special":         "text",
+	"col_text_long":            "text",
+	"col_date_edge":            "date",
+	"col_ts_edge":              "timestamp",
+	"col_tstz_offset":          "timestamptz",
+	"col_jsonb_nested":         "jsonb",
+	"col_json_nullable":        "json",
+	"col_bool_null":            "boolean",
+	"col_null_to_val":          "int",
+	"col_val_to_null":          "int",
+	"col_null_stay":            "int",
+	"col_null_bigint":          "bigint",
+	"col_null_numeric":         "numeric(18,4)",
+	"col_null_double":          "double precision",
+	"col_null_text":            "text",
+	"col_null_date":            "date",
+	"col_null_ts":              "timestamp",
+	"col_null_uuid":            "uuid",
+	"col_val_to_null_text":     "text",
+	"col_val_to_null_ts":       "timestamp",
+	"col_val_to_null_numeric":  "numeric(18,4)",
+	"col_float_nan":            "double precision",
+	"col_float_inf":            "double precision",
+	"col_time":                 "time",
+	"col_timetz":               "timetz",
+	"col_money":                "money",
+	"col_inet":                 "inet",
+	"col_cidr":                 "cidr",
+	"col_macaddr":              "macaddr",
+	"col_macaddr8":             "macaddr8",
+	"col_bit":                  "bit",
+	"col_box":                  "box",
+	"col_line":                 "line",
+	"col_lseg":                 "lseg",
+	"col_path":                 "path",
+	"col_tsvector":             "tsvector",
+	"col_tsquery":              "tsquery",
+	"col_tsrange":              "tsrange",
+	"col_pg_lsn":               "pg_lsn",
+	"col_enum":                 "olake_mood",
+	"col_hstore":               "hstore",
 }
 
 var UpdatedPostgresToDestinationSchema = map[string]string{
@@ -571,6 +906,56 @@ var UpdatedPostgresToDestinationSchema = map[string]string{
 	"col_polygon":              "polygon",
 	"col_circle":               "circle",
 	"includedcolumn":           "integer",
+	"col_int2_edge":            "smallint",
+	"col_int4_edge":            "integer",
+	"col_int8_edge":            "bigint",
+	"col_float8_max":           "double precision",
+	"col_float8_tiny":          "double precision",
+	"col_float8_negzero":       "double precision",
+	"col_float4_max":           "real",
+	"col_numeric_38":           "numeric(38,0)",
+	"col_text_empty":           "text",
+	"col_text_special":         "text",
+	"col_text_long":            "text",
+	"col_date_edge":            "date",
+	"col_ts_edge":              "timestamp",
+	"col_tstz_offset":          "timestamptz",
+	"col_jsonb_nested":         "jsonb",
+	"col_json_nullable":        "json",
+	"col_bool_null":            "boolean",
+	"col_null_to_val":          "int",
+	"col_val_to_null":          "int",
+	"col_null_stay":            "int",
+	"col_null_bigint":          "bigint",
+	"col_null_numeric":         "numeric(18,4)",
+	"col_null_double":          "double precision",
+	"col_null_text":            "text",
+	"col_null_date":            "date",
+	"col_null_ts":              "timestamp",
+	"col_null_uuid":            "uuid",
+	"col_val_to_null_text":     "text",
+	"col_val_to_null_ts":       "timestamp",
+	"col_val_to_null_numeric":  "numeric(18,4)",
+	"col_float_nan":            "double precision",
+	"col_float_inf":            "double precision",
+	"col_time":                 "time",
+	"col_timetz":               "timetz",
+	"col_money":                "money",
+	"col_inet":                 "inet",
+	"col_cidr":                 "cidr",
+	"col_macaddr":              "macaddr",
+	"col_macaddr8":             "macaddr8",
+	"col_bit":                  "bit",
+	"col_box":                  "box",
+	"col_line":                 "line",
+	"col_lseg":                 "lseg",
+	"col_path":                 "path",
+	"col_tsvector":             "tsvector",
+	"col_tsquery":              "tsquery",
+	"col_tsrange":              "tsrange",
+	"col_pg_lsn":               "pg_lsn",
+	"col_enum":                 "olake_mood",
+	"col_hstore":               "hstore",
 }
 
 var ExpectedPostgresDefaultCDCColumnsSchema = map[string]string{
@@ -597,6 +982,7 @@ var PostgresTypeMapping = map[string]string{
 	"jsonb":            "string",
 	"name":             "string",
 	"numeric(18,4)":    "decimal(18,4)",
+	"numeric(38,0)":    "decimal(38,0)",
 	"numeric(20,4)":    "decimal(20,4)",
 	"numeric(40,2)":    "double",
 	"numeric(10,-2)":   "decimal(12,0)",
@@ -613,4 +999,77 @@ var PostgresTypeMapping = map[string]string{
 	"varbit":           "string",
 	"varchar":          "string",
 	"xml":              "string",
+	"time":             "string",
+	"timetz":           "string",
+	"money":            "string",
+	"inet":             "string",
+	"cidr":             "string",
+	"macaddr":          "string",
+	"macaddr8":         "string",
+	"bit":              "string",
+	"box":              "string",
+	"line":             "string",
+	"lseg":             "string",
+	"path":             "string",
+	"tsvector":         "string",
+	"tsquery":          "string",
+	"tsrange":          "string",
+	"pg_lsn":           "string",
+	"olake_mood":       "string",
+	"hstore":           "string",
+}
+
+// multiTableSource gives the multi-table CDC suite its tables in the suite's database and reads the
+// LSN out of olake's state and the replication slot's acknowledged position.
+var multiTableSource = &integration.MultiTableSource{
+	Exec: func(ctx context.Context, t *testing.T, conf *testutils.TestConfig, statements ...string) {
+		t.Helper()
+		db := connectSource(ctx, t, conf)
+		defer func() { require.NoError(t, db.Close(), "failed to close postgres connection") }()
+		for _, statement := range statements {
+			_, err := db.ExecContext(ctx, statement)
+			require.NoError(t, err, "failed to execute %s", statement)
+		}
+	},
+	Rows: func(ctx context.Context, t *testing.T, conf *testutils.TestConfig, table string) map[string]string {
+		t.Helper()
+		db := connectSource(ctx, t, conf)
+		defer func() { require.NoError(t, db.Close(), "failed to close postgres connection") }()
+		var rows []struct {
+			ID  int64  `db:"id"`
+			Val string `db:"val"`
+		}
+		require.NoError(t, db.SelectContext(ctx, &rows, fmt.Sprintf("SELECT id, val FROM %s", table)), "failed to read %s", table)
+		out := make(map[string]string, len(rows))
+		for _, row := range rows {
+			out[fmt.Sprint(row.ID)] = row.Val
+		}
+		return out
+	},
+	AckedPosition: func(ctx context.Context, t *testing.T, conf *testutils.TestConfig) (string, bool) {
+		t.Helper()
+		db := connectSource(ctx, t, conf)
+		defer func() { require.NoError(t, db.Close(), "failed to close postgres connection") }()
+		var slot struct {
+			LSN    string `db:"lsn"`
+			Active bool   `db:"active"`
+		}
+		slotName := conf.SourceBaseConfig.Sub("update_method").String("replication_slot")
+		require.NoError(t, db.GetContext(ctx, &slot,
+			"SELECT confirmed_flush_lsn::text AS lsn, active FROM pg_replication_slots WHERE slot_name = $1", slotName),
+			"failed to read replication slot %s", slotName)
+		return slot.LSN, slot.Active
+	},
+	// SavedPosition reads the LSN, the whole of the Postgres global state (waljs.WALState in
+	// drivers/postgres/internal/waljs).
+	SavedPosition: func(t *testing.T, globalState json.RawMessage) string {
+		t.Helper()
+		var global struct {
+			LSN string `json:"lsn"`
+		}
+		require.NoError(t, json.Unmarshal(globalState, &global), "failed to parse the postgres global state %s", globalState)
+		require.NotEmpty(t, global.LSN, "the postgres global state has no lsn: %s", globalState)
+		return global.LSN
+	},
+	RetryCountKey: "retry_count",
 }
