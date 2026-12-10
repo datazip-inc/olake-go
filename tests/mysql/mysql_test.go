@@ -242,6 +242,14 @@ func TestMySQLIcebergDV(t *testing.T) {
 	mysqlBaseConfig(t).TestIcebergDV(t)
 }
 
+// TestMySQLIcebergPartitionEvolution covers a partition spec changed outside OLake: Spark repartitions
+// the table between syncs, so the next sync must fail with "changed outside OLake" and pass once
+// partition_regex matches the table. Evolving through partition_regex runs for every driver in TestSync.
+func TestMySQLIcebergPartitionEvolution(t *testing.T) {
+	t.Parallel()
+	mysqlBaseConfig(t).TestIcebergPartitionEvolution(t)
+}
+
 func TestMySQLDDL(t *testing.T) {
 	t.Parallel()
 	mysqlBaseConfig(t).TestDDL(t)

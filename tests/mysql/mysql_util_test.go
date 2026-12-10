@@ -544,6 +544,31 @@ func ExecuteQuery(ctx context.Context, t *testing.T, conf *testutils.TestConfig,
 	case "dv-part-delete-id3":
 		query = fmt.Sprintf("DELETE FROM %s WHERE id = 3", integration.DVPartTable)
 
+	case "pe-create":
+		_, err = db.ExecContext(ctx, fmt.Sprintf("DROP TABLE IF EXISTS %s", integration.PartitionEvolutionTable))
+		require.NoError(t, err, "failed to drop %s before create", integration.PartitionEvolutionTable)
+		query = fmt.Sprintf(`
+			CREATE TABLE %s (
+				id INT PRIMARY KEY,
+				customer VARCHAR(64),
+				amount DECIMAL(10,2),
+				status VARCHAR(16),
+				updated_at TIMESTAMP DEFAULT CURRENT_TIMESTAMP ON UPDATE CURRENT_TIMESTAMP
+			)`, integration.PartitionEvolutionTable)
+
+	case "pe-drop":
+		query = fmt.Sprintf("DROP TABLE IF EXISTS %s", integration.PartitionEvolutionTable)
+
+	case "pe-seed":
+		query = fmt.Sprintf(`INSERT INTO %s (id, customer, amount, status) VALUES
+			(1, 'customer_1', 100.00, 'new'), (2, 'customer_2', 200.00, 'processing'),
+			(3, 'customer_3', 300.00, 'processing'), (4, 'customer_4', 400.00, 'shipped'),
+			(5, 'customer_5', 500.00, 'shipped')`, integration.PartitionEvolutionTable)
+
+	case "pe-insert-id6-id7":
+		query = fmt.Sprintf(`INSERT INTO %s (id, customer, amount, status) VALUES
+			(6, 'customer_6', 600.00, 'new'), (7, 'customer_7', 700.00, 'shipped')`, integration.PartitionEvolutionTable)
+
 	default:
 		t.Fatalf("Unsupported operation: %s", operation)
 	}
