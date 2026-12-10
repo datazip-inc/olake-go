@@ -10,10 +10,9 @@ import (
 	"github.com/datazip-inc/olake/tests/testutils/require"
 )
 
-// kafkaDefaultTableKey is the key of the kafka suite's default (first) table: its entry in
-// cfg.Tables and the tableKey every ExecuteQuery call names. It is a table key, not the driver
-// name; the harness requires the first table to be keyed by the driver's name, which is why the
-// value matches it.
+// kafkaDefaultTableKey is the key of the kafka suite's default table: its entry in cfg.Tables and the
+// tableKey every ExecuteQuery call names. It is a table key, not the driver name, even though the
+// value is the same.
 const kafkaDefaultTableKey = "kafka"
 
 type kafkaFormat struct {

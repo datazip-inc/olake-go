@@ -43,14 +43,13 @@ func (c *TestConfig) catalogNamed(prefix string) CatalogFiles {
 // RenderCatalog renders the committed catalog templates into the catalog whose files carry prefix
 // ahead of their usual names, an empty prefix being the working catalog, and returns it. A template
 // holds one stream, named with ${table}; it is rendered once for every table and the streams are
-// joined into one catalog. With no table it renders the driver's table alone, with the template's
-// defaults: the catalog as discover writes it.
+// joined into one catalog. At least one table is required.
 //
 // selected_streams.template.json holds only what sits inside "selected_streams" -- the entries,
 // under their namespace -- and the render puts that level around it.
-func (c *TestConfig) RenderCatalog(prefix string, tables ...CatalogTable) (CatalogFiles, error) {
+func (c *TestConfig) RenderCatalog(prefix string, tables []CatalogTable) (CatalogFiles, error) {
 	if len(tables) == 0 {
-		tables = []CatalogTable{{Key: c.Driver}}
+		return CatalogFiles{}, fmt.Errorf("rendering the catalog of driver %q suite %q needs at least one table", c.Driver, c.Suite)
 	}
 	files := []string{AvailableStreamsFile, SelectedStreamsFile}
 	if c.StreamsV1 {

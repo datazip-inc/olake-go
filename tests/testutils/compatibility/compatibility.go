@@ -23,7 +23,9 @@ package compatibility
 
 import (
 	"fmt"
+	"maps"
 	"os"
+	"slices"
 	"sync"
 	"sync/atomic"
 	"testing"
@@ -40,8 +42,17 @@ const (
 	compatibilityBaselineEnvVar = "OLAKE_COMPATIBILITY_TEST_BASELINE"
 )
 
+// sideTableKeys are the keys of the tables a side drives, in key order. NewConfig lists at least one.
+func sideTableKeys(cfg *testutils.TestConfig) []string {
+	keys := slices.Sorted(maps.Keys(cfg.Tables))
+	if len(keys) == 0 {
+		panic(fmt.Sprintf("a compatibility side drives at least one table, the %s config lists none", cfg.Driver))
+	}
+	return keys
+}
+
 type TestHandler struct {
-	// NewConfig builds one side's config, with cfg.Tables listing the driver's default table and its
+	// NewConfig builds one side's config, with cfg.Tables listing the tables the side drives and their
 	// stream settings. It runs once per side, so each side has its own config and its own tables. Of
 	// those settings the suite reads only the partition regex, the cursor and the primary key: no
 	// filter and no column selection, since either would narrow both sides equally.

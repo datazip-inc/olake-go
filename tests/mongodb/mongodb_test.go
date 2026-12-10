@@ -11,10 +11,9 @@ import (
 	"github.com/datazip-inc/olake/tests/testutils/require"
 )
 
-// mongodbDefaultTableKey is the key of the mongodb suite's default (first) table: its entry in
-// cfg.Tables and the tableKey every ExecuteQuery call names. It is a table key, not the driver
-// name; the harness requires the first table to be keyed by the driver's name, which is why the
-// value matches it.
+// mongodbDefaultTableKey is the key of the mongodb suite's default table: its entry in cfg.Tables and the
+// tableKey every ExecuteQuery call names. It is a table key, not the driver name, even though the
+// value is the same.
 const mongodbDefaultTableKey = "mongodb"
 
 // mongodbTestConfig builds the config every mongodb suite shares: the source, the namespace and the stream settings.

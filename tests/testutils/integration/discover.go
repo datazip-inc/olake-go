@@ -38,7 +38,7 @@ func (th *TestHandler) TestDiscover(t *testing.T) {
 	}()
 
 	// 2. Generate the expected catalog from the committed templates
-	expectedCatalog, err := th.RenderCatalog("expected_discover_", th.catalogTables(false)...)
+	expectedCatalog, err := th.RenderCatalog("expected_discover_", th.catalogTables(false))
 	require.NoError(t, err, "failed to generate the expected discover catalog")
 
 	// 3. Run discover against the driver image

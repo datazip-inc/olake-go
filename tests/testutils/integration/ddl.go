@@ -131,8 +131,7 @@ func (th *TestHandler) TestDDL(t *testing.T) {
 	}
 	require.NoError(t, th.IsolateDestinationDB(), "failed to give the DDL suite its own destination namespace")
 
-	defer testutils.DropIcebergTable(t, DDLBacklogTable, th.DestinationDB)
-	defer testutils.DropIcebergTable(t, DDLSwapTable, th.DestinationDB)
+	defer testutils.DropIcebergTables(t, []string{DDLBacklogTable, DDLSwapTable}, th.DestinationDB)
 	if !testutils.KeepTestData() {
 		defer th.ExecuteQuery(ctx, t, th.TestConfig, "ddl-drop")
 	}

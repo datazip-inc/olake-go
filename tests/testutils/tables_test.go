@@ -127,8 +127,8 @@ func TestRenderCatalogSettingPlaceholders(t *testing.T) {
 		t.Fatal(err)
 	}
 	cfg := &TestConfig{Driver: "a", Suite: "s", Namespace: "ns", StreamsV1: true, TestWorkingDir: dir}
-	catalog, err := cfg.RenderCatalog("", CatalogTable{Key: "a"},
-		CatalogTable{Key: "b", PartitionRegex: `/{x "q",identity}`, SyncMode: "incremental", CursorField: "ts", FilterConfig: `{"logical_operator":"And","conditions":[]}`})
+	catalog, err := cfg.RenderCatalog("", []CatalogTable{{Key: "a"},
+		{Key: "b", PartitionRegex: `/{x "q",identity}`, SyncMode: "incremental", CursorField: "ts", FilterConfig: `{"logical_operator":"And","conditions":[]}`}})
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -155,14 +155,17 @@ func TestRenderCatalogSettingPlaceholders(t *testing.T) {
 		t.Fatalf("filter_config = %v, want the JSON object", set["filter_config"])
 	}
 
-	if _, err := cfg.RenderCatalog("", CatalogTable{Key: "a", FilterConfig: "not json"}); err == nil {
+	if _, err := cfg.RenderCatalog("", []CatalogTable{{Key: "a", FilterConfig: "not json"}}); err == nil {
 		t.Fatal("a filter config that is not a JSON object must fail the render")
 	}
 	if err := os.WriteFile(filepath.Join(dir, "streams.template.json"), []byte(`{"streams":[],"x":"${nope:-1}"}`), 0o600); err != nil {
 		t.Fatal(err)
 	}
-	if _, err := cfg.RenderCatalog(""); err == nil {
+	if _, err := cfg.RenderCatalog("", []CatalogTable{{Key: "a"}}); err == nil {
 		t.Fatal("an unknown placeholder must fail the render")
+	}
+	if _, err := cfg.RenderCatalog("", nil); err == nil {
+		t.Fatal("a render with no table must fail")
 	}
 }
 
@@ -175,7 +178,7 @@ func TestRenderCatalogNamespacePlaceholder(t *testing.T) {
 		t.Fatal(err)
 	}
 	cfg := &TestConfig{Driver: "a", Suite: "s", StreamsV1: true, TestWorkingDir: dir}
-	catalog, err := cfg.RenderCatalog("", CatalogTable{Key: "a"}, CatalogTable{Key: "b", Namespace: "sales"})
+	catalog, err := cfg.RenderCatalog("", []CatalogTable{{Key: "a"}, {Key: "b", Namespace: "sales"}})
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -201,8 +204,8 @@ func TestRenderCatalogTypedSettingPlaceholders(t *testing.T) {
 	}
 	cfg := &TestConfig{Driver: "a", Suite: "s", Namespace: "ns", StreamsV1: true, TestWorkingDir: dir}
 	on, off := true, false
-	catalog, err := cfg.RenderCatalog("", CatalogTable{Key: "a"},
-		CatalogTable{Key: "b", Normalization: &on, UpdateType: "dv", AppendMode: &off, DedupKeys: []string{"x", "y"}, PrimaryKey: []string{"id"}})
+	catalog, err := cfg.RenderCatalog("", []CatalogTable{{Key: "a"},
+		{Key: "b", Normalization: &on, UpdateType: "dv", AppendMode: &off, DedupKeys: []string{"x", "y"}, PrimaryKey: []string{"id"}}})
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -248,7 +251,7 @@ func TestRenderCatalogWrapsSelectedStreams(t *testing.T) {
 		}
 	}
 	cfg := &TestConfig{Driver: "a", Suite: "s", Namespace: "ns", TestWorkingDir: dir}
-	catalog, err := cfg.RenderCatalog("", CatalogTable{Key: "a"}, CatalogTable{Key: "b", PartitionRegex: "/{x,identity}", SyncMode: "incremental", CursorField: "id"})
+	catalog, err := cfg.RenderCatalog("", []CatalogTable{{Key: "a"}, {Key: "b", PartitionRegex: "/{x,identity}", SyncMode: "incremental", CursorField: "id"}})
 	if err != nil {
 		t.Fatal(err)
 	}

@@ -7,7 +7,6 @@ import (
 	"os"
 	"regexp"
 	"slices"
-	"strings"
 	"testing"
 
 	"github.com/datazip-inc/olake/tests/testutils"
@@ -85,13 +84,21 @@ func NewHandler(t *testing.T, cfg *testutils.TestConfig, tables map[string]*test
 	}
 	cfg.Tables = own
 	th := &TestHandler{TestConfig: cfg}
+	if err := th.validateTableKeys(); err != nil {
+		t.Fatalf("invalid tables for the %s suite: %s", cfg.Driver, err)
+	}
+	// The suite's working catalog, rendered once its tables are known: one stream for every table.
+	if _, err := th.RenderCatalog("", th.catalogTables(false)); err != nil {
+		t.Fatalf("failed to render the catalog of the %s suite: %s", cfg.Driver, err)
+	}
 	if err := th.validateTables(); err != nil {
 		t.Fatalf("invalid tables for the %s suite: %s", cfg.Driver, err)
 	}
 	return th
 }
 
-func (th *TestHandler) validateTables() error {
+// validateTableKeys fails when the handler has no table, a key spelled outside [a-z0-9_], or a nil table.
+func (th *TestHandler) validateTableKeys() error {
 	if len(th.Tables) == 0 {
 		return fmt.Errorf("a handler needs at least one table")
 	}
@@ -104,20 +111,24 @@ func (th *TestHandler) validateTables() error {
 			return fmt.Errorf("table %q is nil", key)
 		}
 	}
-	// The driver's table is the first table. Every table's stream is rendered from the same
-	// committed template (see RenderCatalog), so the source tables must share its schema.
-	// th.Driver is used as a table key here, not as the driver: it is the key of the suite's
-	// default (first) table, which the harness requires to be the driver's name.
-	if _, ok := th.Tables[th.Driver]; !ok {
-		return fmt.Errorf("the first table must be keyed by the driver name %q", th.Driver)
+	return nil
+}
+
+func (th *TestHandler) validateTables() error {
+	if err := th.validateTableKeys(); err != nil {
+		return err
 	}
+	// Every table's stream is rendered from the same committed template (see RenderCatalog), so
+	// the source tables must share its schema. Every table needs its stream in the catalog.
 	doc, err := th.Catalog().Read()
 	if err != nil {
 		return fmt.Errorf("failed to read the catalog %s: %w", th.Catalog(), err)
 	}
-	name := testutils.NormalizeStreamName(th.Driver, th.TableName(th.Driver))
-	if testutils.AvailableStreamEntry(doc, th.Namespace, name) == nil {
-		return fmt.Errorf("the first table needs a stream named %q in namespace %q of %s", name, th.Namespace, th.Catalog())
+	for _, spec := range th.tables() {
+		name := testutils.NormalizeStreamName(th.Driver, th.TableName(spec.Key))
+		if testutils.AvailableStreamEntry(doc, th.Namespace, name) == nil {
+			return fmt.Errorf("table %q needs a stream named %q in namespace %q of %s", spec.Key, name, th.Namespace, th.Catalog())
+		}
 	}
 	return nil
 }
@@ -141,18 +152,6 @@ func (th *TestHandler) tables() []testutils.TableSpec {
 		specs = append(specs, spec)
 	}
 	return specs
-}
-
-// dropIcebergTables drops the Iceberg table of every table the handler drives.
-func (th *TestHandler) dropIcebergTables(t *testing.T) {
-	t.Helper()
-	var names []string
-	for _, spec := range th.tables() {
-		name := th.TableName(spec.Key)
-		testutils.DropIcebergTable(t, name, th.DestinationDB)
-		names = append(names, name)
-	}
-	t.Logf("Dropped Iceberg tables: %s", strings.Join(names, ", "))
 }
 
 // catalogTables lists the handler's tables for a render. withSettings fills
@@ -196,7 +195,7 @@ func (th *TestHandler) resetTable(ctx context.Context, t *testing.T) {
 // leaves the others out.
 func (th *TestHandler) resetCatalog(t *testing.T) {
 	t.Helper()
-	_, err := th.RenderCatalog("", th.catalogTables(true)...)
+	_, err := th.RenderCatalog("", th.catalogTables(true))
 	require.NoError(t, err, "failed to render the catalog")
 	require.NoError(t, th.IsolateDestinationDB(), "failed to isolate the destination database in the catalog")
 	for _, spec := range th.tables() {
@@ -236,7 +235,16 @@ func (s *scenarioState) active() []testutils.TableSpec {
 	return specs
 }
 
-// runCase runs one case as a subtest and reports whether the scenario must stop: the sync failed,
+// activeTableNames are the source table names of the tables still being driven.
+func (s *scenarioState) activeTableNames() []string {
+	var names []string
+	for _, spec := range s.active() {
+		names = append(names, s.th.TableName(spec.Key))
+	}
+	return names
+}
+
+// runCase runs one csase as a subtest and reports whether the scenario must stop: the sync failed,
 // no table is left, or the case failed for a reason other than a table's verify (a later case
 // would build on state the failed one never wrote).
 func (s *scenarioState) runCase(t *testing.T, name string, fn func(t *testing.T)) (stop bool) {
@@ -366,6 +374,28 @@ type syncTestCase struct {
 	preSetup                 []func(*testutils.TestConfig) error // host-side actions executed before the sync
 	verifyNoDuplicates       bool                                // if true, assert COUNT(*) == COUNT(DISTINCT _olake_id) after sync
 	expectedRowCountByOpType int64                               // when > 0, assert COUNT(DISTINCT _olake_id) == this value (catches over-sync and under-sync)
+}
+
+// updateStreamsConfig runs updateStreamConfig on every table's stream. An incremental stream reads its own table's
+// cursor; any other mode clears cursor_field.
+func (th *TestHandler) updateStreamsConfig(syncMode string) error {
+	for _, spec := range th.tables() {
+		cursorField := testutils.Ternary(syncMode == "incremental", spec.CursorField, "").(string)
+		if err := updateStreamConfig(th.TestConfig, th.Namespace, th.TableName(spec.Key), syncMode, cursorField); err != nil {
+			return fmt.Errorf("failed to set sync mode %s on %s: %w", syncMode, th.TableName(spec.Key), err)
+		}
+	}
+	return nil
+}
+
+// deleteParquetFiles deletes the parquet data files of each of specs' tables from the destination.
+func (th *TestHandler) deleteParquetFiles(t *testing.T, specs []testutils.TableSpec) error {
+	for _, spec := range specs {
+		if err := testutils.DeleteParquetFiles(t, th.DestinationDB, th.TableName(spec.Key)); err != nil {
+			return fmt.Errorf("failed to delete parquet files of %s: %w", th.TableName(spec.Key), err)
+		}
+	}
+	return nil
 }
 
 // updateStreamConfig sets sync_mode and cursor_field for the stream identified by namespace+name:

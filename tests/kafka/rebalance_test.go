@@ -13,7 +13,6 @@ import (
 // still hold every message exactly once.
 func testRebalance(t *testing.T, cfg *integration.TestHandler) {
 	ctx := t.Context()
-	testTable := cfg.TableName(kafkaDefaultTableKey)
 
 	t.Run("Sync", func(t *testing.T) {
 		// 1. Query on test table
@@ -34,7 +33,7 @@ func testRebalance(t *testing.T, cfg *integration.TestHandler) {
 
 		// 3. Run the recovery test against the legacy Iceberg writer
 		recoverFn := func(ctx context.Context, t *testing.T) error {
-			return rebalanceRecovery(ctx, t, cfg, testTable)
+			return rebalanceRecovery(ctx, t, cfg, cfg.TableNames())
 		}
 		if err := cfg.IcebergWriter(ctx, t, false, recoverFn); err != nil {
 			t.Fatalf("Kafka rebalance test failed: %v", err)
@@ -48,10 +47,10 @@ func testRebalance(t *testing.T, cfg *integration.TestHandler) {
 
 // rebalanceRecovery syncs the bulk topic across a rebalance and asserts the destination holds each
 // message once: a consumer that resumes from the wrong offset shows up here as duplicates.
-func rebalanceRecovery(ctx context.Context, t *testing.T, cfg *integration.TestHandler, testTable string) error {
+func rebalanceRecovery(ctx context.Context, t *testing.T, cfg *integration.TestHandler, testTables []string) error {
 	t.Log("Starting Kafka rebalance recovery test")
 
-	testutils.DropIcebergTable(t, testTable, cfg.DestinationDB)
+	testutils.DropIcebergTables(t, testTables, cfg.DestinationDB)
 
 	rebalanceTestCases := []struct {
 		name      string
@@ -73,12 +72,12 @@ func rebalanceRecovery(ctx context.Context, t *testing.T, cfg *integration.TestH
 		})
 	}
 
-	integration.VerifyIcebergNoDuplicates(ctx, t, testTable, cfg.DestinationDB, "c", rebalanceBulkMessageCount)
+	integration.VerifyIcebergTablesNoDuplicates(ctx, t, testTables, cfg.DestinationDB, "c", rebalanceBulkMessageCount)
 
 	t.Log("Kafka rebalance recovery test completed successfully")
 
-	testutils.DropIcebergTable(t, testTable, cfg.DestinationDB)
-	t.Logf("Dropped Iceberg table: %s", testTable)
+	testutils.DropIcebergTables(t, testTables, cfg.DestinationDB)
+	t.Logf("Dropped Iceberg tables: %v", testTables)
 
 	return nil
 }

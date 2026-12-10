@@ -129,9 +129,7 @@ func (th *TestHandler) multiTableCDC(ctx context.Context, t *testing.T, updateTy
 			t.Logf("keeping %s multi-table CDC data (%s) is set", th.Driver, testutils.KeepTestDataEnvVar)
 			return
 		}
-		for _, table := range m.tables {
-			testutils.DropIcebergTable(t, table, th.DestinationDB)
-		}
+		testutils.DropIcebergTables(t, m.tables, th.DestinationDB)
 		m.dropSourceTables(context.WithoutCancel(ctx), t)
 	}()
 
@@ -265,8 +263,8 @@ func (m *multiTableRun) reset(ctx context.Context, t *testing.T) {
 		for id := 1; id <= multiTableSeedRows; id++ {
 			statements = append(statements, fmt.Sprintf("INSERT INTO %s (id, val) VALUES (%d, 'seed-%d')", table, id, id))
 		}
-		testutils.DropIcebergTable(t, table, th.DestinationDB)
 	}
+	testutils.DropIcebergTables(t, m.tables, th.DestinationDB)
 	m.source.Exec(ctx, t, th.TestConfig, statements...)
 
 	cdcColumns, err := m.olakeColumns()
@@ -290,7 +288,7 @@ func (m *multiTableRun) dropSourceTables(ctx context.Context, t *testing.T) {
 // narrow tables declare exactly what discover would.
 func (m *multiTableRun) olakeColumns() (map[string]interface{}, error) {
 	th := m.th
-	template, err := th.RenderCatalog("multi_table_template_", th.catalogTables(false)...)
+	template, err := th.RenderCatalog("multi_table_template_", th.catalogTables(false))
 	if err != nil {
 		return nil, err
 	}
@@ -298,22 +296,26 @@ func (m *multiTableRun) olakeColumns() (map[string]interface{}, error) {
 	if err != nil {
 		return nil, err
 	}
-	// th.Driver is used as a table key here, not as the driver: it is the key of the suite's
-	// default (first) table, which the harness requires to be the driver's name.
-	stream := testutils.AvailableStreamEntry(doc, th.Namespace, testutils.NormalizeStreamName(th.Driver, th.TableName(th.Driver)))
-	if stream == nil {
-		return nil, fmt.Errorf("stream %s not found in %s", th.TableName(th.Driver), template)
-	}
-	schema, _ := stream["type_schema"].(map[string]interface{})
-	properties, _ := schema["properties"].(map[string]interface{})
+	// Every stream of the driver carries the same olake columns, so each table's stream adds the same set.
 	columns := map[string]interface{}{}
-	for name, raw := range properties {
-		if property, ok := raw.(map[string]interface{}); ok && property["olake_column"] == true {
-			columns[name] = property
+	for _, spec := range th.tables() {
+		table := th.TableName(spec.Key)
+		stream := testutils.AvailableStreamEntry(doc, th.Namespace, testutils.NormalizeStreamName(th.Driver, table))
+		if stream == nil {
+			return nil, fmt.Errorf("stream %s not found in %s", table, template)
 		}
-	}
-	if len(columns) == 0 {
-		return nil, fmt.Errorf("no olake columns in stream %s of %s", th.TableName(th.Driver), template)
+		schema, _ := stream["type_schema"].(map[string]interface{})
+		properties, _ := schema["properties"].(map[string]interface{})
+		found := false
+		for name, raw := range properties {
+			if property, ok := raw.(map[string]interface{}); ok && property["olake_column"] == true {
+				columns[name] = property
+				found = true
+			}
+		}
+		if !found {
+			return nil, fmt.Errorf("no olake columns in stream %s of %s", table, template)
+		}
 	}
 	return columns, nil
 }

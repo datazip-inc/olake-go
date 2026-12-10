@@ -115,15 +115,34 @@ func (th *TestHandler) runIcebergSync(ctx context.Context, t *testing.T, step st
 	return nil
 }
 
-// prepareTableIndexSync resets source data and configures the catalog for CDC with the given table.
-func (th *TestHandler) prepareTableIndexSync(ctx context.Context, t *testing.T, testTable string) error {
+// prepareTableIndexSync resets source data and configures the catalog for CDC on every table.
+func (th *TestHandler) prepareTableIndexSync(ctx context.Context, t *testing.T) error {
 	t.Helper()
 	th.resetTable(ctx, t)
 
-	if err := updateStreamConfig(th.TestConfig, th.Namespace, testTable, "cdc", ""); err != nil {
+	if err := th.updateStreamsConfig("cdc"); err != nil {
 		return fmt.Errorf("failed setting stream mode: %w", err)
 	}
 	return nil
+}
+
+// setUpdateTypes sets update_type on every table's stream.
+func (th *TestHandler) setUpdateTypes(updateType string) error {
+	for _, spec := range th.tables() {
+		if err := setUpdateType(th.TestConfig, th.Namespace, th.TableName(spec.Key), updateType); err != nil {
+			return fmt.Errorf("failed setting delete type: %w", err)
+		}
+	}
+	return nil
+}
+
+// icebergTableNames returns every table's full Iceberg name, catalog.database.table.
+func (th *TestHandler) icebergTableNames() []string {
+	var names []string
+	for _, spec := range th.tables() {
+		names = append(names, fmt.Sprintf("%s.%s.%s", testutils.IcebergCatalog, th.DestinationDB, th.TableName(spec.Key)))
+	}
+	return names
 }
 
 // applyCDCUpdate runs evolve-schema (adds includedColumn) then update, matching the main CDC suite.
@@ -136,20 +155,15 @@ func (th *TestHandler) applyCDCUpdate(ctx context.Context, t *testing.T) {
 // testIcebergEqToPosConversion tests conversion of equality delete files to positional delete files
 // when the Iceberg table already contains equality deletes from a previous sync.
 func (th *TestHandler) testIcebergEqToPosConversion(ctx context.Context, t *testing.T) error {
-	// th.Driver is used as a table key here, not as the driver: it is the key of the suite's
-	// default (first) table, which the harness requires to be the driver's name.
-	testTable := th.TableName(th.Driver)
-	fullTableName := fmt.Sprintf("%s.%s.%s", testutils.IcebergCatalog, th.DestinationDB, testTable)
+	defer testutils.DropIcebergTables(t, th.TableNames(), th.DestinationDB)
 
-	defer testutils.DropIcebergTable(t, testTable, th.DestinationDB)
-
-	if err := th.prepareTableIndexSync(ctx, t, testTable); err != nil {
+	if err := th.prepareTableIndexSync(ctx, t); err != nil {
 		return err
 	}
 
 	// Step 1: full load + CDC update with equality deletes
-	if err := setUpdateType(th.TestConfig, th.Namespace, testTable, "eq"); err != nil {
-		return fmt.Errorf("failed setting delete type: %w", err)
+	if err := th.setUpdateTypes("eq"); err != nil {
+		return err
 	}
 	if err := th.runIcebergSync(ctx, t, "initial full load sync", false); err != nil {
 		return err
@@ -162,27 +176,32 @@ func (th *TestHandler) testIcebergEqToPosConversion(ctx context.Context, t *test
 	}
 
 	spark := getSparkSession(ctx, t)
-	require.Equal(t, int64(1), countDeleteFiles(ctx, t, spark, fullTableName, 2), "expected 1 equality delete file before conversion")
-	opTypesBefore := queryLiveOpTypes(ctx, t, spark, fullTableName)
-	require.Equal(t, seedRowCount, int64(len(opTypesBefore)), "live row count before conversion should match seed")
-	require.Equal(t, int64(1), countByOpType(ctx, t, spark, fullTableName, "u"), "expected 1 updated row before conversion")
+	opTypesBefore := map[string]map[string]string{} // full table name to its live rows' op types
+	for _, fullTableName := range th.icebergTableNames() {
+		require.Equal(t, int64(1), countDeleteFiles(ctx, t, spark, fullTableName, 2), "expected 1 equality delete file before conversion")
+		opTypesBefore[fullTableName] = queryLiveOpTypes(ctx, t, spark, fullTableName)
+		require.Equal(t, seedRowCount, int64(len(opTypesBefore[fullTableName])), "live row count before conversion should match seed")
+		require.Equal(t, int64(1), countByOpType(ctx, t, spark, fullTableName, "u"), "expected 1 updated row before conversion")
+	}
 
 	// Step 2: CDC insert with positional deletes (triggers eq -> pos conversion)
 	th.ExecuteQuery(ctx, t, th.TestConfig, "insert")
 
-	if err := setUpdateType(th.TestConfig, th.Namespace, testTable, "pos"); err != nil {
-		return fmt.Errorf("failed setting delete type: %w", err)
+	if err := th.setUpdateTypes("pos"); err != nil {
+		return err
 	}
 	if err := th.runIcebergSync(ctx, t, "cdc pos sync", true); err != nil {
 		return err
 	}
 
-	require.Equal(t, int64(0), countDeleteFiles(ctx, t, spark, fullTableName, 2), "expected 0 equality delete files after conversion")
-	require.Equal(t, int64(1), countDeleteFiles(ctx, t, spark, fullTableName, 1), "expected 1 positional delete file after conversion")
+	for _, fullTableName := range th.icebergTableNames() {
+		require.Equal(t, int64(0), countDeleteFiles(ctx, t, spark, fullTableName, 2), "expected 0 equality delete files after conversion")
+		require.Equal(t, int64(1), countDeleteFiles(ctx, t, spark, fullTableName, 1), "expected 1 positional delete file after conversion")
 
-	opTypesAfter := queryLiveOpTypes(ctx, t, spark, fullTableName)
-	for idStr, opBefore := range opTypesBefore {
-		require.Equal(t, opBefore, opTypesAfter[idStr], "optype mismatch for id %s after conversion", idStr)
+		opTypesAfter := queryLiveOpTypes(ctx, t, spark, fullTableName)
+		for idStr, opBefore := range opTypesBefore[fullTableName] {
+			require.Equal(t, opBefore, opTypesAfter[idStr], "optype mismatch for id %s after conversion", idStr)
+		}
 	}
 
 	return nil
@@ -190,19 +209,14 @@ func (th *TestHandler) testIcebergEqToPosConversion(ctx context.Context, t *test
 
 // testIcebergCleanTablePositionalWithPebbleIndex tests full load then positional CDC updates on a clean table.
 func (th *TestHandler) testIcebergCleanTablePositionalWithPebbleIndex(ctx context.Context, t *testing.T) error {
-	// th.Driver is used as a table key here, not as the driver: it is the key of the suite's
-	// default (first) table, which the harness requires to be the driver's name.
-	testTable := th.TableName(th.Driver)
-	fullTableName := fmt.Sprintf("%s.%s.%s", testutils.IcebergCatalog, th.DestinationDB, testTable)
+	defer testutils.DropIcebergTables(t, th.TableNames(), th.DestinationDB)
 
-	defer testutils.DropIcebergTable(t, testTable, th.DestinationDB)
-
-	if err := th.prepareTableIndexSync(ctx, t, testTable); err != nil {
+	if err := th.prepareTableIndexSync(ctx, t); err != nil {
 		return err
 	}
 
-	if err := setUpdateType(th.TestConfig, th.Namespace, testTable, "pos"); err != nil {
-		return fmt.Errorf("failed setting delete type: %w", err)
+	if err := th.setUpdateTypes("pos"); err != nil {
+		return err
 	}
 	if err := th.runIcebergSync(ctx, t, "initial full load", false); err != nil {
 		return err
@@ -216,10 +230,12 @@ func (th *TestHandler) testIcebergCleanTablePositionalWithPebbleIndex(ctx contex
 
 	spark := getSparkSession(ctx, t)
 
-	require.Equal(t, int64(1), countDeleteFiles(ctx, t, spark, fullTableName, 1), "expected positional delete file to exist")
-	require.Equal(t, seedRowCount, countLiveRecords(ctx, t, spark, fullTableName), "live record count should match seed")
-	require.Equal(t, int64(1), countByOpType(ctx, t, spark, fullTableName, "u"), "expected 1 updated row")
-	require.Equal(t, seedRowCount-1, countByOpType(ctx, t, spark, fullTableName, "r"), "expected remaining backfill rows")
+	for _, fullTableName := range th.icebergTableNames() {
+		require.Equal(t, int64(1), countDeleteFiles(ctx, t, spark, fullTableName, 1), "expected positional delete file to exist")
+		require.Equal(t, seedRowCount, countLiveRecords(ctx, t, spark, fullTableName), "live record count should match seed")
+		require.Equal(t, int64(1), countByOpType(ctx, t, spark, fullTableName, "u"), "expected 1 updated row")
+		require.Equal(t, seedRowCount-1, countByOpType(ctx, t, spark, fullTableName, "r"), "expected remaining backfill rows")
+	}
 
 	if _, err := os.Stat(th.tableIndexHostDir()); os.IsNotExist(err) {
 		return fmt.Errorf("expected pebble index directory to exist at %s", th.tableIndexHostDir())
@@ -230,19 +246,14 @@ func (th *TestHandler) testIcebergCleanTablePositionalWithPebbleIndex(ctx contex
 
 // testIcebergRebuildIndexFromScratch tests that a missing/corrupted stream index is rebuilt on the next pos sync.
 func (th *TestHandler) testIcebergRebuildIndexFromScratch(ctx context.Context, t *testing.T) error {
-	// th.Driver is used as a table key here, not as the driver: it is the key of the suite's
-	// default (first) table, which the harness requires to be the driver's name.
-	testTable := th.TableName(th.Driver)
-	fullTableName := fmt.Sprintf("%s.%s.%s", testutils.IcebergCatalog, th.DestinationDB, testTable)
+	defer testutils.DropIcebergTables(t, th.TableNames(), th.DestinationDB)
 
-	defer testutils.DropIcebergTable(t, testTable, th.DestinationDB)
-
-	if err := th.prepareTableIndexSync(ctx, t, testTable); err != nil {
+	if err := th.prepareTableIndexSync(ctx, t); err != nil {
 		return err
 	}
 
-	if err := setUpdateType(th.TestConfig, th.Namespace, testTable, "pos"); err != nil {
-		return fmt.Errorf("failed setting delete type: %w", err)
+	if err := th.setUpdateTypes("pos"); err != nil {
+		return err
 	}
 	if err := th.runIcebergSync(ctx, t, "initial full load", false); err != nil {
 		return err
@@ -260,9 +271,11 @@ func (th *TestHandler) testIcebergRebuildIndexFromScratch(ctx context.Context, t
 
 	spark := getSparkSession(ctx, t)
 
-	require.Equal(t, int64(1), countDeleteFiles(ctx, t, spark, fullTableName, 1), "expected positional delete file after index rebuild")
-	require.Equal(t, seedRowCount, countLiveRecords(ctx, t, spark, fullTableName), "live record count should match seed")
-	require.Equal(t, int64(1), countByOpType(ctx, t, spark, fullTableName, "u"), "expected 1 updated row after rebuild")
+	for _, fullTableName := range th.icebergTableNames() {
+		require.Equal(t, int64(1), countDeleteFiles(ctx, t, spark, fullTableName, 1), "expected positional delete file after index rebuild")
+		require.Equal(t, seedRowCount, countLiveRecords(ctx, t, spark, fullTableName), "live record count should match seed")
+		require.Equal(t, int64(1), countByOpType(ctx, t, spark, fullTableName, "u"), "expected 1 updated row after rebuild")
+	}
 
 	if _, err := os.Stat(th.tableIndexHostDir()); os.IsNotExist(err) {
 		return fmt.Errorf("pebble index should be rebuilt and present at %s", th.tableIndexHostDir())
@@ -275,9 +288,6 @@ func (th *TestHandler) testIcebergRebuildIndexFromScratch(ctx context.Context, t
 // update left out. TestDiscover checks what discover offers with the option on.
 func (th *TestHandler) TestUnchangedToastRecovery(t *testing.T) {
 	ctx := t.Context()
-	// th.Driver is used as a table key here, not as the driver: it is the key of the suite's
-	// default (first) table, which the harness requires to be the driver's name.
-	testTable := th.TableName(th.Driver)
 	require.NoError(t, EnablePreserveToastValues(th.TestConfig), "failed enabling preserve_toast_values")
 
 	toastValue := strings.Repeat("t", ToastValueLength)
@@ -291,22 +301,25 @@ func (th *TestHandler) TestUnchangedToastRecovery(t *testing.T) {
 
 	for _, tc := range testCases {
 		t.Run(tc.updateType, func(t *testing.T) {
-			require.NoError(t, th.prepareTableIndexSync(ctx, t, testTable))
-			require.NoError(t, setUpdateType(th.TestConfig, th.Namespace, testTable, tc.updateType))
-			defer testutils.DropIcebergTable(t, testTable, th.DestinationDB)
-			// DestinationDB is set once the catalog is rendered for this suite
-			fullTableName := fmt.Sprintf("%s.%s.%s", testutils.IcebergCatalog, th.DestinationDB, testTable)
+			require.NoError(t, th.prepareTableIndexSync(ctx, t))
+			require.NoError(t, th.setUpdateTypes(tc.updateType))
+			defer testutils.DropIcebergTables(t, th.TableNames(), th.DestinationDB)
 
 			scenario := th.newScenario()
-			expected := map[string]map[string]interface{}{th.Driver: {"col_toast": toastValue}}
+			expected := map[string]map[string]interface{}{}
+			for _, spec := range th.tables() {
+				expected[spec.Key] = map[string]interface{}{"col_toast": toastValue}
+			}
 			require.NoError(t, th.runSyncAndVerify(ctx, t, scenario, false, "iceberg", "", "r", expected, false))
 
 			// the update does not touch col_toast, so Postgres leaves it out of the change
 			th.ExecuteQuery(ctx, t, th.TestConfig, "evolve-schema")
 			require.NoError(t, th.runSyncAndVerify(ctx, t, scenario, true, "iceberg", "update", "u", expected, true))
 
-			require.Greaterf(t, countDeleteFilesByFormat(ctx, t, getSparkSession(ctx, t), fullTableName, 1, tc.deleteFormat), int64(0),
-				"expected a %s positional delete from the %s update", tc.deleteFormat, tc.updateType)
+			for _, fullTableName := range th.icebergTableNames() {
+				require.Greaterf(t, countDeleteFilesByFormat(ctx, t, getSparkSession(ctx, t), fullTableName, 1, tc.deleteFormat), int64(0),
+					"expected a %s positional delete from the %s update in %s", tc.deleteFormat, tc.updateType, fullTableName)
+			}
 		})
 	}
 
@@ -357,19 +370,15 @@ func (th *TestHandler) TestIcebergPosIncremental(t *testing.T) {
 // testIcebergPosIncrementalInsert full-loads the seed rows in pos mode, then syncs one inserted row incrementally.
 // Incremental reads emit "u" for every row, so the inserted row must land as "u", not be relabelled "c".
 func (th *TestHandler) testIcebergPosIncrementalInsert(ctx context.Context, t *testing.T) error {
-	// th.Driver is used as a table key here, not as the driver: it is the key of the suite's
-	// default (first) table, which the harness requires to be the driver's name.
-	testTable := th.TableName(th.Driver)
 	th.resetTable(ctx, t)
-	fullTableName := fmt.Sprintf("%s.%s.%s", testutils.IcebergCatalog, th.DestinationDB, testTable)
 
-	defer testutils.DropIcebergTable(t, testTable, th.DestinationDB)
+	defer testutils.DropIcebergTables(t, th.TableNames(), th.DestinationDB)
 
-	if err := updateStreamConfig(th.TestConfig, th.Namespace, testTable, "incremental", th.Tables[th.Driver].CursorField); err != nil {
+	if err := th.updateStreamsConfig("incremental"); err != nil {
 		return fmt.Errorf("failed setting stream mode: %w", err)
 	}
-	if err := setUpdateType(th.TestConfig, th.Namespace, testTable, "pos"); err != nil {
-		return fmt.Errorf("failed setting delete type: %w", err)
+	if err := th.setUpdateTypes("pos"); err != nil {
+		return err
 	}
 
 	if err := th.runIcebergSync(ctx, t, "full load", false); err != nil {
@@ -383,9 +392,11 @@ func (th *TestHandler) testIcebergPosIncrementalInsert(ctx context.Context, t *t
 
 	spark := getSparkSession(ctx, t)
 
-	require.Equal(t, seedRowCount+1, countLiveRecords(ctx, t, spark, fullTableName), "live rows after the incremental insert")
-	require.Equal(t, seedRowCount, countByOpType(ctx, t, spark, fullTableName, "r"), "full load rows")
-	require.Equal(t, int64(1), countByOpType(ctx, t, spark, fullTableName, "u"), "incremental insert must keep the op type the source emitted")
+	for _, fullTableName := range th.icebergTableNames() {
+		require.Equal(t, seedRowCount+1, countLiveRecords(ctx, t, spark, fullTableName), "live rows after the incremental insert")
+		require.Equal(t, seedRowCount, countByOpType(ctx, t, spark, fullTableName, "r"), "full load rows")
+		require.Equal(t, int64(1), countByOpType(ctx, t, spark, fullTableName, "u"), "incremental insert must keep the op type the source emitted")
+	}
 
 	return nil
 }

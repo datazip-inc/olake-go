@@ -60,17 +60,13 @@ func TestKafka2PCMultiTopicReaders(t *testing.T) {
 	require.NoError(t, cfg.Catalog().Edit(func(doc map[string]interface{}) error {
 		return selectTopics(doc, cfg.Namespace, cfg.TableName(kafkaDefaultTableKey), topics)
 	}), "failed to select the topics in the catalog")
-	for _, topic := range topics {
-		testutils.DropIcebergTable(t, topic, cfg.DestinationDB)
-	}
+	testutils.DropIcebergTables(t, topics, cfg.DestinationDB)
 	defer func() {
 		if testutils.KeepTestData() {
 			return
 		}
-		for _, topic := range topics {
-			testutils.DropIcebergTable(t, topic, cfg.DestinationDB)
-			deleteKafkaTopic(context.WithoutCancel(ctx), t, client, topic)
-		}
+		testutils.DropIcebergTables(t, topics, cfg.DestinationDB)
+		deleteKafkaTopics(context.WithoutCancel(ctx), t, client, topics)
 	}()
 
 	// produced[topic][partition] is how many messages that partition holds, its next offset

@@ -21,14 +21,11 @@ type Upsert struct {
 // RunUpsertIceberg seeds a Kafka upsert stream's topic with seedOp and runs steps as Arrow Iceberg sync+verify rounds.
 func (th *TestHandler) RunUpsertIceberg(t *testing.T, seedOp string, steps []Upsert) {
 	ctx := t.Context()
-	// th.Driver is used as a table key here, not as the driver: it is the key of the suite's
-	// default (first) table, which the harness requires to be the driver's name.
-	testTable := th.TableName(th.Driver)
 
 	if err := th.IsolateDestinationDB(); err != nil {
 		t.Fatalf("failed to isolate the destination database in the catalog: %s", err)
 	}
-	if err := setStreamUpsert(th.TestConfig, th.Namespace, testTable, th.DedupKeys); err != nil {
+	if err := setStreamsUpsert(th.TestConfig, th.Namespace, th.TableNames(), th.DedupKeys); err != nil {
 		t.Fatalf("failed to set stream upsert: %s", err)
 	}
 	if err := th.selectTablesWith(th.tables(), false); err != nil {
@@ -36,7 +33,7 @@ func (th *TestHandler) RunUpsertIceberg(t *testing.T, seedOp string, steps []Ups
 	}
 
 	if err := th.IcebergWriter(ctx, t, true, func(ctx context.Context, t *testing.T) error {
-		testutils.DropIcebergTable(t, testTable, th.DestinationDB)
+		testutils.DropIcebergTables(t, th.TableNames(), th.DestinationDB)
 		th.ExecuteQuery(ctx, t, th.TestConfig, "drop")
 		th.ExecuteQuery(ctx, t, th.TestConfig, "create")
 		th.ExecuteQuery(ctx, t, th.TestConfig, seedOp)
@@ -50,7 +47,7 @@ func (th *TestHandler) RunUpsertIceberg(t *testing.T, seedOp string, steps []Ups
 				return fmt.Errorf("%s: %w", tc.Name, err)
 			}
 		}
-		testutils.DropIcebergTable(t, testTable, th.DestinationDB)
+		testutils.DropIcebergTables(t, th.TableNames(), th.DestinationDB)
 		return nil
 	}); err != nil {
 		t.Fatalf("upsert iceberg: %v", err)
@@ -60,14 +57,11 @@ func (th *TestHandler) RunUpsertIceberg(t *testing.T, seedOp string, steps []Ups
 // RunUpsertIcebergExpectFail seeds the topic with seedOp and asserts the first Arrow Iceberg sync fails with wantErr.
 func (th *TestHandler) RunUpsertIcebergExpectFail(t *testing.T, seedOp, wantErr string) {
 	ctx := t.Context()
-	// th.Driver is used as a table key here, not as the driver: it is the key of the suite's
-	// default (first) table, which the harness requires to be the driver's name.
-	testTable := th.TableName(th.Driver)
 
 	if err := th.IsolateDestinationDB(); err != nil {
 		t.Fatalf("failed to isolate the destination database in the catalog: %s", err)
 	}
-	if err := setStreamUpsert(th.TestConfig, th.Namespace, testTable, th.DedupKeys); err != nil {
+	if err := setStreamsUpsert(th.TestConfig, th.Namespace, th.TableNames(), th.DedupKeys); err != nil {
 		t.Fatalf("failed to set stream upsert: %s", err)
 	}
 	if err := th.selectTablesWith(th.tables(), false); err != nil {
@@ -75,7 +69,7 @@ func (th *TestHandler) RunUpsertIcebergExpectFail(t *testing.T, seedOp, wantErr 
 	}
 
 	if err := th.IcebergWriter(ctx, t, true, func(ctx context.Context, t *testing.T) error {
-		testutils.DropIcebergTable(t, testTable, th.DestinationDB)
+		testutils.DropIcebergTables(t, th.TableNames(), th.DestinationDB)
 		th.ExecuteQuery(ctx, t, th.TestConfig, "drop")
 		th.ExecuteQuery(ctx, t, th.TestConfig, "create")
 		th.ExecuteQuery(ctx, t, th.TestConfig, seedOp)
@@ -88,6 +82,16 @@ func (th *TestHandler) RunUpsertIcebergExpectFail(t *testing.T, seedOp, wantErr 
 	} else if !strings.Contains(err.Error(), wantErr) {
 		t.Fatalf("expected %q, got: %v", wantErr, err)
 	}
+}
+
+// setStreamsUpsert runs setStreamUpsert on each named table and stops at the first error.
+func setStreamsUpsert(cfg *testutils.TestConfig, namespace string, tables []string, dedupKeys []string) error {
+	for _, table := range tables {
+		if err := setStreamUpsert(cfg, namespace, table, dedupKeys); err != nil {
+			return fmt.Errorf("failed to set upsert on %s: %w", table, err)
+		}
+	}
+	return nil
 }
 
 func setStreamUpsert(cfg *testutils.TestConfig, namespace, table string, dedupKeys []string) error {

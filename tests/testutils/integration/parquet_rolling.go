@@ -66,7 +66,7 @@ func (th *TestHandler) testParquetRolling(ctx context.Context, t *testing.T) err
 	th.ExecuteQuery(ctx, t, th.TestConfig, "clean")
 	th.ExecuteQuery(ctx, t, th.TestConfig, "rolling_seed")
 
-	for testTable := range th.Tables {
+	for _, testTable := range th.TableNames() {
 		if err := th.rollToMinIO(ctx, t, testTable); err != nil {
 			return err
 		}

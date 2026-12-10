@@ -55,19 +55,17 @@ func TestValidateTables(t *testing.T) {
 	}
 }
 
-// The first table must be keyed by the driver name and its stream must be in the catalog the suite
-// rendered.
-func TestValidateTablesNeedsTheFirstTable(t *testing.T) {
+// Every table needs its stream in the catalog, whatever its key.
+func TestValidateTablesNeedsEveryStream(t *testing.T) {
 	cfg := catalogWithStream(t, "test_table_olake_postgres_s")
-	cfg.Tables = map[string]*testutils.TableSpec{"events": {ExpectedData: rowOf("b")}}
-	th := &TestHandler{TestConfig: cfg}
-	err := th.validateTables()
-	if err == nil || !strings.Contains(err.Error(), `keyed by the driver name "postgres"`) {
-		t.Fatalf("error = %v, want one asking for the driver-named first table", err)
-	}
 	cfg.Tables = map[string]*testutils.TableSpec{"postgres": {ExpectedData: rowOf("a")}, "events": {ExpectedData: rowOf("b")}}
-	th = &TestHandler{TestConfig: cfg}
-	if err := th.validateTables(); err != nil {
+	err := (&TestHandler{TestConfig: cfg}).validateTables()
+	if err == nil || !strings.Contains(err.Error(), `table "events" needs a stream`) {
+		t.Fatalf("error = %v, want one naming the table without a stream", err)
+	}
+
+	cfg.Tables = map[string]*testutils.TableSpec{"postgres": {ExpectedData: rowOf("a")}}
+	if err := (&TestHandler{TestConfig: cfg}).validateTables(); err != nil {
 		t.Fatalf("unexpected error: %v", err)
 	}
 }
@@ -84,7 +82,7 @@ func TestRenderCatalogRendersEveryTable(t *testing.T) {
 	cfg := &testutils.TestConfig{Driver: "postgres", Suite: "s", Namespace: "ns", StreamsV1: true, TestWorkingDir: dir}
 	cfg.Tables = map[string]*testutils.TableSpec{"postgres": {ExpectedData: rowOf("a")}, "events": {ExpectedData: rowOf("b")}}
 	th := &TestHandler{TestConfig: cfg}
-	catalog, err := th.RenderCatalog("", th.catalogTables(false)...)
+	catalog, err := th.RenderCatalog("", th.catalogTables(false))
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -130,7 +128,7 @@ func TestRenderCatalogFillsPartitionRegex(t *testing.T) {
 		}
 		return testutils.SelectedStreamEntry(doc, "ns", "test_table_olake_"+table+"_s")["partition_regex"]
 	}
-	catalog, err := cfg.RenderCatalog("", th.catalogTables(true)...)
+	catalog, err := cfg.RenderCatalog("", th.catalogTables(true))
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -140,7 +138,7 @@ func TestRenderCatalogFillsPartitionRegex(t *testing.T) {
 	if got := regexOf(catalog, "events"); got != `/{b "q",identity}` {
 		t.Fatalf("events partition_regex = %v, want its own", got)
 	}
-	plain, err := th.RenderCatalog("plain_", th.catalogTables(false)...)
+	plain, err := th.RenderCatalog("plain_", th.catalogTables(false))
 	if err != nil {
 		t.Fatal(err)
 	}

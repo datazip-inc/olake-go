@@ -196,6 +196,14 @@ func VerifyIcebergSync(t *testing.T, tableName, icebergDB string, datatypeSchema
 	t.Logf("Verified partition spec: %v", actual)
 }
 
+// VerifyIcebergTablesNoDuplicates runs VerifyIcebergNoDuplicates on each named table of icebergDB.
+func VerifyIcebergTablesNoDuplicates(ctx context.Context, t *testing.T, tableNames []string, icebergDB, opSymbol string, expectedRowCountByOpType int64) {
+	t.Helper()
+	for _, tableName := range tableNames {
+		VerifyIcebergNoDuplicates(ctx, t, tableName, icebergDB, opSymbol, expectedRowCountByOpType)
+	}
+}
+
 // VerifyIcebergNoDuplicates asserts that no duplicate _olake_id values exist for the given
 // _op_type in the Iceberg table.
 func VerifyIcebergNoDuplicates(ctx context.Context, t *testing.T, tableName, icebergDB, opSymbol string, expectedRowCountByOpType int64) {

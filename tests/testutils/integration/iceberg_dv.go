@@ -130,9 +130,6 @@ func dvCatalogDoc(namespace, destinationDatabase, updateType string) map[string]
 func (th *TestHandler) prepareDVSync(ctx context.Context, t *testing.T, updateType string) error {
 	t.Helper()
 
-	// th.Driver is used as a table key here, not as the driver: it is the key of the suite's
-
-	// default (first) table, which the harness requires to be the driver's name.
 	th.ExecuteQuery(ctx, t, th.TestConfig, "dv-drop")
 	th.ExecuteQuery(ctx, t, th.TestConfig, "dv-create")
 	th.ExecuteQuery(ctx, t, th.TestConfig, "dv-seed")
@@ -322,8 +319,7 @@ func requireLiveRowsEqual(t *testing.T, want map[string]string, got dvTableState
 // very first sync (never 2, upgraded later), and every delete it produces should show up as a
 // Puffin file, never a Parquet one.
 func (th *TestHandler) testIcebergDVBackfillAndCore(ctx context.Context, t *testing.T, useArrow bool) error {
-	defer testutils.DropIcebergTable(t, DVUnpartTable, th.DestinationDB)
-	defer testutils.DropIcebergTable(t, DVPartTable, th.DestinationDB)
+	defer testutils.DropIcebergTables(t, []string{DVUnpartTable, DVPartTable}, th.DestinationDB)
 
 	if err := th.prepareDVSync(ctx, t, "dv"); err != nil {
 		return err
@@ -339,9 +335,6 @@ func (th *TestHandler) testIcebergDVBackfillAndCore(ctx context.Context, t *test
 		require.Zerof(t, state.posOrDVDeleteFiles, "%s: fresh backfill should have no deletes yet", table)
 	}
 
-	// th.Driver is used as a table key here, not as the driver: it is the key of the suite's
-
-	// default (first) table, which the harness requires to be the driver's name.
 	th.ExecuteQuery(ctx, t, th.TestConfig, "dv-unpart-update-id1")
 	th.ExecuteQuery(ctx, t, th.TestConfig, "dv-part-update-id1")
 	th.ExecuteQuery(ctx, t, th.TestConfig, "dv-unpart-delete-id5")
@@ -375,17 +368,13 @@ func (th *TestHandler) testIcebergDVBackfillAndCore(ctx context.Context, t *test
 // shared vector writer used for the whole commit handles more than one partition's data files
 // correctly, not just the one dv_unpart happens to have.
 func (th *TestHandler) testIcebergDVMergeAcrossSyncs(ctx context.Context, t *testing.T, useArrow bool) error {
-	defer testutils.DropIcebergTable(t, DVUnpartTable, th.DestinationDB)
-	defer testutils.DropIcebergTable(t, DVPartTable, th.DestinationDB)
+	defer testutils.DropIcebergTables(t, []string{DVUnpartTable, DVPartTable}, th.DestinationDB)
 
 	if err := th.prepareDVSync(ctx, t, "dv"); err != nil {
 		return err
 	}
 	th.dvSync(ctx, t, useArrow, false, "backfill")
 
-	// th.Driver is used as a table key here, not as the driver: it is the key of the suite's
-
-	// default (first) table, which the harness requires to be the driver's name.
 	th.ExecuteQuery(ctx, t, th.TestConfig, "dv-unpart-delete-id2")
 	th.ExecuteQuery(ctx, t, th.TestConfig, "dv-part-delete-id2")
 	th.dvSync(ctx, t, useArrow, true, "delete id=2")
@@ -426,17 +415,13 @@ func (th *TestHandler) testIcebergDVMergeAcrossSyncs(ctx context.Context, t *tes
 // must come out identical to what it was under eq - a migration that changes what a query
 // returns is a correctness bug regardless of which representation it lands on.
 func (th *TestHandler) testIcebergEqToDVMigration(ctx context.Context, t *testing.T, useArrow bool) error {
-	defer testutils.DropIcebergTable(t, DVUnpartTable, th.DestinationDB)
-	defer testutils.DropIcebergTable(t, DVPartTable, th.DestinationDB)
+	defer testutils.DropIcebergTables(t, []string{DVUnpartTable, DVPartTable}, th.DestinationDB)
 
 	if err := th.prepareDVSync(ctx, t, "eq"); err != nil {
 		return err
 	}
 	th.dvSync(ctx, t, useArrow, false, "eq backfill")
 
-	// th.Driver is used as a table key here, not as the driver: it is the key of the suite's
-
-	// default (first) table, which the harness requires to be the driver's name.
 	th.ExecuteQuery(ctx, t, th.TestConfig, "dv-unpart-update-id1")
 	th.ExecuteQuery(ctx, t, th.TestConfig, "dv-part-update-id1")
 	th.ExecuteQuery(ctx, t, th.TestConfig, "dv-unpart-delete-id5")

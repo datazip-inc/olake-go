@@ -566,6 +566,14 @@ func deleteKafkaTopic(ctx context.Context, t *testing.T, client *kgo.Client, top
 	ensureTopicDeletion(ctx, t, client, topic)
 }
 
+// deleteKafkaTopics runs deleteKafkaTopic on each named topic.
+func deleteKafkaTopics(ctx context.Context, t *testing.T, client *kgo.Client, topics []string) {
+	t.Helper()
+	for _, topic := range topics {
+		deleteKafkaTopic(ctx, t, client, topic)
+	}
+}
+
 // deleteAllKafkaTopics deletes every topic kafka discover would enumerate. Kafka has no delete-all,
 // but DeleteTopics takes the whole set at once. kadm.ListTopics already hides kafka's own internal
 // topics; _schemas is the schema registry's own and the driver skips it too (InternalKafkaTopics).

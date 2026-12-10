@@ -252,7 +252,7 @@ func (th *TestHandler) IcebergFullLoadAndCDC(
 		return nil
 	}
 	// Drop the Iceberg table after all tests are finished
-	th.dropIcebergTables(t)
+	testutils.DropIcebergTables(t, th.TableNames(), th.DestinationDB)
 
 	return nil
 }
@@ -265,10 +265,8 @@ func (th *TestHandler) ParquetFullLoadAndCDC(
 	t.Log("Starting Parquet Full load + CDC tests")
 
 	th.resetTable(ctx, t)
-	for _, spec := range th.tables() {
-		if err := testutils.DeleteParquetTable(t, th.DestinationDB, th.TableName(spec.Key)); err != nil {
-			return fmt.Errorf("failed to reset parquet table: %s", err)
-		}
+	if err := testutils.DeleteParquetTables(t, th.DestinationDB, th.TableNames()); err != nil {
+		return err
 	}
 
 	dbTestCases := []syncTestCase{
@@ -364,10 +362,8 @@ func (th *TestHandler) ParquetFullLoadAndCDC(
 				}
 			}
 
-			for _, spec := range scenario.active() {
-				if err := testutils.DeleteParquetFiles(t, th.DestinationDB, th.TableName(spec.Key)); err != nil {
-					t.Fatalf("Failed to delete parquet files before %s: %v", tc.name, err)
-				}
+			if err := th.deleteParquetFiles(t, scenario.active()); err != nil {
+				t.Fatalf("Failed to delete parquet files before %s: %v", tc.name, err)
 			}
 
 			if err := th.runSyncAndVerify(
@@ -403,10 +399,8 @@ func (th *TestHandler) IcebergFullLoadAndIncremental(
 	th.resetTable(ctx, t)
 
 	// Patch the catalog: set sync_mode = incremental, cursor_field = "id"
-	for _, spec := range th.tables() {
-		if err := updateStreamConfig(th.TestConfig, th.Namespace, th.TableName(spec.Key), "incremental", spec.CursorField); err != nil {
-			return fmt.Errorf("failed to patch the catalog for incremental: %s", err)
-		}
+	if err := th.updateStreamsConfig("incremental"); err != nil {
+		return fmt.Errorf("failed to patch the catalog for incremental: %s", err)
 	}
 
 	// Test cases for incremental sync
@@ -447,7 +441,7 @@ func (th *TestHandler) IcebergFullLoadAndIncremental(
 			}
 
 			// drop iceberg table before sync
-			th.dropIcebergTables(t)
+			testutils.DropIcebergTables(t, th.TableNames(), th.DestinationDB)
 
 			if err := th.runSyncAndVerify(
 				ctx,
@@ -473,7 +467,7 @@ func (th *TestHandler) IcebergFullLoadAndIncremental(
 		t.Logf("keeping %s source data (%s) is set", th.Driver, testutils.KeepTestDataEnvVar)
 		return nil
 	}
-	th.dropIcebergTables(t)
+	testutils.DropIcebergTables(t, th.TableNames(), th.DestinationDB)
 
 	return nil
 }
@@ -486,17 +480,13 @@ func (th *TestHandler) ParquetFullLoadAndIncremental(
 	t.Log("Starting Parquet Full load + Incremental tests")
 
 	th.resetTable(ctx, t)
-	for _, spec := range th.tables() {
-		if err := testutils.DeleteParquetTable(t, th.DestinationDB, th.TableName(spec.Key)); err != nil {
-			return fmt.Errorf("failed to reset parquet table: %s", err)
-		}
+	if err := testutils.DeleteParquetTables(t, th.DestinationDB, th.TableNames()); err != nil {
+		return err
 	}
 
 	// Patch the catalog: set sync_mode = incremental, cursor_field = "id"
-	for _, spec := range th.tables() {
-		if err := updateStreamConfig(th.TestConfig, th.Namespace, th.TableName(spec.Key), "incremental", spec.CursorField); err != nil {
-			return fmt.Errorf("failed to patch the catalog for incremental: %s", err)
-		}
+	if err := th.updateStreamsConfig("incremental"); err != nil {
+		return fmt.Errorf("failed to patch the catalog for incremental: %s", err)
 	}
 
 	// Test cases for incremental sync
@@ -536,10 +526,8 @@ func (th *TestHandler) ParquetFullLoadAndIncremental(
 				}
 			}
 
-			for _, spec := range scenario.active() {
-				if err := testutils.DeleteParquetFiles(t, th.DestinationDB, th.TableName(spec.Key)); err != nil {
-					t.Fatalf("Failed to delete parquet files before %s: %v", tc.name, err)
-				}
+			if err := th.deleteParquetFiles(t, scenario.active()); err != nil {
+				t.Fatalf("Failed to delete parquet files before %s: %v", tc.name, err)
 			}
 
 			if err := th.runSyncAndVerify(

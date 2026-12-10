@@ -38,10 +38,8 @@ type TableSpec struct {
 	// and underscores. The integration handler's tables() fills it from the key of the Tables map
 	// on every spec it returns; the entry stored in Tables keeps the zero value. Do not set it.
 	//
-	// The default (first) table is keyed by the driver's name, so shared harness code that means that
-	// table writes cfg.Driver (or th.Driver) where a table key goes, for example cfg.Tables[cfg.Driver]
-	// or cfg.TableName(cfg.Driver). There it is a table key, not the driver. Driver tests use their
-	// <driver>DefaultTableKey constant instead.
+	// Shared harness code never names a table by key: it runs on every table in Tables. Driver tests
+	// that mean their default table use their <driver>DefaultTableKey constant.
 	Key                              string
 	ExpectedData                     map[string]interface{}
 	ExpectedUpdatedData              map[string]interface{}
@@ -107,8 +105,8 @@ type TestConfig struct {
 	// rather than per test.
 	Namespace    string
 	ExecuteQuery ExecuteQueryFn `json:"-"`
-	// Tables are the tables the suite drives, keyed by table key; the default (first) table is keyed by
-	// the driver's name. A table operation of ExecuteQuery runs on all of them, in key order. Every suite
+	// Tables are the tables the suite drives, keyed by table key. A table operation of ExecuteQuery runs
+	// on all of them, in key order. Every suite
 	// sets them: integration.NewHandler, the compatibility suite for each side, and the driver tests for
 	// memory, performance and their own suites.
 	Tables map[string]*TableSpec `json:"-"`
@@ -273,6 +271,25 @@ func (c *TestConfig) TableName(tableKey string) string {
 	return Combine("test_table_olake", tableKey, c.Suite)
 }
 
+// CatalogTables returns a CatalogTable for every table in Tables, in key order, holding only its key:
+// rendered with them, the catalog takes the template's defaults.
+func (c *TestConfig) CatalogTables() []CatalogTable {
+	tables := make([]CatalogTable, 0, len(c.Tables))
+	for _, key := range slices.Sorted(maps.Keys(c.Tables)) {
+		tables = append(tables, CatalogTable{Key: key})
+	}
+	return tables
+}
+
+// TableNames returns the source table name of every table in Tables, in key order.
+func (c *TestConfig) TableNames() []string {
+	names := make([]string, 0, len(c.Tables))
+	for _, key := range slices.Sorted(maps.Keys(c.Tables)) {
+		names = append(names, c.TableName(key))
+	}
+	return names
+}
+
 // PartitionColumns are the source columns the stream's partition regex names: the first token of
 // each "{column,transform}" group.
 func (s StreamSettings) PartitionColumns() []string {
@@ -344,7 +361,8 @@ func (c *TestConfig) setupWorkingDir(t *testing.T) (err error) {
 }
 
 // isolateSuiteConfigs derives every config the driver container reads from its committed base, so the base
-// files stay untouched, and retargets the copies at the names this suite owns.
+// files stay untouched, and retargets the copies at the names this suite owns. The catalog is not one of
+// them: it needs the suite's tables, so integration.NewHandler renders it once they are known.
 func (c *TestConfig) isolateSuiteConfigs() error {
 	enableArrowWrites := func(destinationConf map[string]interface{}) error {
 		writer, ok := destinationConf["writer"].(map[string]interface{})
@@ -365,11 +383,6 @@ func (c *TestConfig) isolateSuiteConfigs() error {
 		return fmt.Errorf("failed to isolate the source config of driver %q for suite %q: %s", c.Driver, c.Suite, err)
 	}
 
-	if _, err := c.RenderCatalog(""); err != nil {
-		// c.Driver is used as a table key here, not as the driver: it is the key of the suite's
-		// default (first) table, which the harness requires to be the driver's name.
-		return fmt.Errorf("failed to retarget the catalog of driver %q at suite %q table %s: %s", c.Driver, c.Suite, c.TableName(c.Driver), err)
-	}
 	return nil
 }
 
@@ -388,7 +401,8 @@ func (c *TestConfig) getOrRenderConfig(template, configPath string) error {
 
 // RenderConfig expands the placeholders of the committed template and writes the result to outputFile
 func (c *TestConfig) RenderConfig(template, outputFile string) error {
-	expanded, err := c.renderTemplate(template, CatalogTable{Key: c.Driver})
+	// No table: a config template names no table, so ${table} has nothing to render.
+	expanded, err := c.renderTemplate(template, CatalogTable{})
 	if err != nil {
 		return err
 	}

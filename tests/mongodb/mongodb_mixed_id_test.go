@@ -14,12 +14,12 @@ import (
 	"go.mongodb.org/mongo-driver/mongo"
 )
 
-// mixedIDDestination is one destination the mixed _id suite syncs to, with how to empty its table
-// and how Spark reads it.
+// mixedIDDestination is one destination the mixed _id suite syncs to, with how to empty its tables
+// and how Spark reads one.
 type mixedIDDestination struct {
 	name   string
 	config string
-	reset  func(t *testing.T, db, table string) error
+	reset  func(t *testing.T, db string, tables []string) error
 	// source returns what a Spark query reads the table from: a view over the parquet files, or the iceberg table
 	source func(ctx context.Context, t *testing.T, db, table string) (string, error)
 }
@@ -29,7 +29,7 @@ var mixedIDDestinations = []mixedIDDestination{
 	{
 		name:   "parquet",
 		config: "parquet_s3_destination.json",
-		reset:  testutils.DeleteParquetTable,
+		reset:  testutils.DeleteParquetTables,
 		source: func(ctx context.Context, t *testing.T, db, table string) (string, error) {
 			spark, err := testutils.SparkSession(ctx, t)
 			if err != nil {
@@ -42,8 +42,8 @@ var mixedIDDestinations = []mixedIDDestination{
 	{
 		name:   "iceberg",
 		config: "iceberg_s3_destination.json",
-		reset: func(t *testing.T, db, table string) error {
-			testutils.DropIcebergTable(t, table, db)
+		reset: func(t *testing.T, db string, tables []string) error {
+			testutils.DropIcebergTables(t, tables, db)
 			return nil
 		},
 		source: func(ctx context.Context, t *testing.T, db, table string) (string, error) {
@@ -143,13 +143,13 @@ func TestMongodbMixedIDSync(t *testing.T) {
 		}
 		cfg.ExecuteQuery(context.WithoutCancel(ctx), t, cfg, "drop")
 		for _, dest := range mixedIDDestinations {
-			if err := dest.reset(t, cfg.DestinationDB, table); err != nil {
+			if err := dest.reset(t, cfg.DestinationDB, cfg.TableNames()); err != nil {
 				t.Logf("cleanup: failed to reset the %s table: %v", dest.name, err)
 			}
 		}
 	}()
 
-	_, err := cfg.RenderCatalog("")
+	_, err := cfg.RenderCatalog("", cfg.CatalogTables())
 	require.NoError(t, err, "failed to render the catalog")
 	require.NoError(t, cfg.IsolateDestinationDB(), "failed to isolate the destination database")
 	require.NoError(t, testutils.UpdateSelectedStreams(cfg, cfg.Namespace, []testutils.StreamSelection{{Name: table}}), "failed to select the stream")
@@ -204,7 +204,7 @@ func TestMongodbMixedIDSync(t *testing.T) {
 					cfg.ExecuteQuery(ctx, t, cfg, tc.seed.seedOp)
 					docs := tc.seed.docs()
 
-					require.NoError(t, dest.reset(t, cfg.DestinationDB, table), "failed to reset the %s table", dest.name)
+					require.NoError(t, dest.reset(t, cfg.DestinationDB, cfg.TableNames()), "failed to reset the %s table", dest.name)
 					require.NoError(t, testutils.RunSync(ctx, t, cfg, dest.config, false), "fresh sync failed")
 					verifyMixedIDRows(ctx, t, dest, cfg.DestinationDB, table, docs)
 					if tc.chunks == nil {
@@ -213,7 +213,7 @@ func TestMongodbMixedIDSync(t *testing.T) {
 
 					// the fresh sync left a state with its resume token and no chunks left to read
 					require.NoError(t, setStateChunks(cfg.GetFilePath("state.json"), table, tc.chunks), "failed to write chunks into the state")
-					require.NoError(t, dest.reset(t, cfg.DestinationDB, table), "failed to reset the %s table", dest.name)
+					require.NoError(t, dest.reset(t, cfg.DestinationDB, cfg.TableNames()), "failed to reset the %s table", dest.name)
 					require.NoError(t, testutils.RunSync(ctx, t, cfg, dest.config, true), "resumed sync failed")
 					verifyMixedIDRows(ctx, t, dest, cfg.DestinationDB, table, docs)
 				})

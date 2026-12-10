@@ -77,15 +77,11 @@ func (th *TestHandler) Iceberg2PCCDCRecovery(
 	t *testing.T,
 ) error {
 	t.Log("Starting Iceberg 2PC CDC Recovery tests")
-	// th.Driver is used as a table key here, not as the driver: it is the key of the suite's
-	// default (first) table, which the harness requires to be the driver's name.
-	testTable := th.TableName(th.Driver)
-
 	th.resetTable(ctx, t)
 
 	// Drop the Iceberg table before the first sync, so stale rows and the olake_2pc table property
 	// left by a previous run can't leak into this run's recovery timeline.
-	testutils.DropIcebergTable(t, testTable, th.DestinationDB)
+	testutils.DropIcebergTables(t, th.TableNames(), th.DestinationDB)
 
 	twoPCCDCTestCases := []syncTestCase{
 		{
@@ -152,7 +148,7 @@ func (th *TestHandler) Iceberg2PCCDCRecovery(
 			}
 
 			if tc.verifyNoDuplicates {
-				VerifyIcebergNoDuplicates(ctx, t, testTable, th.DestinationDB, tc.opSymbol, tc.expectedRowCountByOpType)
+				VerifyIcebergTablesNoDuplicates(ctx, t, scenario.activeTableNames(), th.DestinationDB, tc.opSymbol, tc.expectedRowCountByOpType)
 			}
 		}); !passed {
 			t.Logf("stopping this scenario after %q failed; the remaining cases depend on the state it did not write", tc.name)
@@ -161,8 +157,8 @@ func (th *TestHandler) Iceberg2PCCDCRecovery(
 	}
 
 	t.Log("Iceberg 2PC CDC Recovery tests completed successfully")
-	testutils.DropIcebergTable(t, testTable, th.DestinationDB)
-	t.Logf("Dropped Iceberg table after 2PC CDC tests: %s", testTable)
+	testutils.DropIcebergTables(t, th.TableNames(), th.DestinationDB)
+	t.Logf("Dropped Iceberg table after 2PC CDC tests: %s", th.TableNames())
 	return nil
 }
 
@@ -177,18 +173,14 @@ func (th *TestHandler) Iceberg2PCIncrementalRecovery(
 	t *testing.T,
 ) error {
 	t.Log("Starting Iceberg 2PC Incremental Recovery tests")
-	// th.Driver is used as a table key here, not as the driver: it is the key of the suite's
-	// default (first) table, which the harness requires to be the driver's name.
-	testTable := th.TableName(th.Driver)
-
 	th.resetTable(ctx, t)
 
 	// Drop the Iceberg table before the first sync, so stale rows and the olake_2pc table
 	// property left by a previous run can't leak into this run's recovery timeline.
-	testutils.DropIcebergTable(t, testTable, th.DestinationDB)
+	testutils.DropIcebergTables(t, th.TableNames(), th.DestinationDB)
 
 	// Patch the catalog: set sync_mode = incremental, cursor_field
-	if err := updateStreamConfig(th.TestConfig, th.Namespace, testTable, "incremental", th.Tables[th.Driver].CursorField); err != nil {
+	if err := th.updateStreamsConfig("incremental"); err != nil {
 		return fmt.Errorf("failed to patch the catalog for incremental: %s", err)
 	}
 
@@ -258,7 +250,7 @@ func (th *TestHandler) Iceberg2PCIncrementalRecovery(
 			}
 
 			if tc.verifyNoDuplicates {
-				VerifyIcebergNoDuplicates(ctx, t, testTable, th.DestinationDB, tc.opSymbol, tc.expectedRowCountByOpType)
+				VerifyIcebergTablesNoDuplicates(ctx, t, scenario.activeTableNames(), th.DestinationDB, tc.opSymbol, tc.expectedRowCountByOpType)
 			}
 		}); !passed {
 			t.Logf("stopping this scenario after %q failed; the remaining cases depend on the state it did not write", tc.name)
@@ -267,7 +259,7 @@ func (th *TestHandler) Iceberg2PCIncrementalRecovery(
 	}
 
 	t.Log("Iceberg 2PC Incremental Recovery tests completed successfully")
-	testutils.DropIcebergTable(t, testTable, th.DestinationDB)
-	t.Logf("Dropped Iceberg table after 2PC Incremental tests: %s", testTable)
+	testutils.DropIcebergTables(t, th.TableNames(), th.DestinationDB)
+	t.Logf("Dropped Iceberg table after 2PC Incremental tests: %s", th.TableNames())
 	return nil
 }

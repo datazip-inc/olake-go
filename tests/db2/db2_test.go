@@ -10,10 +10,9 @@ import (
 	"github.com/datazip-inc/olake/tests/testutils/require"
 )
 
-// db2DefaultTableKey is the key of the db2 suite's default (first) table: its entry in
-// cfg.Tables and the tableKey every ExecuteQuery call names. It is a table key, not the driver
-// name; the harness requires the first table to be keyed by the driver's name, which is why the
-// value matches it.
+// db2DefaultTableKey is the key of the db2 suite's default table: its entry in cfg.Tables and the
+// tableKey every ExecuteQuery call names. It is a table key, not the driver name, even though the
+// value is the same.
 const db2DefaultTableKey = "db2"
 
 // db2TestConfig builds the config every db2 suite shares: the source, the namespace and the stream settings.
