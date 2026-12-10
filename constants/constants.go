@@ -125,14 +125,15 @@ var (
 type DriverType string
 
 const (
-	MongoDB  DriverType = "mongodb"
-	Postgres DriverType = "postgres"
-	MySQL    DriverType = "mysql"
-	Oracle   DriverType = "oracle"
-	DB2      DriverType = "db2"
-	S3       DriverType = "s3"
-	Kafka    DriverType = "kafka"
-	MSSQL    DriverType = "mssql"
+	MongoDB    DriverType = "mongodb"
+	Postgres   DriverType = "postgres"
+	MySQL      DriverType = "mysql"
+	Oracle     DriverType = "oracle"
+	DB2        DriverType = "db2"
+	ClickHouse DriverType = "clickhouse"
+	S3         DriverType = "s3"
+	Kafka      DriverType = "kafka"
+	MSSQL      DriverType = "mssql"
 )
 
 // Drivers where filters are applied in memory after full refresh data is read.
@@ -145,7 +146,7 @@ var CDCKeepDeletesThroughFilterDrivers = []DriverType{Kafka}
 // DefaultAppendModeDrivers are drivers whose discovered streams default to append-only sync.
 var DefaultAppendModeDrivers = []DriverType{S3, Kafka}
 
-var RelationalDrivers = []DriverType{Postgres, MySQL, Oracle, DB2, MSSQL}
+var RelationalDrivers = []DriverType{Postgres, MySQL, Oracle, DB2, MSSQL, ClickHouse}
 
 var ParallelCDCDrivers = []DriverType{MongoDB, MSSQL}
 var ErrNonRetryable = fmt.Errorf("failed with non retryable error")

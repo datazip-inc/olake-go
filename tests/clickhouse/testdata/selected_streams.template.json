@@ -1,0 +1,12 @@
+{
+  "selected_streams": {
+    "olake_integration": [
+      {
+        "stream_name": "test_table_olake_${suite}",
+        "cursor_field": "age",
+        "partition_regex": "",
+        "sync_mode": "incremental"
+      }
+    ]
+  }
+}

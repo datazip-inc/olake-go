@@ -1,0 +1,12 @@
+{
+  "host": "host.docker.internal",
+  "port": 19000,
+ "database": "olake_integration",
+  "username": "olake",
+  "password": "olake_test",
+  "max_threads": 3,
+  "retry_count": 3,
+  "ssl": {
+    "mode": "disable"
+  }
+}

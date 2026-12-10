@@ -15,25 +15,26 @@ package constants
 type DriverType string
 
 const (
-	MongoDB  DriverType = "mongodb"
-	Postgres DriverType = "postgres"
-	MySQL    DriverType = "mysql"
-	Oracle   DriverType = "oracle"
-	DB2      DriverType = "db2"
-	S3       DriverType = "s3"
-	Kafka    DriverType = "kafka"
-	MSSQL    DriverType = "mssql"
+	MongoDB    DriverType = "mongodb"
+	Postgres   DriverType = "postgres"
+	MySQL      DriverType = "mysql"
+	Oracle     DriverType = "oracle"
+	DB2        DriverType = "db2"
+	ClickHouse DriverType = "clickhouse"
+	S3         DriverType = "s3"
+	Kafka      DriverType = "kafka"
+	MSSQL      DriverType = "mssql"
 )
 
 // Drivers lists every driver the suites cover
-var Drivers = []DriverType{MongoDB, Postgres, MySQL, Oracle, DB2, S3, Kafka, MSSQL}
+var Drivers = []DriverType{MongoDB, Postgres, MySQL, Oracle, DB2, S3, Kafka, MSSQL, ClickHouse}
 
 // CdcTimestamp is the column name olake writes the CDC event timestamp into.
 const CdcTimestamp = "_cdc_timestamp"
 
 // SkipCDCDrivers are drivers that do not run a CDC-based sync. Unlike the identifiers above this is
 // test-side policy, not an olake contract -- it decides which suites skip their CDC subtests.
-var SkipCDCDrivers = []DriverType{Oracle, DB2, S3}
+var SkipCDCDrivers = []DriverType{Oracle, DB2, S3, ClickHouse}
 
 // UppercaseStreamDrivers are drivers whose sources name objects in uppercase, so discover writes
 // uppercase stream names and a test patching streams.json by name must match that casing.
