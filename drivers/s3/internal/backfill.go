@@ -7,9 +7,9 @@ import (
 	"io"
 
 	"github.com/datazip-inc/olake/constants"
-	"github.com/datazip-inc/olake/destination"
 	"github.com/datazip-inc/olake/drivers/abstract"
 	"github.com/datazip-inc/olake/drivers/s3/internal/pkg/parser"
+	"github.com/datazip-inc/olake/pipeline"
 	"github.com/datazip-inc/olake/pkg/objstorage"
 	"github.com/datazip-inc/olake/types"
 	"github.com/datazip-inc/olake/utils/errs"
@@ -24,7 +24,7 @@ import (
 // GetOrSplitChunks returns chunks for parallel processing of files
 // Groups multiple small files into ~2GB chunks to reduce state size
 // Large files (>2GB) are kept as individual chunks
-func (s *S3) GetOrSplitChunks(_ context.Context, pool *destination.WriterPool, stream types.StreamInterface) (*types.Set[types.Chunk], error) {
+func (s *S3) GetOrSplitChunks(_ context.Context, pool *pipeline.Pool, stream types.StreamInterface) (*types.Set[types.Chunk], error) {
 	streamName := stream.Name()
 	files, exists := s.discoveredFiles[streamName]
 

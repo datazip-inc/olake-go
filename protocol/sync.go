@@ -8,7 +8,7 @@ import (
 	"time"
 
 	"github.com/datazip-inc/olake/constants"
-	"github.com/datazip-inc/olake/destination"
+	"github.com/datazip-inc/olake/pipeline"
 	"github.com/datazip-inc/olake/types"
 	"github.com/datazip-inc/olake/utils"
 	"github.com/datazip-inc/olake/utils/errs"
@@ -129,7 +129,8 @@ var syncCmd = &cobra.Command{
 				return fmt.Errorf("error clearing state for full refresh streams: %w", err)
 			}
 
-			if cerr := destination.DropStreams(cmd.Context(), destinationConfig, dropStreams); cerr != nil {
+			// before NewPool: it opens every table, and a drop after it would remove tables it holds open
+			if cerr := pipeline.DropStreams(cmd.Context(), destinationConfig, dropStreams); cerr != nil {
 				return fmt.Errorf("failed to clear destination: %w", cerr)
 			}
 		}
@@ -138,7 +139,7 @@ var syncCmd = &cobra.Command{
 		// (e.g. the Iceberg shared JVM) and validates the connection. pool.Close
 		// tears them down on exit (normal return or signal-canceled context).
 		stopInit := logger.TrackTiming("sync", "writer pool init")
-		pool, err := destination.NewWriterPool(cmd.Context(), destinationConfig, selectedStreamsMetadata.SelectedStreams, batchSize)
+		pool, err := pipeline.NewPool(cmd.Context(), destinationConfig, selectedStreamsMetadata.SelectedStreams, batchSize)
 		stopInit()
 		if err != nil {
 			return err
@@ -146,7 +147,10 @@ var syncCmd = &cobra.Command{
 		defer func() {
 			// Commits land here, not in Read, so this is where a destination's flush cost shows.
 			defer logger.TrackTiming("sync", "pool shutdown")()
-			pool.Shutdown(context.Background())
+			// every unit has committed or aborted by now, so a failed shutdown is logged, not returned
+			if cerr := pool.Close(context.Background()); cerr != nil {
+				logger.Errorf("failed to close destination: %s", cerr)
+			}
 		}()
 
 		// start monitoring stats
@@ -183,7 +187,7 @@ var syncCmd = &cobra.Command{
 
 		state.LogWithLock()
 		// ReadCount/RecordsFiltered are rolled back per-thread on failed or retried
-		// chunks (see WriterThread.Close), so this reflects committed rows only.
+		// chunks (see pipeline.Thread.Close), so this reflects committed rows only.
 		stats := pool.GetStats()
 		readRecordsCount := max(int64(0), stats.ReadCount.Load()-stats.RecordsFiltered.Load())
 		bytesRead := stats.BytesRead.Load()

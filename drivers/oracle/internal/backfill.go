@@ -9,8 +9,8 @@ import (
 	"time"
 
 	"github.com/datazip-inc/olake/constants"
-	"github.com/datazip-inc/olake/destination"
 	"github.com/datazip-inc/olake/drivers/abstract"
+	"github.com/datazip-inc/olake/pipeline"
 	"github.com/datazip-inc/olake/pkg/jdbc"
 	"github.com/datazip-inc/olake/types"
 	"github.com/datazip-inc/olake/utils"
@@ -59,7 +59,7 @@ func (o *Oracle) ChunkIterator(ctx context.Context, stream types.StreamInterface
 	return jdbc.MapScanConcurrent(setter, o.dataTypeConverter, OnMessage, oracleColumnSizer, oracleColumnTypeName)
 }
 
-func (o *Oracle) GetOrSplitChunks(ctx context.Context, pool *destination.WriterPool, stream types.StreamInterface) (*types.Set[types.Chunk], error) {
+func (o *Oracle) GetOrSplitChunks(ctx context.Context, pool *pipeline.Pool, stream types.StreamInterface) (*types.Set[types.Chunk], error) {
 	// Get approximate row count from Oracle statistics for progress tracking
 	var approxRowCount int64
 	var avgRowSize float64

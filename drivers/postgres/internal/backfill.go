@@ -8,8 +8,8 @@ import (
 	"math"
 
 	"github.com/datazip-inc/olake/constants"
-	"github.com/datazip-inc/olake/destination"
 	"github.com/datazip-inc/olake/drivers/abstract"
+	"github.com/datazip-inc/olake/pipeline"
 	"github.com/datazip-inc/olake/pkg/jdbc"
 	"github.com/datazip-inc/olake/types"
 	"github.com/datazip-inc/olake/utils"
@@ -54,7 +54,7 @@ func (p *Postgres) ChunkIterator(ctx context.Context, stream types.StreamInterfa
 	return jdbc.MapScanConcurrent(setter, p.dataTypeConverter, OnMessage, pgColumnSizer, pgColumnTypeName)
 }
 
-func (p *Postgres) GetOrSplitChunks(ctx context.Context, pool *destination.WriterPool, stream types.StreamInterface) (*types.Set[types.Chunk], error) {
+func (p *Postgres) GetOrSplitChunks(ctx context.Context, pool *pipeline.Pool, stream types.StreamInterface) (*types.Set[types.Chunk], error) {
 	var approxRowCount int64
 	approxRowCountQuery := jdbc.PostgresRowCountQuery(stream)
 	err := p.client.QueryRowContext(ctx, approxRowCountQuery).Scan(&approxRowCount)

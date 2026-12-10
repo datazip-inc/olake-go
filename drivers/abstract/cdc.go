@@ -8,7 +8,7 @@ import (
 	"time"
 
 	"github.com/datazip-inc/olake/constants"
-	"github.com/datazip-inc/olake/destination"
+	"github.com/datazip-inc/olake/pipeline"
 	"github.com/datazip-inc/olake/types"
 	"github.com/datazip-inc/olake/utils"
 	"github.com/datazip-inc/olake/utils/logger"
@@ -21,7 +21,7 @@ import (
 //   - Sequential: Process streams one at a time after all backfills complete
 //   - Parallel: Process all streams simultaneously after all backfills complete
 //   - Concurrent: Start each stream's CDC immediately after its backfill completes (can overlap)
-func (a *AbstractDriver) RunChangeStream(mainCtx context.Context, pool *destination.WriterPool, streams ...types.StreamInterface) error {
+func (a *AbstractDriver) RunChangeStream(mainCtx context.Context, pool *pipeline.Pool, streams ...types.StreamInterface) error {
 	// run pre cdc of drivers
 	if err := a.driver.PreCDC(mainCtx, streams); err != nil {
 		return fmt.Errorf("failed in pre cdc run for driver[%s]: %w", a.driver.Type(), err)
@@ -100,7 +100,7 @@ func (a *AbstractDriver) RunChangeStream(mainCtx context.Context, pool *destinat
 //   - For MongoDB: index into the streams array
 //   - For Kafka: reader ID
 //   - For Postgres: ignored (uses global replication slot)
-func (a *AbstractDriver) streamChanges(mainCtx context.Context, pool *destination.WriterPool, streamIndex int, streams []types.StreamInterface) (err error) {
+func (a *AbstractDriver) streamChanges(mainCtx context.Context, pool *pipeline.Pool, streamIndex int, streams []types.StreamInterface) (err error) {
 	filterDataBySelectedColumnsFns := make(map[string]func(map[string]interface{}) map[string]interface{})
 
 	// create cdc context, so that main context not affected if cdc retries
@@ -114,39 +114,37 @@ func (a *AbstractDriver) streamChanges(mainCtx context.Context, pool *destinatio
 	}()
 
 	var finalMetadataState any
+	// The run's final state closes the insert window: the destination then stores inserts
+	// without checking for an earlier copy of the row.
 	clearDedup := false
-	writers := make(map[string]*destination.WriterThread)
-	metadataStates := make(map[string]any)
-	// true (default) → overlap window open, inserts emit "i" (equality delete + write).
-	// false          → steady-state, inserts emit "c" (write only).
-	dedupInserts := make(map[string]bool, len(streams))
+	writers := make(map[string]*pipeline.Thread, len(streams))
+	metadataStates := make(map[string]any, len(streams))
+	keepDeletes := slices.Contains(constants.CDCKeepDeletesThroughFilterDrivers, constants.DriverType(a.driver.Type()))
+
+	// Deferred before the first NewThread and reading the map when it runs: if a NewThread fails,
+	// the cleanup cancels cdcCtx and every Thread made before it aborts instead of leaking.
+	defer handleWriterCleanup(cdcCtx, cdcCtxCancel, &err, writers, "", &finalMetadataState, &clearDedup)
 
 	for _, stream := range streams {
 		threadID := generateThreadID(stream.ID(), "")
-		w, writerMeta, createErr := pool.NewWriter(cdcCtx, stream, destination.WithThreadID(threadID), destination.WithApplyFilter(true), destination.WithKeepDeletesThroughFilter(slices.Contains(constants.CDCKeepDeletesThroughFilterDrivers, constants.DriverType(a.driver.Type()))))
+		w, writerMeta, createErr := pool.NewThread(cdcCtx, stream, pipeline.WithThreadID(threadID), pipeline.WithApplyFilter(true), pipeline.WithKeepDeletesThroughFilter(keepDeletes))
 		if createErr != nil {
 			return fmt.Errorf("failed to create CDC writer for stream %s: %w", stream.ID(), createErr)
 		}
 		writers[stream.ID()] = w
-		var writerMetaState any
 
-		dedupInserts[stream.ID()] = true
+		var writerMetaState any
 		if writerMeta != nil {
 			writerMetaState = writerMeta.State
-			if writerMeta.DedupInserts != nil {
-				dedupInserts[stream.ID()] = *writerMeta.DedupInserts
-			}
 		}
 		metadataStates[stream.ID()] = writerMetaState
 	}
-
-	defer handleWriterCleanup(cdcCtx, cdcCtxCancel, &err, writers, "", &finalMetadataState, &clearDedup)
 
 	finalMetadataState, err = a.driver.StreamChanges(cdcCtx, streamIndex, metadataStates, func(ctx context.Context, change CDCChange) error {
 		writer := writers[change.Stream.ID()]
 		olakeColumns := map[string]any{
 			constants.OlakeID:        utils.GetKeysHash(change.Data, change.Stream.GetStream().SourceDefinedPrimaryKey.Array()...),
-			constants.OpType:         mapChangeKindToOperationType(change.Kind, dedupInserts[change.Stream.ID()], change.Stream),
+			constants.OpType:         mapChangeKindToOperationType(change.Kind, change.Stream),
 			constants.CdcTimestamp:   change.Timestamp,
 			constants.OlakeTimestamp: time.Now().UTC(),
 		}
@@ -165,22 +163,16 @@ func (a *AbstractDriver) streamChanges(mainCtx context.Context, pool *destinatio
 	return err
 }
 
-// mapInsertOpType returns the _op_type string for a CDC change.
-// Inserts emit "i" during the backfill overlap window (dedupInserts=true) and "c" otherwise.
-func mapChangeKindToOperationType(kind string, dedupInserts bool, stream types.StreamInterface) string {
-	if kind == "delete" {
+// mapChangeKindToOperationType returns the _op_type of a CDC change. Every insert is sent as "c":
+// the destination knows from its committed state whether the insert window after a backfill is
+// still open, and while it is, it treats "c" like "u", so a row the backfill already wrote is
+// replaced instead of duplicated.
+func mapChangeKindToOperationType(kind string, stream types.StreamInterface) string {
+	switch {
+	case kind == "delete":
 		return "d"
-	}
-	if stream.ResolveUpsertOp() {
+	case stream.ResolveUpsertOp() || kind == "update":
 		return "u"
 	}
-	switch kind {
-	case "update":
-		return "u"
-	default:
-		if dedupInserts {
-			return "i"
-		}
-		return "c"
-	}
+	return "c"
 }

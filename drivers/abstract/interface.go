@@ -3,7 +3,7 @@ package abstract
 import (
 	"context"
 
-	"github.com/datazip-inc/olake/destination"
+	"github.com/datazip-inc/olake/pipeline"
 	"github.com/datazip-inc/olake/types"
 )
 
@@ -39,7 +39,7 @@ type DriverInterface interface {
 	GetStreamNames(ctx context.Context) ([]types.StreamID, error)
 	ProduceSchema(ctx context.Context, stream types.StreamID) (*types.Stream, error)
 	// specific to backfill
-	GetOrSplitChunks(ctx context.Context, pool *destination.WriterPool, stream types.StreamInterface) (*types.Set[types.Chunk], error)
+	GetOrSplitChunks(ctx context.Context, pool *pipeline.Pool, stream types.StreamInterface) (*types.Set[types.Chunk], error)
 	ChunkIterator(ctx context.Context, stream types.StreamInterface, chunk types.Chunk, processFn BackfillMsgFn) error
 	//incremental specific
 	FetchMaxCursorValues(ctx context.Context, stream types.StreamInterface) (any, any, error)

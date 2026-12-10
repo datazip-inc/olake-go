@@ -9,7 +9,7 @@ import (
 	"time"
 
 	"github.com/datazip-inc/olake/constants"
-	"github.com/datazip-inc/olake/destination"
+	"github.com/datazip-inc/olake/pipeline"
 	"github.com/datazip-inc/olake/types"
 	"github.com/datazip-inc/olake/utils"
 	"github.com/datazip-inc/olake/utils/errs"
@@ -300,7 +300,7 @@ func (a *AbstractDriver) ClearState(streams []types.StreamInterface) (*types.Sta
 	return a.state, nil
 }
 
-func (a *AbstractDriver) Read(ctx context.Context, pool *destination.WriterPool, backfillStreams, cdcStreams, incrementalStreams []types.StreamInterface) error {
+func (a *AbstractDriver) Read(ctx context.Context, pool *pipeline.Pool, backfillStreams, cdcStreams, incrementalStreams []types.StreamInterface) error {
 	// set max read connections
 	if a.driver.MaxConnections() > 0 {
 		a.GlobalConnGroup = utils.NewCGroupWithLimit(ctx, a.driver.MaxConnections())
@@ -383,8 +383,8 @@ func generateThreadID(streamID, hash string) string {
 // The err parameter should be a pointer to the error variable that will be returned from the function
 // The cancel parameter is used to cancel the context when an error occurs, so other threads can detect the failure
 // The writer parameter can be either:
-//   - *destination.WriterThread for a single writer
-//   - map[string]*destination.WriterThread for multiple writers keyed by stream ID
+//   - *pipeline.Thread for a single writer
+//   - map[string]*pipeline.Thread for multiple writers keyed by stream ID
 func handleWriterCleanup(ctx context.Context, cancel context.CancelFunc, err *error, writer any, threadID string, mtState *any, dedupInserts *bool) {
 	if r := recover(); r != nil {
 		// panic is classified as internal error
@@ -399,20 +399,21 @@ func handleWriterCleanup(ctx context.Context, cancel context.CancelFunc, err *er
 
 	var closeErr error
 
-	closeWriter := func(w *destination.WriterThread, metadataValue any) error {
-		var metadataState any
+	closeWriter := func(w *pipeline.Thread, metadataValue any) error {
+		var state *types.MetadataState
 		var setErr error
 
 		if metadataValue != nil {
-			ms, err := types.SetMetadataState(metadataValue, threadID)
-			if err != nil {
-				setErr = fmt.Errorf("failed to set metadata state: %w", err)
+			ms, stateErr := types.SetMetadataState(metadataValue, threadID)
+			if stateErr != nil {
+				setErr = fmt.Errorf("failed to set metadata state: %w", stateErr)
+				// Close sees ctx canceled and aborts: rows are never committed without their state
 				cancel()
 			}
 			types.SetDedupInserts(ms, dedupInserts)
-			metadataState = ms
+			state = ms
 		}
-		if threadErr := w.Close(ctx, metadataState); threadErr != nil {
+		if threadErr := w.Close(ctx, state); threadErr != nil {
 			setErr = errors.Join(setErr, fmt.Errorf("failed to close writer: %w", threadErr))
 		}
 
@@ -420,14 +421,14 @@ func handleWriterCleanup(ctx context.Context, cancel context.CancelFunc, err *er
 	}
 
 	switch w := writer.(type) {
-	case *destination.WriterThread:
+	case *pipeline.Thread:
 		var mtStateValue any
 		if mtState != nil {
 			// Incremental stores cursor metadata as map[string]any; use *mtState directly (not per-stream lookup).
 			mtStateValue = *mtState
 		}
 		closeErr = closeWriter(w, mtStateValue)
-	case map[string]*destination.WriterThread:
+	case map[string]*pipeline.Thread:
 		// Multiple writers keyed by stream ID
 		for streamID, inserter := range w {
 			if inserter != nil {

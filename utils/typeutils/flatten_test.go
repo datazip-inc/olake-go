@@ -2,6 +2,7 @@ package typeutils
 
 import (
 	"encoding/json"
+	"math"
 	"testing"
 	"time"
 
@@ -21,7 +22,7 @@ const (
 
 var testTimestamp = time.Date(2023, 1, 1, 0, 0, 0, 0, time.UTC)
 
-// TestFlatten tests the public Flatten method of FlattenerImpl
+// TestFlatten tests Flattener.Flatten over whole records
 func TestFlatten(t *testing.T) {
 	tests := []struct {
 		name         string
@@ -263,12 +264,12 @@ func TestFlatten(t *testing.T) {
 				constants.LoadedStateVersion = *tc.stateVersion
 			}
 			flattener := NewFlattener(utils.Reformat)
+			result := types.Record{}
 
-			result, err := flattener.Flatten(tc.input)
+			err := flattener.Flatten(&types.RawRecord{Data: tc.input}, result)
 
 			if tc.expectError {
 				assert.Error(t, err)
-				assert.Nil(t, result)
 			} else {
 				assert.NoError(t, err)
 				assert.Equal(t, tc.expected, result)
@@ -277,7 +278,7 @@ func TestFlatten(t *testing.T) {
 	}
 }
 
-// TestFlattenInternal tests the private flatten method of FlattenerImpl
+// TestFlattenInternal tests how Flattener.Flatten flattens one value
 func TestFlattenInternal(t *testing.T) {
 	tests := []struct {
 		name        string
@@ -551,7 +552,7 @@ func TestFlattenInternal(t *testing.T) {
 			flattener := NewFlattener(utils.Reformat)
 			destination := make(types.Record)
 
-			err := flattener.(*FlattenerImpl).flatten(tc.key, tc.value, destination)
+			err := flattener.Flatten(&types.RawRecord{Data: types.Record{tc.key: tc.value}}, destination)
 
 			if tc.expectError {
 				assert.Error(t, err)
@@ -561,4 +562,56 @@ func TestFlattenInternal(t *testing.T) {
 			}
 		})
 	}
+}
+
+// The map is reused across rows: Flatten clears it, so a key of the previous row never leaks.
+func TestFlattenClearsReusedRow(t *testing.T) {
+	f := NewFlattener(utils.Reformat)
+	row := map[string]any{}
+	assert.NoError(t, f.Flatten(&types.RawRecord{Data: types.Record{"a": int64(1), "b": "x"}}, row))
+	assert.NoError(t, f.Flatten(&types.RawRecord{Data: types.Record{"a": int64(2)}}, row))
+	assert.Equal(t, map[string]any{"a": int64(2)}, row)
+}
+
+// OLake columns are merged into the row and win over a source column of the same name.
+func TestFlattenMergesOlakeColumns(t *testing.T) {
+	f := NewFlattener(utils.Reformat)
+	row := map[string]any{}
+	rec := &types.RawRecord{
+		Data:         types.Record{"id": int64(1), constants.OpType: "source"},
+		OlakeColumns: map[string]any{constants.OpType: "c", constants.CdcTimestamp: nil},
+	}
+	assert.NoError(t, f.Flatten(rec, row))
+	assert.Equal(t, map[string]any{"id": int64(1), constants.OpType: "c"}, row)
+}
+
+// Two source keys resolving to one name: the key that sorts first wins, on every call, so a row
+// flattened again (build, detect, build) gives the same result. A nil key never wins.
+func TestFlattenDuplicateNameSortedFirstWins(t *testing.T) {
+	f := NewFlattener(utils.Reformat)
+	row := map[string]any{}
+	for range 50 { // map order is random: repeat to catch an order-dependent winner
+		assert.NoError(t, f.Flatten(&types.RawRecord{Data: types.Record{"Name": "upper", "name": "lower"}}, row))
+		assert.Equal(t, map[string]any{"name": "upper"}, row)
+	}
+	assert.NoError(t, f.Flatten(&types.RawRecord{Data: types.Record{"Name": nil, "name": "lower"}}, row))
+	assert.Equal(t, map[string]any{"name": "lower"}, row)
+}
+
+// Each source column is resolved once per Flattener, however many rows use it.
+func TestFlattenResolvesEachColumnOnce(t *testing.T) {
+	calls := map[string]int{}
+	f := NewFlattener(func(s string) string { calls[s]++; return utils.Reformat(s) })
+	row := map[string]any{}
+	for i := range 10 {
+		assert.NoError(t, f.Flatten(&types.RawRecord{Data: types.Record{"A": int64(i), "B": "x"}}, row))
+	}
+	assert.Equal(t, map[string]int{"A": 1, "B": 1}, calls)
+}
+
+// A value JSON can't encode fails the row.
+func TestFlattenValueMarshalError(t *testing.T) {
+	f := NewFlattener(utils.Reformat)
+	err := f.Flatten(&types.RawRecord{Data: types.Record{"bad": map[string]any{"x": math.Inf(1)}}}, map[string]any{})
+	assert.Error(t, err)
 }

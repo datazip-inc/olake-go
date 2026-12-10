@@ -14,7 +14,7 @@ import (
 	"time"
 
 	"github.com/datazip-inc/olake/constants"
-	"github.com/datazip-inc/olake/destination"
+	"github.com/datazip-inc/olake/pipeline"
 	"github.com/datazip-inc/olake/types"
 	"github.com/datazip-inc/olake/utils/errs"
 	"github.com/stretchr/testify/assert"
@@ -39,7 +39,7 @@ func writerArg(nilWriter bool) any {
 	if nilWriter {
 		return nil
 	}
-	return map[string]*destination.WriterThread{}
+	return map[string]*pipeline.Thread{}
 }
 
 func networkReset() error {
@@ -454,7 +454,7 @@ func (s stubDriver) GetStreamNames(context.Context) ([]types.StreamID, error) {
 func (s stubDriver) ProduceSchema(context.Context, types.StreamID) (*types.Stream, error) {
 	return &types.Stream{}, nil
 }
-func (s stubDriver) GetOrSplitChunks(context.Context, *destination.WriterPool, types.StreamInterface) (*types.Set[types.Chunk], error) {
+func (s stubDriver) GetOrSplitChunks(context.Context, *pipeline.Pool, types.StreamInterface) (*types.Set[types.Chunk], error) {
 	return types.NewSet[types.Chunk](), nil
 }
 func (s stubDriver) ChunkIterator(context.Context, types.StreamInterface, types.Chunk, BackfillMsgFn) error {

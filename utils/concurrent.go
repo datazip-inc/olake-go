@@ -2,6 +2,7 @@ package utils
 
 import (
 	"context"
+	"sync"
 	"sync/atomic"
 
 	"github.com/datazip-inc/olake/constants"
@@ -24,6 +25,28 @@ func Concurrent[T any](ctx context.Context, array []T, concurrency int, execute 
 
 	// block the execution
 	return executor.Wait()
+}
+
+// ConcurrentN runs fn(i) for every i in [0, n) at once and waits for all of them. i = 0 runs on
+// the calling goroutine. It returns the first error in index order, so the result doesn't depend
+// on timing. fn must recover its own panics.
+func ConcurrentN(n int, fn func(i int) error) error {
+	if n <= 0 {
+		return nil
+	}
+	errs := make([]error, n)
+	var wg sync.WaitGroup
+	for i := 1; i < n; i++ {
+		wg.Go(func() { errs[i] = fn(i) })
+	}
+	errs[0] = fn(0)
+	wg.Wait()
+	for _, err := range errs {
+		if err != nil {
+			return err
+		}
+	}
+	return nil
 }
 
 func ConcurrentF(ctx context.Context, functions ...CtxFunc) error {
