@@ -150,10 +150,11 @@ var syncCmd = &cobra.Command{
 		}()
 
 		// start monitoring stats
-		logger.StatsLogger(cmd.Context(), func() (int64, int64, int64, int64) {
+		flushStats := logger.StatsLogger(cmd.Context(), func() (int64, int64, int64, int64) {
 			stats := pool.GetStats()
 			return stats.ThreadCount.Load(), stats.TotalRecordsToSync.Load(), stats.ReadCount.Load(), stats.BytesRead.Load()
 		})
+		defer flushStats()
 
 		// Setup State for Connector
 		connector.SetupState(state)
