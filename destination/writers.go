@@ -235,18 +235,8 @@ func (w *WriterPool) NewWriter(ctx context.Context, stream types.StreamInterface
 		stats:          w.stats,
 		streamArtifact: streamArtifact,
 		group:          utils.NewCGroupWithLimit(ctx, 1), // currently only one thread (To make sure flush can run parallel when buffer filling)
-	}, faultDrop2PCState(prevStreamState), nil
+	}, prevStreamState, nil
 }
-
-// OLAKE_FAULT_2PC: fault injection on purpose. The committed olake_2pc metadata is never handed
-// back, so committed chunks are re-read and CDC never resumes from the committed position.
-func faultDrop2PCState(_ *types.MetadataState) *types.MetadataState {
-	return nil
-}
-
-// OLAKE_FAULT_DROP_COLUMN: fault injection on purpose. One known column per driver test fixture is
-// removed from every record before it is flattened, so it never reaches the destination.
-var faultDroppedColumns = []string{"col_bigint", "id_bigint", "int64_col", "int_value"}
 
 // Push appends a record to the thread buffer and updates the live stats. sourceBytes
 // is the record's source read size (0 if the driver does not report it). Buffer batching
@@ -327,11 +317,6 @@ func (wt *WriterThread) flush(ctx context.Context, buf []types.RawRecord) (err e
 // write flattens records, evolves the schema when they need it and writes them, returning how
 // many records were written after filtering.
 func (wt *WriterThread) write(ctx context.Context, records []types.RawRecord) (int, error) {
-	for _, record := range records { // OLAKE_FAULT_DROP_COLUMN
-		for _, column := range faultDroppedColumns {
-			delete(record.Data, column)
-		}
-	}
 	recordsCountBeforeFiltering := len(records)
 	evolution, records, threadSchema, err := wt.writer.FlattenAndCleanData(ctx, records)
 	if err != nil {

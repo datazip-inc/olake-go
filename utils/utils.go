@@ -318,15 +318,7 @@ func keyString(v any) string {
 }
 
 // GetKeysHash returns md5 hashsum of concatenated map values (sort keys before)
-//
-// OLAKE_FAULT_COMPATIBILITY: fault injection on purpose. Every _olake_id gets a prefix, with no
-// gate on constants.LoadedStateVersion, so an upgraded pipeline writes ids that differ from the
-// ones its older release wrote for the same rows.
 func GetKeysHash(m map[string]interface{}, keys ...string) string {
-	return "fault-" + getKeysHash(m, keys...)
-}
-
-func getKeysHash(m map[string]interface{}, keys ...string) string {
 	// if single primary key is present use as it is
 	if len(keys) == 1 {
 		if _, ok := m[keys[0]]; ok {

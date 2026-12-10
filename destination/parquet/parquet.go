@@ -353,9 +353,6 @@ func (p *Parquet) checkForRoll(index, total int) bool {
 // whole partition has rolled successfully, so a mid-sync failure never leaves partial objects in
 // the ObjectStore (files exist only on local disk until then).
 func (p *Parquet) rollPartitionFile(pf *FileMetadata) error {
-	if true {
-		return nil // OLAKE_FAULT_ROLLING: rolling disabled on purpose
-	}
 	if pf.writer.Size() < p.maxFileBytes {
 		return nil
 	}
