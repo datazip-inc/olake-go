@@ -36,7 +36,7 @@ func s3StreamSettings(variant S3TestVariant) testutils.StreamSettings {
 	}
 }
 
-// s3Tables lists the tables of the s3 catalog templates. The driver-named key is the first table; add a
+// s3Tables lists the tables of the s3 catalog templates. Each entry is one table; add a
 // table by adding an entry here, keyed by its table key. It builds a new map on every call, because a suite assigns into
 // the handler's tables and parallel suites must not share them.
 func s3Tables(variant S3TestVariant) map[string]*testutils.TableSpec {

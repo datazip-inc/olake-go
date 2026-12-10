@@ -49,7 +49,7 @@ func mssqlStreamSettings() testutils.StreamSettings {
 	}
 }
 
-// mssqlTables lists the tables of the mssql catalog templates. The driver-named key is the first table; add a
+// mssqlTables lists the tables of the mssql catalog templates. Each entry is one table; add a
 // table by adding an entry here, keyed by its table key. It builds a new map on every call, because a suite assigns into
 // the handler's tables and parallel suites must not share them.
 func mssqlTables() map[string]*testutils.TableSpec {

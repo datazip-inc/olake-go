@@ -66,7 +66,7 @@ func kafkaJSONStreamSettings() testutils.StreamSettings {
 	}
 }
 
-// kafkaJSONTables lists the tables of the Kafka JSON catalog templates. The driver-named key is the first table; add a
+// kafkaJSONTables lists the tables of the Kafka JSON catalog templates. Each entry is one table; add a
 // table by adding an entry here, keyed by its table key. It builds a new map on every call, because a suite assigns into
 // the handler's tables and parallel suites must not share them.
 func kafkaJSONTables() map[string]*testutils.TableSpec {
@@ -129,7 +129,7 @@ func kafkaAvroStreamSettings() testutils.StreamSettings {
 	}
 }
 
-// kafkaAvroTables lists the tables of the Kafka Avro catalog templates. The driver-named key is the first table; add a
+// kafkaAvroTables lists the tables of the Kafka Avro catalog templates. Each entry is one table; add a
 // table by adding an entry here, keyed by its table key. It builds a new map on every call, because a suite assigns into
 // the handler's tables and parallel suites must not share them.
 func kafkaAvroTables() map[string]*testutils.TableSpec {

@@ -48,7 +48,7 @@ func db2StreamSettings() testutils.StreamSettings {
 	}
 }
 
-// db2Tables lists the tables of the db2 catalog templates. The driver-named key is the first table; add a
+// db2Tables lists the tables of the db2 catalog templates. Each entry is one table; add a
 // table by adding an entry here, keyed by its table key. It builds a new map on every call, because a suite assigns into
 // the handler's tables and parallel suites must not share them.
 func db2Tables() map[string]*testutils.TableSpec {
