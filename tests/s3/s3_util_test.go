@@ -800,7 +800,9 @@ func (v S3TestVariant) applyWriterExpectations(cfg *integration.TestHandler) {
 		return
 	}
 
-	v.mergeWriterExpectations(cfg.Tables[s3DefaultTableKey], seedValues, updatedValues)
+	for _, table := range cfg.Tables {
+		v.mergeWriterExpectations(table, seedValues, updatedValues)
+	}
 }
 
 // mergeWriterExpectations merges the writer expectations of the rows a table's files carry into its expected rows.
