@@ -154,9 +154,7 @@ func prepareSourceTable(
 	}
 	require.NoError(t, testutils.UpdateSelectedStreams(cfg, cfg.Namespace, selections), "failed to select the compatibility streams")
 	if v.kind == syncModeIncremental {
-		for _, key := range tableKeys {
-			require.NoError(t, setIncrementalMode(cfg, cfg.TableName(key), cfg.Tables[key].CursorField), "failed to patch streams.json for incremental")
-		}
+		require.NoError(t, setIncrementalMode(cfg), "failed to patch streams.json for incremental")
 	}
 	logSelectedStreams(t, cfg)
 
@@ -347,30 +345,38 @@ func runSync(
 	}
 }
 
-// setIncrementalMode patches the catalog's stream to incremental with the driver's cursor, the
-// same edit TestSync's incremental scenarios make.
-func setIncrementalMode(cfg *testutils.TestConfig, table, cursorField string) error {
-	streamName := testutils.NormalizeStreamName(cfg.Driver, table)
+// setIncrementalMode patches every table's stream in the catalog to incremental with that table's
+// cursor (cfg.Tables[key].CursorField), the same edit TestSync's incremental scenarios make.
+func setIncrementalMode(cfg *testutils.TestConfig) error {
 	return testutils.EditJSONFile(cfg.GetFilePath("streams.json"), func(doc map[string]interface{}) error {
 		entries, _ := doc["streams"].([]interface{})
-		for _, raw := range entries {
-			wrapper, ok := raw.(map[string]interface{})
-			if !ok {
-				continue
-			}
-			stream, ok := wrapper["stream"].(map[string]interface{})
-			if !ok {
-				continue
-			}
-			if stream["name"] == streamName && stream["namespace"] == cfg.Namespace {
-				stream["sync_mode"] = "incremental"
-				if cursorField != "" {
-					stream["cursor_field"] = cursorField
+		for _, key := range sideTableKeys(cfg) {
+			streamName := testutils.NormalizeStreamName(cfg.Driver, cfg.TableName(key))
+			cursorField := cfg.Tables[key].CursorField
+			found := false
+			for _, raw := range entries {
+				wrapper, ok := raw.(map[string]interface{})
+				if !ok {
+					continue
 				}
-				return nil
+				stream, ok := wrapper["stream"].(map[string]interface{})
+				if !ok {
+					continue
+				}
+				if stream["name"] == streamName && stream["namespace"] == cfg.Namespace {
+					stream["sync_mode"] = "incremental"
+					if cursorField != "" {
+						stream["cursor_field"] = cursorField
+					}
+					found = true
+					break
+				}
+			}
+			if !found {
+				return fmt.Errorf("stream %s.%s not found in streams.json", cfg.Namespace, streamName)
 			}
 		}
-		return fmt.Errorf("stream %s.%s not found in streams.json", cfg.Namespace, streamName)
+		return nil
 	})
 }
 

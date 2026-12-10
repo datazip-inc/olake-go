@@ -76,7 +76,8 @@ jobs:
   integration-tests:
     name: Integration Test ${{ matrix.name }}
     needs: approve
-    if: github.event_name == 'pull_request' || github.event_name == 'merge_group'
+    # A push to staging also runs the suites (Discover, Sync, 2PC), so 2PC is checked after each merge.
+    if: github.event_name == 'pull_request' || github.event_name == 'merge_group' || (github.event_name == 'push' && github.ref == 'refs/heads/staging')
     runs-on: ubuntu-latest
     environment: ${{ github.event_name == 'pull_request' && needs.approve.outputs.attempt != github.run_attempt && !(github.head_ref == 'staging' && github.base_ref == 'master') && 'integration_tests' || '' }}
     timeout-minutes: 45
@@ -295,7 +296,8 @@ jobs:
   backward-compatibility-with-old-releases:
     name: Backward Compatibility with Older Releases
     needs: approve
-    if: (github.event_name == 'workflow_dispatch' || (github.event_name == 'pull_request' && github.base_ref == 'master')) && needs.approve.outputs.drivers-with-compatibility-tests != '[]'
+    # TEMP(feat/improved-integration-tests): also sweep the older releases on this branch's PR, for testing. Remove before merge.
+    if: (github.event_name == 'workflow_dispatch' || (github.event_name == 'pull_request' && (github.base_ref == 'master' || github.head_ref == 'feat/improved-integration-tests'))) && needs.approve.outputs.drivers-with-compatibility-tests != '[]'
     runs-on: ubuntu-latest
     environment: ${{ github.event_name == 'pull_request' && needs.approve.outputs.attempt != github.run_attempt && !(github.head_ref == 'staging' && github.base_ref == 'master') && 'integration_tests' || '' }}
     timeout-minutes: 90
