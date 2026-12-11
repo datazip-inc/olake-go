@@ -2,10 +2,8 @@ package driver
 
 import (
 	"context"
-	"errors"
 	"fmt"
 	"math"
-	"slices"
 	"strings"
 	"time"
 
@@ -310,8 +308,8 @@ func (m *Mongo) splitChunks(ctx context.Context, collection *mongo.Collection, s
 			}
 			opts := options.Aggregate().SetAllowDiskUse(true).SetHint(bson.D{{Key: "_id", Value: 1}})
 			chunks, err := sampleBucketChunks(ctx, available, pipeline, opts)
-			if done, err := tierDone(ctx, stream.ID(), "index key sample", chunks, err); done {
-				return chunks, err
+			if tierPlanned(stream.ID(), "index key sample", chunks, err) {
+				return chunks, nil
 			}
 		}
 
@@ -324,8 +322,8 @@ func (m *Mongo) splitChunks(ctx context.Context, collection *mongo.Collection, s
 			{{Key: "$bucketAuto", Value: bson.D{{Key: "groupBy", Value: "$_id"}, {Key: "buckets", Value: buckets}}}},
 		}
 		chunks, err := sampleBucketChunks(ctx, collection, pipeline, options.Aggregate().SetAllowDiskUse(true))
-		if done, err := tierDone(ctx, stream.ID(), "document sample", chunks, err); done {
-			return chunks, err
+		if tierPlanned(stream.ID(), "document sample", chunks, err) {
+			return chunks, nil
 		}
 
 		// Tier 3
@@ -404,34 +402,22 @@ const (
 	maxDocSampleFraction = 0.01
 )
 
-// transientServerCodes are MongoDB error codes for a lost host, a primary change, a time limit or a
-// majority read that is not ready yet. A query that fails with one of them can work on a retry.
-var transientServerCodes = []int{6, 7, 89, 91, 134, 189, 262, 9001, 10107, 11600, 11602, 13435, 13436}
-
-// tierDone decides what to do with a planning tier's result. It is done when the tier split the
-// collection, or when planning must stop: on a canceled sync, or on a transient error (network,
-// timeout or a code in transientServerCodes), so RetryOnBackoff retries this cheap tier instead of
-// falling to the full scan. On any other error, or when the tier found no split points, it is not
-// done and planning moves to the next tier, because a later tier can still plan the collection.
-func tierDone(ctx context.Context, streamID, tier string, chunks []types.Chunk, err error) (bool, error) {
-	if ctx.Err() != nil {
-		return true, fmt.Errorf("failed to plan chunks for sharded stream %s: %w", streamID, ctx.Err())
-	}
-	if err == nil && len(chunks) > 1 {
-		logger.Infof("planned %d chunks for sharded stream %s with %s", len(chunks), streamID, tier)
-		return true, nil
-	}
-	if err == nil {
+// tierPlanned logs a sampling tier's result and reports whether its chunks split the collection.
+// When they do not, planning moves to the next tier, whatever the error: the driver already
+// retries transient errors once, a canceled sync fails the next query at once, and when every
+// tier fails the error reaches RetryOnBackoff, which plans again from the first tier.
+func tierPlanned(streamID, tier string, chunks []types.Chunk, err error) bool {
+	switch {
+	case err != nil:
+		logger.Warnf("%s failed for sharded stream %s, trying the next method: %s", tier, streamID, err)
+		return false
+	case len(chunks) < 2:
 		logger.Warnf("%s found no split points for sharded stream %s, trying the next method", tier, streamID)
-		return false, nil
+		return false
+	default:
+		logger.Infof("planned %d chunks for sharded stream %s with %s", len(chunks), streamID, tier)
+		return true
 	}
-	var serverErr mongo.ServerError
-	if mongo.IsNetworkError(err) || mongo.IsTimeout(err) ||
-		(errors.As(err, &serverErr) && slices.ContainsFunc(transientServerCodes, serverErr.HasErrorCode)) {
-		return true, fmt.Errorf("failed to plan chunks for sharded stream %s with %s: %w", streamID, tier, err)
-	}
-	logger.Warnf("%s failed for sharded stream %s, trying the next method: %s", tier, streamID, err)
-	return false, nil
 }
 
 // sampleBucketChunks runs a pipeline that ends in $bucketAuto over sampled _id values and turns
@@ -451,18 +437,18 @@ func sampleBucketChunks(ctx context.Context, collection *mongo.Collection, pipel
 	if err := cursor.All(ctx, &buckets); err != nil {
 		return nil, fmt.Errorf("failed to decode sample buckets: %w", err)
 	}
-	if len(buckets) < 2 {
-		return nil, nil
-	}
 
 	// The bucket starts become split points. The first bucket start is a sampled value, not the
 	// smallest _id, so it is skipped: the first chunk has no lower bound and the last no upper
 	// bound, so the chunks cover every _id of every type whatever the sample.
 	// Each split point is kept in the form chunk state stores it, and only when it reads back the
 	// same after a save and reload of state. Skipping one only merges the two chunks around it.
-	chunks := make([]types.Chunk, 0, len(buckets))
+	chunks := make([]types.Chunk, 0, len(buckets)+1)
 	var lower any
-	for _, bucket := range buckets[1:] {
+	for i, bucket := range buckets {
+		if i == 0 {
+			continue
+		}
 		var boundary any
 		switch v := bucket.ID.Min.(type) {
 		case primitive.ObjectID:
