@@ -329,37 +329,13 @@ func (m *Mongo) shardedStrategy(ctx context.Context, collection *mongo.Collectio
 	}
 
 	if simpleCollation {
-		// Tier 1: indexSamplesPerChunk index keys per bucket. The "available" read concern skips
-		// the shard filter, which would otherwise fetch every document to read its shard key, so
-		// the plan reads the _id index only. The sample may then include orphaned documents,
-		// which only moves a split point; chunk reads still use majority and the shard filter.
-		available, err := collection.Clone(options.Collection().SetReadConcern(readconcern.Available()))
-		if err != nil {
-			return nil, fmt.Errorf("failed to set available read concern: %w", err)
-		}
-		rate := math.Min(1, float64(buckets*indexSamplesPerChunk)/float64(max(recordCount, 1)))
-		// The index key projection must come before $sampleRate, or the plan fetches documents.
-		pipeline := mongo.Pipeline{
-			{{Key: "$project", Value: bson.D{{Key: "_id", Value: 0}, {Key: "k", Value: bson.D{{Key: "$meta", Value: "indexKey"}}}}}},
-			{{Key: "$match", Value: bson.D{{Key: "$sampleRate", Value: rate}}}},
-			{{Key: "$bucketAuto", Value: bson.D{{Key: "groupBy", Value: "$k._id"}, {Key: "buckets", Value: buckets}}}},
-		}
-		opts := options.Aggregate().SetAllowDiskUse(true).SetHint(bson.D{{Key: "_id", Value: 1}})
-		chunks, err := sampleBucketChunks(ctx, available, pipeline, opts)
+		chunks, err := indexKeySampleStrategy(ctx, collection, recordCount, buckets)
 		if tierPlanned(stream.ID(), "index key sample", chunks, err) {
 			return chunks, nil
 		}
 	}
 
-	// Tier 2: docSamplesPerChunk documents per bucket, at most maxDocSampleFraction of the
-	// collection and at least one per bucket.
-	size := int64(math.Min(float64(buckets*docSamplesPerChunk), math.Max(float64(buckets), float64(recordCount)*maxDocSampleFraction)))
-	pipeline := mongo.Pipeline{
-		{{Key: "$sample", Value: bson.D{{Key: "size", Value: size}}}},
-		{{Key: "$project", Value: bson.D{{Key: "_id", Value: 1}}}},
-		{{Key: "$bucketAuto", Value: bson.D{{Key: "groupBy", Value: "$_id"}, {Key: "buckets", Value: buckets}}}},
-	}
-	chunks, err := sampleBucketChunks(ctx, collection, pipeline, options.Aggregate().SetAllowDiskUse(true))
+	chunks, err := documentSampleStrategy(ctx, collection, recordCount, buckets)
 	if tierPlanned(stream.ID(), "document sample", chunks, err) {
 		return chunks, nil
 	}
@@ -367,6 +343,39 @@ func (m *Mongo) shardedStrategy(ctx context.Context, collection *mongo.Collectio
 	// Tier 3
 	logger.Warnf("planning chunks for sharded stream %s with a full bucket-auto scan, which reads every document", stream.ID())
 	return m.bucketAutoStrategy(ctx, collection, stream, storageSize)
+}
+
+// indexKeySampleStrategy is tier 1 of shardedStrategy: indexSamplesPerChunk index keys per bucket.
+// The "available" read concern skips the shard filter, which would otherwise fetch every document to
+// read its shard key, so the plan reads the _id index only. The sample may then include orphaned
+// documents, which only moves a split point; chunk reads still use majority and the shard filter.
+// The caller must check that the collection's default collation is simple.
+func indexKeySampleStrategy(ctx context.Context, collection *mongo.Collection, recordCount int64, buckets int) ([]types.Chunk, error) {
+	available, err := collection.Clone(options.Collection().SetReadConcern(readconcern.Available()))
+	if err != nil {
+		return nil, fmt.Errorf("failed to set available read concern: %w", err)
+	}
+	rate := math.Min(1, float64(buckets*indexSamplesPerChunk)/float64(max(recordCount, 1)))
+	// The index key projection must come before $sampleRate, or the plan fetches documents.
+	pipeline := mongo.Pipeline{
+		{{Key: "$project", Value: bson.D{{Key: "_id", Value: 0}, {Key: "k", Value: bson.D{{Key: "$meta", Value: "indexKey"}}}}}},
+		{{Key: "$match", Value: bson.D{{Key: "$sampleRate", Value: rate}}}},
+		{{Key: "$bucketAuto", Value: bson.D{{Key: "groupBy", Value: "$k._id"}, {Key: "buckets", Value: buckets}}}},
+	}
+	opts := options.Aggregate().SetAllowDiskUse(true).SetHint(bson.D{{Key: "_id", Value: 1}})
+	return sampleBucketChunks(ctx, available, pipeline, opts)
+}
+
+// documentSampleStrategy is tier 2 of shardedStrategy: docSamplesPerChunk documents per bucket, at
+// most maxDocSampleFraction of the collection and at least one per bucket.
+func documentSampleStrategy(ctx context.Context, collection *mongo.Collection, recordCount int64, buckets int) ([]types.Chunk, error) {
+	size := int64(math.Min(float64(buckets*docSamplesPerChunk), math.Max(float64(buckets), float64(recordCount)*maxDocSampleFraction)))
+	pipeline := mongo.Pipeline{
+		{{Key: "$sample", Value: bson.D{{Key: "size", Value: size}}}},
+		{{Key: "$project", Value: bson.D{{Key: "_id", Value: 1}}}},
+		{{Key: "$bucketAuto", Value: bson.D{{Key: "groupBy", Value: "$_id"}, {Key: "buckets", Value: buckets}}}},
+	}
+	return sampleBucketChunks(ctx, collection, pipeline, options.Aggregate().SetAllowDiskUse(true))
 }
 
 // collectionStats returns the document count, the storage size and whether the collection is

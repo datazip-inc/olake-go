@@ -8,6 +8,7 @@ import (
 	"time"
 
 	"github.com/datazip-inc/olake/drivers/abstract"
+	"github.com/datazip-inc/olake/drivers/mongodb/internal/mongodbtest"
 	"github.com/datazip-inc/olake/types"
 	"github.com/datazip-inc/olake/utils/testutils"
 	"github.com/datazip-inc/olake/utils/testutils/testhandler"
@@ -573,7 +574,7 @@ func TestMongoStreamChanges(t *testing.T) {
 		t.Run(tc.name, func(t *testing.T) {
 			// Every case writes the same document to the same collection, so a change leaking between databases shows in got.
 			t.Parallel()
-			config := testConfig(testhandler.New(t))
+			config := testConfig(testhandler.New(t), mongodbtest.Source)
 			m := &Mongo{config: config}
 			require.NoError(t, m.Setup(t.Context()))
 			t.Cleanup(func() { _ = m.Close(context.Background()) })
