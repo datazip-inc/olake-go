@@ -17,7 +17,6 @@ import (
 	"github.com/datazip-inc/olake/destination"
 	"github.com/datazip-inc/olake/types"
 	"github.com/datazip-inc/olake/utils/errs"
-	"github.com/datazip-inc/olake/utils/typeutils"
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 )
@@ -920,14 +919,13 @@ func (w *closeTestWriter) Setup(_ context.Context, stream types.StreamInterface,
 	w.streamID = stream.ID()
 	return nil, nil, nil
 }
-func (w *closeTestWriter) FlattenAndCleanData(_ context.Context, records []types.RawRecord) (bool, []types.RawRecord, any, error) {
+func (w *closeTestWriter) FilterAndDetectSchemaChange(_ context.Context, records []types.RawRecord) (bool, []types.RawRecord, any, error) {
 	return false, records, nil, nil
 }
 func (w *closeTestWriter) EvolveSchema(context.Context, any, any) (any, error) {
 	return nil, nil //nolint:nilnil // the fake never evolves a schema
 }
 func (w *closeTestWriter) DropStreams(context.Context, []types.StreamInterface) error { return nil }
-func (w *closeTestWriter) FlattenOnPush() typeutils.Flattener                         { return nil }
 func (w *closeTestWriter) Close(ctx context.Context, _ any) error {
 	return w.rec.close(ctx, w.streamID)
 }

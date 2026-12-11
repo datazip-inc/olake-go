@@ -278,26 +278,16 @@ func TestIcebergSetup(t *testing.T) {
 	testCases := []struct {
 		name          string
 		normalization bool
-		cdc           bool
 		// want is the table's schema besides the olake columns, as the writer reports it back.
 		want map[string]string
-		// wantFlattenOnPush is true when Setup gives the thread a flattener, to flatten records as they are pushed
-		wantFlattenOnPush bool
 	}{
 		{
 			name: "creates a table that keeps each record in one data column",
 			want: map[string]string{constants.StringifiedData: "string"},
 		},
 		{
-			name:              "creates a column for each field when normalization is on",
-			normalization:     true,
-			want:              map[string]string{"id": "long", "name": "string"},
-			wantFlattenOnPush: true,
-		},
-		{
-			name:          "a CDC thread flattens its records at flush",
+			name:          "creates a column for each field when normalization is on",
 			normalization: true,
-			cdc:           true,
 			want:          map[string]string{"id": "long", "name": "string"},
 		},
 	}
@@ -318,9 +308,8 @@ func TestIcebergSetup(t *testing.T) {
 			configured.StreamMetadata.Normalization = &tc.normalization
 
 			i := &Iceberg{config: &Config{}, server: sharedJVM(t)}
-			got, _, err := i.Setup(t.Context(), configured, nil, &destination.Options{ThreadID: dest.Database, Backfill: !tc.cdc})
+			got, _, err := i.Setup(t.Context(), configured, nil, &destination.Options{ThreadID: dest.Database, Backfill: true})
 			require.NoError(t, err)
-			assert.Equal(t, tc.wantFlattenOnPush, i.FlattenOnPush() != nil)
 			// Close ends the writer session Setup opened in the shared JVM.
 			require.NoError(t, i.Close(t.Context(), nil))
 			want := maps.Clone(olakeColumns)
@@ -330,41 +319,25 @@ func TestIcebergSetup(t *testing.T) {
 	}
 }
 
-// TestIcebergFlattenOnPush checks that flattening a record when it is pushed leaves FlattenAndCleanData
-// with the same records and schema as flattening it at flush, without flattening it again.
-func TestIcebergFlattenOnPush(t *testing.T) {
+// TestIcebergFilterAndDetectSchemaChange checks that FilterAndDetectSchemaChange keeps the row the writer thread flattened on
+// push, adds its olake columns and reports the column the table lacks.
+func TestIcebergFilterAndDetectSchemaChange(t *testing.T) {
+	normalization := true
+	stream := types.NewStream("users", "public", nil).Wrap(0)
+	stream.StreamMetadata.Normalization = &normalization
 	threadSchema := map[string]string{"id": "long", "name": "string", constants.OlakeID: "string", constants.OpType: "string"}
+	i := &Iceberg{options: &destination.Options{}, stream: stream, schema: threadSchema}
+
 	// "Joined At" is a column the table does not have yet, under a name the flattener resolves
-	data := map[string]any{"id": int64(1), "Joined At": time.Date(2024, 1, 2, 3, 4, 5, 0, time.UTC)}
+	pushed, err := typeutils.NewFlattener(stream.ResolveColumnName).Flatten(map[string]any{"id": int64(1), "Joined At": time.Date(2024, 1, 2, 3, 4, 5, 0, time.UTC)})
+	require.NoError(t, err)
+	changed, records, schema, err := i.FilterAndDetectSchemaChange(t.Context(), []types.RawRecord{testRecord("1", "r", pushed)})
+	require.NoError(t, err)
 
-	flatten := func(onPush bool) (bool, []types.RawRecord, any, types.Record) {
-		normalization := true
-		stream := types.NewStream("users", "public", nil).Wrap(0)
-		stream.StreamMetadata.Normalization = &normalization
-		i := &Iceberg{options: &destination.Options{}, stream: stream, schema: maps.Clone(threadSchema)}
-		if onPush {
-			i.pushFlattener = typeutils.NewFlattener(stream.ResolveColumnName)
-		}
-
-		record := testRecord("1", "r", maps.Clone(data))
-		if flattener := i.FlattenOnPush(); flattener != nil {
-			// as the writer thread does on push
-			flattened, err := flattener.Flatten(record.Data)
-			require.NoError(t, err)
-			record.Data = flattened
-		}
-		changed, records, schema, err := i.FlattenAndCleanData(t.Context(), []types.RawRecord{record})
-		require.NoError(t, err)
-		return changed, records, schema, record.Data
-	}
-
-	wantChanged, wantRecords, wantSchema, _ := flatten(false)
-	changed, records, schema, pushed := flatten(true)
-	assert.Equal(t, wantChanged, changed)
-	assert.Equal(t, wantRecords, records)
-	assert.Equal(t, wantSchema, schema)
+	assert.True(t, changed, "the batch adds a column")
+	assert.Contains(t, schema, "joined_at")
 	require.Len(t, records, 1)
-	assert.Equal(t, reflect.ValueOf(pushed).UnsafePointer(), reflect.ValueOf(records[0].Data).UnsafePointer(), "the flush keeps the row flattened on push")
+	assert.Equal(t, reflect.ValueOf(pushed).UnsafePointer(), reflect.ValueOf(records[0].Data).UnsafePointer(), "the row flattened on push is kept")
 	assert.Equal(t, "1", records[0].Data[constants.OlakeID], "the row carries its olake columns")
 }
 

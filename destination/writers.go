@@ -69,7 +69,7 @@ type (
 		recordsFiltered atomic.Int64
 		bytesPushed     atomic.Int64
 		bufferBytes     int64 // source bytes currently held in buffer (for byte-based flush)
-		// flattenQueue and flattenGroup are set when the writer flattens on push: Push sends records to a
+		// flattenQueue and flattenGroup are set when the stream is normalized: Push sends records to a
 		// goroutine that flattens and buffers them. While it runs, only it touches buffer and bufferBytes.
 		flattenQueue chan pushedRecord
 		flattenGroup *utils.CxGroup
@@ -252,7 +252,7 @@ func (w *WriterPool) NewWriter(ctx context.Context, stream types.StreamInterface
 		streamArtifact: streamArtifact,
 		group:          utils.NewCGroupWithLimit(ctx, 1), // currently only one thread (To make sure flush can run parallel when buffer filling)
 	}
-	thread.startFlattening(ctx)
+	thread.startFlattening(ctx, stream)
 	return thread, prevStreamState, nil
 }
 
@@ -309,12 +309,13 @@ func (wt *WriterThread) bufferRecord(record types.RawRecord, sourceBytes int64) 
 	}
 }
 
-// startFlattening starts the flatten goroutine when the writer flattens records on push.
-func (wt *WriterThread) startFlattening(ctx context.Context) {
-	flattener := wt.writer.FlattenOnPush()
-	if flattener == nil {
+// startFlattening starts, for a normalized stream, the goroutine that flattens records as they are pushed, so the
+// buffer holds no nested source record. Its flattener's key cache lasts the thread.
+func (wt *WriterThread) startFlattening(ctx context.Context, stream types.StreamInterface) {
+	if !stream.NormalizationEnabled() {
 		return
 	}
+	flattener := typeutils.NewFlattener(stream.ResolveColumnName)
 	wt.flattenQueue = make(chan pushedRecord, flattenQueueSize)
 	wt.flattenGroup = utils.NewCGroup(ctx)
 	wt.flattenGroup.Add(func(context.Context) error {
@@ -400,13 +401,13 @@ func (wt *WriterThread) flush(ctx context.Context, buf []types.RawRecord) (err e
 	return nil
 }
 
-// write flattens records, evolves the schema when they need it and writes them, returning how
+// write filters records, evolves the schema when they need it and writes them, returning how
 // many records were written after filtering.
 func (wt *WriterThread) write(ctx context.Context, records []types.RawRecord) (int, error) {
 	recordsCountBeforeFiltering := len(records)
-	evolution, records, threadSchema, err := wt.writer.FlattenAndCleanData(ctx, records)
+	evolution, records, threadSchema, err := wt.writer.FilterAndDetectSchemaChange(ctx, records)
 	if err != nil {
-		return 0, fmt.Errorf("failed to flatten and clean data: %w", err)
+		return 0, fmt.Errorf("failed to filter records and detect schema change: %w", err)
 	}
 	filtered := int64(recordsCountBeforeFiltering - len(records))
 	wt.stats.RecordsFiltered.Add(filtered)

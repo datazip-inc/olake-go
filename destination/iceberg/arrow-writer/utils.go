@@ -293,7 +293,7 @@ func createArrowRecord(records []types.RawRecord, allocator memory.Allocator, sc
 				// OLake system columns (_olake_id, _olake_timestamp, _op_type, _cdc_timestamp and driver specific cdc columns)
 				val = olakeVal
 			} else {
-				// FlattenAndCleanData pre-shapes record.Data for both modes:
+				// FilterAndDetectSchemaChange pre-shapes record.Data for both modes:
 				//   normalization=true:  typed columns + OlakeColumns merged in
 				//   normalization=false: StringifiedData + OlakeColumns + partition columns
 				// record.Data[field.Name] covers all remaining fields in both cases.

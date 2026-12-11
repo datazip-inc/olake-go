@@ -55,13 +55,30 @@ func newParquet(t *testing.T, dir string, stream *types.ConfiguredStream, maxByt
 	return p
 }
 
-// writeBatch drives the writer the way WriterThread does: flatten, evolve, then write.
+// pushed flattens the records of a normalized stream, as the writer thread does when they are pushed.
+func pushed(t *testing.T, p *Parquet, records []types.RawRecord) []types.RawRecord {
+	t.Helper()
+	if !p.stream.NormalizationEnabled() {
+		return records
+	}
+	flattener := typeutils.NewFlattener(p.stream.ResolveColumnName)
+	for idx := range records {
+		data, err := flattener.Flatten(records[idx].Data)
+		if err != nil {
+			t.Fatalf("Flatten: %v", err)
+		}
+		records[idx].Data = data
+	}
+	return records
+}
+
+// writeBatch drives the writer the way WriterThread does: flatten on push, filter and detect schema change, evolve, then write.
 func writeBatch(t *testing.T, p *Parquet, records []types.RawRecord) {
 	t.Helper()
 	ctx := context.Background()
-	evolution, buf, _, err := p.FlattenAndCleanData(ctx, records)
+	evolution, buf, _, err := p.FilterAndDetectSchemaChange(ctx, pushed(t, p, records))
 	if err != nil {
-		t.Fatalf("FlattenAndCleanData: %v", err)
+		t.Fatalf("FilterAndDetectSchemaChange: %v", err)
 	}
 	if evolution {
 		if _, err := p.EvolveSchema(ctx, nil, nil); err != nil {
@@ -509,9 +526,9 @@ func TestWrite(t *testing.T) {
 	}
 }
 
-// TestFlattenAndCleanData checks when a decimal value evolves its column, after a first batch that
+// TestFilterAndDetectSchemaChange checks when a decimal value evolves its column, after a first batch that
 // adds the olake columns.
-func TestFlattenAndCleanData(t *testing.T) {
+func TestFilterAndDetectSchemaChange(t *testing.T) {
 	column := types.DecimalOf(10, 2)
 	testCases := []struct {
 		name      string
@@ -546,12 +563,12 @@ func TestFlattenAndCleanData(t *testing.T) {
 	for _, tc := range testCases {
 		t.Run(tc.name, func(t *testing.T) {
 			p := newParquet(t, t.TempDir(), newStream(true, "", map[string]types.DataType{"id": types.Int64, "name": types.String, "price": column}), 0, 0)
-			if _, _, _, err := p.FlattenAndCleanData(context.Background(), decimalRecords(t, column, "1.50")); err != nil {
+			if _, _, _, err := p.FilterAndDetectSchemaChange(context.Background(), pushed(t, p, decimalRecords(t, column, "1.50"))); err != nil {
 				t.Fatalf("first batch: %v", err)
 			}
-			evolution, _, _, err := p.FlattenAndCleanData(context.Background(), decimalRecords(t, tc.valueType, tc.text))
+			evolution, _, _, err := p.FilterAndDetectSchemaChange(context.Background(), pushed(t, p, decimalRecords(t, tc.valueType, tc.text)))
 			if err != nil {
-				t.Fatalf("FlattenAndCleanData: %v", err)
+				t.Fatalf("FilterAndDetectSchemaChange: %v", err)
 			}
 			if evolution != tc.evolution || p.schema["price"].Type() != tc.want {
 				t.Fatalf("evolution=%v type=%s, want evolution=%v type=%s", evolution, p.schema["price"].Type(), tc.evolution, tc.want)
@@ -560,62 +577,26 @@ func TestFlattenAndCleanData(t *testing.T) {
 	}
 }
 
-// TestParquetFlattenOnPush checks that a backfill thread flattens records as they are pushed, that
-// FlattenAndCleanData then returns the same records and schema as flattening them at flush, and that a stream
-// without normalization does not flatten on push.
-func TestParquetFlattenOnPush(t *testing.T) {
+// TestFilterAndDetectSchemaChangeKeepsPushedRow checks that FilterAndDetectSchemaChange keeps the row the writer thread flattened
+// on push, adds its olake columns and reports the column the table lacks.
+func TestFilterAndDetectSchemaChangeKeepsPushedRow(t *testing.T) {
+	p := newParquet(t, t.TempDir(), newStream(true, "", map[string]types.DataType{"id": types.Int64, "name": types.String}), 0, 0)
 	// "Joined At" is a column the table does not have yet, under a name the flattener resolves
-	extra := map[string]any{"Joined At": time.Date(2024, 1, 2, 3, 4, 5, 0, time.UTC)}
+	records := pushed(t, p, []types.RawRecord{rec(1, map[string]any{"Joined At": time.Date(2024, 1, 2, 3, 4, 5, 0, time.UTC)})})
+	row := records[0].Data
 
-	flatten := func(backfill bool) (bool, []types.RawRecord, any, types.Record) {
-		p := &Parquet{}
-		p.GetConfigRef()
-		p.config.Path = t.TempDir()
-		stream := newStream(true, "", map[string]types.DataType{"id": types.Int64, "name": types.String})
-		if _, _, err := p.Setup(context.Background(), stream, nil, &destination.Options{ThreadID: "test", Backfill: backfill}); err != nil {
-			t.Fatalf("Setup: %v", err)
-		}
-		flattener := p.FlattenOnPush()
-		if onPush := flattener != nil; onPush != backfill {
-			t.Fatalf("flattens on push = %v, want %v", onPush, backfill)
-		}
-		record := rec(1, maps.Clone(extra))
-		if flattener != nil {
-			// as the writer thread does on push
-			data, err := flattener.Flatten(record.Data)
-			if err != nil {
-				t.Fatalf("Flatten: %v", err)
-			}
-			record.Data = data
-		}
-		changed, records, schema, err := p.FlattenAndCleanData(context.Background(), []types.RawRecord{record})
-		if err != nil {
-			t.Fatalf("FlattenAndCleanData: %v", err)
-		}
-		return changed, records, schema, record.Data
+	changed, records, _, err := p.FilterAndDetectSchemaChange(context.Background(), records)
+	if err != nil {
+		t.Fatalf("FilterAndDetectSchemaChange: %v", err)
 	}
-
-	wantChanged, wantRecords, wantSchema, _ := flatten(false)
-	changed, records, schema, pushed := flatten(true)
-	if changed != wantChanged || !reflect.DeepEqual(records, wantRecords) || !reflect.DeepEqual(schema, wantSchema) {
-		t.Fatalf("flatten on push = (%v, %v, %v), want (%v, %v, %v)", changed, records, schema, wantChanged, wantRecords, wantSchema)
+	if _, added := p.schema["joined_at"]; !changed || !added {
+		t.Fatalf("changed = %v, schema = %v: want the batch to add joined_at", changed, p.schema)
 	}
-	if len(records) != 1 || reflect.ValueOf(pushed).UnsafePointer() != reflect.ValueOf(records[0].Data).UnsafePointer() {
-		t.Fatalf("the flush keeps the row flattened on push")
+	if len(records) != 1 || reflect.ValueOf(row).UnsafePointer() != reflect.ValueOf(records[0].Data).UnsafePointer() {
+		t.Fatalf("the row flattened on push is not kept")
 	}
 	if records[0].Data[constants.OlakeID] != "oid-1" {
 		t.Fatalf("the row carries its olake columns, got %v", records[0].Data)
-	}
-
-	// a stream without normalization keeps each record in one data column: its backfill threads flatten nothing on push
-	p := &Parquet{}
-	p.GetConfigRef()
-	p.config.Path = t.TempDir()
-	if _, _, err := p.Setup(context.Background(), newStream(false, "", nil), nil, &destination.Options{ThreadID: "test", Backfill: true}); err != nil {
-		t.Fatalf("Setup: %v", err)
-	}
-	if p.FlattenOnPush() != nil {
-		t.Fatalf("a stream without normalization flattens on push")
 	}
 }
 
@@ -624,9 +605,9 @@ func TestParquetFlattenOnPush(t *testing.T) {
 func TestWriteRejectsWrongFixedBinaryWidth(t *testing.T) {
 	stream := newStream(true, "", map[string]types.DataType{"id": types.Int64, "name": types.String, "code": types.FixedBinaryOf(8)})
 	p := newParquet(t, t.TempDir(), stream, 0, 0)
-	_, buf, _, err := p.FlattenAndCleanData(context.Background(), []types.RawRecord{rec(1, map[string]any{"code": make([]byte, 16)})})
+	_, buf, _, err := p.FilterAndDetectSchemaChange(context.Background(), pushed(t, p, []types.RawRecord{rec(1, map[string]any{"code": make([]byte, 16)})}))
 	if err != nil {
-		t.Fatalf("FlattenAndCleanData: %v", err)
+		t.Fatalf("FilterAndDetectSchemaChange: %v", err)
 	}
 	want := "field[code]: fixed_binary(8) holds exactly 8 bytes, got 16"
 	if err := p.Write(context.Background(), buf); err == nil || !strings.Contains(err.Error(), want) {

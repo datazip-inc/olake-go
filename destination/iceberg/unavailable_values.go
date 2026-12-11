@@ -82,15 +82,20 @@ func (r *unavailableValuesResolver) RecoverUnavailableValues(ctx context.Context
 	return len(records), nil
 }
 
-// findUnavailableValues drops the unavailable columns the stream does not sync, adds the rest to the columns this
-// thread caches, and reports whether any record has one.
+// findUnavailableValues names the unavailable columns as the record names them, keeps those the record holds the
+// placeholder for, adds them to the columns this thread caches, and reports whether any record has one.
 func (r *unavailableValuesResolver) findUnavailableValues(records []types.RawRecord) bool {
-	found := false
+	found, normalized := false, r.stream.NormalizationEnabled()
 	for idx := range records {
 		record := &records[idx]
+		if normalized { // the record was flattened on push, so Data holds destination column names
+			for i, column := range record.UnavailableColumns {
+				record.UnavailableColumns[i] = r.stream.ResolveColumnName(column)
+			}
+		}
 		record.UnavailableColumns = slices.DeleteFunc(record.UnavailableColumns, func(column string) bool {
-			_, selected := record.Data[column]
-			return !selected
+			// a column the stream does not sync, or one whose name a synced column's value holds
+			return record.Data[column] != constants.UnavailableValue
 		})
 		for _, column := range record.UnavailableColumns {
 			if len(r.unavailableColumns) == 0 {

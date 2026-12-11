@@ -22,6 +22,7 @@ import (
 	"github.com/datazip-inc/olake/constants"
 	"github.com/datazip-inc/olake/destination/iceberg/proto"
 	"github.com/datazip-inc/olake/types"
+	"github.com/datazip-inc/olake/utils/typeutils"
 )
 
 // placeholder is what the source writes for a column it could not send.
@@ -756,23 +757,55 @@ func TestRecoverUnavailableValuesRowInParts(t *testing.T) {
 	}
 }
 
-// Two source columns that share one destination column (Foo and foo) both read it, from each
-// part it comes in, and leave no read bytes counted once the record is filled.
-func TestRecoverUnavailableValuesColumnsSharingDestinationName(t *testing.T) {
+// testFlattened is the record of a stream with default column names, flattened as the writer thread does on push.
+func testFlattened(t *testing.T, stream *types.ConfiguredStream, record types.RawRecord) types.RawRecord {
+	t.Helper()
+	data, err := typeutils.NewFlattener(stream.ResolveColumnName).Flatten(record.Data)
+	require.NoError(t, err)
+	record.Data = data
+	return record
+}
+
+// Unavailable columns are named as the flattened record names them: a mixed-case column is read and filled under
+// its destination name, and two source columns that share one destination column (Foo and foo) both fill it,
+// from each part it comes in, leaving no read bytes counted once the record is filled.
+func TestRecoverUnavailableValuesUnderDestinationNames(t *testing.T) {
 	writer := &testWriter{locations: map[string]types.RowLocation{"1": {FilePath: "a.parquet", Position: 0}}}
 	table := testTable{
 		{"a.parquet", 0, constants.OpType}: "u",
 		{"a.parquet", 0, "foo"}:            "big value",
+		{"a.parquet", 0, "bodyhtml"}:       "old body",
 	}
-	resolver := testResolver(t, true, writer, &testTableIndexClient{table: table, inParts: true})
-	resolver.stream = &types.ConfiguredStream{StreamMetadata: types.StreamMetadata{Normalization: new(true)}}
+	client := &testTableIndexClient{table: table, inParts: true}
+	resolver := testResolver(t, true, writer, client)
+	stream := &types.ConfiguredStream{StreamMetadata: types.StreamMetadata{Normalization: new(true)}} // default column names
+	resolver.stream = stream
 
-	records := []types.RawRecord{testRecord("1", "u", map[string]any{"id": 1, "Foo": placeholder, "foo": placeholder}, "Foo", "foo")}
+	record := testRecord("1", "u", map[string]any{"id": 1, "Foo": placeholder, "foo": placeholder, "bodyHtml": placeholder}, "Foo", "foo", "bodyHtml")
+	records := []types.RawRecord{testFlattened(t, stream, record)}
 	require.NoError(t, testRecoverAll(resolver, records))
 
-	assert.Equal(t, "big value", records[0].Data["Foo"])
-	assert.Equal(t, "big value", records[0].Data["foo"])
+	assert.Equal(t, map[string]any{"id": 1, "foo": "big value", "bodyhtml": "old body"}, map[string]any(records[0].Data))
 	assert.Zero(t, resolver.tableValues.bytes, "table values bytes")
+}
+
+// A column the stream does not sync (x) whose destination name a synced column (X) holds is not recovered: the
+// synced column's new value stays, and nothing is read.
+func TestRecoverUnavailableValuesKeepsSyncedColumnOfSameName(t *testing.T) {
+	writer := &testWriter{locations: map[string]types.RowLocation{"1": {FilePath: "a.parquet", Position: 0}}}
+	client := &testTableIndexClient{table: testTable{{"a.parquet", 0, constants.OpType}: "u", {"a.parquet", 0, "x"}: "X old"}}
+	resolver := testResolver(t, true, writer, client)
+	stream := &types.ConfiguredStream{StreamMetadata: types.StreamMetadata{Normalization: new(true)}} // default column names
+	resolver.stream = stream
+
+	// x is unavailable but not synced, so the driver left it out of Data
+	record := testRecord("1", "u", map[string]any{"id": 1, "X": "X new"}, "x")
+	records := []types.RawRecord{testFlattened(t, stream, record)}
+	require.NoError(t, testRecoverAll(resolver, records))
+
+	assert.Equal(t, "X new", records[0].Data["x"])
+	assert.Empty(t, records[0].UnavailableColumns)
+	assert.Zero(t, resolver.fromTable, "values read from the table")
 }
 
 // A batch whose recovered values pass the limit is recovered a prefix at a time: a prefix passes
