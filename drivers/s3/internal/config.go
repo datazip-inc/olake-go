@@ -34,7 +34,6 @@ type CompressionType string
 const (
 	CompressionNone CompressionType = "none"
 	CompressionGzip CompressionType = "gzip"
-	CompressionZip  CompressionType = "zip"
 )
 
 // Config represents the configuration for S3 source connector
@@ -113,16 +112,9 @@ func (c *Config) Validate() error {
 	}
 
 	// Validate compression type
-	validCompression := false
-	for _, compression := range []CompressionType{CompressionNone, CompressionGzip, CompressionZip} {
-		if c.Compression == compression {
-			validCompression = true
-			break
-		}
-	}
-	if !validCompression {
+	if c.Compression != CompressionNone && c.Compression != CompressionGzip {
 		return errs.Precondition(errs.ConfigInvalid, codeCompressionInvalid,
-			fmt.Errorf("invalid compression: must be none, gzip, or zip"))
+			fmt.Errorf("invalid compression: must be none or gzip"))
 	}
 
 	// Format-specific validation and defaults

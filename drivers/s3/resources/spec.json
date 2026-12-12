@@ -53,8 +53,7 @@
       "description": "Compression format of the files",
       "enum": [
         "none",
-        "gzip",
-        "zip"
+        "gzip"
       ],
       "default": "none"
     },
