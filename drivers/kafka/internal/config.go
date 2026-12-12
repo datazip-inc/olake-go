@@ -2,6 +2,7 @@ package driver
 
 import (
 	"fmt"
+	"strings"
 
 	"github.com/datazip-inc/olake/pkg/kafka"
 	"github.com/datazip-inc/olake/utils"
@@ -57,10 +58,13 @@ func (c *Config) Validate() error {
 			if err := c.Protocol.SSL.LoadCertFiles(); err != nil {
 				return err
 			}
-			// Server CA is always required
-			if c.Protocol.SSL.ServerCA == "" {
+			// Server CA is optional (system trust store is used when omitted, e.g. AWS MSK);
+			// reject only when cert_source="path" names an empty server_ca_path file.
+			if c.Protocol.SSL.CertSource == utils.SSLCertSourcePath &&
+				strings.TrimSpace(c.Protocol.SSL.ServerCAPath) != "" &&
+				strings.TrimSpace(c.Protocol.SSL.ServerCA) == "" {
 				return errs.Precondition(errs.ConfigInvalid, codeServerCAMissing,
-					fmt.Errorf("server CA certificate is required: provide 'ssl.server_ca', or set 'ssl.cert_source' to 'path' with a non-empty file at 'ssl.server_ca_path'"))
+					fmt.Errorf("server CA certificate file at 'ssl.server_ca_path' is empty"))
 			}
 
 			// Client Cert and Key are required together for mTLS
