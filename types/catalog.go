@@ -240,11 +240,12 @@ func streamMapByID(streams []*ConfiguredStream) map[string]*ConfiguredStream {
 }
 
 // MergeCatalogs merges old catalog with new catalog based on the following rules:
-// 1. SelectedStreams: Retain only streams present in both oldCatalog.SelectedStreams and newStreamMap
-// 2. SelectedColumns: Retain columns present in both old and new schemas, add NEW columns if sync_new_columns is true
-// 3. SyncMode: Use from oldCatalog if the stream exists in old catalog
-// 4. UpdateType: Keep the previous delete format while the target query engines and destination allow it
-// 5. Everything else: Keep as new catalog
+//  1. SelectedStreams: Retain only streams present in both oldCatalog.SelectedStreams and newStreamMap
+//  2. SelectedColumns: Retain columns present in both old and new schemas, add NEW columns if sync_new_columns is true
+//  3. SyncMode: Use from oldCatalog if the stream exists in old catalog
+//  4. Omitted defaults (update_type, normalization): Keep the value they resolved to before this
+//     discover when the new default would change it. An explicit value is left alone.
+//  5. Everything else: Keep as new catalog
 func mergeCatalogs(oldCatalog, newCatalog *Catalog, available []UpdateType) *Catalog {
 	if oldCatalog == nil {
 		return newCatalog
@@ -267,7 +268,7 @@ func mergeCatalogs(oldCatalog, newCatalog *Catalog, available []UpdateType) *Cat
 					newStream := newStreams[streamID].Stream
 					if oldConfigured != nil {
 						MergeSelectedColumns(&metadata, oldConfigured.Stream, newStream)
-						pinImplicitUpdateType(&metadata, oldConfigured.Stream, newStream)
+						pinImplicitDefaults(&metadata, oldConfigured.Stream, newStream)
 					}
 					mergeUpdateType(&metadata, streamID, available)
 
@@ -311,23 +312,31 @@ func mergeCatalogs(oldCatalog, newCatalog *Catalog, available []UpdateType) *Cat
 	return newCatalog
 }
 
-// pinImplicitUpdateType keeps an omitted update_type on the delete format it resolved to before
-// this discover. An omitted update_type follows default_stream_properties, which discover
-// recomputes from the current target query engines, so a changed engine set would otherwise
-// switch the stream's delete format silently. Pinned, the previous format goes through
-// mergeUpdateType like an explicit choice. Only a format that would change is pinned, so an
-// unchanged stream keeps following its default.
-func pinImplicitUpdateType(metadata *StreamMetadata, oldStream, newStream *Stream) {
-	if metadata.UpdateType != nil {
-		return
+// pinImplicitDefaults keeps omitted stream properties on the value they resolved to before this
+// discover. An omitted property follows default_stream_properties, which discover recomputes, so a
+// changed default would otherwise switch the stream silently on the next sync. Only a value that
+// would change is pinned, so an unchanged stream keeps following its default. An explicit value is
+// left alone. To cover a new defaulted property, add one check here.
+//
+// A pinned update_type then goes through mergeUpdateType like an explicit choice.
+func pinImplicitDefaults(metadata *StreamMetadata, oldStream, newStream *Stream) {
+	before := &ConfiguredStream{Stream: oldStream, StreamMetadata: *metadata}
+	after := &ConfiguredStream{Stream: newStream, StreamMetadata: *metadata}
+
+	if metadata.UpdateType == nil {
+		if previous := before.GetUpdateType(); previous != after.GetUpdateType() {
+			pinned := string(previous)
+			metadata.UpdateType = &pinned
+		}
 	}
-	previous := (&ConfiguredStream{Stream: oldStream, StreamMetadata: *metadata}).GetUpdateType()
-	current := (&ConfiguredStream{Stream: newStream, StreamMetadata: *metadata}).GetUpdateType()
-	if previous == current {
-		return
+	// No default_stream_properties means this catalog never resolved a normalization, so the zero
+	// value is not a previous choice. The stream keeps following whatever default discover writes.
+	if metadata.Normalization == nil && oldStream.DefaultStreamProperties != nil {
+		if previous := before.NormalizationEnabled(); previous != after.NormalizationEnabled() {
+			pinned := previous
+			metadata.Normalization = &pinned
+		}
 	}
-	pinned := string(previous)
-	metadata.UpdateType = &pinned
 }
 
 // mergeUpdateType keeps a previously configured delete format only while it is still in
