@@ -32,7 +32,7 @@ type openFileWriter interface {
 }
 
 // pendingRead is one stored row to read: the row it is the previous version of, where that version is
-// stored, and the source columns wanted from it.
+// stored, and the columns wanted from it, named as the record names them.
 type pendingRead struct {
 	olakeID  string
 	location types.RowLocation
@@ -175,10 +175,7 @@ func (r *unavailableValuesResolver) readColumns(columns []string) []string {
 
 	read := make([]string, 0, len(columns)+1)
 	read = append(read, constants.OpType)
-	for _, column := range columns {
-		read = append(read, r.stream.ResolveColumnName(column))
-	}
-	return read
+	return append(read, columns...)
 }
 
 // fetchRow puts the wanted values of one stored row, or one part of a split row, into the table values. NULL
@@ -187,7 +184,7 @@ func (r *unavailableValuesResolver) readColumns(columns []string) []string {
 func (r *unavailableValuesResolver) fetchRow(pending *pendingRead, stored map[string]*proto.IcebergPayload_IceRecord_FieldValue) error {
 	if r.stream.NormalizationEnabled() {
 		for _, column := range pending.columns {
-			field, present := stored[r.stream.ResolveColumnName(column)]
+			field, present := stored[column]
 			if !present {
 				continue // in another part of the row
 			}
