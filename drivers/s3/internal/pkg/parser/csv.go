@@ -10,6 +10,7 @@ import (
 	"math"
 	"strconv"
 	"strings"
+	"unicode/utf8"
 
 	"github.com/datazip-inc/olake/types"
 	"github.com/datazip-inc/olake/utils/logger"
@@ -34,6 +35,15 @@ func NewCSVParser(config CSVConfig, stream *types.Stream) *CSVParser {
 	}
 }
 
+func (p *CSVParser) newReader(reader io.Reader) *csv.Reader {
+	csvReader := csv.NewReader(reader)
+	if p.config.Delimiter != "" {
+		csvReader.Comma, _ = utf8.DecodeRuneInString(p.config.Delimiter)
+	}
+	csvReader.LazyQuotes = p.config.QuoteCharacter != ""
+	return csvReader
+}
+
 // InferSchema reads the first few rows of a CSV file to infer the schema
 // Uses small samples to avoid loading entire file into memory
 func (p *CSVParser) InferSchema(_ context.Context, reader io.Reader) (_ *types.Stream, err error) {
@@ -41,12 +51,7 @@ func (p *CSVParser) InferSchema(_ context.Context, reader io.Reader) (_ *types.S
 
 	logger.Debug("Inferring CSV schema from sample data")
 
-	// Create CSV reader
-	csvReader := csv.NewReader(reader)
-	csvReader.Comma = rune(p.config.Delimiter[0])
-	if p.config.QuoteCharacter != "" {
-		csvReader.LazyQuotes = true
-	}
+	csvReader := p.newReader(reader)
 
 	// Skip rows if configured
 	for i := 0; i < p.config.SkipRows; i++ {
@@ -104,11 +109,7 @@ func (p *CSVParser) InferSchema(_ context.Context, reader io.Reader) (_ *types.S
 func (p *CSVParser) StreamRecords(ctx context.Context, reader io.Reader, callback RecordCallback) (err error) {
 	defer func() { err = DecodeFailure(err) }()
 
-	csvReader := csv.NewReader(reader)
-	csvReader.Comma = rune(p.config.Delimiter[0])
-	if p.config.QuoteCharacter != "" {
-		csvReader.LazyQuotes = true
-	}
+	csvReader := p.newReader(reader)
 
 	// Skip rows if configured
 	for i := 0; i < p.config.SkipRows; i++ {

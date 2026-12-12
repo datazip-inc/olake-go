@@ -354,6 +354,38 @@ func TestConvertValue_ObjectArray(t *testing.T) {
 	}
 }
 
+func TestCSVParser_Delimiter(t *testing.T) {
+	tests := []struct {
+		name      string
+		delimiter string
+		data      string
+	}{
+		{name: "Unicode", delimiter: "、", data: "name、city\nAlice、Pune\n"},
+		{name: "omitted", data: "name,city\nAlice,Pune\n"},
+	}
+
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			ctx := context.Background()
+			stream := types.NewStream("test", "test", nil)
+			parser := NewCSVParser(CSVConfig{Delimiter: tt.delimiter, HasHeader: true}, stream)
+
+			inferred, err := parser.InferSchema(ctx, strings.NewReader(tt.data))
+			require.NoError(t, err)
+			_, err = inferred.Schema.GetType("city")
+			assert.NoError(t, err)
+
+			var records []map[string]any
+			err = parser.StreamRecords(ctx, strings.NewReader(tt.data), func(_ context.Context, record map[string]any) error {
+				records = append(records, record)
+				return nil
+			})
+			require.NoError(t, err)
+			assert.Equal(t, []map[string]any{{"name": "Alice", "city": "Pune"}}, records)
+		})
+	}
+}
+
 func TestCSVParser_InferSchema_WithTimestamps(t *testing.T) {
 	csvData := `id,name,created_at,price
 1,Alice,2024-01-15 10:30:45.123456,99.99
