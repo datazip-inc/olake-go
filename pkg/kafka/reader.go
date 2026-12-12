@@ -26,6 +26,11 @@ func NewReaderManager(config ReaderConfig) *ReaderManager {
 
 // CreateReaders creates Kafka readers based on the provided streams and configuration
 func (r *ReaderManager) CreateReaders(ctx context.Context, streams []types.StreamInterface) error {
+	// mo-olake: kept members must be rejoined under their own ids, a random id would join as a new member and rebalance the group
+	if r.config.Membership.KeepMembers && r.config.Membership.InstanceID == nil {
+		return fmt.Errorf("group membership: KeepMembers requires InstanceID, readers must rejoin the existing static members")
+	}
+
 	r.partitionMeta = make(map[string]types.PartitionMetaData)
 	for _, stream := range streams {
 		// populate topics from streams
@@ -50,8 +55,12 @@ func (r *ReaderManager) CreateReaders(ctx context.Context, streams []types.Strea
 	// reader tasks = max threads if set to total partitions
 	readersToCreate := utils.Ternary(r.ShouldMatchPartitionCount(), totalPartitions, utils.Ternary(r.config.MaxThreads > totalPartitions, totalPartitions, r.config.MaxThreads).(int)).(int)
 
+	seenReaderIDs := make(map[string]struct{}, readersToCreate)
 	for readerIndex := range readersToCreate {
-		readerID := fmt.Sprintf("group_%s", utils.ULID())
+		readerID, err := r.readerInstanceID(readerIndex, seenReaderIDs)
+		if err != nil {
+			return err
+		}
 		clientID := fmt.Sprintf("olake-%s-%s", r.config.ConsumerGroupID, readerID)
 
 		// create reader (rebalance callbacks disabled during initial reader creation and partition assignment)
@@ -69,7 +78,76 @@ func (r *ReaderManager) CreateReaders(ctx context.Context, streams []types.Strea
 	}
 	logger.Infof("created %d readers for %d total partitions, with consumer group %s", len(r.readers), totalPartitions, r.config.ConsumerGroupID)
 	// wait for consumer group members to join and partitions to be assigned, with a 2-minute deadline.
-	return r.waitForPartitionAssignment(ctx)
+	if err := r.waitForPartitionAssignment(ctx); err != nil {
+		return err
+	}
+
+	// mo-olake: MO's master joins the static members for its pods and does not read itself
+	if r.config.Membership.ReleaseAfterJoin {
+		// static members send no LeaveGroup on close, so each static member keeps its assignment until the session timeout
+		r.ReleaseReaders()
+		logger.Infof("released %d readers, static members kept in consumer group %s", len(r.readers), r.config.ConsumerGroupID)
+	}
+	return nil
+}
+
+// readerInstanceID returns the static instance id for a reader, rejecting empty or duplicate ids.
+func (r *ReaderManager) readerInstanceID(readerIndex int, seen map[string]struct{}) (string, error) {
+	if r.config.Membership.InstanceID == nil {
+		return fmt.Sprintf("group_%s", utils.ULID()), nil
+	}
+
+	readerID := r.config.Membership.InstanceID(readerIndex)
+	if readerID == "" {
+		return "", fmt.Errorf("empty instance id for reader %d", readerIndex)
+	}
+	if _, exists := seen[readerID]; exists {
+		return "", fmt.Errorf("duplicate instance id %s for reader %d", readerID, readerIndex)
+	}
+	seen[readerID] = struct{}{}
+	return readerID, nil
+}
+
+// StaticMemberAssignments returns the assigned partitions of every static member in the consumer group, keyed by instance id.
+// mo-olake: MO's master saves them for its pods; getReaderAssignedPartitions uses it too.
+func (r *ReaderManager) StaticMemberAssignments(ctx context.Context) (map[string][]types.PartitionKey, error) {
+	describeGroupResp, describeGroupRespErr := r.config.AdminClient.DescribeGroups(ctx, r.config.ConsumerGroupID)
+	if describeGroupRespErr != nil {
+		return nil, fmt.Errorf("DescribeGroups failed: %w", describeGroupRespErr)
+	}
+
+	if describeGroupResp.Error() != nil {
+		return nil, fmt.Errorf("describe group %s response error: %w", r.config.ConsumerGroupID, describeGroupResp.Error())
+	}
+
+	assignments := make(map[string][]types.PartitionKey)
+	for _, member := range describeGroupResp[r.config.ConsumerGroupID].Members {
+		if member.InstanceID == nil {
+			continue
+		}
+
+		assignment, ok := member.Assigned.AsConsumer()
+		if !ok {
+			continue
+		}
+
+		for _, topic := range assignment.Topics {
+			for _, partition := range topic.Partitions {
+				assignments[*member.InstanceID] = append(assignments[*member.InstanceID], types.PartitionKey{Topic: topic.Topic, Partition: partition})
+			}
+		}
+	}
+	return assignments, nil
+}
+
+// ReleaseReaders closes reader clients without leaving the group; reader ids and count are kept.
+func (r *ReaderManager) ReleaseReaders() {
+	for _, kafkaReader := range r.readers {
+		if kafkaReader.reader != nil {
+			kafkaReader.reader.Close()
+			kafkaReader.reader = nil
+		}
+	}
 }
 
 // GetReader returns the created readers
@@ -264,7 +342,10 @@ func (r *ReaderManager) RemoveExistingConsumers(ctx context.Context, client *kgo
 	}
 
 	for _, kafkaReader := range r.readers {
-		kafkaReader.reader.Close()
+		// nil when the reader was already released
+		if kafkaReader.reader != nil {
+			kafkaReader.reader.Close()
+		}
 	}
 
 	return nil
@@ -308,6 +389,10 @@ func (r *ReaderManager) CreateReader(readerID, clientID string, enableRebalanceC
 		kgo.DisableAutoCommit(),
 		kgo.ConsumeResetOffset(kgo.NewOffset().AtStart()),
 	)
+
+	if r.config.Membership.SessionTimeout > 0 {
+		readerOpts = append(readerOpts, kgo.SessionTimeout(r.config.Membership.SessionTimeout))
+	}
 
 	if enableRebalanceCallbacks {
 		// Exit gracefully when a rebalance is detected via assign/revoke callbacks.
@@ -373,6 +458,10 @@ func (r *ReaderManager) waitForPartitionAssignment(ctx context.Context) error {
 	for {
 		select {
 		case <-joinCtx.Done():
+			// mo-olake: a broker whose group.max.session.timeout.ms is below the session timeout refuses the join
+			if r.config.Membership.SessionTimeout > 0 {
+				return fmt.Errorf("consumer group did not stabilize within 2m (session timeout %s, check the broker's group.max.session.timeout.ms): %w", r.config.Membership.SessionTimeout, joinCtx.Err())
+			}
 			return joinCtx.Err()
 		case <-time.After(500 * time.Millisecond):
 			var (
