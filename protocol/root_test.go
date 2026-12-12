@@ -406,3 +406,44 @@ func TestRecoverToError(t *testing.T) {
 		})
 	}
 }
+
+// --config defaults to "not-set", so sync and discover must treat that default the same as an
+// empty path and report the missing flag instead of trying to open a file called "not-set".
+func TestConfigPassed(t *testing.T) {
+	testCases := []struct {
+		name   string
+		path   string
+		passed bool
+	}{
+		{name: "flag default", path: "not-set"},
+		{name: "empty path", path: ""},
+		{name: "path given", path: filepath.Join(t.TempDir(), "source.json"), passed: true},
+	}
+
+	for _, tc := range testCases {
+		t.Run(tc.name, func(t *testing.T) {
+			prevPath := configPath
+			t.Cleanup(func() { configPath = prevPath })
+			configPath = tc.path
+
+			assert.Equal(t, tc.passed, configPassed())
+		})
+	}
+}
+
+func TestConfigNotPassedError(t *testing.T) {
+	prevPath := configPath
+	t.Cleanup(func() { configPath = prevPath })
+	configPath = "not-set"
+
+	t.Run("sync", func(t *testing.T) {
+		err := syncCmd.PersistentPreRunE(syncCmd, nil)
+		require.Error(t, err)
+		assert.Contains(t, err.Error(), "--config not passed")
+	})
+	t.Run("discover", func(t *testing.T) {
+		err := discoverCmd.PreRunE(discoverCmd, nil)
+		require.Error(t, err)
+		assert.Contains(t, err.Error(), "--config not passed")
+	})
+}
