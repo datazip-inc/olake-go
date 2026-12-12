@@ -1,12 +1,16 @@
 package mongodb
 
 import (
+	"context"
+	"maps"
+	"slices"
 	"testing"
 
 	"github.com/datazip-inc/olake/tests/testutils"
 	"github.com/datazip-inc/olake/tests/testutils/compatibility"
 	"github.com/datazip-inc/olake/tests/testutils/constants"
 	"github.com/datazip-inc/olake/tests/testutils/integration"
+	"github.com/datazip-inc/olake/tests/testutils/memory"
 	"github.com/datazip-inc/olake/tests/testutils/performance"
 	"github.com/datazip-inc/olake/tests/testutils/require"
 )
@@ -110,6 +114,54 @@ func TestMongodbPerformance(t *testing.T) {
 	}
 
 	perf.TestPerformance(t)
+}
+
+// TestMongodbMemory runs every memory case, one after another on its own freshly seeded collection.
+func TestMongodbMemory(t *testing.T) {
+	testCases := map[string]struct {
+		seed string
+		memory.TestHandler
+	}{
+		"legacy_normal_cdc": {"memory_seed", memory.TestHandler{SyncMode: "cdc",
+			BackfillMemoryLimitMiB: 1800, BackfillGoMiB: 450, ChangesMemoryLimitMiB: 1500, ChangesGoMiB: 450}},
+		"legacy_normal_incremental": {"memory_seed", memory.TestHandler{SyncMode: "incremental",
+			BackfillMemoryLimitMiB: 1800, BackfillGoMiB: 450, ChangesMemoryLimitMiB: 1400, ChangesGoMiB: 450}},
+		"arrow_normal_cdc": {"memory_seed", memory.TestHandler{SyncMode: "cdc", UseArrowWriter: true,
+			BackfillMemoryLimitMiB: 2700, BackfillGoMiB: 1350, ChangesMemoryLimitMiB: 1600, ChangesGoMiB: 800}},
+		"arrow_normal_incremental": {"memory_seed", memory.TestHandler{SyncMode: "incremental", UseArrowWriter: true,
+			BackfillMemoryLimitMiB: 2600, BackfillGoMiB: 1350, ChangesMemoryLimitMiB: 1600, ChangesGoMiB: 700}},
+		"legacy_nested_full_refresh": {"memory_nested_seed", memory.TestHandler{SyncMode: "full_refresh",
+			BackfillMemoryLimitMiB: 2100, BackfillGoMiB: 500}},
+		"arrow_nested_full_refresh": {"memory_nested_seed", memory.TestHandler{SyncMode: "full_refresh", UseArrowWriter: true,
+			BackfillMemoryLimitMiB: 3300, BackfillGoMiB: 1950}},
+		// A 128 MiB batch fills at about 800 large or 9 bigdocs documents, so the legacy large and bigdocs Go peaks depend on
+		// whether both threads hold a full batch at once: legacy_large's moved from 1004 to 1606 MiB, more than the default band
+		// allows.
+		"legacy_large_full_refresh": {"memory_large_seed", memory.TestHandler{SyncMode: "full_refresh", GoBand: 0.30,
+			BackfillMemoryLimitMiB: 4000, BackfillGoMiB: 1400}},
+		"legacy_bigdocs_full_refresh": {"memory_bigdocs_seed", memory.TestHandler{SyncMode: "full_refresh", GoBand: 0.30,
+			BackfillMemoryLimitMiB: 4700, BackfillGoMiB: 1350}},
+		"arrow_large_full_refresh": {"memory_large_seed", memory.TestHandler{SyncMode: "full_refresh", UseArrowWriter: true,
+			BackfillMemoryLimitMiB: 3900, BackfillGoMiB: 2550}},
+	}
+	for _, name := range slices.Sorted(maps.Keys(testCases)) {
+		t.Run(name, func(t *testing.T) {
+			memoryTest := testCases[name]
+			cfg, err := testutils.NewTestConfig(t, constants.MongoDB, "olake_mongodb_test", ExecuteQuery)
+			require.NoError(t, err, "failed to build the test config")
+			// The cursor is read by the incremental cases only.
+			cfg.Tables = map[string]*testutils.TableSpec{mongodbDefaultTableKey: {StreamSettings: testutils.StreamSettings{CursorField: "col_ts"}}}
+
+			cfg.ExecuteQuery(t.Context(), t, cfg, "drop")
+			cfg.ExecuteQuery(t.Context(), t, cfg, memoryTest.seed)
+			if !testutils.KeepTestData() {
+				t.Cleanup(func() { cfg.ExecuteQuery(context.WithoutCancel(t.Context()), t, cfg, "drop") })
+			}
+
+			memoryTest.TestConfig = cfg
+			memoryTest.TestMemory(t)
+		})
+	}
 }
 
 // TestMongodbCompatibility pins the backward-compatibility contract for the driver owning the v5 gate

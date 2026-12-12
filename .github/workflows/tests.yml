@@ -69,6 +69,7 @@ jobs:
       drivers: ${{ needs.preflight.outputs.drivers }}
       sources: ${{ needs.preflight.outputs.sources }}
       drivers-with-compatibility-tests: ${{ needs.preflight.outputs.drivers-with-compatibility-tests }}
+      drivers-with-memory-tests: ${{ needs.preflight.outputs.drivers-with-memory-tests }}
       base-image-misses: ${{ needs.preflight.outputs.base-image-misses }}
     steps:
       - run: echo "Approved -- running the end to end tests"
@@ -326,7 +327,7 @@ jobs:
   memory-benchmark-tests:
     name: Memory Benchmark Test ${{ matrix.driver }}
     needs: [approve, integration-tests]
-    if: contains(fromJSON(needs.approve.outputs.drivers), 'postgres')
+    if: needs.approve.outputs.drivers-with-memory-tests != '[]'
     permissions:
       contents: read
       actions: read
@@ -336,7 +337,7 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        driver: [postgres]
+        driver: ${{ fromJSON(needs.approve.outputs.drivers-with-memory-tests) }}
     steps:
       - *checkout
       - *data-dirs

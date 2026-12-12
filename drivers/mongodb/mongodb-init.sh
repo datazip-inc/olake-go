@@ -83,4 +83,4 @@ else
 fi
 
 echo "Starting MongoDB with authentication..."
-exec mongod --replSet rs0 --bind_ip_all --port 27017 --keyFile /etc/mongodb/pki/keyfile 
+exec mongod --replSet rs0 --bind_ip_all --port 27017 --keyFile /etc/mongodb/pki/keyfile --wiredTigerCacheSizeGB 2 

@@ -79,6 +79,14 @@ func (th *TestHandler) TestMemory(t *testing.T) {
 	if !testutils.KeepTestData() {
 		defer testutils.DropIcebergTables(t, th.TableNames(), th.DestinationDB)
 	}
+	// Selects this case's streams only, normalized as the integration suites are: other collections and tables left in
+	// the database stay out of the sync.
+	selections := make([]testutils.StreamSelection, 0, len(th.Tables))
+	for key, spec := range th.Tables {
+		selections = append(selections, testutils.StreamSelection{Name: th.TableName(key), StreamSettings: spec.StreamSettings})
+	}
+	err = testutils.UpdateSelectedStreams(th.TestConfig, th.Namespace, selections)
+	require.NoError(t, err, "failed to select the streams in the catalog")
 	err = th.Catalog().Edit(func(doc map[string]any) error {
 		for key, spec := range th.Tables {
 			entry := testutils.SelectedStreamEntry(doc, th.Namespace, th.TableName(key))
