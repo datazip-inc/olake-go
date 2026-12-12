@@ -64,8 +64,9 @@ func (st *Set[T]) Hash(elem T) string {
 
 	uniqueHash, err := hashstructure.Hash(elem, nil)
 	if err != nil {
-		// TODO: Handle st
-		return "false"
+		// Keep the hash deterministic for the value while avoiding the shared
+		// sentinel that would make unrelated hashing failures collide.
+		return fmt.Sprintf("%T:%#v", elem, elem)
 	}
 
 	return fmt.Sprintf("%d", uniqueHash)
