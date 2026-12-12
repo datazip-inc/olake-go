@@ -142,6 +142,16 @@ func TestConfig_URI(t *testing.T) {
 			wantURI: "mongodb://user:pass@mongo.example.com:27017/?authSource=admin&readPreference=secondaryPreferred&replicaSet=rs0",
 		},
 		{
+			name: "standalone omits read preference by default",
+			config: &Config{
+				Hosts:    []string{"mongo.example.com:27017"},
+				AuthDB:   "admin",
+				Username: "user",
+				Password: "pass",
+			},
+			wantURI: "mongodb://user:pass@mongo.example.com:27017/?authSource=admin",
+		},
+		{
 			name: "explicit read preference without replica set or srv",
 			config: &Config{
 				Hosts:          []string{"mongo.example.com:27017"},
