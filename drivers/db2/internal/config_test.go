@@ -6,6 +6,7 @@ import (
 	"testing"
 
 	"github.com/datazip-inc/olake/utils"
+	"github.com/datazip-inc/olake/utils/errs"
 )
 
 func TestConfig_Validate(t *testing.T) {
@@ -13,6 +14,7 @@ func TestConfig_Validate(t *testing.T) {
 		name      string
 		config    *Config
 		expectErr bool
+		wantCode  string
 	}{
 		{
 			// Accepts a valid config with SSH password authentication.
@@ -75,6 +77,32 @@ func TestConfig_Validate(t *testing.T) {
 			expectErr: true,
 		},
 		{
+			// Rejects config with http scheme in host.
+			name: "invalid config - http scheme in host",
+			config: &Config{
+				Host:     "http://db2-host",
+				Port:     50000,
+				Database: "testdb",
+				Username: "db2inst1",
+				Password: "secret1234",
+			},
+			expectErr: true,
+			wantCode:  codeHostSchemeIncluded,
+		},
+		{
+			// Rejects config with https scheme in host.
+			name: "invalid config - https scheme in host",
+			config: &Config{
+				Host:     "https://db2-host",
+				Port:     50000,
+				Database: "testdb",
+				Username: "db2inst1",
+				Password: "secret1234",
+			},
+			expectErr: true,
+			wantCode:  codeHostSchemeIncluded,
+		},
+		{
 			// Rejects config with an invalid port number.
 			name: "invalid config - bad port",
 			config: &Config{
@@ -97,6 +125,19 @@ func TestConfig_Validate(t *testing.T) {
 				Password: "secret1234",
 			},
 			expectErr: true,
+		},
+		{
+			// Rejects config with a missing password.
+			name: "invalid config - missing password",
+			config: &Config{
+				Host:     "db2-host",
+				Port:     50000,
+				Database: "testdb",
+				Username: "db2inst1",
+				Password: "",
+			},
+			expectErr: true,
+			wantCode:  codePasswordMissing,
 		},
 		{
 			// Rejects config with a missing database.
@@ -146,6 +187,11 @@ func TestConfig_Validate(t *testing.T) {
 			}
 			if !tt.expectErr && err != nil {
 				t.Errorf("Expected no error but got: %v", err)
+			}
+			if tt.wantCode != "" && err != nil {
+				if got := errs.From(err).Code; got != tt.wantCode {
+					t.Errorf("Expected error code %q, got %q", tt.wantCode, got)
+				}
 			}
 		})
 	}
