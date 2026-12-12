@@ -412,6 +412,12 @@ func getDecompressedReader(body io.ReadCloser, key string) (io.ReadCloser, error
 	return body, nil
 }
 
+// Close closes the S3 client connection.
+func (s *S3) Close() error {
+	s.CloseConnection()
+	return nil
+}
+
 // CloseConnection closes the S3 client connection
 func (s *S3) CloseConnection() {
 	logger.Info("Closing S3 connection")
