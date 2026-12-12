@@ -38,6 +38,24 @@ func (th *TestHandler) TestSync(t *testing.T) {
 		})
 	}
 
+	// Kafka: it has no full load to repeat after the partition_regex change.
+	// A spec changed outside OLake is covered once, by TestIcebergPartitionEvolution (MySQL only).
+	if th.Driver != string(constants.Kafka) {
+		for _, wt := range []struct {
+			name     string
+			useArrow bool
+		}{
+			{"Legacy", false},
+			{"Arrow", true},
+		} {
+			t.Run(fmt.Sprintf("Iceberg (%s) Partition Evolution", wt.name), func(t *testing.T) {
+				if err := th.IcebergWriter(ctx, t, testTable, wt.useArrow, th.testPartitionEvolutionAcrossSyncs); err != nil {
+					t.Fatalf("Iceberg (%s) Partition Evolution test failed: %v", wt.name, err)
+				}
+			})
+		}
+	}
+
 	t.Run("Azurite", func(t *testing.T) {
 		if err := th.testAzureBlob(ctx, t); err != nil {
 			t.Fatalf("Parquet Azurite test failed: %v", err)

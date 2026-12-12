@@ -79,7 +79,7 @@ func newTestWriter(t *testing.T, updateType types.UpdateType, upsertMode bool, p
 	}
 	index := types.NewStreamIndexThread(tableIndex)
 	schema := map[string]string{"_olake_id": "string", "_op_type": "string", "_olake_timestamp": "timestamptz", "payload": "string"}
-	w, err := New(context.Background(), &destination.Options{ThreadID: "th", TableIndex: tableIndex}, partitionInfo, schema, stream, server, upsertMode, index)
+	w, err := New(context.Background(), &destination.Options{ThreadID: "th", TableIndex: tableIndex}, partitionInfo, nil, schema, stream, server, upsertMode, index)
 	require.NoError(t, err)
 	return w, server, index
 }
