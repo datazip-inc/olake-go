@@ -603,6 +603,30 @@ func TestParquetGetPartitionedFilePath(t *testing.T) {
 			want:    "k0000001",
 		},
 		{
+			name:    "a slash in text stays in one directory",
+			pattern: "/{pk, default, }",
+			values:  map[string]any{"pk": "a/b"},
+			want:    "a%2Fb",
+		},
+		{
+			name:    "a dot segment cannot climb out of the table directory",
+			pattern: "/{pk, default, }",
+			values:  map[string]any{"pk": "../../evil"},
+			want:    "..%2F..%2Fevil",
+		},
+		{
+			name:    "a bare dot segment is encoded",
+			pattern: "/{pk, default, }",
+			values:  map[string]any{"pk": ".."},
+			want:    "%2E%2E",
+		},
+		{
+			name:    "a backslash and space are encoded",
+			pattern: "/{pk, default, }",
+			values:  map[string]any{"pk": `a\b c`},
+			want:    "a%5Cb%20c",
+		},
+		{
 			name:    "a missing value takes the default",
 			pattern: "/{pk, default, }",
 			values:  map[string]any{},
