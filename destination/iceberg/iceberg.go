@@ -284,7 +284,6 @@ func (i *Iceberg) Check(ctx context.Context) error {
 	return nil
 }
 
-// validate schema change & evolution and removes null records
 func (i *Iceberg) FilterAndDetectSchemaChange(ctx context.Context, records []types.RawRecord) (bool, []types.RawRecord, any, error) {
 	// extractSchemaFromRecords detects difference in current thread schema and the batch that being received
 	// Also extracts current batch schema
@@ -337,7 +336,7 @@ func (i *Iceberg) FilterAndDetectSchemaChange(ctx context.Context, records []typ
 			return false, nil
 		}
 
-		// detect schema difference in parallel; the records were flattened on push
+		// detect schema difference in parallel
 		diffThreadSchema := atomic.Bool{}
 		err := utils.Concurrent(ctx, records, runtime.GOMAXPROCS(0)*16, func(_ context.Context, record types.RawRecord, idx int) error {
 			maps.Copy(records[idx].Data, record.OlakeColumns)

@@ -23,10 +23,9 @@ type Writer interface {
 	Setup(ctx context.Context, stream types.StreamInterface, schema any, opts *Options) (any, *types.MetadataState, error)
 	// write the records to the destination
 	Write(ctx context.Context, record []types.RawRecord) error
-	// FilterAndDetectSchemaChange shapes records into the rows Write takes, applies the stream filter, and reports
-	// the batch schema and whether it differs from the thread's, so the caller can call EvolveSchema. A normalized
-	// stream's records arrive flattened on push.
-	FilterAndDetectSchemaChange(ctx context.Context, records []types.RawRecord) (schemaChanged bool, rows []types.RawRecord, batchSchema any, err error)
+	// FilterAndDetectSchemaChange shapes records into the rows Write takes and reports the schema they need and
+	// whether it differs from the thread's, so the caller can call EvolveSchema.
+	FilterAndDetectSchemaChange(ctx context.Context, records []types.RawRecord) (schemaChanged bool, rows []types.RawRecord, recordsSchema any, err error)
 	// EvolveSchema updates the schema based on changes.
 	EvolveSchema(ctx context.Context, globalSchema, recordsSchema any) (any, error)
 	// drop the streams from the destination
@@ -36,9 +35,10 @@ type Writer interface {
 }
 
 // ValueResolver is an optional Writer that fills values the source could not send (Postgres
-// unchanged TOAST) before FilterAndDetectSchemaChange. RecoverUnavailableValues fills a prefix of records (at
-// least one) small enough to write and returns its length; the thread writes it before
-// recovering the rest.
+// unchanged TOAST) before FilterAndDetectSchemaChange. A normalized stream's records arrive
+// flattened, keyed by ResolveColumnName, while UnavailableColumns still holds source names.
+// RecoverUnavailableValues fills a prefix of records (at least one) small enough to write and
+// returns its length; the thread writes it before recovering the rest.
 type ValueResolver interface {
 	RecoverUnavailableValues(ctx context.Context, records []types.RawRecord) (int, error)
 }

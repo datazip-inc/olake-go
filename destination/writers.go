@@ -267,7 +267,7 @@ func (wt *WriterThread) Push(ctx context.Context, record types.RawRecord, source
 	case <-wt.group.Ctx().Done():
 		// if group context is done, return the group err (retry error as there can be rate limits on s3)
 		if wt.flattenQueue != nil {
-			// the flatten goroutine adds the flushes: it returns the group err once it stops adding them
+			// only the flatten goroutine adds flushes, so wait for it, not the group: it returns the group err
 			return wt.flattenGroup.Block()
 		}
 		return wt.group.Block()
@@ -309,8 +309,8 @@ func (wt *WriterThread) bufferRecord(record types.RawRecord, sourceBytes int64) 
 	}
 }
 
-// startFlattening starts, for a normalized stream, the goroutine that flattens records as they are pushed, so the
-// buffer holds no nested source record. Its flattener's key cache lasts the thread.
+// startFlattening starts, for a normalized stream, the goroutine that flattens records, so the buffer holds no
+// nested source record. Its flattener's key cache lasts the thread.
 func (wt *WriterThread) startFlattening(ctx context.Context, stream types.StreamInterface) {
 	if !stream.NormalizationEnabled() {
 		return
@@ -319,15 +319,15 @@ func (wt *WriterThread) startFlattening(ctx context.Context, stream types.Stream
 	wt.flattenQueue = make(chan pushedRecord, flattenQueueSize)
 	wt.flattenGroup = utils.NewCGroup(ctx)
 	wt.flattenGroup.Add(func(context.Context) error {
-		return wt.flattenPushed(flattener)
+		return wt.flatten(flattener)
 	})
 }
 
-// flattenPushed flattens the records Push sends and buffers them in order, until Close closes the queue.
-func (wt *WriterThread) flattenPushed(flattener typeutils.Flattener) (err error) {
+// flatten flattens the records Push sends and buffers them in order, until Close closes the queue.
+func (wt *WriterThread) flatten(flattener typeutils.Flattener) (err error) {
 	defer func() {
 		if rec := recover(); rec != nil {
-			err = fmt.Errorf("panic recovered in flattenPushed: %v", rec)
+			err = fmt.Errorf("panic recovered in flatten: %v", rec)
 		}
 	}()
 
@@ -489,20 +489,18 @@ func (wt *WriterThread) Close(closeCtx context.Context, finalMetadataState any) 
 			}
 		}()
 
-		if err := wt.closeFlattening(); err != nil {
-			// wait for its flushes before the writer closes; if a flush failed, report that
-			if flushErr := wt.group.Block(); flushErr != nil {
-				return fmt.Errorf("failed to flush data while closing: %w", flushErr)
-			}
-			return fmt.Errorf("failed to finish pushed records while closing: %w", err)
+		flattenErr := wt.closeFlattening()
+		if flattenErr == nil {
+			wt.group.Add(func(flushCtx context.Context) error {
+				return wt.flush(flushCtx, wt.buffer)
+			})
 		}
-
-		wt.group.Add(func(flushCtx context.Context) error {
-			return wt.flush(flushCtx, wt.buffer)
-		})
 
 		if err := wt.group.Block(); err != nil {
 			return fmt.Errorf("failed to flush data while closing: %w", err)
+		}
+		if flattenErr != nil {
+			return fmt.Errorf("failed to finish pushed records while closing: %w", flattenErr)
 		}
 
 		return nil

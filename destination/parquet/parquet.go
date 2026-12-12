@@ -558,7 +558,6 @@ func (p *Parquet) Close(ctx context.Context, finalMetadataState any) error {
 	return p.finalizeStreamStaging(ctx, p.currentStagingPrefix(), metadataState)
 }
 
-// validate schema change & evolution and removes null records
 func (p *Parquet) FilterAndDetectSchemaChange(ctx context.Context, records []types.RawRecord) (bool, []types.RawRecord, any, error) {
 	if !p.stream.NormalizationEnabled() {
 		return false, records, nil, nil
@@ -570,7 +569,6 @@ func (p *Parquet) FilterAndDetectSchemaChange(ctx context.Context, records []typ
 
 	diffFound := atomic.Bool{} // to process records concurrently and detect schema difference
 
-	// the records were flattened on push
 	err := utils.Concurrent(ctx, records, runtime.GOMAXPROCS(0)*16, func(_ context.Context, record types.RawRecord, idx int) error {
 		maps.Copy(records[idx].Data, record.OlakeColumns)
 
@@ -708,7 +706,7 @@ func (p *Parquet) getPartitionedFilePath(values map[string]any, olakeTimestamp t
 			return granularityFunction(olakeTimestamp)
 		}
 		// Resolve the regex column name using the stream's naming strategy so that the
-		// key matches record.Data keys (resolved on push when
+		// key matches record.Data keys (resolved when
 		// normalization=true, raw source name when normalization=false).
 		// Try the resolved key first; fall back to the raw source name so that
 		// normalization=false + use_source_column_names=false still works.

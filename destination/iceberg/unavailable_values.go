@@ -88,13 +88,14 @@ func (r *unavailableValuesResolver) findUnavailableValues(records []types.RawRec
 	found, normalized := false, r.stream.NormalizationEnabled()
 	for idx := range records {
 		record := &records[idx]
-		if normalized { // the record was flattened on push, so Data holds destination column names
+		if normalized { // the record was flattened, so Data holds destination column names
 			for i, column := range record.UnavailableColumns {
+				// a record left for a later call is renamed again, which keeps its name: ResolveColumnName is idempotent
 				record.UnavailableColumns[i] = r.stream.ResolveColumnName(column)
 			}
 		}
 		record.UnavailableColumns = slices.DeleteFunc(record.UnavailableColumns, func(column string) bool {
-			// a column the stream does not sync, or one whose name a synced column's value holds
+			// drop a column the stream does not sync, and one whose destination name holds another column's value (X and x)
 			return record.Data[column] != constants.UnavailableValue
 		})
 		for _, column := range record.UnavailableColumns {

@@ -757,7 +757,7 @@ func TestRecoverUnavailableValuesRowInParts(t *testing.T) {
 	}
 }
 
-// testFlattened is the record of a stream with default column names, flattened as the writer thread does on push.
+// testFlattened is the record of a stream with default column names, flattened as the writer thread does.
 func testFlattened(t *testing.T, stream *types.ConfiguredStream, record types.RawRecord) types.RawRecord {
 	t.Helper()
 	data, err := typeutils.NewFlattener(stream.ResolveColumnName).Flatten(record.Data)

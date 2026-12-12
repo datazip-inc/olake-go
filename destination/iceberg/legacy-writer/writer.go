@@ -44,7 +44,7 @@ func (w *LegacyWriter) Write(ctx context.Context, records []types.RawRecord) err
 		})
 	}
 
-	// FilterAndDetectSchemaChange pre-shapes record.Data for both normalization modes:
+	// record.Data reaches Write shaped for both normalization modes:
 	//   normalization=true:  typed columns + OlakeColumns merged in
 	//   normalization=false: StringifiedData + OlakeColumns + partition columns
 	// A single loop over protoSchema covers both cases.

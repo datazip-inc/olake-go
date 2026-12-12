@@ -19,7 +19,6 @@ import (
 	"github.com/datazip-inc/olake/destination/iceberg/proto"
 	"github.com/datazip-inc/olake/types"
 	"github.com/datazip-inc/olake/utils/testutils/testhandler"
-	"github.com/datazip-inc/olake/utils/typeutils"
 )
 
 func TestIsValidTypeForColumn(t *testing.T) {
@@ -319,8 +318,8 @@ func TestIcebergSetup(t *testing.T) {
 	}
 }
 
-// TestIcebergFilterAndDetectSchemaChange checks that FilterAndDetectSchemaChange keeps the row the writer thread flattened on
-// push, adds its olake columns and reports the column the table lacks.
+// TestIcebergFilterAndDetectSchemaChange checks that FilterAndDetectSchemaChange keeps the row the writer thread flattened,
+// adds its olake columns and reports the column the table lacks.
 func TestIcebergFilterAndDetectSchemaChange(t *testing.T) {
 	normalization := true
 	stream := types.NewStream("users", "public", nil).Wrap(0)
@@ -329,15 +328,14 @@ func TestIcebergFilterAndDetectSchemaChange(t *testing.T) {
 	i := &Iceberg{options: &destination.Options{}, stream: stream, schema: threadSchema}
 
 	// "Joined At" is a column the table does not have yet, under a name the flattener resolves
-	pushed, err := typeutils.NewFlattener(stream.ResolveColumnName).Flatten(map[string]any{"id": int64(1), "Joined At": time.Date(2024, 1, 2, 3, 4, 5, 0, time.UTC)})
-	require.NoError(t, err)
-	changed, records, schema, err := i.FilterAndDetectSchemaChange(t.Context(), []types.RawRecord{testRecord("1", "r", pushed)})
+	flattened := testFlattened(t, stream, testRecord("1", "r", map[string]any{"id": int64(1), "Joined At": time.Date(2024, 1, 2, 3, 4, 5, 0, time.UTC)}))
+	changed, records, schema, err := i.FilterAndDetectSchemaChange(t.Context(), []types.RawRecord{flattened})
 	require.NoError(t, err)
 
 	assert.True(t, changed, "the batch adds a column")
 	assert.Contains(t, schema, "joined_at")
 	require.Len(t, records, 1)
-	assert.Equal(t, reflect.ValueOf(pushed).UnsafePointer(), reflect.ValueOf(records[0].Data).UnsafePointer(), "the row flattened on push is kept")
+	assert.Equal(t, reflect.ValueOf(flattened.Data).UnsafePointer(), reflect.ValueOf(records[0].Data).UnsafePointer(), "the flattened row is kept")
 	assert.Equal(t, "1", records[0].Data[constants.OlakeID], "the row carries its olake columns")
 }
 
@@ -347,8 +345,8 @@ type sharedJVMIceberg struct{ *Iceberg }
 
 func (sharedJVMIceberg) Check(context.Context) error { return nil }
 
-// TestIcebergWrite pushes records through a real backfill writer thread on the shared JVM, which flattens them
-// on push, and reads the committed rows back.
+// TestIcebergWrite pushes records through a real backfill writer thread on the shared JVM, which flattens them,
+// and reads the committed rows back.
 func TestIcebergWrite(t *testing.T) {
 	const sharedJVMDestination types.DestinationType = "iceberg-shared-jvm"
 	dest := testhandler.New(t).Destination(destinationtest.IcebergJVM)
