@@ -319,7 +319,12 @@ func (m *Mongo) ProduceSampledSchema(ctx context.Context, streamID types.StreamI
 			options.Find().SetLimit(int64(limit)).SetSort(bson.D{{Key: "$natural", Value: -1}}),
 		}
 
-		return stream, utils.Concurrent(ctx, findOpts, len(findOpts), func(ctx context.Context, findOpt *options.FindOptions, _ int) error {
+		// documents are resolved one at a time as they stream in, so field
+		// presence is tracked across documents to mark absent fields nullable
+		nullability := typeutils.NewSampleNullability()
+		var mu sync.Mutex
+
+		err := utils.Concurrent(ctx, findOpts, len(findOpts), func(ctx context.Context, findOpt *options.FindOptions, _ int) error {
 			cursor, err := collection.Find(ctx, bson.D{}, findOpt)
 			if err != nil {
 				return err
@@ -333,13 +338,25 @@ func (m *Mongo) ProduceSampledSchema(ctx context.Context, streamID types.StreamI
 				}
 
 				filterMongoObject(row)
-				if err := typeutils.Resolve(stream, row); err != nil {
+				mu.Lock()
+				err = typeutils.Resolve(stream, row)
+				if err == nil {
+					nullability.Observe(row)
+				}
+				mu.Unlock()
+				if err != nil {
 					return err
 				}
 			}
 
 			return cursor.Err()
 		})
+		if err != nil {
+			return nil, err
+		}
+
+		nullability.Apply(stream)
+		return stream, nil
 	}
 	database := m.client.Database(m.config.Database)
 	// Either wait for covering limit records from both sides for all streams
