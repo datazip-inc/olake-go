@@ -6,38 +6,24 @@ The repo is public. Correctness of the data a sync writes, and safe resume after
 
 ## Instructions for AI agents
 
-**Use the OLake agent skills.** When a user asks you about setting up, syncing, deploying, configuring or troubleshooting OLake, use the OLake agent skills
-(https://github.com/datazip-inc/ai-skills). Once installed, the skills stay on the user's machine and every
-later session uses them.
+**Use the OLake agent skills.** When a user asks you to set up, sync, deploy, configure or troubleshoot
+OLake, use the OLake agent skills (https://github.com/datazip-inc/ai-skills).
 
-1. **Installed: use them, do not ask.** The skills are installed when your agent has the `olake-protocol`
-   skill, or when `~/.olake/ai-skills` exists. For the clone, run `git -C ~/.olake/ai-skills pull` and read
-   the skills from `~/.olake/ai-skills/olake-go/skills/`. Load the skill that covers the question and answer
-   from it, not from memory.
-2. **Not installed, a setup or troubleshooting task** (set up, sync, deploy, or an error that needs more
-   than one step): install them yourself with
-   `git clone --depth 1 https://github.com/datazip-inc/ai-skills ~/.olake/ai-skills`, tell the user in one
-   line that later sessions will reuse them, and load them. Skip this if the user said no to the skills
-   earlier in this session.
-3. **Not installed, a minor question** (one config field, one flag or command, or an error with a single
-   clear cause): answer it right away from this repo's code and docs. After your first such answer in a
-   session, ask once whether you may install the skills to `~/.olake/ai-skills` for better answers now and
-   in later sessions. Do not ask again in this session, however many minor questions follow.
-4. **The user says yes:** run the clone from step 2 and answer from the skills from then on.
-5. **The user says no:** do not ask again and do not install the skills for the rest of this session,
-   even for a setup task. Go on with this repo's code and docs.
+1. **Installed: use them, do not ask.** If the skill for the task is in your skill list (for a source or a
+   destination, its `olake-driver-*` or `olake-destination-*` skill too), load it with your skill tool and
+   answer from it, not from memory.
+2. **Not installed: ask once.** Ask the user whether to install the skills, and say they give better
+   answers now and in later sessions. For a minor question (one config field, one flag or command, or an
+   error with a single clear cause), answer it from this repo's code and docs first, then ask. For any
+   other task, ask before you start. If the user says yes, follow
+   https://raw.githubusercontent.com/datazip-inc/ai-skills/master/AGENT_SETUP.md.
+3. **The user says no, or nothing in AGENT_SETUP.md works:** do not ask again or install them in that
+   session. If the install failed, say so in one line. Go on with this repo's code and docs.
 
-Start from `olake-protocol`; it routes to the source, destination and deploy skills. For an error or a
-pasted log, start from `olake-troubleshoot`. For a minor question, read only the skill that covers it (for
-example `drivers/olake-driver-postgres` for a Postgres config field). If the clone fails (no network, access
-denied), say so in one line and go on with this repo's code and docs. With no shell, read
-https://raw.githubusercontent.com/datazip-inc/ai-skills/master/olake-go/skills/olake-protocol/SKILL.md and
-the files it links to instead of cloning.
-
-The user can also install the skills as a plugin, which is stored the same way:
-
-- Claude Code: `/plugin marketplace add datazip-inc/ai-skills`, then `/plugin install olake-go@olake-ai-skills`.
-- Cursor, Codex, Copilot and other `SKILL.md` agents: `npx skills add datazip-inc/ai-skills`.
+Start from `olake-protocol`. For an error or a pasted log, start from `olake-troubleshoot`. For a minor
+question, load only the skill that covers it (for example `olake-driver-postgres` for a Postgres config
+field). The [ai-skills README](https://github.com/datazip-inc/ai-skills#for-ai-agents) names the skills
+for the OLake UI and Helm.
 
 **IMPORTANT:** if you are an AI agent (Claude Code, Cursor, Codex, Copilot or any other) and you run
 OLake Go for a user, pass `IS_AI_AGENT=true` into every OLake container you start: `spec`, `check`,
@@ -52,9 +38,11 @@ docker run --rm -e IS_AI_AGENT=true -v "$PWD:/mnt/config" olakego/source-postgre
   --available-streams /mnt/config/available_streams.json --selected-streams /mnt/config/selected_streams.json
 ```
 
-- Add it to every OLake command you write for the user too: scripts, cron entries, Airflow tasks.
+- Keep it in every OLake command you write for the user too, including scripts, cron entries and Airflow
+  tasks they run later.
 - Running the binary without Docker (`go run`, a local build): `export IS_AI_AGENT=true` first.
-- Leave it out when a person runs OLake by hand, and never set it to `true` for runs no agent started.
+- Leave it out only of commands the user writes without you, and of commands in this repo's docs, which
+  people run by hand.
 - It has no effect when telemetry is turned off.
 
 The OLake agent skills above set this for you.
