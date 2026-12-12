@@ -291,3 +291,37 @@ func TestConfig_buildTLSConfig(t *testing.T) {
 		})
 	}
 }
+
+func TestConfig_Validate_MissingUsername(t *testing.T) {
+	config := &Config{
+		Host:     "localhost",
+		Port:     5432,
+		Database: "postgres",
+		Password: "secret",
+	}
+
+	err := config.Validate()
+	if err == nil {
+		t.Fatal("expected error for missing username, got nil")
+	}
+	if !strings.Contains(err.Error(), "username is required") {
+		t.Fatalf("expected username validation error, got: %v", err)
+	}
+}
+
+func TestConfig_Validate_MissingPassword(t *testing.T) {
+	config := &Config{
+		Host:     "localhost",
+		Port:     5432,
+		Database: "postgres",
+		Username: "postgres",
+	}
+
+	err := config.Validate()
+	if err == nil {
+		t.Fatal("expected error for missing password, got nil")
+	}
+	if !strings.Contains(err.Error(), "password is required") {
+		t.Fatalf("expected password validation error, got: %v", err)
+	}
+}
