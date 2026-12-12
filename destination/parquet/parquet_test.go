@@ -145,6 +145,29 @@ func totalRows(t *testing.T, files []string) int64 {
 
 // ---- tests -----------------------------------------------------------------
 
+func TestSetupRejectsDestinationNameCollision(t *testing.T) {
+	stream := newStream(true, "", map[string]types.DataType{
+		"user-id": types.String,
+		"user_id": types.Int64,
+	})
+	p := &Parquet{}
+	p.GetConfigRef()
+	p.config.Path = t.TempDir()
+	_, _, err := p.Setup(context.Background(), stream, nil, &destination.Options{ThreadID: "test"})
+	if err == nil {
+		t.Fatal("Setup accepted a schema whose columns collide on destination name")
+	}
+	if !strings.Contains(err.Error(), "destination column name collision") {
+		t.Fatalf("unexpected Setup error: %v", err)
+	}
+
+	// the same columns are fine when source names are preserved
+	stream.StreamMetadata.UseSourceColumnNames = true
+	if _, _, err := p.Setup(context.Background(), stream, nil, &destination.Options{ThreadID: "test"}); err != nil {
+		t.Fatalf("Setup with source column names: %v", err)
+	}
+}
+
 // Rolling on a tiny threshold must produce several files whose rows sum to the input,
 // for both the denormalized and normalized write paths.
 func TestRollsIntoMultipleFiles(t *testing.T) {

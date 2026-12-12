@@ -1,6 +1,7 @@
 package typeutils
 
 import (
+	"fmt"
 	"sync"
 	"time"
 
@@ -34,6 +35,25 @@ func NewFlattener(resolve func(string) string) Flattener {
 
 func (f *FlattenerImpl) Flatten(data types.Record) (types.Record, error) {
 	destination := make(types.Record, len(data))
+
+	// Two source keys resolving to one output key would overwrite each other in
+	// destination, losing a value with no trace. Fail the record instead. Keys
+	// whose values are omitted as nil write nothing, so they cannot collide.
+	claimed := make(map[string]string, len(data))
+	for key, value := range data {
+		if value == nil && f.omitNilValues {
+			continue
+		}
+		resolved := f.resolveKey(key)
+		if other, exists := claimed[resolved]; exists && other != key {
+			first, second := other, key
+			if second < first {
+				first, second = second, first
+			}
+			return nil, fmt.Errorf("destination column name collision: source columns %s, %s all map to %q; rename a source column or enable use_source_column_names", first, second, resolved)
+		}
+		claimed[resolved] = key
+	}
 
 	for key, value := range data {
 		if err := f.flatten(key, value, destination); err != nil {
