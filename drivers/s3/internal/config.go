@@ -161,10 +161,8 @@ func (c *Config) Validate() error {
 		return err
 	}
 
-	// Normalize path prefix (remove leading/trailing slashes)
-	if c.PathPrefix != "" {
-		c.PathPrefix = strings.Trim(c.PathPrefix, "/")
-	}
+	// Preserve trailing slashes so S3 can match the exact key prefix.
+	c.PathPrefix = strings.TrimLeft(c.PathPrefix, "/")
 
 	return nil
 }
