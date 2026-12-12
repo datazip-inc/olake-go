@@ -169,6 +169,10 @@ func (c *Config) Validate() error {
 			return errs.Precondition(errs.ConfigInvalid, codeHiveURIMissing,
 				fmt.Errorf("hive_uri is required when using Hive catalog"))
 		}
+		if c.HiveClients <= 0 {
+			return errs.Precondition(errs.ConfigInvalid, codeHiveClientsInvalid,
+				fmt.Errorf("hive_clients must be greater than 0"))
+		}
 	case GlueCatalog:
 		// No additional validation required for Glue catalog
 	default:

@@ -69,3 +69,46 @@ func TestAccessDelegationHeader(t *testing.T) {
 		})
 	}
 }
+func TestHiveClientsValidation(t *testing.T) {
+	testCases := []struct {
+		name        string
+		clients     int
+		expectError bool
+	}{
+		{
+			name:        "zero clients",
+			clients:     0,
+			expectError: true,
+		},
+		{
+			name:        "negative clients",
+			clients:     -1,
+			expectError: true,
+		},
+		{
+			name:        "positive clients",
+			clients:     5,
+			expectError: false,
+		},
+	}
+
+	for _, tc := range testCases {
+		t.Run(tc.name, func(t *testing.T) {
+			config := &Config{
+				CatalogType:   HiveCatalog,
+				IcebergS3Path: "s3://test-bucket",
+				HiveURI:       "thrift://localhost:9083",
+				HiveClients:   tc.clients,
+				JarPath:       "olake-iceberg-java-writer.jar",
+			}
+
+			err := config.Validate()
+
+			if tc.expectError {
+				require.ErrorContains(t, err, "hive_clients must be greater than 0")
+			} else {
+				require.NoError(t, err)
+			}
+		})
+	}
+}

@@ -35,6 +35,7 @@ const (
 	codeJDBCURLMissing         = "iceberg.jdbc_url_missing"
 	codeRestCatalogURLMissing  = "iceberg.rest_catalog_url_missing"
 	codeHiveURIMissing         = "iceberg.hive_uri_missing"
+	codeHiveClientsInvalid     = "iceberg.hive_clients_invalid"
 	codeUnsupportedCatalogType = "iceberg.unsupported_catalog_type"
 	codeJarNotFound            = "iceberg.jar_not_found"
 	codeJVMStartFailed         = "iceberg.jvm_start_failed"
