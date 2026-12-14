@@ -137,6 +137,15 @@ make iceberg.jar                       # rebuild the Java writer
 
 Integration tests need Docker. `make olake.<driver>.up` / `olake.destination.all.up` start the source and destination stacks (MinIO, Iceberg catalogs).
 
+## Agent notes
+
+`agent-notes/` holds short notes that AI agents read when they help OLake users: known limitations and by-design decisions.
+The format is in `agent-notes/example.md`.
+
+- A change users can see, or a decision that looks wrong on purpose, gets a note in the same PR.
+- A PR that fixes a noted limitation sets `fixed_in` on that note.
+- Before you flag behaviour as a bug or suggest a workaround, check `agent-notes/`.
+
 ## Workflow
 
 - Feature PRs target **`staging`**. `staging` -> `master` PRs are releases of commits that were already reviewed.
