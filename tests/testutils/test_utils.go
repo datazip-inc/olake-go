@@ -18,6 +18,34 @@ import (
 	"github.com/datazip-inc/olake/tests/testutils/constants"
 )
 
+// TODO: check every known bug below. Each one is described here only, and is marked with "// KNOWN BUG:" at each
+// place a suite skips it or does not check it; grep -rn "KNOWN BUG:" tests/ lists them.
+// Each may be a product bug that gives users inconsistent data type mapping, wrong partition values or wrong data.
+// Once the product is fixed, remove the skips its ID marks and its entry here, so the tests cover the case again.
+//
+// KNOWN BUG: with normalization off, FlattenAndCleanData copies each partition column into the
+// record even when its value is nil (destination/iceberg/iceberg.go:400), and the legacy writer's toProtoFieldValue
+// (destination/iceberg/legacy-writer/writer.go:276) cannot convert nil: a NULL int (or long, double) partition value
+// fails the sync ("failed to reformat rawValue[<nil>] ... as int32 value", retried until it gives up), and a NULL
+// string one is written as the text "<nil>". The arrow writer and Parquet are correct. Skipped with ArrowOnly.
+//
+// KNOWN BUG: the arrow writer treats the zero time, 0001-01-01T00:00:00Z, as NULL: identityTransform,
+// timeTransform and bucketTransform return NULL for it (destination/iceberg/arrow-writer/transforms.go:127, :163 and
+// :211), because ReformatDate turns a nil value into the zero time. A real 0001-01-01 value then lands in the NULL
+// partition, where Iceberg's transform gives another one (day -719162, bucket[4] 0), and under identity the column
+// reads back as NULL. The legacy writer and Parquet are correct. Skipped by leaving the column out of the regexes.
+//
+// KNOWN BUG: the arrow writer's day and hour transforms compute v.Sub(epoch)
+// (destination/iceberg/arrow-writer/transforms.go:177 and :180), and a time.Duration holds only about 292 years, so a
+// date after 2262 (or before 1677) lands in a capped partition: 9999-12-31 gives day 106751, where Iceberg gives
+// 2932896. The legacy writer and Parquet are correct. Skipped by leaving the column out of the regexes.
+//
+// KNOWN BUG: the Java writer has no "void" case and builds an identity field instead (IcebergUtil.java,
+// "Unknown transform: void. Using identity transform instead."), on both writers, and the arrow writer writes NULL as
+// its partition value. So the spec check expects identity for void, and a void column reads back as NULL on the arrow
+// writer, so no row checks its value. Expect "void" in
+// the spec check once the writer builds it with alwaysNull.
+
 const (
 	SyncTimeout = 10 * time.Minute
 

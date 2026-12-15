@@ -65,7 +65,7 @@ var db2PartitionSeed = map[string]db2Override{
 	"col_null_ts":         {sql: "TIMESTAMP('2024-01-01-00.00.00.000000')", expected: arrow.Timestamp(time.Date(2024, 1, 1, 0, 0, 0, 0, time.UTC).UnixMicro())},
 	"col_val_to_null_ts":  {sql: "TIMESTAMP('2024-01-01-11.00.00.000000')", expected: db2PartitionTimestamp},
 	"col_ts_edge":         {sql: "TIMESTAMP('2024-01-01-11.00.00.000000')", expected: db2PartitionTimestamp},
-	// KNOWN BUG: void reads back NULL on the arrow writer, so the seeded value is not checked (see t3)
+	// the seeded value of the void column is not checked (see t3)
 	"col_null_date": {sql: "DATE('2024-01-01')", expected: nil},
 }
 
@@ -82,10 +82,9 @@ type db2PartitionCase struct {
 var db2PartitionCases = []db2PartitionCase{
 	{
 		// identity on every type but timestamps, nulls under identity, bucket and truncate, and the four time units.
-		// KNOWN BUG, left out: col_ts_edge, whose row 1 value is the zero time (0001-01-01), in every table. The arrow
-		// writer writes the zero time as a NULL partition (transforms.go:127, :163, :211), and under identity the
-		// column then reads back as NULL. Its Parquet regex holds every Parquet branch but the two whole-regex ones:
-		// the five granularities, a granularity the writer does not know (QQ), a granularity on a value that is not a
+		// KNOWN BUG: col_ts_edge, whose row 1 value is the zero time, is left out of every table's
+		// Iceberg regex. Its Parquet regex holds every Parquet branch but the two whole-regex ones: the five
+		// granularities, a granularity the writer does not know (QQ), a granularity on a value that is not a
 		// timestamp, a group with fewer than three parts, an empty default, a null with a default, a value as it is,
 		// and now().
 		key: "t1",
@@ -108,10 +107,9 @@ var db2PartitionCases = []db2PartitionCase{
 	},
 	{
 		// bucket and truncate, on different columns of each type. Columns whose row 1 value is the type minimum
-		// (col_int_edge, col_bigint_edge) stay under bucket: truncate's formula wraps around for them. col_dec31_31 is
-		// left out: truncate overflows a decimal at its precision limit. col_varchar_special is cut on row 1 and not
-		// cut on its seeded row. col_ts_edge is left out (KNOWN BUG, see t1). Unpartitioned in
-		// Parquet (the empty regex).
+		// (col_int_edge, col_bigint_edge) stay under bucket: truncate's formula wraps around for them. col_dec31_31
+		// is left out: truncate overflows a decimal at its precision limit. col_varchar_special is cut on row 1 and
+		// not cut on its seeded row. Unpartitioned in Parquet (the empty regex).
 		key: "t2",
 		icebergRegex: "/{col_int_edge,bucket[4]}/{col_bigint_edge,bucket[8]}/{col_dec31_0,bucket[4]}" +
 			"/{col_varchar,bucket[8]}/{col_varchar_empty,bucket[8]}/{col_timestamp,bucket[4]}" +
@@ -120,13 +118,12 @@ var db2PartitionCases = []db2PartitionCase{
 		parquetRegex: "",
 	},
 	{
-		// identity on timestamps (col_ts_edge left out: KNOWN BUG, see t1) and on a 31 digit decimal, void
-		// and now(). KNOWN BUG, passes on purpose: the Java writer builds void as an identity field (IcebergUtil.java),
-		// so the spec check expects identity, and the arrow writer writes NULL. No use_source_column_names: DB2 keeps
-		// every column name in capitals, so with it on every column would come back as COL_... and the verify, which
-		// reads the reformatted names, would not find them. Its Parquet regex is one group with fewer than three
-		// parts and no leading "/": the groups leave nothing, so the result is empty and the files land in the table
-		// folder (parquet.go:736).
+		// identity on timestamps and on a 31 digit decimal, void and now(). KNOWN BUG: the spec check
+		// expects identity for void, and no row checks the void column. No use_source_column_names: DB2 keeps every
+		// column name in capitals, so with it on every column would come back as COL_... and the verify, which reads
+		// the reformatted names, would not find them. Its Parquet regex is one group with fewer than three parts and
+		// no leading "/": the groups leave nothing, so the result is empty and the files land in the table folder
+		// (parquet.go:736).
 		key: "t3",
 		icebergRegex: "/{col_timestamp,identity}" +
 			"/{col_dec31_0,identity}/{col_null_date,void}/{now(),day}",

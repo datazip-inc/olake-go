@@ -7,19 +7,15 @@ import (
 	"github.com/datazip-inc/olake/tests/testutils/integration"
 )
 
-// The MSSQL normalization off suite syncs two tables with normalization off, one partitioned and one not,
-// through the common sync
-// (full load, CDC and incremental, on both Iceberg writers and on Parquet). Off, the writer keeps each row as JSON in
-// one "data" column beside the olake columns, and Iceberg keeps the partition columns as columns too
+// The MSSQL normalization off suite syncs two tables with normalization off, one partitioned and one not, through the
+// common sync (full load, CDC and incremental, on both Iceberg writers and on Parquet). Off, the writer keeps each
+// row as JSON in one "data" column beside the olake columns, and Iceberg keeps the partition columns as columns too
 // (destination/iceberg/iceberg.go:85 and :382 to :402); the Parquet writer names the folders from the row itself
-// (destination/parquet/parquet.go:725). With normalization off a filter_config is not applied, so the filtered rows
-// 6 and 8 are synced too.
+// (destination/parquet/parquet.go:725). With normalization off a filter_config is not applied, so the filtered rows 6
+// and 8 are synced too.
 //
 // The Iceberg regex partitions on a string column that is NULL until the update sets it, an int column that is NULL
-// in every row, a timestamp and now() (skipped when the partition columns are copied, iceberg.go:397). KNOWN BUGS,
-// the legacy writer fails here on purpose: it writes a NULL string partition value as the text "<nil>" and fails the
-// sync on a NULL int one ("failed to reformat rawValue[<nil>] ... as int32 value"), because iceberg.go:400 copies the
-// nil value and the legacy writer's toProtoFieldValue does not skip it. The arrow writer and Parquet are correct.
+// in every row, a timestamp and now() (skipped when the partition columns are copied, iceberg.go:397).
 //
 // Both regexes also partition on excludedColumn, which this table does not exclude: its capital letter changes when
 // reformatted, so the Parquet writer finds its value through the raw source name (parquet.go:727). It is in the
@@ -94,9 +90,7 @@ func TestMSSQLNormalizationOffSync(t *testing.T) {
 	cfg := mssqlNormalizationOffConfig(t)
 	cdcSteps := cfg.CDCSteps()
 	incrementalSteps := cfg.IncrementalSteps()
-	// KNOWN BUG: Arrow alone. With normalization off the legacy writer fails on a NULL partition value: the
-	// partitioned table's col_null_stay is copied into the record as nil (iceberg.go:400), and toProtoFieldValue
-	// cannot convert nil (legacy-writer/writer.go:276).
+	// KNOWN BUG: Iceberg runs on the arrow writer alone (ArrowOnly).
 	runs := []integration.SyncRun{
 		{Mode: "cdc", SeedOp: "add", Iceberg: cdcSteps, ArrowOnly: true, Parquet: cdcSteps},
 		{Mode: "incremental", SeedOp: "add", Iceberg: incrementalSteps, ArrowOnly: true, Parquet: incrementalSteps},

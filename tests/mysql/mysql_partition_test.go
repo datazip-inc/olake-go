@@ -74,7 +74,7 @@ var mysqlPartitionSeed = map[string]mysqlOverride{
 	"col_timestamp_edge": {sql: "'2038-01-19 03:14:07.999999'",
 		expected: arrow.Timestamp(time.Date(2038, 1, 19, 3, 14, 7, 999999000, time.UTC).UnixMicro())},
 	"col_date_edge": {sql: "'2000-02-29'", expected: arrow.Timestamp(time.Date(2000, 2, 29, 0, 0, 0, 0, time.UTC).UnixMicro())},
-	// KNOWN BUG: void reads back NULL on the arrow writer, so the seeded value is not checked (see t3)
+	// the seeded value of the void column is not checked (see t3)
 	"col_null_date": {sql: "'2024-01-01'", expected: nil},
 }
 
@@ -131,14 +131,13 @@ var mysqlPartitionCases = []mysqlPartitionCase{
 	},
 	{
 		// identity on timestamps (col_timestamp_edge holds the first second after the epoch, col_date_edge year 1000)
-		// and on a decimal, void, now() and use_source_column_names. KNOWN BUG, passes on purpose: the Java writer
-		// builds void as an identity field (IcebergUtil.java), so the spec check expects identity, and the arrow
-		// writer writes NULL. Its Parquet regex is one group with fewer than three parts and no leading "/": the
-		// groups leave nothing, so the result is empty and the files land in the table folder (parquet.go:736).
-		// use_source_column_names is tested on excludedColumn, the one column whose name has a capital letter: with the
-		// setting on, the Iceberg field keeps the name as the source spells it (types/stream_configured.go:132), and the
-		// spec check compares it as written, so a broken setting (excludedcolumn) fails the test. excludedColumn is not
-		// excluded in this table.
+		// and on a decimal, void, now() and use_source_column_names. KNOWN BUG: the spec check expects
+		// identity for void, and no row checks the void column. Its Parquet regex is one group with fewer than three
+		// parts and no leading "/": the groups leave nothing, so the result is empty and the files land in the table
+		// folder (parquet.go:736). use_source_column_names is tested on excludedColumn, the one column whose name has
+		// a capital letter: with the setting on, the Iceberg field keeps the name as the source spells it
+		// (types/stream_configured.go:132), and the spec check compares it as written, so a broken setting
+		// (excludedcolumn) fails the test. excludedColumn is not excluded in this table.
 		key: "t3",
 		icebergRegex: "/{col_timestamp_edge,identity}/{col_date_edge,identity}" +
 			"/{amount_decimal_9_2,identity}/{col_null_date,void}/{now(),day}/{excludedColumn,identity}",

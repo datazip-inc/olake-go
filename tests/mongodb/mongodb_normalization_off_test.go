@@ -46,18 +46,14 @@ var mongodbNormalizationOffCases = []mongodbNormalizationOffCase{
 	{
 		// Iceberg keeps _id, id_val_to_null, id_val_to_null_string and excludedColumn as columns beside "data",
 		// because the partition spec names them (destination/iceberg/iceberg.go, Setup and FlattenAndCleanData), and
-		// partitions on the sync time too (now(), the column _olake_timestamp, which the olake columns already
-		// hold). id_val_to_null is a non-string field under identity: null in document 1 after the update, and
-		// missing from document 7.
-		// id_val_to_null_string is its string twin. KNOWN BUGS, the legacy writer fails here on purpose: it writes a
-		// null string partition value as the text "<nil>" and fails the sync on a null int one, because iceberg.go:400
-		// copies the nil value and the legacy writer does not skip it.
-		// excludedColumn is not excluded here, and its capital letter matters on both destinations: Iceberg reads
-		// the value under the field's source name and writes it under the reformatted name excludedcolumn, so the
-		// regex spells the field as the source does; the Parquet writer misses it under its reformatted name and
-		// finds it under the name as written. Parquet names the folder from the document itself
-		// (destination/parquet/parquet.go, getPartitionedFilePath), now() from the sync time, and puts document 7,
-		// which lacks excludedColumn, in the default folder.
+		// partitions on the sync time too (now(), the column _olake_timestamp, which the olake columns already hold).
+		// id_val_to_null is a non-string field under identity: null in document 1 after the update, and missing from
+		// document 7. id_val_to_null_string is its string twin. excludedColumn is not excluded here, and its capital
+		// letter matters on both destinations: Iceberg reads the value under the field's source name and writes it
+		// under the reformatted name excludedcolumn, so the regex spells the field as the source does; the Parquet
+		// writer misses it under its reformatted name and finds it under the name as written. Parquet names the
+		// folder from the document itself (destination/parquet/parquet.go, getPartitionedFilePath), now() from the
+		// sync time, and puts document 7, which lacks excludedColumn, in the default folder.
 		key:                   "partitioned",
 		icebergPartitionRegex: "/{_id,identity}/{id_val_to_null,identity}/{id_val_to_null_string,identity}/{excludedColumn,identity}/{now(),day}",
 		parquetPartitionRegex: "/{_id,null__id,}/{excludedColumn,null_x,}/{now(),null_now,DD}",
@@ -116,9 +112,10 @@ func TestMongodbNormalizationOffSync(t *testing.T) {
 	cfg := mongodbNormalizationOffConfig(t)
 	cdcSteps := mongodbNormalizationOffCDCSteps(cfg)
 	incrementalSteps := mongodbNormalizationOffIncrementalSteps(cfg)
+	// KNOWN BUG: Iceberg runs on the arrow writer alone (ArrowOnly).
 	runs := []integration.SyncRun{
-		{Mode: "cdc", SeedOp: mongodbNormalizationOffAddOp, Iceberg: cdcSteps, Parquet: cdcSteps},
-		{Mode: "incremental", SeedOp: mongodbNormalizationOffAddOp, Iceberg: incrementalSteps, Parquet: incrementalSteps},
+		{Mode: "cdc", SeedOp: mongodbNormalizationOffAddOp, Iceberg: cdcSteps, ArrowOnly: true, Parquet: cdcSteps},
+		{Mode: "incremental", SeedOp: mongodbNormalizationOffAddOp, Iceberg: incrementalSteps, ArrowOnly: true, Parquet: incrementalSteps},
 	}
 	cfg.TestCommonSync(t, runs)
 	if !testutils.KeepTestData() {

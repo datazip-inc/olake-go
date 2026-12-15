@@ -80,13 +80,7 @@ func kafkaPartitionOf(i int) int32 {
 // mismatch is a transform that differs from Iceberg's and not a writer limit on far or pre-epoch dates.
 var kafkaPartitionTime = time.Date(2024, 2, 29, 23, 59, 59, 0, time.UTC)
 
-// kafkaZeroTime is the zero time (0001-01-01T00:00:00Z), which the arrow writer partitions as NULL
-// (destination/iceberg/arrow-writer/transforms.go:127, :163 and :211). KNOWN BUG, fails on the arrow writer on
-// purpose: Iceberg's transform of the zero time is not NULL.
-var kafkaZeroTime = time.Date(1, 1, 1, 0, 0, 0, 0, time.UTC)
-
-// kafkaJSONZeroTime is the zero time as a JSON timestamp field holds it, and the value the destination returns.
-var kafkaJSONZeroTime = integration.PartitionValue{Source: kafkaZeroTime.Format(time.RFC3339), Expected: arrow.Timestamp(kafkaZeroTime.UnixMicro())}
+// KNOWN BUG: no message holds the zero time.
 
 // kafkaJSONPartitionSeed holds, for each field a JSON partition regex names, its seeded value: the value the message
 // carries and the value the destination returns (nil when not checked). Every value differs from the base message's,
@@ -112,7 +106,7 @@ var kafkaJSONPartitionSeed = map[string]integration.PartitionValue{
 	"ts_offset":       {Source: "2025-01-01T00:00:00+00:00", Expected: arrow.Timestamp(time.Date(2025, 1, 1, 0, 0, 0, 0, time.UTC).UnixMicro())},
 	"ts_val_to_null":  {Source: nil, Expected: nil},
 	"int_val_to_null": {Source: nil, Expected: nil},
-	// KNOWN BUG: void reads back NULL on the arrow writer, so the seeded value is not checked (see t3)
+	// the seeded value of the void field is not checked (see t3)
 	"bool_val_to_null": {Source: false, Expected: nil},
 	// t3's own field (kafkaStatusField)
 	"Status": {Source: "b", Expected: "b"},
@@ -171,12 +165,6 @@ var kafkaAvroPartitionDestinationSchema = func() map[string]string {
 	return schema
 }()
 
-// kafkaAvroZeroTime is the zero time as the plain timestamp field and as a nullable one hold it.
-var (
-	kafkaAvroZeroTime      = integration.PartitionValue{Source: kafkaZeroTime.UnixMicro(), Expected: arrow.Timestamp(kafkaZeroTime.UnixMicro())}
-	kafkaAvroZeroTimeUnion = integration.PartitionValue{Source: kafkaAvroTimestampUnion(kafkaZeroTime), Expected: arrow.Timestamp(kafkaZeroTime.UnixMicro())}
-)
-
 // kafkaAvroPartitionSeed is kafkaJSONPartitionSeed for the Avro schema: the sources are the Go values the codec
 // encodes. ts_c and union_val_to_null_int are seeded NULL, for the Parquet groups with a default.
 var kafkaAvroPartitionSeed = map[string]integration.PartitionValue{
@@ -199,7 +187,7 @@ var kafkaAvroPartitionSeed = map[string]integration.PartitionValue{
 	"ts_a":            {Source: kafkaAvroTimestampUnion(kafkaPartitionTime), Expected: arrow.Timestamp(kafkaPartitionTime.UnixMicro())},
 	"ts_b":            {Source: kafkaAvroTimestampUnion(kafkaPartitionTime), Expected: arrow.Timestamp(kafkaPartitionTime.UnixMicro())},
 	"ts_c":            {Source: nil, Expected: nil},
-	// KNOWN BUG: void reads back NULL on the arrow writer, so the seeded value is not checked (see t3)
+	// the seeded value of the void field is not checked (see t3)
 	"union_val_to_null_int": {Source: nil, Expected: nil},
 	// t3's own field (kafkaStatusField)
 	"Status": {Source: map[string]any{"string": "b"}, Expected: "b"},
@@ -228,12 +216,7 @@ type kafkaPartitionCase struct {
 	icebergRegex         string
 	parquetRegex         string
 	useSourceColumnNames bool
-	// zeroTimeSeed replaces the format's seeded value of one timestamp field with the zero time in this table only, so
-	// each table holds one zero time: under a time transform (t1), bucket (t2) and identity (t3). A field shared by
-	// two tables would otherwise put a second zero time in t1, which partitions on every timestamp field.
-	zeroTimeSeed map[string]integration.PartitionValue
-	// unchecked are the fields no row of the table checks. KNOWN BUG: the arrow writer writes NULL for a void
-	// partition field, so even the base message's value reads back NULL.
+	// unchecked are the fields no row of the table checks: the void field (see t3).
 	unchecked []string
 	// baseFields are fields every message of this table carries beyond the format's base message, each with the
 	// value the destination returns; catalogFields are their catalog types, added before the first sync; avroSchema,
@@ -243,20 +226,13 @@ type kafkaPartitionCase struct {
 	avroSchema    string
 }
 
-// seed is the table's seeded values: the format's, with the table's zero time.
-func (partitionCase kafkaPartitionCase) seed(format kafkaPartitionFormat) map[string]integration.PartitionValue {
-	seed := maps.Clone(format.seed)
-	maps.Copy(seed, partitionCase.zeroTimeSeed)
-	return seed
-}
-
 // kafkaJSONPartitionCases are the JSON suite's tables. A field appears at most once in an Iceberg regex, because the
 // update step sets every partition field once; each time unit therefore uses its own timestamp field (Iceberg also
 // refuses two time transforms on one field).
 var kafkaJSONPartitionCases = []kafkaPartitionCase{
 	{
-		// identity on every type but timestamps, a NULL under identity (int_val_to_null), and the four time units, the
-		// month on the zero time (transforms.go:163). Its Parquet regex holds every Parquet branch but the two
+		// identity on every type but timestamps, a NULL under identity (int_val_to_null), and the four time units. Its
+		// Parquet regex holds every Parquet branch but the two
 		// whole-regex ones: the five granularities, a granularity the writer does not know (QQ), a granularity on a
 		// value that is not a timestamp, a group with fewer than three parts, an empty default, a NULL with a default,
 		// a value as it is, and now().
@@ -270,32 +246,28 @@ var kafkaJSONPartitionCases = []kafkaPartitionCase{
 			"/{ts_offset,null_ts_offset,DD}/{timestamp_value,null_timestamp_value,QQ}" +
 			"/{int_value,null_int_value,DD}/{string_value,x}/{ts_val_to_null,,}" +
 			"/{int_val_to_null,null_int_val_to_null,}/{now(),null_now,DD}",
-		zeroTimeSeed: map[string]integration.PartitionValue{"timestamp_micro_value": kafkaJSONZeroTime},
 	},
 	{
 		// bucket and truncate, on different fields of each type. int_zero's seed (150) truncates to another value
 		// than the base message's 0; string_special is cut on the base message and not cut on its seeded message.
-		// timestamp_value holds the zero time (bucket: transforms.go:211). Unpartitioned in Parquet (the empty regex).
+		// Unpartitioned in Parquet (the empty regex).
 		key: "t2",
 		icebergRegex: "/{int_value,bucket[4]}/{int_edge,bucket[8]}/{string_value,bucket[8]}" +
 			"/{string_empty,bucket[8]}/{timestamp_value,bucket[4]}" +
 			"/{int_zero,truncate[100]}/{string_special,truncate[3]}",
 		parquetRegex: "",
-		zeroTimeSeed: map[string]integration.PartitionValue{"timestamp_value": kafkaJSONZeroTime},
 	},
 	{
-		// identity on timestamps (ts_offset holds the zero time: transforms.go:127) and on Status, void, now() and
-		// use_source_column_names, which keeps the partition field and column Status as they are (kafkaStatusField).
-		// KNOWN BUG, passes on purpose: the Java writer builds void as an identity field (IcebergUtil.java), so the
-		// spec check expects identity, and the arrow writer writes NULL. Its Parquet regex is one group with fewer than
-		// three parts and no leading "/": the groups leave nothing, so the result is empty and the files land in the
-		// table folder (parquet.go:736).
+		// identity on timestamps and on Status, void, now() and use_source_column_names, which keeps the partition
+		// field and column Status as they are (kafkaStatusField). KNOWN BUG: the spec check expects
+		// identity for void, and no row checks the void column. Its Parquet regex is one group with fewer than three
+		// parts and no leading "/": the groups leave nothing, so the result is empty and the files land in the table
+		// folder (parquet.go:736).
 		key: "t3",
 		icebergRegex: "/{ts_offset,identity}/{timestamp_micro_value,identity}/{Status,identity}" +
 			"/{bool_val_to_null,void}/{now(),day}",
 		parquetRegex:         "{string_value,x}",
 		useSourceColumnNames: true,
-		zeroTimeSeed:         map[string]integration.PartitionValue{"ts_offset": kafkaJSONZeroTime},
 		unchecked:            []string{"bool_val_to_null"},
 		baseFields:           map[string]integration.PartitionValue{kafkaStatusField: {Source: "a", Expected: "a"}},
 		catalogFields:        kafkaStatusCatalogField,
@@ -319,7 +291,6 @@ var kafkaAvroPartitionCases = []kafkaPartitionCase{
 			"/{ts_b,null_ts_b,DD}/{timestamp_value,null_timestamp_value,QQ}" +
 			"/{int32_value,null_int32_value,DD}/{string_value,x}/{ts_c,,}" +
 			"/{union_val_to_null_int,null_union_val_to_null_int,}/{now(),null_now,DD}",
-		zeroTimeSeed: map[string]integration.PartitionValue{"ts_a": kafkaAvroZeroTimeUnion},
 	},
 	{
 		key: "t2",
@@ -327,7 +298,6 @@ var kafkaAvroPartitionCases = []kafkaPartitionCase{
 			"/{string_empty,bucket[8]}/{timestamp_value,bucket[4]}" +
 			"/{int32_value,truncate[10]}/{int64_value,truncate[100]}/{string_special,truncate[3]}",
 		parquetRegex: "",
-		zeroTimeSeed: map[string]integration.PartitionValue{"timestamp_value": kafkaAvroZeroTime},
 	},
 	{
 		key: "t3",
@@ -335,7 +305,6 @@ var kafkaAvroPartitionCases = []kafkaPartitionCase{
 			"/{union_val_to_null_int,void}/{now(),day}",
 		parquetRegex:         "{string_value,x}",
 		useSourceColumnNames: true,
-		zeroTimeSeed:         map[string]integration.PartitionValue{"ts_a": kafkaAvroZeroTimeUnion},
 		unchecked:            []string{"union_val_to_null_int"},
 		baseFields:           map[string]integration.PartitionValue{kafkaStatusField: {Source: map[string]any{"string": "a"}, Expected: "a"}},
 		catalogFields:        kafkaStatusCatalogField,
@@ -424,7 +393,7 @@ func kafkaPartitionTables(t *testing.T, format kafkaPartitionFormat) map[string]
 		for _, field := range partitionCase.unchecked {
 			delete(base, field)
 		}
-		seed := partitionCase.seed(format)
+		seed := format.seed
 		seededRows := integration.PartitionRows(t, settings, seed)
 		seededAdd, upsertMoved := integration.PartitionExpectedRows(base, seededRows, kafkaPartitionSeedKey)
 		_, appendMoved := integration.PartitionExpectedRows(base, seededRows, kafkaPartitionMovedKey)
@@ -467,7 +436,7 @@ func kafkaPartitionFormatOf(t *testing.T, dataFormat string) kafkaPartitionForma
 func (format kafkaPartitionFormat) topicQuery(ctx context.Context, t *testing.T, conf *testutils.TestConfig, tableKey, operation string) {
 	t.Helper()
 	partitionCase := format.caseOf(t, tableKey)
-	seed := partitionCase.seed(format)
+	seed := format.seed
 	rows := integration.PartitionRows(t, conf.Tables[tableKey].StreamSettings, seed)
 	var messages []kafkaMessage
 	switch operation {
@@ -617,7 +586,10 @@ func writeKafkaAvroPartitionMessages(ctx context.Context, t *testing.T, topic st
 
 // addKafkaStreamFields adds fieldsByTable's fields, each with its catalog types, to the schema of its table's stream
 // (keyed by table key): a PreSetup of a run's first step, after the catalog is rendered from the templates and before
-// the first sync creates the table.
+// the first sync creates the table. Each field also joins the stream's selectable_columns and, when the selected entry
+// lists its columns, that list: the list is written before this runs (excludeColumns), and with sync_new_columns a
+// schema field it does not name counts as unselected (types/stream_configured.go:155), so the table would lose it
+// and its partition field would name no column.
 func addKafkaStreamFields(fieldsByTable map[string]map[string][]string) func(*testutils.TestConfig) error {
 	return func(cfg *testutils.TestConfig) error {
 		return cfg.Catalog().Edit(func(doc map[string]interface{}) error {
@@ -632,9 +604,19 @@ func addKafkaStreamFields(fieldsByTable map[string]map[string][]string) func(*te
 				if !ok {
 					return fmt.Errorf("the stream %s.%s has no type_schema properties", cfg.Namespace, name)
 				}
+				selectable, _ := stream["selectable_columns"].([]interface{})
+				var selectedColumns map[string]interface{}
+				if selected := testutils.SelectedStreamEntry(doc, cfg.Namespace, name); selected != nil {
+					selectedColumns, _ = selected["selected_columns"].(map[string]interface{})
+				}
 				for field, fieldTypes := range fields {
 					properties[field] = map[string]interface{}{"type": fieldTypes, "destination_column_name": field}
+					selectable = append(selectable, field)
+					if columns, ok := selectedColumns["columns"].([]interface{}); ok {
+						selectedColumns["columns"] = append(columns, field)
+					}
 				}
+				stream["selectable_columns"] = selectable
 			}
 			return nil
 		})

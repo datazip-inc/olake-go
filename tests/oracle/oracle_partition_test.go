@@ -62,7 +62,7 @@ var oraclePartitionSeed = map[string]oracleOverride{
 	"col_null_stay":        {sql: "25", expected: int32(25)},
 	"col_val_to_null_ts":   {sql: "TIMESTAMP '2024-02-29 23:59:59.999999'", expected: oraclePartitionTimestamp},
 	"col_ts_edge":          {sql: "TIMESTAMP '2024-02-29 23:59:59.999999'", expected: oraclePartitionTimestamp},
-	// KNOWN BUG: void reads back NULL on the arrow writer, so the seeded value is not checked (see t3)
+	// the seeded value of the void column is not checked (see t3)
 	"col_null_date": {sql: "TO_DATE('2024-01-01', 'YYYY-MM-DD')", expected: nil},
 }
 
@@ -81,10 +81,9 @@ type oraclePartitionCase struct {
 var oraclePartitionCases = []oraclePartitionCase{
 	{
 		// identity on every type but timestamps, nulls under identity, bucket and truncate, and the four time units.
-		// KNOWN BUG, left out: col_ts_edge, whose row 1 value is the zero time (0001-01-01), in every table. The arrow
-		// writer writes the zero time as a NULL partition (transforms.go:127, :163, :211), and under identity the
-		// column then reads back as NULL. Its Parquet regex holds every Parquet branch but the two whole-regex ones:
-		// the five granularities, a granularity the writer does not know (QQ), a granularity on a value that is not a
+		// KNOWN BUG: col_ts_edge, whose row 1 value is the zero time, is left out of every table's
+		// Iceberg regex. Its Parquet regex holds every Parquet branch but the two whole-regex ones: the five
+		// granularities, a granularity the writer does not know (QQ), a granularity on a value that is not a
 		// timestamp, a group with fewer than three parts, an empty default, a null with a default, a value as it is,
 		// and now().
 		key: "t1",
@@ -104,9 +103,8 @@ var oraclePartitionCases = []oraclePartitionCase{
 	},
 	{
 		// bucket and truncate, on different columns of each type. col_bigint_edge, whose row 1 value is the int64
-		// minimum, stays under bucket: truncate's formula wraps around for it. col_varchar2_special is cut on row 1 and
-		// not cut on its seeded row. col_ts_edge is left out (KNOWN BUG, see t1). Unpartitioned in
-		// Parquet (the empty regex).
+		// minimum, stays under bucket: truncate's formula wraps around for it. col_varchar2_special is cut on row 1
+		// and not cut on its seeded row. Unpartitioned in Parquet (the empty regex).
 		key: "t2",
 		icebergRegex: "/{col_smallint,bucket[4]}/{col_bigint_edge,bucket[8]}/{col_number_rounded,bucket[4]}" +
 			"/{col_varchar2,bucket[8]}/{col_timestamp,bucket[4]}/{col_tstz_offset,bucket[4]}" +
@@ -115,12 +113,11 @@ var oraclePartitionCases = []oraclePartitionCase{
 		parquetRegex: "",
 	},
 	{
-		// identity on timestamps (col_ts_edge left out: KNOWN BUG, see t1) and on a decimal, void and now().
-		// KNOWN BUG, passes on purpose: the Java writer builds void as an identity field (IcebergUtil.java), so the spec
-		// check expects identity, and the arrow writer writes NULL. No use_source_column_names: Oracle's column names
-		// are capitals, which the checks would then read back as COL_... (verify.go reads them as stored). Its Parquet
-		// regex is one group with fewer than three parts and no leading "/": the groups leave nothing, so the result is
-		// empty and the files land in the table folder (parquet.go:736).
+		// identity on timestamps and on a decimal, void and now(). KNOWN BUG: the spec check expects
+		// identity for void, and no row checks the void column. No use_source_column_names: Oracle's column names are
+		// capitals, which the checks would then read back as COL_... (verify.go reads them as stored). Its Parquet
+		// regex is one group with fewer than three parts and no leading "/": the groups leave nothing, so the result
+		// is empty and the files land in the table folder (parquet.go:736).
 		key: "t3",
 		icebergRegex: "/{col_timestamp,identity}/{col_tstz_offset,identity}" +
 			"/{col_number_rounded,identity}/{col_null_date,void}/{now(),day}",

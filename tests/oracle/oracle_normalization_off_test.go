@@ -7,20 +7,16 @@ import (
 	"github.com/datazip-inc/olake/tests/testutils/integration"
 )
 
-// The Oracle normalization off suite syncs two tables with normalization off, one partitioned and one not,
-// through the common sync (full
-// load and incremental, on both Iceberg writers and on Parquet; Oracle has no CDC). Off, the writer keeps each row as
-// JSON in one "data" column beside the olake columns, and Iceberg keeps the partition columns as columns too
-// (destination/iceberg/iceberg.go:85 and :382 to :402); the Parquet writer names the folders from the row itself
-// (destination/parquet/parquet.go:725). With normalization off a filter_config is not applied, so the filtered rows
-// 6 and 8 are synced too.
+// The Oracle normalization off suite syncs two tables with normalization off, one partitioned and one not, through
+// the common sync (full load and incremental, on both Iceberg writers and on Parquet; Oracle has no CDC). Off, the
+// writer keeps each row as JSON in one "data" column beside the olake columns, and Iceberg keeps the partition
+// columns as columns too (destination/iceberg/iceberg.go:85 and :382 to :402); the Parquet writer names the folders
+// from the row itself (destination/parquet/parquet.go:725). With normalization off a filter_config is not applied, so
+// the filtered rows 6 and 8 are synced too.
 //
 // The Iceberg regex partitions on a string column, a string column that is NULL in every row but the updated row 1,
 // an int column that is NULL in every row, a timestamp and now() (skipped when the partition columns are copied,
-// iceberg.go:397). KNOWN BUGS, the legacy writer fails here on purpose: it writes a NULL string partition value as the
-// text "<nil>" and fails the sync on a NULL int one ("failed to reformat rawValue[<nil>] ... as int32 value"), because
-// iceberg.go:400 copies the nil value and the legacy writer's toProtoFieldValue does not skip it. The arrow writer and
-// Parquet are correct.
+// iceberg.go:397).
 //
 // Oracle stores unquoted names in capitals, and with normalization off the row keeps them (COL_VARCHAR2), so both
 // regexes name the columns in capitals: Iceberg copies a partition value by the name the regex gives (iceberg.go:400)
@@ -89,9 +85,7 @@ func TestOracleNormalizationOffSync(t *testing.T) {
 	t.Parallel()
 	cfg := oracleNormalizationOffConfig(t)
 	incrementalSteps := cfg.IncrementalSteps()
-	// KNOWN BUG: Arrow alone. With normalization off the legacy writer fails on a NULL partition value: the
-	// partitioned table's COL_NULL_STAY is copied into the record as nil (iceberg.go:400), and toProtoFieldValue
-	// cannot convert nil (legacy-writer/writer.go:276).
+	// KNOWN BUG: Iceberg runs on the arrow writer alone (ArrowOnly).
 	runs := []integration.SyncRun{
 		{Mode: "incremental", SeedOp: "add", Iceberg: incrementalSteps, ArrowOnly: true, Parquet: incrementalSteps},
 	}

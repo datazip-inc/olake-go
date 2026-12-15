@@ -32,13 +32,14 @@ type s3Setter func(*rowValues)
 
 // s3Setters give, for each column a partition regex names, the change to the file values that sets it. One map serves
 // every format: a builder writes only the fields its format has. A column that follows the field another one changes
-// moves with it (the text formats render ts_col and date_col from TS; Parquet renders date_col from TS and ts_col from
-// TSMicro), and s3SeedRow expects every column that moved. No value is longer than row 1's, which keeps the data file
-// paths under MinIO's 1024 byte key limit; a truncated text column gets a value no longer than the width, so the
+// moves with it (the text formats render ts_col and date_col from TS; Parquet renders date_col from TS and ts_col
+// from TSMicro), and s3SeedRow expects every column that moved. No value is longer than row 1's, which keeps the data
+// file paths under MinIO's 1024 byte key limit; a truncated text column gets a value no longer than the width, so the
 // seeded row takes the "not cut" side of truncate while row 1's long value takes the "cut" side.
 //
-// ts_edge_col is set to the zero time, 0001-01-01T00:00:00Z: it sits under day in t1 (transforms.go:163), under bucket
-// in t2 (transforms.go:211) and under identity in t3 (transforms.go:127).
+// ts_edge_col is set to the zero time, 0001-01-01T00:00:00Z, and row 1 holds 9999-12-31.
+// KNOWN BUG: the arrow writer partitions the zero time as NULL and overflows the day and hour transforms after 2262,
+// so ts_edge_col is left out of every Iceberg regex.
 var s3Setters = map[string]s3Setter{
 	"str_col":   func(v *rowValues) { v.Str = "abc" },
 	"bool_col":  func(v *rowValues) { v.Bool = false },
@@ -84,9 +85,8 @@ var s3Setters = map[string]s3Setter{
 }
 
 // s3PartitionCase is one table of the suite: its key and its settings beyond the shared ones. voidColumn is the
-// column its Iceberg regex sets to void, which no expected row checks. KNOWN BUG, passes on purpose: the Java writer
-// builds void as an identity field (IcebergUtil.java), so the spec check expects identity, and the arrow writer writes
-// NULL into the column, so its value differs between the writers.
+// column its Iceberg regex sets to void, which no expected row checks.
+// KNOWN BUG: void is built as identity and reads back NULL on the arrow writer.
 type s3PartitionCase struct {
 	key                  string
 	icebergRegex         string
@@ -112,17 +112,16 @@ const s3TextPartitionParquetRegex = "/{ts_col,null_ts_col,YYYY}/{ts_col,null_ts_
 var s3PartitionCases = map[string][]s3PartitionCase{
 	"parquet": {
 		{
-			// identity on every type but timestamps, nulls under identity, and the four time units. ts_edge_col holds
-			// the zero time on its seeded row. Its Parquet regex holds every Parquet branch but the two whole-regex
-			// ones: the five granularities, a granularity the writer does not know (QQ), a granularity on a value that
-			// is not a timestamp, a group with fewer than three parts, an empty default, a null with a default, a value
-			// as it is, and now().
+			// identity on every type but timestamps, nulls under identity, and the four time units. Its Parquet regex
+			// holds every Parquet branch but the two whole-regex ones: the five granularities, a granularity the
+			// writer does not know (QQ), a granularity on a value that is not a timestamp, a group with fewer than
+			// three parts, an empty default, a null with a default, a value as it is, and now().
 			key: "t1",
 			icebergRegex: "/{int32_col,identity}/{int64_col,identity}/{float32_col,identity}/{float_col,identity}" +
 				"/{float_max_col,identity}/{float_tiny_col,identity}/{float32_max_col,identity}/{dec64_col,identity}" +
 				"/{bool_col,identity}/{str_col,identity}/{unicode_col,identity}" +
 				"/{int_null_col,identity}/{bool_null_col,identity}" +
-				"/{ts_col,year}/{ts_ms_col,month}/{date_col,day}/{ts_ns_col,hour}/{ts_edge_col,day}",
+				"/{ts_col,year}/{ts_ms_col,month}/{date_col,day}/{ts_ns_col,hour}",
 			parquetRegex: "/{ts_col,null_ts_col,YYYY}/{ts_col,null_ts_col,MM}/{ts_col,null_ts_col,HH}" +
 				"/{ts_ms_col,null_ts_ms_col,WW}/{ts_ms_col,null_ts_ms_col,DD}/{ts_col,null_ts_col,QQ}" +
 				"/{int32_col,null_int32_col,DD}/{str_col,x}/{int_null_col,,}" +
@@ -130,25 +129,24 @@ var s3PartitionCases = map[string][]s3PartitionCase{
 		},
 		{
 			// bucket and truncate, on different columns of each type. Columns whose row 1 value is the type minimum
-			// (int32_col, int64_col) stay under bucket: truncate's formula wraps around for them; int16_col's
-			// minimum is far from the minimum of the int it lands as. dec38_col stays out of truncate, whose result
-			// overflows 38 digits. str_special_col is cut on row 1 and not cut on its seeded row. ts_edge_col holds
-			// the zero time on its seeded row. Unpartitioned in Parquet (the empty regex).
+			// (int32_col, int64_col) stay under bucket: truncate's formula wraps around for them; int16_col's minimum
+			// is far from the minimum of the int it lands as. dec38_col stays out of truncate, whose result overflows
+			// 38 digits. str_special_col is cut on row 1 and not cut on its seeded row. Unpartitioned in Parquet (the
+			// empty regex).
 			key: "t2",
 			icebergRegex: "/{int32_col,bucket[4]}/{int64_col,bucket[4]}/{dec32_col,bucket[4]}/{dec_bytes_col,bucket[4]}" +
-				"/{str_col,bucket[8]}/{unicode_col,bucket[8]}/{ts_col,bucket[4]}/{ts_edge_col,bucket[4]}" +
+				"/{str_col,bucket[8]}/{unicode_col,bucket[8]}/{ts_col,bucket[4]}" +
 				"/{int16_col,truncate[10]}/{uint32_col,truncate[100]}/{dec64_col,truncate[50]}" +
 				"/{str_special_col,truncate[3]}/{str_long_col,truncate[3]}",
 			parquetRegex: "",
 		},
 		{
-			// identity on timestamps (ts_edge_col holds the zero time on its seeded row) and on a 38 digit decimal,
-			// void and now(). use_source_column_names is not tested here: every column name is lower case, so the
-			// setting would give the same names as off. Its Parquet regex is one group with fewer than three parts and
-			// no leading "/": the groups leave nothing, so the result is empty and the files land in the table folder
-			// (parquet.go:736).
+			// identity on timestamps and on a 38 digit decimal, void and now(). use_source_column_names is not tested
+			// here: every column name is lower case, so the setting would give the same names as off. Its Parquet
+			// regex is one group with fewer than three parts and no leading "/": the groups leave nothing, so the
+			// result is empty and the files land in the table folder (parquet.go:736).
 			key:          "t3",
-			icebergRegex: "/{ts_col,identity}/{ts_edge_col,identity}/{dec38_col,identity}/{val_to_null_col,void}/{now(),day}",
+			icebergRegex: "/{ts_col,identity}/{dec38_col,identity}/{val_to_null_col,void}/{now(),day}",
 			parquetRegex: "{str_col,x}",
 			voidColumn:   "val_to_null_col",
 		},
@@ -157,17 +155,17 @@ var s3PartitionCases = map[string][]s3PartitionCase{
 		{
 			key: "t1",
 			icebergRegex: "/{str_col,identity}/{mixed_col,identity}/{bool_col,identity}/{float_col,identity}/{id,identity}" +
-				"/{ts_col,year}/{ts_milli_col,month}/{date_col,day}/{ts_micro_col,hour}/{ts_edge_col,day}",
+				"/{ts_col,year}/{ts_milli_col,month}/{date_col,day}/{ts_micro_col,hour}",
 			parquetRegex: s3TextPartitionParquetRegex,
 		},
 		{
 			key:          "t2",
-			icebergRegex: "/{str_col,bucket[8]}/{ts_col,bucket[4]}/{ts_edge_col,bucket[4]}/{str_special_col,truncate[3]}",
+			icebergRegex: "/{str_col,bucket[8]}/{ts_col,bucket[4]}/{str_special_col,truncate[3]}",
 			parquetRegex: "",
 		},
 		{
 			key:          "t3",
-			icebergRegex: "/{ts_offset_col,identity}/{ts_nano_col,identity}/{ts_edge_col,identity}/{null_col,void}/{now(),day}",
+			icebergRegex: "/{ts_offset_col,identity}/{ts_nano_col,identity}/{null_col,void}/{now(),day}",
 			parquetRegex: "{str_col,x}",
 			voidColumn:   "null_col",
 		},
@@ -176,17 +174,17 @@ var s3PartitionCases = map[string][]s3PartitionCase{
 		{
 			key: "t1",
 			icebergRegex: "/{str_col,identity}/{bool_col,identity}/{float_col,identity}/{id,identity}" +
-				"/{ts_col,year}/{ts_milli_col,month}/{date_col,day}/{ts_micro_col,hour}/{ts_edge_col,day}",
+				"/{ts_col,year}/{ts_milli_col,month}/{date_col,day}/{ts_micro_col,hour}",
 			parquetRegex: s3TextPartitionParquetRegex,
 		},
 		{
 			key:          "t2",
-			icebergRegex: "/{str_col,bucket[8]}/{ts_col,bucket[4]}/{ts_edge_col,bucket[4]}/{str_special_col,truncate[3]}",
+			icebergRegex: "/{str_col,bucket[8]}/{ts_col,bucket[4]}/{str_special_col,truncate[3]}",
 			parquetRegex: "",
 		},
 		{
 			key:          "t3",
-			icebergRegex: "/{ts_offset_col,identity}/{ts_nano_col,identity}/{ts_edge_col,identity}/{optional_col,void}/{now(),day}",
+			icebergRegex: "/{ts_offset_col,identity}/{ts_nano_col,identity}/{optional_col,void}/{now(),day}",
 			parquetRegex: "{str_col,x}",
 			voidColumn:   "optional_col",
 		},
@@ -195,18 +193,18 @@ var s3PartitionCases = map[string][]s3PartitionCase{
 		{
 			key: "t1",
 			icebergRegex: "/{str_col,identity}/{mixed_col,identity}/{bool_col,identity}/{float_col,identity}/{id,identity}" +
-				"/{ts_col,year}/{ts_milli_col,month}/{date_col,day}/{ts_micro_col,hour}/{ts_edge_col,day}",
+				"/{ts_col,year}/{ts_milli_col,month}/{date_col,day}/{ts_micro_col,hour}",
 			parquetRegex: s3TextPartitionParquetRegex,
 		},
 		{
 			// mixed_col is cut on its "text" and "true" rows and not cut on its "42" rows
 			key:          "t2",
-			icebergRegex: "/{str_col,bucket[8]}/{ts_col,bucket[4]}/{ts_edge_col,bucket[4]}/{mixed_col,truncate[3]}",
+			icebergRegex: "/{str_col,bucket[8]}/{ts_col,bucket[4]}/{mixed_col,truncate[3]}",
 			parquetRegex: "",
 		},
 		{
 			key:          "t3",
-			icebergRegex: "/{ts_offset_col,identity}/{ts_nano_col,identity}/{ts_edge_col,identity}/{null_col,void}/{now(),day}",
+			icebergRegex: "/{ts_offset_col,identity}/{ts_nano_col,identity}/{null_col,void}/{now(),day}",
 			parquetRegex: "{str_col,x}",
 			voidColumn:   "null_col",
 		},

@@ -36,9 +36,7 @@ func parseExpectedPartitionFields(t *testing.T, partitionRegex string) []partiti
 			// same as the writer (destination/iceberg/iceberg.go, parsePartitionRegex): now() is the sync time, held
 			// in the column _olake_timestamp
 			Column: strings.Replace(strings.TrimSpace(strings.Trim(match[1], `'"`)), "now()", "_olake_timestamp", 1),
-			// KNOWN BUG, expected value is wrong on purpose: the Java writer has no "void" case and builds an identity
-			// field instead (IcebergUtil.java, "Unknown transform: void. Using identity transform instead."), on both
-			// writers. Expect "void" once the writer builds it with alwaysNull.
+			// KNOWN BUG: void is expected as identity.
 			Transform: testutils.Ternary(transform == "void", "identity", transform).(string),
 		})
 	}

@@ -87,7 +87,7 @@ var mssqlPartitionSeed = map[string]mssqlOverride{
 		sql:      "'2079-06-06 23:59:00'",
 		expected: arrow.Timestamp(time.Date(2079, 6, 6, 23, 59, 0, 0, time.UTC).UnixMicro()),
 	},
-	// KNOWN BUG: void reads back NULL on the arrow writer, so the seeded value is not checked (see t3)
+	// the seeded value of the void column is not checked (see t3)
 	"col_null_date": {sql: "'2024-01-01'", expected: nil},
 }
 
@@ -105,10 +105,9 @@ type mssqlPartitionCase struct {
 var mssqlPartitionCases = []mssqlPartitionCase{
 	{
 		// identity on every type but timestamps, nulls under identity, bucket and truncate, and the four time units.
-		// KNOWN BUG, left out: col_date_edge, whose row 1 value is the zero time (0001-01-01), in every table. The arrow
-		// writer writes the zero time as a NULL partition (transforms.go:127, :163, :211), and under identity the
-		// column then reads back as NULL. Its Parquet regex holds every Parquet branch but the two whole-regex ones:
-		// the five granularities, a granularity the writer does not know (QQ), a granularity on a value that is not a
+		// KNOWN BUG: col_date_edge, whose row 1 value is the zero time, is left out of every table's
+		// Iceberg regex. Its Parquet regex holds every Parquet branch but the two whole-regex ones: the five
+		// granularities, a granularity the writer does not know (QQ), a granularity on a value that is not a
 		// timestamp, a group with fewer than three parts, an empty default, a null with a default, a value as it is,
 		// and now().
 		key: "t1",
@@ -132,8 +131,8 @@ var mssqlPartitionCases = []mssqlPartitionCase{
 	{
 		// bucket and truncate, on different columns of each type. Columns whose row 1 value is the int32 or int64
 		// minimum (col_int_edge, col_bigint_edge) stay under bucket: truncate's formula wraps around for them.
-		// col_nvarchar_special is cut on row 1 and not cut on its seeded row. col_date_edge is left out (KNOWN BUG,
-		// see t1). Unpartitioned in Parquet (the empty regex).
+		// col_nvarchar_special is cut on row 1 and not cut on its seeded row. Unpartitioned in Parquet (the empty
+		// regex).
 		key: "t2",
 		icebergRegex: "/{col_int_edge,bucket[4]}/{col_tinyint_edge,bucket[4]}/{col_bigint_edge,bucket[8]}" +
 			"/{col_decimal_38_0,bucket[4]}/{col_varchar,bucket[8]}/{col_varchar_empty,bucket[8]}" +
@@ -143,15 +142,13 @@ var mssqlPartitionCases = []mssqlPartitionCase{
 		parquetRegex: "",
 	},
 	{
-		// identity on timestamps (col_date_edge left out: KNOWN BUG, see t1) and on a 38 digit decimal,
-		// void, now() and use_source_column_names. KNOWN BUG, passes on purpose: the Java writer builds void as an
-		// identity field (IcebergUtil.java), so the spec check expects identity, and the arrow writer writes NULL.
-		// Its Parquet regex is one group with fewer than three parts and no leading "/": the groups leave nothing,
-		// so the result is empty and the files land in the table folder (parquet.go:736).
-		// use_source_column_names is tested on excludedColumn, the one column whose name has a capital letter: with the
-		// setting on, the Iceberg field keeps the name as the source spells it (types/stream_configured.go:132), and the
-		// spec check compares it as written, so a broken setting (excludedcolumn) fails the test. excludedColumn is not
-		// excluded in this table.
+		// identity on timestamps and on a 38 digit decimal, void, now() and use_source_column_names.
+		// KNOWN BUG: the spec check expects identity for void, and no row checks the void column. Its
+		// Parquet regex is one group with fewer than three parts and no leading "/": the groups leave nothing, so the
+		// result is empty and the files land in the table folder (parquet.go:736). use_source_column_names is tested
+		// on excludedColumn, the one column whose name has a capital letter: with the setting on, the Iceberg field
+		// keeps the name as the source spells it (types/stream_configured.go:132), and the spec check compares it as
+		// written, so a broken setting (excludedcolumn) fails the test. excludedColumn is not excluded in this table.
 		key: "t3",
 		icebergRegex: "/{col_datetime_edge,identity}/{col_smalldt_edge,identity}" +
 			"/{col_decimal_38_0,identity}/{col_null_date,void}/{now(),day}/{excludedColumn,identity}",

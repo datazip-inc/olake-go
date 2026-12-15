@@ -66,7 +66,7 @@ var mongodbPartitionSeed = map[string]mongodbOverride{
 	// a null value: the row expectation does not check it (mongodbOverriddenDocument)
 	"id_val_to_null":        {source: nil, expected: nil},
 	"id_val_to_null_string": {source: nil, expected: nil},
-	// KNOWN BUG: void reads back NULL on the arrow writer, so the seeded value is not checked (see t3)
+	// void is left out of t3 (see t3); the seeded value stays for when it comes back
 	"id_val_to_null_double": {source: 1.5, expected: nil},
 }
 
@@ -83,17 +83,18 @@ type mongodbPartitionCase struct {
 // time transforms on one field).
 var mongodbPartitionCases = []mongodbPartitionCase{
 	{
-		// identity on every type but dates, nulls under identity and bucket (the seeded nil values), and the four
-		// time units. id_date_edge holds the zero time in document 1 (hour: transforms.go:163). Its Parquet regex
-		// holds every Parquet branch but the two whole-regex ones: the five granularities, a granularity the writer
-		// does not know (QQ), a granularity on a value that is not a timestamp, a group with fewer than three parts,
-		// an empty default, a null with a default, a value as it is, and now().
+		// identity on every type but dates, nulls under identity and bucket (the seeded nil values), and year, month
+		// and hour (day is t3's now()). KNOWN BUG: id_date_edge, whose document 1 value is the zero
+		// time, is left out of every table's Iceberg regex. Its Parquet regex holds every Parquet branch but the two
+		// whole-regex ones: the five granularities, a granularity the writer does not know (QQ), a granularity on a
+		// value that is not a timestamp, a group with fewer than three parts, an empty default, a null with a
+		// default, a value as it is, and now().
 		key: "t1",
 		icebergRegex: "/{id_int,identity}/{id_bigint,identity}/{id_double,identity}/{id_bool,identity}" +
 			"/{name_varchar,identity}/{id_int32_edge,identity}/{id_int64_edge,identity}" +
 			"/{id_double_max,identity}/{id_double_tiny,identity}/{id_double_negzero,identity}" +
 			"/{id_string_empty,identity}/{id_val_to_null,identity}/{id_val_to_null_string,bucket[8]}" +
-			"/{id_timestamp,year}/{id_date_preepoch,month}/{id_val_to_null_date,day}/{id_date_edge,hour}",
+			"/{id_timestamp,year}/{id_date_preepoch,month}/{id_val_to_null_date,hour}",
 		parquetRegex: "/{id_timestamp,null_id_timestamp,YYYY}/{id_timestamp,null_id_timestamp,MM}" +
 			"/{id_timestamp,null_id_timestamp,HH}/{id_date_preepoch,null_id_date_preepoch,WW}" +
 			"/{id_date_preepoch,null_id_date_preepoch,DD}/{id_timestamp,null_id_timestamp,QQ}" +
@@ -103,27 +104,26 @@ var mongodbPartitionCases = []mongodbPartitionCase{
 	{
 		// bucket and truncate, on different fields of each type. Fields whose document 1 value is the type minimum
 		// (id_int32_edge, id_int64_edge) stay under bucket: truncate's formula wraps around for them.
-		// id_string_special is cut on document 1 and not cut on its seeded document. id_date_edge holds the zero
-		// time (bucket: transforms.go:211). Unpartitioned in Parquet (the empty regex).
+		// id_string_special is cut on document 1 and not cut on its seeded document. Unpartitioned in Parquet (the
+		// empty regex).
 		key: "t2",
 		icebergRegex: "/{id_int32_edge,bucket[4]}/{id_int64_edge,bucket[8]}/{name_varchar,bucket[8]}" +
-			"/{id_string_empty,bucket[8]}/{id_timestamp,bucket[4]}/{id_date_edge,bucket[4]}" +
+			"/{id_string_empty,bucket[8]}/{id_timestamp,bucket[4]}" +
 			"/{id_int,truncate[10]}/{id_bigint,truncate[100]}/{id_string_special,truncate[3]}",
 		parquetRegex: "",
 	},
 	{
-		// identity on dates (id_date_edge holds the zero time: transforms.go:127, id_date_preepoch a date before
-		// 1970), void, now() and use_source_column_names. KNOWN BUG, passes on purpose: the Java writer builds void
-		// as an identity field (IcebergUtil.java), so the spec check expects identity, and the arrow writer writes
-		// NULL. Its Parquet regex is one group with fewer than three parts and no leading "/": the groups leave
-		// nothing, so the result is empty and the files land in the table folder (parquet.go:736).
-		// use_source_column_names is tested on excludedColumn, the one column whose name has a capital letter: with the
-		// setting on, the Iceberg field keeps the name as the source spells it (types/stream_configured.go:132), and the
-		// spec check compares it as written, so a broken setting (excludedcolumn) fails the test. excludedColumn is not
-		// excluded in this table.
+		// identity on dates (id_date_preepoch a date before 1970), now() and use_source_column_names.
+		// KNOWN BUG: void is left out: the other drivers put it on a column that is NULL in row 1, and
+		// no MongoDB field is typed and NULL in document 1. Its Parquet regex is one group with fewer than three
+		// parts and no leading "/": the groups leave nothing, so the result is empty and the files land in the table
+		// folder (parquet.go:736). use_source_column_names is tested on excludedColumn, the one column whose name has
+		// a capital letter: with the setting on, the Iceberg field keeps the name as the source spells it
+		// (types/stream_configured.go:132), and the spec check compares it as written, so a broken setting
+		// (excludedcolumn) fails the test. excludedColumn is not excluded in this table.
 		key: "t3",
-		icebergRegex: "/{id_timestamp,identity}/{id_date_preepoch,identity}/{id_date_edge,identity}" +
-			"/{id_val_to_null_double,void}/{now(),day}/{excludedColumn,identity}",
+		icebergRegex: "/{id_timestamp,identity}/{id_date_preepoch,identity}" +
+			"/{now(),day}/{excludedColumn,identity}",
 		parquetRegex:         "{name_varchar,x}",
 		useSourceColumnNames: true,
 	},

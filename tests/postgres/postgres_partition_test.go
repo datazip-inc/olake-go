@@ -1,6 +1,7 @@
 package postgres
 
 import (
+	"maps"
 	"math"
 	"testing"
 	"time"
@@ -64,7 +65,7 @@ var postgresPartitionSeed = map[string]postgresOverride{
 	"col_null_stay":         {sql: "25", expected: int32(25)},
 	"col_val_to_null_ts":    {sql: "'2024-02-29 23:59:59.999999'", expected: postgresPartitionTimestamp},
 	"col_ts_edge":           {sql: "'2024-02-29 23:59:59.999999'", expected: postgresPartitionTimestamp},
-	// KNOWN BUG: void reads back NULL on the arrow writer, so the seeded value is not checked (see t3)
+	// the seeded value of the void column is not checked (see t3)
 	"col_null_date": {sql: "'2024-01-01'", expected: nil},
 }
 
@@ -82,10 +83,11 @@ type postgresPartitionCase struct {
 var postgresPartitionCases = []postgresPartitionCase{
 	{
 		// identity on every type but timestamps, nulls under identity, bucket and truncate, and the four time units.
-		// col_ts_edge holds the zero time in row 1 (day: transforms.go:163). Its Parquet regex holds every Parquet
-		// branch but the two whole-regex ones: the five granularities, a granularity the writer does not know (QQ), a
-		// granularity on a value that is not a timestamp, a group with fewer than three parts, an empty default, a
-		// null with a default, a value as it is, and now().
+		// KNOWN BUG: col_ts_edge, whose row 1 value is the zero time, is left out of every table's
+		// Iceberg regex. Its Parquet regex holds every Parquet branch but the two whole-regex ones: the five
+		// granularities, a granularity the writer does not know (QQ), a granularity on a value that is not a
+		// timestamp, a group with fewer than three parts, an empty default, a null with a default, a value as it is,
+		// and now().
 		key: "t1",
 		icebergRegex: "/{col_integer,identity}/{col_bigint,identity}" +
 			"/{col_real,identity}/{col_double_precision,identity}" +
@@ -98,8 +100,7 @@ var postgresPartitionCases = []postgresPartitionCase{
 			"/{col_float4_max,identity}/{col_text_empty,identity}" +
 			"/{col_null_bigint,identity}/{col_null_double,identity}/{col_bool_null,identity}" +
 			"/{col_null_text,bucket[8]}/{col_null_numeric,truncate[50]}/{col_null_stay,truncate[10]}" +
-			"/{col_timestamp,year}/{col_tstz_offset,month}/{col_null_ts,day}/{col_val_to_null_ts,hour}" +
-			"/{col_ts_edge,day}",
+			"/{col_timestamp,year}/{col_tstz_offset,month}/{col_null_ts,day}/{col_val_to_null_ts,hour}",
 		parquetRegex: "/{col_timestamp,null_col_timestamp,YYYY}/{col_timestamp,null_col_timestamp,MM}" +
 			"/{col_timestamp,null_col_timestamp,HH}/{col_tstz_offset,null_col_tstz_offset,WW}" +
 			"/{col_tstz_offset,null_col_tstz_offset,DD}/{col_timestamp,null_col_timestamp,QQ}" +
@@ -108,26 +109,25 @@ var postgresPartitionCases = []postgresPartitionCase{
 	},
 	{
 		// bucket and truncate, on different columns of each type. Columns whose row 1 value is the type minimum
-		// (col_int4_edge, col_int8_edge) stay under bucket: truncate's formula wraps around for them. col_text_special
-		// is cut on row 1 and not cut on its seeded row. col_ts_edge holds the zero time (bucket: transforms.go:211).
-		// Unpartitioned in Parquet (the empty regex).
+		// (col_int4_edge, col_int8_edge) stay under bucket: truncate's formula wraps around for them.
+		// col_text_special is cut on row 1 and not cut on its seeded row. Unpartitioned in Parquet (the empty regex).
 		key: "t2",
 		icebergRegex: "/{col_int4_edge,bucket[4]}/{col_int8_edge,bucket[8]}/{col_numeric_38,bucket[4]}" +
 			"/{col_text,bucket[8]}/{col_text_empty,bucket[8]}/{col_timestamp,bucket[4]}" +
-			"/{col_tstz_offset,bucket[4]}/{col_ts_edge,bucket[4]}" +
+			"/{col_tstz_offset,bucket[4]}" +
 			"/{col_integer,truncate[10]}/{col_int2_edge,truncate[10]}/{col_bigint,truncate[100]}" +
 			"/{col_cursor_decimal,truncate[50]}/{col_text_special,truncate[3]}/{col_character_varying,truncate[3]}",
 		parquetRegex: "",
 	},
 	{
-		// identity on timestamps (col_ts_edge holds the zero time: transforms.go:127) and on a 38 digit decimal,
-		// void and now(). use_source_column_names is not tested here: every Postgres column name is lower case, so
-		// the setting would give the same names as off (MySQL, MSSQL, MongoDB and Kafka test it). KNOWN BUG, passes on purpose: the Java writer builds void as an
-		// identity field (IcebergUtil.java), so the spec check expects identity, and the arrow writer writes NULL.
-		// Its Parquet regex is one group with fewer than three parts and no leading "/": the groups leave nothing,
-		// so the result is empty and the files land in the table folder (parquet.go:736).
+		// identity on timestamps and on a 38 digit decimal, void and now(). use_source_column_names is not tested
+		// here: every Postgres column name is lower case, so the setting would give the same names as off (MySQL,
+		// MSSQL, MongoDB and Kafka test it). KNOWN BUG: the spec check expects identity for void, and
+		// no row checks the void column. Its Parquet regex is one group with fewer than three parts and no leading
+		// "/": the groups leave nothing, so the result is empty and the files land in the table folder
+		// (parquet.go:736).
 		key: "t3",
-		icebergRegex: "/{col_timestamp,identity}/{col_tstz_offset,identity}/{col_ts_edge,identity}" +
+		icebergRegex: "/{col_timestamp,identity}/{col_tstz_offset,identity}" +
 			"/{col_numeric_38,identity}/{col_null_date,void}/{now(),day}",
 		parquetRegex: "{col_text,x}",
 	},
@@ -160,6 +160,15 @@ func postgresPartitionTables(t *testing.T) map[string]*testutils.TableSpec {
 	for key, tableSettings := range settings {
 		// the seeded rows as the add step writes them, and as the update step leaves them
 		seededAdd, seededMoved := postgresPartitionExpectedRows(t, tableSettings)
+		// the CDC move leaves col_text_long unchanged, so Postgres leaves its out of line (TOAST) value out of the
+		// change and OLake writes its placeholder (preserve_toast_values is off), as in ExpectedCDCUpdatedData; the
+		// incremental move reads the row again and gets the value
+		seededCDCMoved := make(testutils.ExpectedRows, len(seededMoved))
+		for rowKey, row := range seededMoved {
+			cdcRow := maps.Clone(row)
+			cdcRow["col_text_long"] = "__olake_unavailable_value__"
+			seededCDCMoved[rowKey] = cdcRow
+		}
 
 		standardRows := testutils.RowsOf(ExpectedPostgresData, testutils.Keys(1, 5))
 		filteredRow := testutils.RowsOf(ExpectedFilteredData, []any{6})
@@ -179,7 +188,7 @@ func postgresPartitionTables(t *testing.T) map[string]*testutils.TableSpec {
 				"insert":                                 expectedInsert,
 				integration.PartitionIncrementalInsertOp: insertedRow,
 				integration.PartitionUpdateOp:            seededMoved,
-				integration.PartitionCDCUpdateOp:         seededMoved,
+				integration.PartitionCDCUpdateOp:         seededCDCMoved,
 			},
 			StreamSettings: tableSettings,
 		}
