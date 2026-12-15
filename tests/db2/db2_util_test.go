@@ -217,17 +217,13 @@ func exec(ctx context.Context, db *sqlx.DB, query string) error {
 	return err
 }
 
+// ExecuteQuery runs operation on the source. A source-wide operation (the cases below) runs
+// once; any other operation is a table operation and runs on every table in conf.Tables, in key
+// order, through ExecuteTableQuery.
 func ExecuteQuery(ctx context.Context, t *testing.T, conf *testutils.TestConfig, operation string) {
 	t.Helper()
 
-	dsn := buildDSN(conf.SourceBaseConfig)
-
-	db := getDB(ctx, t, dsn)
-	var err error
-
-	integrationTestTable := conf.GetTableName()
-	excludedColumns := conf.SeedExcludedColumns
-	seedCols := filterSeedColumns(t, excludedColumns)
+	db := getDB(ctx, t, buildDSN(conf.SourceBaseConfig))
 	var query string
 
 	switch operation {
@@ -239,6 +235,32 @@ func ExecuteQuery(ctx context.Context, t *testing.T, conf *testutils.TestConfig,
 				END FOR;
 			END`
 
+	default:
+		for _, tableKey := range conf.TableKeys(t) {
+			ExecuteTableQuery(ctx, t, conf, tableKey, operation)
+		}
+		return
+	}
+
+	require.NoError(t, exec(ctx, db, query), "Failed to execute %s operation", operation)
+}
+
+// ExecuteTableQuery runs a table operation on the one table keyed by tableKey, named with
+// conf.TableName(tableKey).
+func ExecuteTableQuery(ctx context.Context, t *testing.T, conf *testutils.TestConfig, tableKey, operation string) {
+	t.Helper()
+
+	dsn := buildDSN(conf.SourceBaseConfig)
+
+	db := getDB(ctx, t, dsn)
+	var err error
+
+	integrationTestTable := conf.TableName(tableKey)
+	excludedColumns := conf.SeedExcludedColumns
+	seedCols := filterSeedColumns(t, excludedColumns)
+	var query string
+
+	switch operation {
 	case "create":
 		query = createTableQuery(integrationTestTable, seedCols)
 		// DB2 has no CREATE TABLE IF NOT EXISTS; tolerate an existing table (SQL0601N,
@@ -260,25 +282,20 @@ func ExecuteQuery(ctx context.Context, t *testing.T, conf *testutils.TestConfig,
 		query = fmt.Sprintf("DELETE FROM %s", integrationTestTable)
 
 	case "add":
-		insertTestData(ctx, t, db, integrationTestTable, excludedColumns)
-		require.NoError(t, exec(ctx, db, fmt.Sprintf(`CALL SYSPROC.ADMIN_CMD('RUNSTATS ON TABLE DB2INST1.%s AND INDEXES ALL')`, integrationTestTable)),
-			"Failed to populate stats after seeding")
+		seedTable(ctx, t, db, integrationTestTable, excludedColumns, "'varchar_val'")
 		return
 
 	case "insert":
-		err = exec(ctx, db, insertRowQuery(integrationTestTable, seedCols, false,
-			map[string]string{"col_cursor": "6", "col_cursor_decimal": "6", "excludedColumn": "101"}))
-		require.NoError(t, err, "Failed to execute %s operation", operation)
-		// insert a filtered row — timestamp is before the filter threshold, so it won't be synced; its
-		// col_cursor_decimal tops every other row's yet still fits DECIMAL(20,4) once rounded through a double
-		err = exec(ctx, db, insertRowQuery(integrationTestTable, seedCols, true,
-			map[string]string{"col_cursor_decimal": "999999999999999.9999", "excludedColumn": "200"}))
-		require.NoError(t, err, "Failed to insert filtered test data row")
+		insertCDCRows(ctx, t, db, integrationTestTable, seedCols, "'varchar_val'")
 		return
 
 	case "insert_2pc":
 		query = insertRowQuery(integrationTestTable, seedCols, false,
 			map[string]string{"col_cursor": "7", "col_cursor_decimal": "7"})
+
+	case "post_recovery":
+		// the 2PC suite's sync after recovery reads what is already in the source
+		return
 
 	case "update":
 		query = updateRowQuery(integrationTestTable, seedCols)
@@ -319,12 +336,33 @@ func requireEmptyTable(ctx context.Context, t *testing.T, db *sqlx.DB, table, op
 	require.Zerof(t, rows, "%s left %d rows in %s", operation, rows, table)
 }
 
-func insertTestData(ctx context.Context, t *testing.T, db *sqlx.DB, tableName string, excludedColumns []string) {
+// seedTable seeds the table with varcharValue in col_varchar and refreshes its statistics.
+func seedTable(ctx context.Context, t *testing.T, db *sqlx.DB, tableName string, excludedColumns []string, varcharValue string) {
+	t.Helper()
+	insertTestData(ctx, t, db, tableName, excludedColumns, varcharValue)
+	require.NoError(t, exec(ctx, db, fmt.Sprintf(`CALL SYSPROC.ADMIN_CMD('RUNSTATS ON TABLE DB2INST1.%s AND INDEXES ALL')`, tableName)),
+		"Failed to populate stats after seeding")
+}
+
+// insertCDCRows inserts the row the CDC insert case syncs, with varcharValue in col_varchar, and a row the filter drops.
+func insertCDCRows(ctx context.Context, t *testing.T, db *sqlx.DB, tableName string, seedCols []seedColumn, varcharValue string) {
+	t.Helper()
+	err := exec(ctx, db, insertRowQuery(tableName, seedCols, false,
+		map[string]string{"col_cursor": "6", "col_cursor_decimal": "6", "excludedColumn": "101", "col_varchar": varcharValue}))
+	require.NoError(t, err, "Failed to execute insert operation")
+	// insert a filtered row — timestamp is before the filter threshold, so it won't be synced; its
+	// col_cursor_decimal tops every other row's yet still fits DECIMAL(20,4) once rounded through a double
+	err = exec(ctx, db, insertRowQuery(tableName, seedCols, true,
+		map[string]string{"col_cursor_decimal": "999999999999999.9999", "excludedColumn": "200"}))
+	require.NoError(t, err, "Failed to insert filtered test data row")
+}
+
+func insertTestData(ctx context.Context, t *testing.T, db *sqlx.DB, tableName string, excludedColumns []string, varcharValue string) {
 	t.Helper()
 
 	seedCols := filterSeedColumns(t, excludedColumns)
 	for i := 1; i <= 5; i++ {
-		row := map[string]string{"col_cursor": strconv.Itoa(i), "col_cursor_decimal": strconv.Itoa(i), "excludedColumn": "100"}
+		row := map[string]string{"col_cursor": strconv.Itoa(i), "col_cursor_decimal": strconv.Itoa(i), "excludedColumn": "100", "col_varchar": varcharValue}
 		require.NoError(t, exec(ctx, db, insertRowQuery(tableName, seedCols, false, row)), "Failed to insert test data")
 	}
 	// insert a filtered row — timestamp is before the filter threshold, so it won't be synced
@@ -340,6 +378,46 @@ func insertTestData(ctx context.Context, t *testing.T, db *sqlx.DB, tableName st
 	require.NoError(t, exec(ctx, db, insertRowQuery(tableName, seedCols, true, filteredRow)), "Failed to insert filtered test data row")
 }
 
+// db2RowKey is the column the expected rows are keyed by: the identity every row gets, numbered from 1 again
+// after each drop and create.
+const db2RowKey = "id"
+
+// setDB2ExpectedRows sets the rows each step of the sync suites writes: the backfill writes the seed rows 1..5,
+// "insert" adds row 7, and "update" rewrites row 1.
+func setDB2ExpectedRows(spec *testutils.TableSpec) {
+	spec.RowKey = db2RowKey
+	spec.ExpectedRowsByOperation = map[testutils.Operation]testutils.ExpectedRows{
+		"add":    testutils.RowsOf(ExpectedDB2Data, testutils.Keys(1, 5)),
+		"insert": testutils.RowsOf(ExpectedDB2Data, []any{7}),
+		"update": testutils.RowsOf(ExpectedUpdatedDB2Data, []any{1}),
+	}
+}
+
+// setDB2FilteredExpectedRows sets the rows each step of a sync suite writes when its filter keeps only the
+// filtered rows (the decimal suite's filter_inclusive case): the backfill writes the filtered seed row 6, "insert"
+// adds the filtered row 8, and "update" rewrites row 1, whose new value the filter keeps too.
+func setDB2FilteredExpectedRows(spec *testutils.TableSpec) {
+	spec.RowKey = db2RowKey
+	spec.ExpectedRowsByOperation = map[testutils.Operation]testutils.ExpectedRows{
+		"add":    testutils.RowsOf(ExpectedFilteredDB2Data, []any{6}),
+		"insert": testutils.RowsOf(ExpectedFilteredDB2Data, []any{8}),
+		"update": testutils.RowsOf(ExpectedUpdatedDB2Data, []any{1}),
+	}
+}
+
+// setDB22PCExpectedRows sets the rows each step of the 2PC suite writes (tests/testutils/integration/2pc.go): the
+// backfill writes the seed rows 1..5, "insert" adds row 7, and "insert_2pc" adds row 9, which the sync after
+// recovery writes. The recovery sync itself writes no new row. The 2PC suite runs no update.
+func setDB22PCExpectedRows(spec *testutils.TableSpec) {
+	spec.RowKey = db2RowKey
+	spec.ExpectedRowsByOperation = map[testutils.Operation]testutils.ExpectedRows{
+		"add":           testutils.RowsOf(ExpectedDB2Data, testutils.Keys(1, 5)),
+		"insert":        testutils.RowsOf(ExpectedDB2Data, []any{7}),
+		"post_recovery": testutils.RowsOf(ExpectedDB2Data, []any{9}),
+	}
+}
+
+// ExpectedDB2Data is the base row: what every seed row and inserted row holds.
 var ExpectedDB2Data = map[string]interface{}{
 	"col_bigint":              int64(12345678901234),
 	"col_char":                "c",

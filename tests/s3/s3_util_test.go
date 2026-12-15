@@ -12,7 +12,6 @@ import (
 	"math/big"
 	"net/url"
 	"os"
-	"path/filepath"
 	"slices"
 	"strings"
 	"testing"
@@ -20,7 +19,6 @@ import (
 
 	"github.com/apache/arrow-go/v18/arrow"
 	"github.com/datazip-inc/olake/tests/testutils"
-	"github.com/datazip-inc/olake/tests/testutils/integration"
 	"github.com/datazip-inc/olake/tests/testutils/require"
 	"github.com/google/uuid"
 	"github.com/minio/minio-go/v7"
@@ -40,9 +38,11 @@ const (
 	// cursor stored by the previous sync.
 	S3CursorField = "_last_modified_time"
 
-	// S3PartitionRegex partitions the destination table by str_col. Any source column would
+	// S3IcebergPartitionRegex partitions the destination table by str_col. Any source column would
 	// do — the test asserts the partition column reached the destination, not the layout.
-	S3PartitionRegex = "/{str_col, identity}"
+	S3IcebergPartitionRegex = "/{str_col, identity}"
+	// S3ParquetPartitionRegex is the same partitioning for the Parquet destination, in the Parquet writer's format.
+	S3ParquetPartitionRegex = "/{str_col,null_str_col,}"
 
 	// evolvedColumn is the column the "evolve-schema" operation introduces: it is absent
 	// from the catalog discover built, so the update sync only passes if the pipeline
@@ -630,13 +630,12 @@ type S3TestVariant struct {
 	// operation ran; same as DestinationSchema where BuildEvolvedFile is nil.
 	UpdatedDestinationSchema map[string]string
 	// ExpectedRowData builds the values every synced row must carry -- per variant, because a
-	// Parquet file can express types CSV and JSON cannot. A builder rather than a map: each
-	// config needs its own, since applyWriterExpectations merges into them and the
-	// compatibility suite runs six configs of one variant at once.
+	// Parquet file can express types CSV and JSON cannot. A builder rather than a map, so each
+	// config gets its own (the compatibility suite runs six configs of one variant at once).
 	ExpectedRowData func(v rowValues) map[string]interface{}
 	// WriterExpectedData returns the variant's sub-second timestamp expectations, merged over
-	// the values ExpectedRowData builds by applyWriterExpectations; nil when the variant has no
-	// such column.
+	// the values ExpectedRowData builds by withWriterData; nil when the variant has no such
+	// column.
 	WriterExpectedData func(v rowValues) map[string]interface{}
 	// ParquetStreaming is the parquet.streaming_enabled value every sync of the variant
 	// runs with; meaningful only when DataFormat is "parquet" (see applyParquetStreamingMode).
@@ -793,16 +792,39 @@ func (s s3Source) removeUnder(ctx context.Context, t *testing.T, prefix string) 
 	}
 }
 
-// applyWriterExpectations merges the variant's sub-second timestamp expectations over the
-// config's ExpectedData maps. They are kept out of those maps so they win the overlap: ts_col is
-// set by both, and only this value carries the sub-second digits.
-func (v S3TestVariant) applyWriterExpectations(cfg *integration.TestHandler) {
-	if v.WriterExpectedData == nil || cfg == nil {
-		return
-	}
+// s3RowKey is the column the expected rows are keyed by: the id every file row is written with.
+const s3RowKey = "id"
 
-	maps.Copy(cfg.ExpectedData, v.WriterExpectedData(seedValues))
-	maps.Copy(cfg.ExpectedUpdatedData, v.WriterExpectedData(updatedValues))
+// fileRowKeys lists the ids of the rows of a file whose first row has id startID.
+func fileRowKeys(startID int) []any {
+	return testutils.Keys(startID, startID+rowsPerFile-1)
+}
+
+// setExpectedRows sets the rows each sync step writes, keyed by id. "add" seeds two files, ids 1..6. "insert" adds a
+// file with ids 7..9. Before the update sync, "evolve-schema" adds a file with ids 13..15 and "update" one with ids
+// 10..12, and that sync reads both; their rows carry the updated values.
+func (v S3TestVariant) setExpectedRows(spec *testutils.TableSpec) {
+	spec.RowKey = s3RowKey
+	updatedKeys := fileRowKeys(10)
+	if v.BuildEvolvedFile != nil {
+		updatedKeys = append(updatedKeys, fileRowKeys(13)...)
+	}
+	spec.ExpectedRowsByOperation = map[testutils.Operation]testutils.ExpectedRows{
+		"add":    testutils.RowsOf(v.ExpectedRowData(seedValues), append(fileRowKeys(1), fileRowKeys(4)...), v.withWriterData(seedValues)),
+		"insert": testutils.RowsOf(v.ExpectedRowData(seedValues), fileRowKeys(7), v.withWriterData(seedValues)),
+		"update": testutils.RowsOf(v.ExpectedRowData(updatedValues), updatedKeys, v.withWriterData(updatedValues)),
+	}
+}
+
+// withWriterData is the override that merges the variant's sub-second timestamp expectations for the file values
+// vals over a row ExpectedRowData built. They are kept out of ExpectedRowData so they win the overlap: ts_col is set
+// by both, and only this value carries the sub-second digits.
+func (v S3TestVariant) withWriterData(vals rowValues) func(key any, row map[string]any) {
+	return func(_ any, row map[string]any) {
+		if v.WriterExpectedData != nil {
+			maps.Copy(row, v.WriterExpectedData(vals))
+		}
+	}
 }
 
 // applyParquetStreamingMode pins parquet.streaming_enabled in this config's source.json
@@ -823,12 +845,7 @@ func (v S3TestVariant) applyParquetStreamingMode(t *testing.T, config *testutils
 	stale := fmt.Sprintf(`"streaming_enabled": %t`, !v.ParquetStreaming)
 	require.Contains(t, string(data), stale, "%s lost its streaming_enabled key", path)
 	data = bytes.ReplaceAll(data, []byte(stale), []byte(want))
-
-	// Written through an os.Root scoped to the config dir, so the write cannot address a file outside it.
-	root, err := os.OpenRoot(filepath.Dir(path))
-	require.NoError(t, err, "failed to open %s", filepath.Dir(path))
-	defer func() { _ = root.Close() }()
-	require.NoError(t, root.WriteFile(filepath.Base(path), data, 0o600), "failed to write %s", path)
+	require.NoError(t, testutils.WriteHostFile(path, data), "failed to write %s", path)
 	t.Logf("parquet source streaming_enabled=%t for upcoming syncs", v.ParquetStreaming)
 }
 
@@ -855,19 +872,17 @@ func (v S3TestVariant) applySourceConfig(t *testing.T, config *testutils.TestCon
 // "insert"/"update" upload a further file each, and "clean"/"drop" remove everything under
 // the prefix.
 // Columns named in conf.SeedExcludedColumns are left out of the files this uploads entirely.
-func ExecuteQueryFactory(variant S3TestVariant, cfg *integration.TestHandler) func(ctx context.Context, t *testing.T, conf *testutils.TestConfig, operation string) {
+//
+// A source-wide operation ("drop-all") runs once; any other operation is a table operation and runs on
+// every table in conf.Tables, in key order, through executeTableQuery.
+func ExecuteQueryFactory(variant S3TestVariant) func(ctx context.Context, t *testing.T, conf *testutils.TestConfig, operation string) {
 	return func(ctx context.Context, t *testing.T, conf *testutils.TestConfig, operation string) {
 		t.Helper()
-		excluded := conf.SeedExcludedColumns
 
-		// Every destination block starts by re-seeding the source through this hook, so
-		// the expectations are merged here, before the first verification of the block.
-		variant.applyWriterExpectations(cfg)
 		variant.applyParquetStreamingMode(t, conf)
 		variant.applySourceConfig(t, conf)
 
 		src := variant.source(t, conf)
-		prefix := src.prefix + "/" + conf.GetTableName() + "/"
 
 		switch operation {
 		case "drop-all":
@@ -877,46 +892,80 @@ func ExecuteQueryFactory(variant S3TestVariant, cfg *integration.TestHandler) fu
 			// suite -- variants sharing a DataFormat share this prefix (see TestDiscover).
 			src.removeUnder(ctx, t, src.prefix+"/")
 
-		case "create":
-			if err := src.client.MakeBucket(ctx, src.bucket, minio.MakeBucketOptions{}); err != nil {
-				code := minio.ToErrorResponse(err).Code
-				if code != "BucketAlreadyOwnedByYou" && code != "BucketAlreadyExists" {
-					require.NoError(t, err, "failed to create bucket %s", src.bucket)
-				}
-			}
-
-		case "clean", "drop":
-			src.removeUnder(ctx, t, prefix)
-
-		case "add":
-			// One plain file and, where the variant allows it, one gzipped: a single stream
-			// mixing both proves compression is detected per file rather than per stream.
-			variant.putFile(ctx, t, src, prefix, "seed_1", variant.BuildFile, 1, seedValues, false, false, excluded)
-			variant.putFile(ctx, t, src, prefix, "seed_2", variant.BuildFile, 4, seedValues, variant.Gzipped, false, excluded)
-
-		case "insert":
-			// A file the incremental cursor has not seen: it is stamped after the previous
-			// sync, so only its rows are re-read.
-			variant.putFile(ctx, t, src, prefix, "insert_1", variant.BuildFile, 7, seedValues, false, true, excluded)
-
-		case "update":
-			// Object stores have no in-place update: changed data arrives as another file.
-			variant.putFile(ctx, t, src, prefix, "update_1", variant.BuildFile, 10, updatedValues, false, true, excluded)
-
-		case "evolve-schema":
-			// An object store's ALTER TABLE: a file whose rows carry a column discover has
-			// never seen. It is stamped after the previous sync like the "update" file, so
-			// the update sync reads both and must evolve the destination to fit this one.
-			// The rows carry updatedValues because that sync asserts every row against
-			// ExpectedUpdatedData; evolvedColumn itself is asserted through the schema, not
-			// per row, since the "update" file's rows sync a null there.
-			if variant.BuildEvolvedFile != nil {
-				variant.putFile(ctx, t, src, prefix, "evolve_1", variant.BuildEvolvedFile, 13, updatedValues, false, true, excluded)
-			}
-
 		default:
-			t.Fatalf("unsupported operation: %s", operation)
+			for _, tableKey := range conf.TableKeys(t) {
+				variant.executeTableQuery(ctx, t, conf, src, tableKey, operation)
+			}
 		}
+	}
+}
+
+// executeTableQuery runs a table operation on the one stream keyed by tableKey: the files under its
+// folder, named with conf.TableName(tableKey).
+func (v S3TestVariant) executeTableQuery(ctx context.Context, t *testing.T, conf *testutils.TestConfig, src s3Source, tableKey, operation string) {
+	t.Helper()
+	excluded := conf.SeedExcludedColumns
+	prefix := src.prefix + "/" + conf.TableName(tableKey) + "/"
+
+	switch operation {
+	case "create":
+		if err := src.client.MakeBucket(ctx, src.bucket, minio.MakeBucketOptions{}); err != nil {
+			code := minio.ToErrorResponse(err).Code
+			if code != "BucketAlreadyOwnedByYou" && code != "BucketAlreadyExists" {
+				require.NoError(t, err, "failed to create bucket %s", src.bucket)
+			}
+		}
+
+	case "clean", "drop":
+		src.removeUnder(ctx, t, prefix)
+
+	case "add":
+		v.seedFiles(ctx, t, src, prefix, seedValues, excluded)
+
+	case "insert":
+		v.insertFile(ctx, t, src, prefix, seedValues, excluded)
+
+	case "update":
+		v.updateFile(ctx, t, src, prefix, updatedValues, excluded)
+
+	case "evolve-schema":
+		v.evolveFile(ctx, t, src, prefix, updatedValues, excluded)
+
+	default:
+		t.Fatalf("unsupported operation: %s", operation)
+	}
+}
+
+// seedFiles uploads the files "add" seeds: one plain file and, where the variant allows it, one gzipped, so a single
+// stream mixing both proves compression is detected per file rather than per stream.
+func (v S3TestVariant) seedFiles(ctx context.Context, t *testing.T, src s3Source, prefix string, vals rowValues, excluded []string) {
+	t.Helper()
+	v.putFile(ctx, t, src, prefix, "seed_1", v.BuildFile, 1, vals, false, false, excluded)
+	v.putFile(ctx, t, src, prefix, "seed_2", v.BuildFile, 4, vals, v.Gzipped, false, excluded)
+}
+
+// insertFile uploads a file the incremental cursor has not seen: it is stamped after the previous sync, so only its
+// rows are re-read.
+func (v S3TestVariant) insertFile(ctx context.Context, t *testing.T, src s3Source, prefix string, vals rowValues, excluded []string) {
+	t.Helper()
+	v.putFile(ctx, t, src, prefix, "insert_1", v.BuildFile, 7, vals, false, true, excluded)
+}
+
+// updateFile uploads the changed data: object stores have no in-place update, so it arrives as another file.
+func (v S3TestVariant) updateFile(ctx context.Context, t *testing.T, src s3Source, prefix string, vals rowValues, excluded []string) {
+	t.Helper()
+	v.putFile(ctx, t, src, prefix, "update_1", v.BuildFile, 10, vals, false, true, excluded)
+}
+
+// evolveFile is an object store's ALTER TABLE: a file whose rows carry a column discover has never seen. It is
+// stamped after the previous sync like the "update" file, so the update sync reads both and must evolve the
+// destination to fit this one. The rows carry the updated values because that sync asserts every row against the
+// "update" entry of ExpectedRowsByOperation; evolvedColumn itself is asserted through the schema, not per row, since the "update"
+// file's rows sync a null there.
+func (v S3TestVariant) evolveFile(ctx context.Context, t *testing.T, src s3Source, prefix string, vals rowValues, excluded []string) {
+	t.Helper()
+	if v.BuildEvolvedFile != nil {
+		v.putFile(ctx, t, src, prefix, "evolve_1", v.BuildEvolvedFile, 13, vals, false, true, excluded)
 	}
 }
 

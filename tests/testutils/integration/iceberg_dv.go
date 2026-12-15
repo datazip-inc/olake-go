@@ -62,7 +62,7 @@ func dvColumnSchema() map[string]interface{} {
 // itself (utils.GenerateDestinationDetails, types/catalog.go's discover-time logic) - it has no
 // effect on a catalog written directly like this one. Leaving destination_database unset would
 // make GetDestinationDatabase fall back to the destination config's own iceberg_db namespace
-// instead of the one every Spark query in this suite expects (th.TestConfig.DestinationDB) - the sync would
+// instead of the one every Spark query in this suite expects (th.DestinationDB) - the sync would
 // still succeed, just against the wrong namespace, which looks like the table never got created.
 func dvStreamEntry(namespace, table, destinationDatabase string) map[string]interface{} {
 	return map[string]interface{}{
@@ -319,8 +319,7 @@ func requireLiveRowsEqual(t *testing.T, want map[string]string, got dvTableState
 // very first sync (never 2, upgraded later), and every delete it produces should show up as a
 // Puffin file, never a Parquet one.
 func (th *TestHandler) testIcebergDVBackfillAndCore(ctx context.Context, t *testing.T, useArrow bool) error {
-	defer testutils.DropIcebergTable(t, DVUnpartTable, th.DestinationDB)
-	defer testutils.DropIcebergTable(t, DVPartTable, th.DestinationDB)
+	defer testutils.DropIcebergTables(t, []string{DVUnpartTable, DVPartTable}, th.DestinationDB)
 
 	if err := th.prepareDVSync(ctx, t, "dv"); err != nil {
 		return err
@@ -369,8 +368,7 @@ func (th *TestHandler) testIcebergDVBackfillAndCore(ctx context.Context, t *test
 // shared vector writer used for the whole commit handles more than one partition's data files
 // correctly, not just the one dv_unpart happens to have.
 func (th *TestHandler) testIcebergDVMergeAcrossSyncs(ctx context.Context, t *testing.T, useArrow bool) error {
-	defer testutils.DropIcebergTable(t, DVUnpartTable, th.DestinationDB)
-	defer testutils.DropIcebergTable(t, DVPartTable, th.DestinationDB)
+	defer testutils.DropIcebergTables(t, []string{DVUnpartTable, DVPartTable}, th.DestinationDB)
 
 	if err := th.prepareDVSync(ctx, t, "dv"); err != nil {
 		return err
@@ -417,8 +415,7 @@ func (th *TestHandler) testIcebergDVMergeAcrossSyncs(ctx context.Context, t *tes
 // must come out identical to what it was under eq - a migration that changes what a query
 // returns is a correctness bug regardless of which representation it lands on.
 func (th *TestHandler) testIcebergEqToDVMigration(ctx context.Context, t *testing.T, useArrow bool) error {
-	defer testutils.DropIcebergTable(t, DVUnpartTable, th.DestinationDB)
-	defer testutils.DropIcebergTable(t, DVPartTable, th.DestinationDB)
+	defer testutils.DropIcebergTables(t, []string{DVUnpartTable, DVPartTable}, th.DestinationDB)
 
 	if err := th.prepareDVSync(ctx, t, "eq"); err != nil {
 		return err

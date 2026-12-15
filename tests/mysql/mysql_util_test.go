@@ -200,10 +200,11 @@ func binaryCursorOlakeID(n int) string {
 	return fmt.Sprintf("ff%02x%s", n+4, strings.Repeat("00", 14))
 }
 
-// seedPrimaryKey is the column the suite keys its table on, id unless the config says otherwise.
-func seedPrimaryKey(conf *testutils.TestConfig) string {
-	if conf.PrimaryKey != "" {
-		return conf.PrimaryKey
+// seedPrimaryKey is the column the suite keys its table on: the table's PrimaryKey, else id. The
+// table is looked up in conf.Tables, which every suite sets.
+func seedPrimaryKey(conf *testutils.TestConfig, tableKey string) string {
+	if spec := conf.Tables[tableKey]; spec != nil && spec.PrimaryKey != "" {
+		return spec.PrimaryKey
 	}
 	return "id"
 }
@@ -244,13 +245,17 @@ func insertRowQuery(table string, cols []seedColumn, filtered bool, overrides ma
 
 // updateRowQuery rewrites every column with an updated value except the primary key, which the
 // update must leave in place for the row to keep its identity.
-func updateRowQuery(table string, cols []seedColumn, primaryKey string) string {
+func updateRowQuery(table string, cols []seedColumn, primaryKey string, overrides map[string]string) string {
 	sets := make([]string, 0, len(cols)+1)
 	for _, col := range cols {
-		if col.updated == "" || col.name == primaryKey {
+		updated := col.updated
+		if override, ok := overrides[col.name]; ok {
+			updated = override
+		}
+		if updated == "" || col.name == primaryKey {
 			continue
 		}
-		sets = append(sets, col.name+" = "+col.updated)
+		sets = append(sets, col.name+" = "+updated)
 	}
 	sets = append(sets, "includedColumn = 202")
 	return fmt.Sprintf("UPDATE %s SET %s WHERE id = 1", table, strings.Join(sets, ", "))
@@ -268,14 +273,12 @@ func sourceConnString(conf *testutils.TestConfig) string {
 		config.String("database"))
 }
 
-// ExecuteQuery executes MySQL queries for testing based on the operation type. Columns named in
-// conf.SeedExcludedColumns are left out of the seed DDL and DML entirely.
+// ExecuteQuery runs operation on the source. A source-wide operation (the cases below, which
+// include the DDL and deletion-vector suites' operations on their own fixed tables) runs once; any
+// other operation is a table operation and runs on every table in conf.Tables, in key order,
+// through ExecuteTableQuery.
 func ExecuteQuery(ctx context.Context, t *testing.T, conf *testutils.TestConfig, operation string) {
 	t.Helper()
-
-	excludedColumns := conf.SeedExcludedColumns
-	seedCols := filterSeedColumns(t, excludedColumns)
-	primaryKey := seedPrimaryKey(conf)
 
 	database := conf.SourceBaseConfig.String("database")
 	connStr := sourceConnString(conf)
@@ -284,50 +287,13 @@ func ExecuteQuery(ctx context.Context, t *testing.T, conf *testutils.TestConfig,
 	defer func() {
 		require.NoError(t, db.Close())
 	}()
-
-	// integration test uses only one stream for testing
-	integrationTestTable := conf.GetTableName()
 	var query string
 
 	switch operation {
-	case "create":
-		query = createTableQuery(integrationTestTable, seedCols, primaryKey)
-
-	case "drop":
-		query = fmt.Sprintf("DROP TABLE IF EXISTS %s", integrationTestTable)
-
 	case "drop-all":
 		_, err = db.ExecContext(ctx, fmt.Sprintf("DROP DATABASE IF EXISTS `%s`", database))
 		require.NoError(t, err, "failed to drop database %s", database)
 		query = fmt.Sprintf("CREATE DATABASE `%s`", database)
-
-	case "clean":
-		query = fmt.Sprintf("DELETE FROM %s", integrationTestTable)
-
-	case "add":
-		insertTestData(ctx, t, db, integrationTestTable, excludedColumns)
-		return // Early return since we handle all inserts in the helper function
-
-	case "insert":
-		_, err = db.ExecContext(ctx, insertRowQuery(integrationTestTable, seedCols, false,
-			map[string]string{"id": "6", "id_cursor": "6", "id_cursor_binary": binaryCursor(6), "id_cursor_decimal": "6", "excludedColumn": "101"}))
-		require.NoError(t, err, "Failed to execute %s operation", operation)
-		// insert a filtered doc; its id_cursor_binary and id_cursor_decimal top every other row's, so a binary
-		// or decimal cursor incremental sync reads it and only the filter decides whether it reaches the destination
-		_, err = db.ExecContext(ctx, insertRowQuery(integrationTestTable, seedCols, true,
-			map[string]string{"id": "999", "id_cursor_binary": "X'FFFF'", "id_cursor_decimal": "9999999999999999.9999", "excludedColumn": "200"}))
-		require.NoError(t, err, "Failed to insert filtered test data row")
-		return
-
-	case "insert_2pc":
-		query = insertRowQuery(integrationTestTable, seedCols, false,
-			map[string]string{"id": "7", "id_cursor": "7", "id_cursor_binary": binaryCursor(7), "id_cursor_decimal": "7"})
-
-	case "update":
-		query = updateRowQuery(integrationTestTable, seedCols, primaryKey)
-
-	case "delete":
-		query = fmt.Sprintf("DELETE FROM %s WHERE id = 1", integrationTestTable)
 
 	case "setup_cdc":
 		backfillStreams := performance.GetBackfillStreamsFromCDC(performanceCDCStreams)
@@ -362,10 +328,6 @@ func ExecuteQuery(ctx context.Context, t *testing.T, conf *testutils.TestConfig,
 		})
 		require.NoError(t, err, fmt.Sprintf("failed to execute %s operation", operation), err)
 		return
-
-	case "evolve-schema":
-		// price_decimal widens its precision, which iceberg promotes in place, its identity partitions included
-		query = fmt.Sprintf("ALTER TABLE %s MODIFY COLUMN id_int BIGINT, MODIFY COLUMN price_float DOUBLE, MODIFY COLUMN price_decimal DECIMAL(20,4), ADD COLUMN includedColumn INT;", integrationTestTable)
 
 	case "ddl-create", "ddl-drop":
 		for _, table := range ddlTables {
@@ -545,6 +507,74 @@ func ExecuteQuery(ctx context.Context, t *testing.T, conf *testutils.TestConfig,
 		query = fmt.Sprintf("DELETE FROM %s WHERE id = 3", integration.DVPartTable)
 
 	default:
+		for _, tableKey := range conf.TableKeys(t) {
+			ExecuteTableQuery(ctx, t, conf, tableKey, operation)
+		}
+		return
+	}
+
+	_, err = db.ExecContext(ctx, query)
+	require.NoError(t, err, "Failed to execute %s operation", operation)
+}
+
+// ExecuteTableQuery runs a table operation on the one table keyed by tableKey, named with
+// conf.TableName(tableKey).
+// Columns named in conf.SeedExcludedColumns are left out of the seed DDL and DML entirely.
+func ExecuteTableQuery(ctx context.Context, t *testing.T, conf *testutils.TestConfig, tableKey, operation string) {
+	t.Helper()
+
+	excludedColumns := conf.SeedExcludedColumns
+	seedCols := filterSeedColumns(t, excludedColumns)
+	seedKey := seedPrimaryKey(conf, tableKey)
+
+	connStr := sourceConnString(conf)
+	db, err := sqlx.ConnectContext(ctx, "mysql", connStr)
+	require.NoError(t, err, "failed to connect to  mysql")
+	defer func() {
+		require.NoError(t, db.Close())
+	}()
+
+	// integration test uses only one stream for testing
+	integrationTestTable := conf.TableName(tableKey)
+	var query string
+
+	switch operation {
+	case "create":
+		query = createTableQuery(integrationTestTable, seedCols, seedKey)
+
+	case "drop":
+		query = fmt.Sprintf("DROP TABLE IF EXISTS %s", integrationTestTable)
+
+	case "clean":
+		query = fmt.Sprintf("DELETE FROM %s", integrationTestTable)
+
+	case "add":
+		insertTestData(ctx, t, db, integrationTestTable, excludedColumns, "'varchar_val'")
+		return // Early return since we handle all inserts in the helper function
+
+	case "insert":
+		insertCDCRows(ctx, t, db, integrationTestTable, seedCols, "'varchar_val'")
+		return
+
+	case "insert_2pc":
+		query = insertRowQuery(integrationTestTable, seedCols, false,
+			map[string]string{"id": "7", "id_cursor": "7", "id_cursor_binary": binaryCursor(7), "id_cursor_decimal": "7"})
+
+	case "post_recovery":
+		// the 2PC suite's sync after recovery reads what is already in the source
+		return
+
+	case "update", "cdc_update":
+		query = updateRowQuery(integrationTestTable, seedCols, seedKey, map[string]string{"name_varchar": "'updated varchar'"})
+
+	case "delete":
+		query = fmt.Sprintf("DELETE FROM %s WHERE id = 1", integrationTestTable)
+
+	case "evolve-schema":
+		// price_decimal widens its precision, which iceberg promotes in place, its identity partitions included
+		query = fmt.Sprintf("ALTER TABLE %s MODIFY COLUMN id_int BIGINT, MODIFY COLUMN price_float DOUBLE, MODIFY COLUMN price_decimal DECIMAL(20,4), ADD COLUMN includedColumn INT;", integrationTestTable)
+
+	default:
 		t.Fatalf("Unsupported operation: %s", operation)
 	}
 
@@ -552,14 +582,27 @@ func ExecuteQuery(ctx context.Context, t *testing.T, conf *testutils.TestConfig,
 	require.NoError(t, err, "Failed to execute %s operation", operation)
 }
 
+// insertCDCRows inserts the row the CDC insert case syncs, with varcharValue in name_varchar, and a row the filter drops.
+func insertCDCRows(ctx context.Context, t *testing.T, db *sqlx.DB, tableName string, seedCols []seedColumn, varcharValue string) {
+	t.Helper()
+	_, err := db.ExecContext(ctx, insertRowQuery(tableName, seedCols, false,
+		map[string]string{"id": "6", "id_cursor": "6", "id_cursor_binary": binaryCursor(6), "id_cursor_decimal": "6", "excludedColumn": "101", "name_varchar": varcharValue}))
+	require.NoError(t, err, "Failed to execute insert operation")
+	// insert a filtered doc; its id_cursor_binary and id_cursor_decimal top every other row's, so a binary
+	// or decimal cursor incremental sync reads it and only the filter decides whether it reaches the destination
+	_, err = db.ExecContext(ctx, insertRowQuery(tableName, seedCols, true,
+		map[string]string{"id": "999", "id_cursor_binary": "X'FFFF'", "id_cursor_decimal": "9999999999999999.9999", "excludedColumn": "200"}))
+	require.NoError(t, err, "Failed to insert filtered test data row")
+}
+
 // insertTestData inserts test data into the specified table
-func insertTestData(ctx context.Context, t *testing.T, db *sqlx.DB, tableName string, excludedColumns []string) {
+func insertTestData(ctx context.Context, t *testing.T, db *sqlx.DB, tableName string, excludedColumns []string, varcharValue string) {
 	t.Helper()
 
 	seedCols := filterSeedColumns(t, excludedColumns)
 	for i := 1; i <= 5; i++ {
 		_, err := db.ExecContext(ctx, insertRowQuery(tableName, seedCols, false,
-			map[string]string{"id": strconv.Itoa(i), "id_cursor": strconv.Itoa(i), "id_cursor_binary": binaryCursor(i), "id_cursor_decimal": strconv.Itoa(i), "excludedColumn": "100"}))
+			map[string]string{"id": strconv.Itoa(i), "id_cursor": strconv.Itoa(i), "id_cursor_binary": binaryCursor(i), "id_cursor_decimal": strconv.Itoa(i), "excludedColumn": "100", "name_varchar": varcharValue}))
 		require.NoError(t, err, "Failed to insert test data row %d", i)
 	}
 	// insert a filtered doc, it would be filtered out by the filter, won't be synced into the destination
@@ -595,6 +638,64 @@ const latin1Cp1252UpdatedValue = "updated Ÿ Œ œ ’ ™ €"
 // make the gate invisible because they fit in both types.
 // TODO: olake has no uint64 data type, so the id_bigint_unsigned_* values past MaxInt64 pin what
 // olake writes today, not what MySQL stored.
+// mysqlRowKey is the column the expected rows are keyed by: the id every row is inserted with.
+const mysqlRowKey = "id"
+
+// setMySQLExpectedRows sets the rows each step of the sync suites writes: the backfill writes the seed rows 1..5,
+// "insert" adds row 6, and "update" rewrites row 1.
+func setMySQLExpectedRows(spec *testutils.TableSpec) {
+	spec.RowKey = mysqlRowKey
+	spec.ExpectedRowsByOperation = map[testutils.Operation]testutils.ExpectedRows{
+		"add":        testutils.RowsOf(ExpectedMySQLData, testutils.Keys(1, 5)),
+		"insert":     testutils.RowsOf(ExpectedMySQLData, []any{6}),
+		"update":     testutils.RowsOf(ExpectedUpdatedData(), []any{1}),
+		"cdc_update": testutils.RowsOf(ExpectedUpdatedData(), []any{1}),
+	}
+}
+
+// setMySQL2PCExpectedRows sets the rows each step of the 2PC suite writes (tests/testutils/integration/2pc.go): the
+// backfill writes the seed rows 1..5, "insert" adds row 6, and "insert_2pc" adds row 7, which the sync after
+// recovery writes. The recovery sync itself writes no new row. The 2PC suite runs no update.
+func setMySQL2PCExpectedRows(spec *testutils.TableSpec) {
+	spec.RowKey = mysqlRowKey
+	spec.ExpectedRowsByOperation = map[testutils.Operation]testutils.ExpectedRows{
+		"add":           testutils.RowsOf(ExpectedMySQLData, testutils.Keys(1, 5)),
+		"insert":        testutils.RowsOf(ExpectedMySQLData, []any{6}),
+		"post_recovery": testutils.RowsOf(ExpectedMySQLData, []any{7}),
+	}
+}
+
+// setMySQLFilteredExpectedRows sets the rows each step of a sync suite writes when its filter keeps only the
+// filtered rows (the binary and decimal suites' filter_inclusive cases): the backfill writes the filtered seed row
+// 998, "insert" adds the filtered row 999, and "update" rewrites row 1, whose new value the filter keeps too.
+func setMySQLFilteredExpectedRows(spec *testutils.TableSpec) {
+	spec.RowKey = mysqlRowKey
+	spec.ExpectedRowsByOperation = map[testutils.Operation]testutils.ExpectedRows{
+		"add":        testutils.RowsOf(ExpectedFilteredData, []any{998}),
+		"insert":     testutils.RowsOf(ExpectedFilteredData, []any{999}),
+		"update":     testutils.RowsOf(ExpectedUpdatedData(), []any{1}),
+		"cdc_update": testutils.RowsOf(ExpectedUpdatedData(), []any{1}),
+	}
+}
+
+// setMySQLBinaryKeyExpectedRows sets the rows of the binary suite's partition case, which keys the table on
+// id_cursor_binary: the rows of setMySQLExpectedRows, where the updated row 1 also carries the _olake_id its binary
+// cursor hashes to.
+func setMySQLBinaryKeyExpectedRows(spec *testutils.TableSpec) {
+	spec.RowKey = mysqlRowKey
+	spec.ExpectedRowsByOperation = map[testutils.Operation]testutils.ExpectedRows{
+		"add":    testutils.RowsOf(ExpectedMySQLData, testutils.Keys(1, 5)),
+		"insert": testutils.RowsOf(ExpectedMySQLData, []any{6}),
+		"update": testutils.RowsOf(ExpectedUpdatedData(), []any{1}, func(key any, row map[string]any) {
+			row["_olake_id"] = binaryCursorOlakeID(key.(int))
+		}),
+		"cdc_update": testutils.RowsOf(ExpectedUpdatedData(), []any{1}, func(key any, row map[string]any) {
+			row["_olake_id"] = binaryCursorOlakeID(key.(int))
+		}),
+	}
+}
+
+// ExpectedMySQLData is the base row: what every seed row and inserted row holds.
 var ExpectedMySQLData = map[string]interface{}{
 	"id_bigint":             int64(123456789012345),
 	"id_int":                int32(100),
