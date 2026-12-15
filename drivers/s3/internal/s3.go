@@ -408,6 +408,9 @@ func getDecompressedReader(body io.ReadCloser, key string) (io.ReadCloser, error
 		return utils.NewCompositeReadCloser(gzipReader, gzipReader, body), nil
 	}
 
+	// TODO: handle compression "zip" (accepted, but hidden from the spec): list .zip keys in matchesFileFormat
+	// and parse each matching entry, reading each one with a single ranged request.
+
 	// No compression detected, return body as-is
 	return body, nil
 }

@@ -4,15 +4,17 @@ import (
 	"testing"
 
 	"github.com/datazip-inc/olake/constants"
+	"github.com/datazip-inc/olake/drivers/s3/internal/pkg/parser"
 	"github.com/stretchr/testify/assert"
 )
 
 func TestConfigValidate(t *testing.T) {
 	tests := []struct {
-		name    string
-		config  Config
-		wantErr bool
-		errMsg  string
+		name         string
+		config       Config
+		stateVersion int // 0 runs at the latest state version
+		wantErr      bool
+		errMsg       string
 	}{
 		{
 			name: "valid config with all required fields",
@@ -138,10 +140,85 @@ func TestConfigValidate(t *testing.T) {
 			},
 			wantErr: false,
 		},
+		{
+			name: "single quote as quote_character",
+			config: Config{
+				BucketName: "test-bucket",
+				Region:     "us-east-1",
+				FileFormat: FormatCSV,
+				CSV: &parser.CSVConfig{
+					Delimiter:      ",",
+					HasHeader:      true,
+					QuoteCharacter: "'",
+				},
+			},
+			wantErr: false,
+		},
+		{
+			name: "quote_character longer than one character",
+			config: Config{
+				BucketName: "test-bucket",
+				Region:     "us-east-1",
+				FileFormat: FormatCSV,
+				CSV: &parser.CSVConfig{
+					Delimiter:      ",",
+					QuoteCharacter: "''",
+				},
+			},
+			wantErr: true,
+			errMsg:  "invalid quote_character",
+		},
+		{
+			name: "quote_character is a line break",
+			config: Config{
+				BucketName: "test-bucket",
+				Region:     "us-east-1",
+				FileFormat: FormatCSV,
+				CSV: &parser.CSVConfig{
+					Delimiter:      ",",
+					QuoteCharacter: "\n",
+				},
+			},
+			wantErr: true,
+			errMsg:  "invalid quote_character",
+		},
+		{
+			name: "quote_character matches the delimiter",
+			config: Config{
+				BucketName: "test-bucket",
+				Region:     "us-east-1",
+				FileFormat: FormatCSV,
+				CSV: &parser.CSVConfig{
+					Delimiter:      "|",
+					QuoteCharacter: "|",
+				},
+			},
+			wantErr: true,
+			errMsg:  "must differ from the delimiter",
+		},
+		{
+			name: "older state skips the quote_character check",
+			config: Config{
+				BucketName: "test-bucket",
+				Region:     "us-east-1",
+				FileFormat: FormatCSV,
+				CSV: &parser.CSVConfig{
+					Delimiter:      ",",
+					QuoteCharacter: "''",
+				},
+			},
+			stateVersion: 9,
+			wantErr:      false,
+		},
 	}
 
+	defer func(v int) { constants.LoadedStateVersion = v }(constants.LoadedStateVersion)
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
+			constants.LoadedStateVersion = constants.LatestStateVersion
+			if tt.stateVersion != 0 {
+				constants.LoadedStateVersion = tt.stateVersion
+			}
 			err := tt.config.Validate()
 
 			if tt.wantErr {

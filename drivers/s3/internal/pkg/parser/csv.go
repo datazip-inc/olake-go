@@ -11,6 +11,7 @@ import (
 	"strconv"
 	"strings"
 
+	"github.com/datazip-inc/olake/constants"
 	"github.com/datazip-inc/olake/types"
 	"github.com/datazip-inc/olake/utils/logger"
 	"github.com/datazip-inc/olake/utils/typeutils"
@@ -19,6 +20,10 @@ import (
 // errNullValue is a sentinel error indicating a null/empty value was encountered.
 // This is used instead of returning (nil, nil) to satisfy the nilnil linter.
 var errNullValue = errors.New("null value")
+
+// quoteCharacterStateVersion is the first state version whose CSV parser honors quote_character.
+// Older state keeps quoting with '"', so values an existing job already wrote don't change on upgrade.
+const quoteCharacterStateVersion = 10
 
 // CSVParser implements the Parser interface for CSV files
 type CSVParser struct {
@@ -34,6 +39,93 @@ func NewCSVParser(config CSVConfig, stream *types.Stream) *CSVParser {
 	}
 }
 
+// ValidateQuoteCharacter rejects a quote_character the parser can't honor. State older than
+// quoteCharacterStateVersion ignores quote_character, so it isn't checked there.
+func (c CSVConfig) ValidateQuoteCharacter() error {
+	quote := c.QuoteCharacter
+	if quote == "" || constants.LoadedStateVersion < quoteCharacterStateVersion {
+		return nil
+	}
+	if len(quote) != 1 || quote == "\r" || quote == "\n" {
+		return fmt.Errorf("invalid quote_character %q: must be one ASCII character other than a line break", quote)
+	}
+	if c.Delimiter != "" && quote[0] == c.Delimiter[0] {
+		return fmt.Errorf("invalid quote_character %q: must differ from the delimiter", quote)
+	}
+	return nil
+}
+
+// csvRecordReader reads CSV records. encoding/csv only quotes with '"', so another quote_character
+// is swapped with '"' on the way in and swapped back in every field.
+type csvRecordReader struct {
+	reader *csv.Reader
+	quote  byte // the quote_character swapped with '"', or 0 when fields are quoted with '"'
+}
+
+// newCSVReader returns a record reader for the parser's delimiter and quote_character.
+func (p *CSVParser) newCSVReader(reader io.Reader) *csvRecordReader {
+	recordReader := &csvRecordReader{}
+	comma := p.config.Delimiter[0]
+	quote := p.config.QuoteCharacter
+	if len(quote) == 1 && quote != `"` && constants.LoadedStateVersion >= quoteCharacterStateVersion {
+		recordReader.quote = quote[0]
+		reader = quoteSwapReader{reader: reader, quote: recordReader.quote}
+		comma = swapQuote(comma, recordReader.quote)
+	}
+	recordReader.reader = csv.NewReader(reader)
+	recordReader.reader.Comma = rune(comma)
+	recordReader.reader.LazyQuotes = quote != ""
+	return recordReader
+}
+
+// Read returns the next record with the quote_character restored in every field.
+func (r *csvRecordReader) Read() ([]string, error) {
+	record, err := r.reader.Read()
+	if r.quote != 0 {
+		for i, field := range record {
+			record[i] = swapQuotes(field, r.quote)
+		}
+	}
+	return record, err
+}
+
+// quoteSwapReader exchanges quote and '"' in everything it reads.
+type quoteSwapReader struct {
+	reader io.Reader
+	quote  byte
+}
+
+func (r quoteSwapReader) Read(buf []byte) (int, error) {
+	n, err := r.reader.Read(buf)
+	for i := range buf[:n] {
+		buf[i] = swapQuote(buf[i], r.quote)
+	}
+	return n, err
+}
+
+// swapQuote exchanges quote and '"', returning any other byte unchanged.
+func swapQuote(b, quote byte) byte {
+	switch b {
+	case quote:
+		return '"'
+	case '"':
+		return quote
+	}
+	return b
+}
+
+// swapQuotes exchanges quote and '"' in field.
+func swapQuotes(field string, quote byte) string {
+	if strings.IndexByte(field, quote) < 0 && strings.IndexByte(field, '"') < 0 {
+		return field
+	}
+	swapped := []byte(field)
+	for i := range swapped {
+		swapped[i] = swapQuote(swapped[i], quote)
+	}
+	return string(swapped)
+}
+
 // InferSchema reads the first few rows of a CSV file to infer the schema
 // Uses small samples to avoid loading entire file into memory
 func (p *CSVParser) InferSchema(_ context.Context, reader io.Reader) (_ *types.Stream, err error) {
@@ -42,11 +134,7 @@ func (p *CSVParser) InferSchema(_ context.Context, reader io.Reader) (_ *types.S
 	logger.Debug("Inferring CSV schema from sample data")
 
 	// Create CSV reader
-	csvReader := csv.NewReader(reader)
-	csvReader.Comma = rune(p.config.Delimiter[0])
-	if p.config.QuoteCharacter != "" {
-		csvReader.LazyQuotes = true
-	}
+	csvReader := p.newCSVReader(reader)
 
 	// Skip rows if configured
 	for i := 0; i < p.config.SkipRows; i++ {
@@ -104,11 +192,7 @@ func (p *CSVParser) InferSchema(_ context.Context, reader io.Reader) (_ *types.S
 func (p *CSVParser) StreamRecords(ctx context.Context, reader io.Reader, callback RecordCallback) (err error) {
 	defer func() { err = DecodeFailure(err) }()
 
-	csvReader := csv.NewReader(reader)
-	csvReader.Comma = rune(p.config.Delimiter[0])
-	if p.config.QuoteCharacter != "" {
-		csvReader.LazyQuotes = true
-	}
+	csvReader := p.newCSVReader(reader)
 
 	// Skip rows if configured
 	for i := 0; i < p.config.SkipRows; i++ {

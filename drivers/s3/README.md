@@ -35,7 +35,7 @@ Use the nested `csv` block to customize parsing.
 | `delimiter` | string | `","` | Field delimiter |
 | `has_header` | boolean | `true` | Whether the first row is a header |
 | `skip_rows` | integer | 0 | Rows to skip before parsing |
-| `quote_character` | string | `\"\"\"` | Quote character for fields |
+| `quote_character` | string | `"` | Character that encloses fields, such as `"` or `'`; inside a quoted field it is written twice |
 
 ### JSON-specific tuning
 Use the `json` block to override parsing of JSON files.

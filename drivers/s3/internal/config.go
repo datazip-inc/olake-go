@@ -136,6 +136,12 @@ func (c *Config) Validate() error {
 		}
 	}
 
+	if c.FileFormat == FormatCSV {
+		if err := c.CSV.ValidateQuoteCharacter(); err != nil {
+			return errs.Precondition(errs.ConfigInvalid, codeQuoteCharacterInvalid, err)
+		}
+	}
+
 	if c.FileFormat == FormatJSON && c.JSON == nil {
 		// Initialize with defaults if not provided
 		c.JSON = &parser.JSONConfig{

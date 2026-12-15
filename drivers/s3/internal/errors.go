@@ -25,6 +25,7 @@ const (
 	codeCredentialsIncomplete = "s3.credentials_incomplete"
 	codeFileFormatMissing     = "s3.file_format_missing"
 	codeCompressionInvalid    = "s3.compression_invalid"
+	codeQuoteCharacterInvalid = "s3.quote_character_invalid"
 )
 
 // Registered so ReportFailure can classify without knowing which connector ran. Only S3 evidence

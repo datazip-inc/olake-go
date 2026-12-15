@@ -1,5 +1,5 @@
 {
-  "latest_state_version": 9,
+  "latest_state_version": 10,
   "baselines": [
     {
       "state_version": 0,
@@ -60,6 +60,12 @@
       "release_tag": "v1.2.0",
       "drivers": "*",
       "note": "decimal columns of precision up to 38 map to decimal(p,s) instead of Float64; older state keeps them as Float64"
+    },
+    {
+      "state_version": 10,
+      "release_tag": "v1.2.6",
+      "drivers": "s3",
+      "note": "S3 CSV quotes fields with quote_character instead of always with a double quote, which dropped rows whose quoted fields held the delimiter and kept the quote characters in values; older state keeps the double quote"
     }
   ]
 }
