@@ -178,10 +178,11 @@ func (s *S3) GetStreamNames(ctx context.Context) ([]types.StreamID, error) {
 // extractStreamName extracts the stream name from a file key
 // Stream grouping is always enabled at level 1 (first folder after path_prefix)
 func (s *S3) extractStreamName(key string) string {
-	// Remove path_prefix from the key to get relative path
+	// Keep trailing separators out of the grouping prefix to preserve existing stream names.
+	groupingPrefix := strings.TrimRight(s.config.PathPrefix, "/")
 	relativePath := key
-	if s.config.PathPrefix != "" {
-		relativePath = strings.TrimPrefix(key, s.config.PathPrefix)
+	if groupingPrefix != "" {
+		relativePath = strings.TrimPrefix(key, groupingPrefix)
 		relativePath = strings.TrimPrefix(relativePath, "/")
 	}
 
