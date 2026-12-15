@@ -48,6 +48,42 @@ var seedColumns = []seedColumn{
 	{name: "col_time", datatype: "TIME", value: "TIME('12.00.00')", filtered: "TIME('10.00.00')", updated: ""},
 	{name: "col_graphic", datatype: "GRAPHIC(11)", value: "GRAPHIC('graphic_val')", filtered: "GRAPHIC('filtered')", updated: ""},
 	{name: "col_vargraphic", datatype: "VARGRAPHIC(14)", value: "VARGRAPHIC('vargraphic_val')", filtered: "VARGRAPHIC('filtered')", updated: ""},
+	{name: "col_smallint_edge", datatype: "SMALLINT", value: "-32768", filtered: "", updated: "32767"},
+	{name: "col_int_edge", datatype: "INTEGER", value: "-2147483648", filtered: "", updated: "2147483647"},
+	{name: "col_bigint_edge", datatype: "BIGINT", value: "-9223372036854775807 - 1", filtered: "", updated: "9223372036854775807"},
+	{name: "col_dec31_0", datatype: "DECIMAL(31, 0)", value: "9999999999999999999999999999999", filtered: "", updated: "-9999999999999999999999999999999"},
+	{name: "col_dec31_31", datatype: "DECIMAL(31, 31)", value: "CAST('.9999999999999999999999999999999' AS DECIMAL(31, 31))", filtered: "", updated: "CAST('-.9999999999999999999999999999999' AS DECIMAL(31, 31))"},
+	{name: "col_decfloat16", datatype: "DECFLOAT(16)", value: "1234567890123456", filtered: "", updated: "-1234567890123456"},
+	{name: "col_double_max", datatype: "DOUBLE", value: "1.79769E308", filtered: "", updated: "-1.79769E308"},
+	{name: "col_double_tiny", datatype: "DOUBLE", value: "2.225E-307", filtered: "", updated: "-2.225E-307"},
+	{name: "col_real_max", datatype: "REAL", value: "3.402E38", filtered: "", updated: "-3.402E38"},
+	{name: "col_date_edge", datatype: "DATE", value: `DATE('0001-01-01')`, filtered: "", updated: `DATE('9999-12-31')`},
+	{name: "col_ts_edge", datatype: "TIMESTAMP", value: `TIMESTAMP('0001-01-01-00.00.00.000000')`, filtered: "", updated: `TIMESTAMP('9999-12-31-23.59.59.999999')`},
+	{name: "col_time_edge", datatype: "TIME", value: `TIME('00.00.00')`, filtered: "", updated: `TIME('23.59.59')`},
+	{name: "col_varchar_special", datatype: "VARCHAR(200)", value: `'line1' || CHR(10) || 'line2' || CHR(9) || 'tab "q" ''s'' \ back 世界🎉'`, filtered: "", updated: `''`},
+	{name: "col_varchar_empty", datatype: "VARCHAR(50)", value: `''`, filtered: "", updated: "NULL"},
+	{name: "col_clob_long", datatype: "CLOB(1M)", value: `CLOB(REPEAT('x', 30000)) || CLOB(REPEAT('x', 30000)) || CLOB(REPEAT('x', 30000)) || CLOB(REPEAT('x', 10000))`, filtered: "", updated: `CLOB('short')`},
+	{name: "col_null_to_val", datatype: "INTEGER", value: "", filtered: "", updated: "5"},
+	{name: "col_val_to_null", datatype: "INTEGER", value: "5", filtered: "", updated: "NULL"},
+	{name: "col_null_stay", datatype: "INTEGER", value: "", filtered: "", updated: "NULL"},
+	{name: "col_null_bigint", datatype: "BIGINT", value: "", filtered: "", updated: "9223372036854775807"},
+	{name: "col_null_decimal", datatype: "DECIMAL(18, 4)", value: "", filtered: "", updated: "-1.5"},
+	{name: "col_null_double", datatype: "DOUBLE", value: "", filtered: "", updated: "1.5"},
+	{name: "col_null_varchar", datatype: "VARCHAR(50)", value: "", filtered: "", updated: `'x'`},
+	{name: "col_null_bool", datatype: "BOOLEAN", value: "", filtered: "", updated: "FALSE"},
+	{name: "col_null_date", datatype: "DATE", value: "", filtered: "", updated: `DATE('2024-01-01')`},
+	{name: "col_null_ts", datatype: "TIMESTAMP", value: "", filtered: "", updated: `TIMESTAMP('2024-01-01-00.00.00.000000')`},
+	{name: "col_null_clob", datatype: "CLOB(1M)", value: "", filtered: "", updated: `CLOB('x')`},
+	{name: "col_val_to_null_varchar", datatype: "VARCHAR(50)", value: `'x'`, filtered: "", updated: "NULL"},
+	{name: "col_val_to_null_ts", datatype: "TIMESTAMP", value: `TIMESTAMP('2023-01-01-00.00.00.000000')`, filtered: "", updated: "NULL"},
+	{name: "col_val_to_null_decimal", datatype: "DECIMAL(18, 4)", value: "2.5", filtered: "", updated: "NULL"},
+	// valid UTF-8 bytes, like col_blob: the binary types read back as text
+	{name: "col_binary", datatype: "BINARY(8)", value: "CAST(X'6F6C616B65313233' AS BINARY(8))", filtered: "", updated: "CAST(X'7570646174653132' AS BINARY(8))"},
+	{name: "col_varbinary", datatype: "VARBINARY(16)", value: "CAST(X'6F6C616B65' AS VARBINARY(16))", filtered: "", updated: "CAST(X'757064' AS VARBINARY(16))"},
+	{name: "col_dbclob", datatype: "DBCLOB(1M)", value: "DBCLOB('dbclob_val')", filtered: "", updated: "DBCLOB('dbclob_upd')"},
+	{name: "col_xml", datatype: "XML", value: "XMLPARSE(DOCUMENT '<tag>value</tag>')", filtered: "", updated: "XMLPARSE(DOCUMENT '<updated>value</updated>')"},
+	{name: "col_long_varchar", datatype: "LONG VARCHAR", value: `'long_varchar_val'`, filtered: "", updated: `'long_varchar_upd'`},
+	{name: "col_long_vargraphic", datatype: "LONG VARGRAPHIC", value: `VARGRAPHIC('long_vargraphic_val')`, filtered: "", updated: `VARGRAPHIC('long_vargraphic_upd')`},
 	{name: "excludedColumn", datatype: "INT NULL", value: "", filtered: "", updated: "102"},
 }
 
@@ -181,17 +217,13 @@ func exec(ctx context.Context, db *sqlx.DB, query string) error {
 	return err
 }
 
+// ExecuteQuery runs operation on the source. A source-wide operation (the cases below) runs
+// once; any other operation is a table operation and runs on every table in conf.Tables, in key
+// order, through ExecuteTableQuery.
 func ExecuteQuery(ctx context.Context, t *testing.T, conf *testutils.TestConfig, operation string) {
 	t.Helper()
 
-	dsn := buildDSN(conf.SourceBaseConfig)
-
-	db := getDB(ctx, t, dsn)
-	var err error
-
-	integrationTestTable := conf.GetTableName()
-	excludedColumns := conf.SeedExcludedColumns
-	seedCols := filterSeedColumns(t, excludedColumns)
+	db := getDB(ctx, t, buildDSN(conf.SourceBaseConfig))
 	var query string
 
 	switch operation {
@@ -203,6 +235,32 @@ func ExecuteQuery(ctx context.Context, t *testing.T, conf *testutils.TestConfig,
 				END FOR;
 			END`
 
+	default:
+		for _, tableKey := range conf.TableKeys(t) {
+			ExecuteTableQuery(ctx, t, conf, tableKey, operation)
+		}
+		return
+	}
+
+	require.NoError(t, exec(ctx, db, query), "Failed to execute %s operation", operation)
+}
+
+// ExecuteTableQuery runs a table operation on the one table keyed by tableKey, named with
+// conf.TableName(tableKey).
+func ExecuteTableQuery(ctx context.Context, t *testing.T, conf *testutils.TestConfig, tableKey, operation string) {
+	t.Helper()
+
+	dsn := buildDSN(conf.SourceBaseConfig)
+
+	db := getDB(ctx, t, dsn)
+	var err error
+
+	integrationTestTable := conf.TableName(tableKey)
+	excludedColumns := conf.SeedExcludedColumns
+	seedCols := filterSeedColumns(t, excludedColumns)
+	var query string
+
+	switch operation {
 	case "create":
 		query = createTableQuery(integrationTestTable, seedCols)
 		// DB2 has no CREATE TABLE IF NOT EXISTS; tolerate an existing table (SQL0601N,
@@ -224,25 +282,20 @@ func ExecuteQuery(ctx context.Context, t *testing.T, conf *testutils.TestConfig,
 		query = fmt.Sprintf("DELETE FROM %s", integrationTestTable)
 
 	case "add":
-		insertTestData(ctx, t, db, integrationTestTable, excludedColumns)
-		require.NoError(t, exec(ctx, db, fmt.Sprintf(`CALL SYSPROC.ADMIN_CMD('RUNSTATS ON TABLE DB2INST1.%s AND INDEXES ALL')`, integrationTestTable)),
-			"Failed to populate stats after seeding")
+		seedTable(ctx, t, db, integrationTestTable, excludedColumns, "'varchar_val'")
 		return
 
 	case "insert":
-		err = exec(ctx, db, insertRowQuery(integrationTestTable, seedCols, false,
-			map[string]string{"col_cursor": "6", "col_cursor_decimal": "6", "excludedColumn": "101"}))
-		require.NoError(t, err, "Failed to execute %s operation", operation)
-		// insert a filtered row — timestamp is before the filter threshold, so it won't be synced; its
-		// col_cursor_decimal tops every other row's yet still fits DECIMAL(20,4) once rounded through a double
-		err = exec(ctx, db, insertRowQuery(integrationTestTable, seedCols, true,
-			map[string]string{"col_cursor_decimal": "999999999999999.9999", "excludedColumn": "200"}))
-		require.NoError(t, err, "Failed to insert filtered test data row")
+		insertCDCRows(ctx, t, db, integrationTestTable, seedCols, "'varchar_val'")
 		return
 
 	case "insert_2pc":
 		query = insertRowQuery(integrationTestTable, seedCols, false,
 			map[string]string{"col_cursor": "7", "col_cursor_decimal": "7"})
+
+	case "post_recovery":
+		// the 2PC suite's sync after recovery reads what is already in the source
+		return
 
 	case "update":
 		query = updateRowQuery(integrationTestTable, seedCols)
@@ -283,12 +336,33 @@ func requireEmptyTable(ctx context.Context, t *testing.T, db *sqlx.DB, table, op
 	require.Zerof(t, rows, "%s left %d rows in %s", operation, rows, table)
 }
 
-func insertTestData(ctx context.Context, t *testing.T, db *sqlx.DB, tableName string, excludedColumns []string) {
+// seedTable seeds the table with varcharValue in col_varchar and refreshes its statistics.
+func seedTable(ctx context.Context, t *testing.T, db *sqlx.DB, tableName string, excludedColumns []string, varcharValue string) {
+	t.Helper()
+	insertTestData(ctx, t, db, tableName, excludedColumns, varcharValue)
+	require.NoError(t, exec(ctx, db, fmt.Sprintf(`CALL SYSPROC.ADMIN_CMD('RUNSTATS ON TABLE DB2INST1.%s AND INDEXES ALL')`, tableName)),
+		"Failed to populate stats after seeding")
+}
+
+// insertCDCRows inserts the row the CDC insert case syncs, with varcharValue in col_varchar, and a row the filter drops.
+func insertCDCRows(ctx context.Context, t *testing.T, db *sqlx.DB, tableName string, seedCols []seedColumn, varcharValue string) {
+	t.Helper()
+	err := exec(ctx, db, insertRowQuery(tableName, seedCols, false,
+		map[string]string{"col_cursor": "6", "col_cursor_decimal": "6", "excludedColumn": "101", "col_varchar": varcharValue}))
+	require.NoError(t, err, "Failed to execute insert operation")
+	// insert a filtered row — timestamp is before the filter threshold, so it won't be synced; its
+	// col_cursor_decimal tops every other row's yet still fits DECIMAL(20,4) once rounded through a double
+	err = exec(ctx, db, insertRowQuery(tableName, seedCols, true,
+		map[string]string{"col_cursor_decimal": "999999999999999.9999", "excludedColumn": "200"}))
+	require.NoError(t, err, "Failed to insert filtered test data row")
+}
+
+func insertTestData(ctx context.Context, t *testing.T, db *sqlx.DB, tableName string, excludedColumns []string, varcharValue string) {
 	t.Helper()
 
 	seedCols := filterSeedColumns(t, excludedColumns)
 	for i := 1; i <= 5; i++ {
-		row := map[string]string{"col_cursor": strconv.Itoa(i), "col_cursor_decimal": strconv.Itoa(i), "excludedColumn": "100"}
+		row := map[string]string{"col_cursor": strconv.Itoa(i), "col_cursor_decimal": strconv.Itoa(i), "excludedColumn": "100", "col_varchar": varcharValue}
 		require.NoError(t, exec(ctx, db, insertRowQuery(tableName, seedCols, false, row)), "Failed to insert test data")
 	}
 	// insert a filtered row — timestamp is before the filter threshold, so it won't be synced
@@ -304,25 +378,100 @@ func insertTestData(ctx context.Context, t *testing.T, db *sqlx.DB, tableName st
 	require.NoError(t, exec(ctx, db, insertRowQuery(tableName, seedCols, true, filteredRow)), "Failed to insert filtered test data row")
 }
 
+// db2RowKey is the column the expected rows are keyed by: the identity every row gets, numbered from 1 again
+// after each drop and create.
+const db2RowKey = "id"
+
+// setDB2ExpectedRows sets the rows each step of the sync suites writes: the backfill writes the seed rows 1..5,
+// "insert" adds row 7, and "update" rewrites row 1.
+func setDB2ExpectedRows(spec *testutils.TableSpec) {
+	spec.RowKey = db2RowKey
+	spec.ExpectedRowsByOperation = map[testutils.Operation]testutils.ExpectedRows{
+		"add":    testutils.RowsOf(ExpectedDB2Data, testutils.Keys(1, 5)),
+		"insert": testutils.RowsOf(ExpectedDB2Data, []any{7}),
+		"update": testutils.RowsOf(ExpectedUpdatedDB2Data, []any{1}),
+	}
+}
+
+// setDB2FilteredExpectedRows sets the rows each step of a sync suite writes when its filter keeps only the
+// filtered rows (the decimal suite's filter_inclusive case): the backfill writes the filtered seed row 6, "insert"
+// adds the filtered row 8, and "update" rewrites row 1, whose new value the filter keeps too.
+func setDB2FilteredExpectedRows(spec *testutils.TableSpec) {
+	spec.RowKey = db2RowKey
+	spec.ExpectedRowsByOperation = map[testutils.Operation]testutils.ExpectedRows{
+		"add":    testutils.RowsOf(ExpectedFilteredDB2Data, []any{6}),
+		"insert": testutils.RowsOf(ExpectedFilteredDB2Data, []any{8}),
+		"update": testutils.RowsOf(ExpectedUpdatedDB2Data, []any{1}),
+	}
+}
+
+// setDB22PCExpectedRows sets the rows each step of the 2PC suite writes (tests/testutils/integration/2pc.go): the
+// backfill writes the seed rows 1..5, "insert" adds row 7, and "insert_2pc" adds row 9, which the sync after
+// recovery writes. The recovery sync itself writes no new row. The 2PC suite runs no update.
+func setDB22PCExpectedRows(spec *testutils.TableSpec) {
+	spec.RowKey = db2RowKey
+	spec.ExpectedRowsByOperation = map[testutils.Operation]testutils.ExpectedRows{
+		"add":           testutils.RowsOf(ExpectedDB2Data, testutils.Keys(1, 5)),
+		"insert":        testutils.RowsOf(ExpectedDB2Data, []any{7}),
+		"post_recovery": testutils.RowsOf(ExpectedDB2Data, []any{9}),
+	}
+}
+
+// ExpectedDB2Data is the base row: what every seed row and inserted row holds.
 var ExpectedDB2Data = map[string]interface{}{
-	"col_bigint":     int64(12345678901234),
-	"col_char":       "c",
-	"col_bool":       true,
-	"col_character":  "char_val",
-	"col_varchar":    "varchar_val",
-	"col_date":       arrow.Timestamp(time.Date(2023, 1, 1, 0, 0, 0, 0, time.UTC).UnixNano() / int64(time.Microsecond)),
-	"col_decimal":    testutils.Decimal("123.4500"),
-	"col_decfloat":   "123.45",
-	"col_double":     123.456789,
-	"col_real":       float32(123.5),
-	"col_int":        int32(123),
-	"col_smallint":   int32(123),
-	"col_clob":       "sample text",
-	"col_blob":       "BLOB DATA ONE",
-	"col_timestamp":  arrow.Timestamp(time.Date(2023, 1, 1, 12, 0, 0, 573605000, time.UTC).UnixNano() / int64(time.Microsecond)),
-	"col_time":       "12:00:00",
-	"col_graphic":    "graphic_val",
-	"col_vargraphic": "vargraphic_val",
+	"col_bigint":              int64(12345678901234),
+	"col_char":                "c",
+	"col_bool":                true,
+	"col_character":           "char_val",
+	"col_varchar":             "varchar_val",
+	"col_date":                arrow.Timestamp(time.Date(2023, 1, 1, 0, 0, 0, 0, time.UTC).UnixNano() / int64(time.Microsecond)),
+	"col_decimal":             testutils.Decimal("123.4500"),
+	"col_decfloat":            "123.45",
+	"col_double":              123.456789,
+	"col_real":                float32(123.5),
+	"col_int":                 int32(123),
+	"col_smallint":            int32(123),
+	"col_clob":                "sample text",
+	"col_blob":                "BLOB DATA ONE",
+	"col_timestamp":           arrow.Timestamp(time.Date(2023, 1, 1, 12, 0, 0, 573605000, time.UTC).UnixNano() / int64(time.Microsecond)),
+	"col_time":                "12:00:00",
+	"col_graphic":             "graphic_val",
+	"col_vargraphic":          "vargraphic_val",
+	"col_smallint_edge":       int32(-32768),
+	"col_int_edge":            int32(-2147483648),
+	"col_bigint_edge":         int64(-9223372036854775808),
+	"col_dec31_0":             testutils.Decimal("9999999999999999999999999999999"),
+	"col_dec31_31":            testutils.Decimal("0.9999999999999999999999999999999"),
+	"col_decfloat16":          "1234567890123456",
+	"col_double_max":          float64(1.79769e308),
+	"col_double_tiny":         float64(2.225e-307),
+	"col_real_max":            float32(3.402e38),
+	"col_date_edge":           arrow.Timestamp(time.Date(1, 1, 1, 0, 0, 0, 0, time.UTC).UnixMicro()),
+	"col_ts_edge":             arrow.Timestamp(time.Date(1, 1, 1, 0, 0, 0, 0, time.UTC).UnixMicro()),
+	"col_time_edge":           "00:00:00",
+	"col_varchar_special":     "line1\nline2\ttab \"q\" 's' \\ back 世界🎉",
+	"col_varchar_empty":       "",
+	"col_clob_long":           strings.Repeat("x", 100000),
+	"col_null_to_val":         nil,
+	"col_val_to_null":         int32(5),
+	"col_null_stay":           nil,
+	"col_null_bigint":         nil,
+	"col_null_decimal":        nil,
+	"col_null_double":         nil,
+	"col_null_varchar":        nil,
+	"col_null_bool":           nil,
+	"col_null_date":           nil,
+	"col_null_ts":             nil,
+	"col_null_clob":           nil,
+	"col_val_to_null_varchar": "x",
+	"col_val_to_null_ts":      arrow.Timestamp(time.Date(2023, 1, 1, 0, 0, 0, 0, time.UTC).UnixMicro()),
+	"col_val_to_null_decimal": testutils.Decimal("2.5000"),
+	"col_binary":              "olake123",
+	"col_varbinary":           "olake",
+	"col_dbclob":              "dbclob_val",
+	"col_xml":                 `<?xml version="1.0" encoding="UTF-8" ?><tag>value</tag>`,
+	"col_long_varchar":        "long_varchar_val",
+	"col_long_vargraphic":     "long_vargraphic_val",
 }
 
 // ExpectedFilteredDB2Data is what the add and insert filtered rows share, for the decimal filter suites that
@@ -340,86 +489,193 @@ var ExpectedFilteredDB2Data = map[string]interface{}{
 }
 
 var ExpectedUpdatedDB2Data = map[string]interface{}{
-	"col_bigint":     int64(12345678901234),
-	"col_char":       "c",
-	"col_character":  "char_val",
-	"col_bool":       true,
-	"col_varchar":    "varchar_val",
-	"col_date":       arrow.Timestamp(time.Date(2023, 1, 1, 0, 0, 0, 0, time.UTC).UnixNano() / int64(time.Microsecond)),
-	"col_decimal":    testutils.Decimal("12345678901234.5678"),
-	"col_decfloat":   "123.45",
-	"col_double":     123.456789,
-	"col_real":       float32(123.5),
-	"col_int":        int32(123),
-	"col_smallint":   int64(321),
-	"col_clob":       "sample text",
-	"col_blob":       "BLOB DATA ONE",
-	"col_timestamp":  arrow.Timestamp(time.Date(2024, 1, 1, 12, 0, 0, 573605000, time.UTC).UnixNano() / int64(time.Microsecond)),
-	"col_time":       "12:00:00",
-	"col_graphic":    "graphic_val",
-	"col_vargraphic": "vargraphic_val",
-	"includedcolumn": int32(202),
+	"col_bigint":              int64(12345678901234),
+	"col_char":                "c",
+	"col_character":           "char_val",
+	"col_bool":                true,
+	"col_varchar":             "varchar_val",
+	"col_date":                arrow.Timestamp(time.Date(2023, 1, 1, 0, 0, 0, 0, time.UTC).UnixNano() / int64(time.Microsecond)),
+	"col_decimal":             testutils.Decimal("12345678901234.5678"),
+	"col_decfloat":            "123.45",
+	"col_double":              123.456789,
+	"col_real":                float32(123.5),
+	"col_int":                 int32(123),
+	"col_smallint":            int64(321),
+	"col_clob":                "sample text",
+	"col_blob":                "BLOB DATA ONE",
+	"col_timestamp":           arrow.Timestamp(time.Date(2024, 1, 1, 12, 0, 0, 573605000, time.UTC).UnixNano() / int64(time.Microsecond)),
+	"col_time":                "12:00:00",
+	"col_graphic":             "graphic_val",
+	"col_vargraphic":          "vargraphic_val",
+	"includedcolumn":          int32(202),
+	"col_smallint_edge":       int32(32767),
+	"col_int_edge":            int32(2147483647),
+	"col_bigint_edge":         int64(9223372036854775807),
+	"col_dec31_0":             testutils.Decimal("-9999999999999999999999999999999"),
+	"col_dec31_31":            testutils.Decimal("-0.9999999999999999999999999999999"),
+	"col_decfloat16":          "-1234567890123456",
+	"col_double_max":          float64(-1.79769e308),
+	"col_double_tiny":         float64(-2.225e-307),
+	"col_real_max":            float32(-3.402e38),
+	"col_date_edge":           arrow.Timestamp(time.Date(9999, 12, 31, 0, 0, 0, 0, time.UTC).UnixMicro()),
+	"col_ts_edge":             arrow.Timestamp(time.Date(9999, 12, 31, 23, 59, 59, 999999000, time.UTC).UnixMicro()),
+	"col_time_edge":           "23:59:59",
+	"col_varchar_special":     "",
+	"col_varchar_empty":       nil,
+	"col_clob_long":           "short",
+	"col_null_to_val":         int32(5),
+	"col_val_to_null":         nil,
+	"col_null_stay":           nil,
+	"col_null_bigint":         int64(9223372036854775807),
+	"col_null_decimal":        testutils.Decimal("-1.5000"),
+	"col_null_double":         float64(1.5),
+	"col_null_varchar":        "x",
+	"col_null_bool":           false,
+	"col_null_date":           arrow.Timestamp(time.Date(2024, 1, 1, 0, 0, 0, 0, time.UTC).UnixMicro()),
+	"col_null_ts":             arrow.Timestamp(time.Date(2024, 1, 1, 0, 0, 0, 0, time.UTC).UnixMicro()),
+	"col_null_clob":           "x",
+	"col_val_to_null_varchar": nil,
+	"col_val_to_null_ts":      nil,
+	"col_val_to_null_decimal": nil,
+	"col_binary":              "update12",
+	"col_varbinary":           "upd",
+	"col_dbclob":              "dbclob_upd",
+	"col_xml":                 `<?xml version="1.0" encoding="UTF-8" ?><updated>value</updated>`,
+	"col_long_varchar":        "long_varchar_upd",
+	"col_long_vargraphic":     "long_vargraphic_upd",
 }
 
 var DB2ToDestinationSchema = map[string]string{
-	"id":                 "bigint",
-	"col_cursor":         "bigint",
-	"col_bigint":         "bigint",
-	"col_char":           "string",
-	"col_character":      "string",
-	"col_bool":           "boolean",
-	"col_varchar":        "string",
-	"col_date":           "timestamp",
-	"col_cursor_decimal": "decimal(20,4)",
-	"col_decimal":        "decimal(18,4)",
-	"col_decfloat":       "string",
-	"col_double":         "double",
-	"col_real":           "float",
-	"col_int":            "integer",
-	"col_smallint":       "integer",
-	"col_clob":           "string",
-	"col_blob":           "string",
-	"col_timestamp":      "timestamp",
-	"col_time":           "string",
-	"col_graphic":        "string",
-	"col_vargraphic":     "string",
+	"id":                      "bigint",
+	"col_cursor":              "bigint",
+	"col_bigint":              "bigint",
+	"col_char":                "string",
+	"col_character":           "string",
+	"col_bool":                "boolean",
+	"col_varchar":             "string",
+	"col_date":                "timestamp",
+	"col_cursor_decimal":      "decimal(20,4)",
+	"col_decimal":             "decimal(18,4)",
+	"col_decfloat":            "string",
+	"col_double":              "double",
+	"col_real":                "float",
+	"col_int":                 "integer",
+	"col_smallint":            "integer",
+	"col_clob":                "string",
+	"col_blob":                "string",
+	"col_timestamp":           "timestamp",
+	"col_time":                "string",
+	"col_graphic":             "string",
+	"col_vargraphic":          "string",
+	"col_smallint_edge":       "integer",
+	"col_int_edge":            "integer",
+	"col_bigint_edge":         "bigint",
+	"col_dec31_0":             "decimal(31,0)",
+	"col_dec31_31":            "decimal(31,31)",
+	"col_decfloat16":          "string",
+	"col_double_max":          "double",
+	"col_double_tiny":         "double",
+	"col_real_max":            "float",
+	"col_date_edge":           "timestamp",
+	"col_ts_edge":             "timestamp",
+	"col_time_edge":           "string",
+	"col_varchar_special":     "string",
+	"col_varchar_empty":       "string",
+	"col_clob_long":           "string",
+	"col_null_to_val":         "integer",
+	"col_val_to_null":         "integer",
+	"col_null_stay":           "integer",
+	"col_null_bigint":         "bigint",
+	"col_null_decimal":        "decimal(18,4)",
+	"col_null_double":         "double",
+	"col_null_varchar":        "string",
+	"col_null_bool":           "boolean",
+	"col_null_date":           "timestamp",
+	"col_null_ts":             "timestamp",
+	"col_null_clob":           "string",
+	"col_val_to_null_varchar": "string",
+	"col_val_to_null_ts":      "timestamp",
+	"col_val_to_null_decimal": "decimal(18,4)",
+	"col_binary":              "string",
+	"col_varbinary":           "string",
+	"col_dbclob":              "string",
+	"col_xml":                 "string",
+	"col_long_varchar":        "string",
+	"col_long_vargraphic":     "string",
 }
 
 var UpdatedDB2ToDestinationSchema = map[string]string{
-	"id":                 "bigint",
-	"col_cursor":         "bigint",
-	"col_bigint":         "bigint",
-	"col_char":           "string",
-	"col_character":      "string",
-	"col_bool":           "boolean",
-	"col_varchar":        "string",
-	"col_date":           "timestamp",
-	"col_cursor_decimal": "decimal(20,4)",
-	"col_decimal":        "decimal(18,4)",
-	"col_decfloat":       "string",
-	"col_double":         "double",
-	"col_real":           "float",
-	"col_int":            "integer",
-	"col_smallint":       "bigint",
-	"col_clob":           "string",
-	"col_blob":           "string",
-	"col_timestamp":      "timestamp",
-	"col_time":           "string",
-	"col_graphic":        "string",
-	"col_vargraphic":     "string",
-	"includedcolumn":     "integer",
+	"id":                      "bigint",
+	"col_cursor":              "bigint",
+	"col_bigint":              "bigint",
+	"col_char":                "string",
+	"col_character":           "string",
+	"col_bool":                "boolean",
+	"col_varchar":             "string",
+	"col_date":                "timestamp",
+	"col_cursor_decimal":      "decimal(20,4)",
+	"col_decimal":             "decimal(18,4)",
+	"col_decfloat":            "string",
+	"col_double":              "double",
+	"col_real":                "float",
+	"col_int":                 "integer",
+	"col_smallint":            "bigint",
+	"col_clob":                "string",
+	"col_blob":                "string",
+	"col_timestamp":           "timestamp",
+	"col_time":                "string",
+	"col_graphic":             "string",
+	"col_vargraphic":          "string",
+	"includedcolumn":          "integer",
+	"col_smallint_edge":       "integer",
+	"col_int_edge":            "integer",
+	"col_bigint_edge":         "bigint",
+	"col_dec31_0":             "decimal(31,0)",
+	"col_dec31_31":            "decimal(31,31)",
+	"col_decfloat16":          "string",
+	"col_double_max":          "double",
+	"col_double_tiny":         "double",
+	"col_real_max":            "float",
+	"col_date_edge":           "timestamp",
+	"col_ts_edge":             "timestamp",
+	"col_time_edge":           "string",
+	"col_varchar_special":     "string",
+	"col_varchar_empty":       "string",
+	"col_clob_long":           "string",
+	"col_null_to_val":         "integer",
+	"col_val_to_null":         "integer",
+	"col_null_stay":           "integer",
+	"col_null_bigint":         "bigint",
+	"col_null_decimal":        "decimal(18,4)",
+	"col_null_double":         "double",
+	"col_null_varchar":        "string",
+	"col_null_bool":           "boolean",
+	"col_null_date":           "timestamp",
+	"col_null_ts":             "timestamp",
+	"col_null_clob":           "string",
+	"col_val_to_null_varchar": "string",
+	"col_val_to_null_ts":      "timestamp",
+	"col_val_to_null_decimal": "decimal(18,4)",
+	"col_binary":              "string",
+	"col_varbinary":           "string",
+	"col_dbclob":              "string",
+	"col_xml":                 "string",
+	"col_long_varchar":        "string",
+	"col_long_vargraphic":     "string",
 }
 
 // DB2TypeMapping maps the source types DB2ToDestinationSchema declare to the type they land as in
 // the destination. A declared type missing here fails the suite with "No mapping defined".
 var DB2TypeMapping = map[string]string{
-	"bigint":        "bigint",
-	"boolean":       "boolean",
-	"decimal(18,4)": "decimal(18,4)",
-	"decimal(20,4)": "decimal(20,4)",
-	"double":        "double",
-	"float":         "float",
-	"integer":       "int",
-	"string":        "string",
-	"timestamp":     "timestamp",
+	"bigint":         "bigint",
+	"boolean":        "boolean",
+	"decimal(18,4)":  "decimal(18,4)",
+	"decimal(20,4)":  "decimal(20,4)",
+	"decimal(31,0)":  "decimal(31,0)",
+	"decimal(31,31)": "decimal(31,31)",
+	"double":         "double",
+	"float":          "float",
+	"integer":        "int",
+	"string":         "string",
+	"timestamp":      "timestamp",
 }
