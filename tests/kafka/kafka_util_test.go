@@ -1008,7 +1008,7 @@ var ExpectedKafkaAvroData = map[string]interface{}{
 	"string_value":    "test_string",
 	"int_value":       int32(100),
 	"float_value":     float32(64.6464),
-	// an avro decimal lands as a double, so its 18 digits round
+	// the avro decimal is expected as a rounded double
 	"decimal_value":            float64(12345678901234.5678),
 	"int32_edge":               int32(-2147483648),
 	"int64_edge":               int64(-9223372036854775808),

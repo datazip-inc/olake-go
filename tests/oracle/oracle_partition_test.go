@@ -23,9 +23,10 @@ import (
 // seeded row per column its Iceberg regex partitions on (oraclePartitionOverrides), keyed from
 // integration.PartitionSeedID. The update step moves every seeded row to the next seeded row's partitions.
 //
-// The cursor stays on col_cursor: a BINARY_DOUBLE cursor is bound by go-ora as a NUMBER and its large exponents are
-// encoded wrong, so the second sync fails with "cursor(s) mismatch". No seeded row holds col_smallint = 321, the value
-// the standard update gives the cursor's fallback column: it would put the saved cursor there and skip row 1.
+// The cursor stays on col_cursor, not a BINARY_DOUBLE column.
+//
+// No seeded row holds col_smallint = 321, the value the standard update gives the cursor's fallback column: it would
+// put the saved cursor there and skip row 1.
 
 // oraclePartitionTimestamp is the seeded value of the timestamp columns: a leap day after 1970 and before year 2200,
 // so a mismatch is a transform that differs from Iceberg's and not a writer limit on far or pre-epoch dates.

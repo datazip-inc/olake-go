@@ -227,9 +227,7 @@ func s3NormalizationOffConfig(t *testing.T, variant S3TestVariant) *integration.
 func TestS3NormalizationOffSync(t *testing.T) {
 	t.Parallel()
 	for _, variant := range S3TestVariants {
-		// With normalization off the XML source ignores row_identifier and keeps the whole document as one row
-		// (drivers/s3/internal/backfill.go:244, the row_identifier note in parser.go:47), so the per-row key and
-		// partition checks do not apply to it.
+		// The XML variant is skipped.
 		if variant.DataFormat == "xml" {
 			continue
 		}

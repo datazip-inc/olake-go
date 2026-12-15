@@ -239,9 +239,8 @@ func (th *TestHandler) runSyncCases(ctx context.Context, t *testing.T, destinati
 				t.Fatalf("%s test failed: %v", tc.Name, err)
 			}
 
-			// KNOWN BUG: a run shares its steps between Iceberg and Parquet (PartitionRuns gives the same CDC steps
-			// to both), so the Parquet run called the Iceberg duplicate check and failed with TABLE_OR_VIEW_NOT_FOUND.
-			// Parquet has no Iceberg table, so the check runs on Iceberg only.
+			// a run shares its steps between Iceberg and Parquet (PartitionRuns gives the same CDC steps to both), and
+			// Parquet has no Iceberg table, so the duplicate check runs on Iceberg only
 			if tc.VerifyNoDuplicates && destination != "parquet" {
 				VerifyIcebergTablesNoDuplicates(ctx, t, scenario.activeTableNames(), th.DestinationDB, tc.OpSymbol, tc.ExpectedRowCount)
 			}

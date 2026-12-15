@@ -38,8 +38,7 @@ type s3Setter func(*rowValues)
 // seeded row takes the "not cut" side of truncate while row 1's long value takes the "cut" side.
 //
 // ts_edge_col is set to the zero time, 0001-01-01T00:00:00Z, and row 1 holds 9999-12-31.
-// KNOWN BUG: the arrow writer partitions the zero time as NULL and overflows the day and hour transforms after 2262,
-// so ts_edge_col is left out of every Iceberg regex.
+// KNOWN BUG: ts_edge_col is left out of every Iceberg regex.
 var s3Setters = map[string]s3Setter{
 	"str_col":   func(v *rowValues) { v.Str = "abc" },
 	"bool_col":  func(v *rowValues) { v.Bool = false },
@@ -85,8 +84,8 @@ var s3Setters = map[string]s3Setter{
 }
 
 // s3PartitionCase is one table of the suite: its key and its settings beyond the shared ones. voidColumn is the
-// column its Iceberg regex sets to void, which no expected row checks.
-// KNOWN BUG: void is built as identity and reads back NULL on the arrow writer.
+// column its Iceberg regex sets to void.
+// KNOWN BUG: the spec check expects identity for void, and no row checks voidColumn.
 type s3PartitionCase struct {
 	key                  string
 	icebergRegex         string

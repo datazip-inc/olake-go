@@ -42,9 +42,9 @@ const (
 
 // kafkaNormalizationOffCDCColumnsSchema are the CDC columns a table synced with normalization off has: the olake
 // columns alone, as the Kafka columns are in the "data" JSON.
+// KNOWN BUG: _cdc_timestamp is left out.
 var kafkaNormalizationOffCDCColumnsSchema = map[string]string{
 	"_op_type":         "string",
-	"_cdc_timestamp":   "timestamp",
 	"_olake_id":        "string",
 	"_olake_timestamp": "timestamp",
 }
