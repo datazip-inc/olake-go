@@ -127,9 +127,6 @@ func partitionTransformSQL(t *testing.T, field partitionField) string {
 		return system + "days(" + column + ")"
 	case "hour":
 		return system + "hours(" + column + ")"
-	case "void":
-		// a void field always holds null
-		return "CAST(NULL AS STRING)"
 	}
 	require.Truef(t, false, "unknown partition transform %q of column %s", field.Transform, field.Column)
 	return ""
