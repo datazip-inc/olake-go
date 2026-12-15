@@ -2,6 +2,7 @@ package parser
 
 import (
 	"context"
+	"encoding/csv"
 	"strings"
 	"testing"
 	"time"
@@ -472,4 +473,61 @@ func TestCSVParser_StreamRecords_ColumnMissingFromSchema(t *testing.T) {
 	assert.Nil(t, records[1]["amount"], "empty numeric unknown cell is null")
 	assert.Nil(t, records[1]["active"], "empty boolean unknown cell is null")
 	assert.Nil(t, records[1]["created"], "empty timestamp unknown cell is null")
+}
+
+func TestCSVParser_SkippedRowsDoNotSetFieldCount(t *testing.T) {
+	const data = "1,Ada\n2,Grace\n"
+	tests := []struct {
+		name      string
+		input     string
+		hasHeader bool
+		skipRows  int
+		idField   string
+		nameField string
+	}{
+		{"header after report title", "Billing export\nid,name\n" + data, true, 1, "id", "name"},
+		{"headerless after variable-width preamble", "Billing export\nRegion,US,East\n" + data, false, 2, "column_0", "column_1"},
+		{"no skipped rows", "id,name\n" + data, true, 0, "id", "name"},
+	}
+
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			config := CSVConfig{Delimiter: ",", HasHeader: tt.hasHeader, SkipRows: tt.skipRows}
+			parser := NewCSVParser(config, types.NewStream("test", "test", nil))
+			ctx := context.Background()
+
+			t.Run("discover", func(t *testing.T) {
+				stream, err := parser.InferSchema(ctx, strings.NewReader(tt.input))
+				require.NoError(t, err)
+				idType, err := stream.Schema.GetType(tt.idField)
+				require.NoError(t, err)
+				assert.Equal(t, types.Float64, idType)
+				nameType, err := stream.Schema.GetType(tt.nameField)
+				require.NoError(t, err)
+				assert.Equal(t, types.String, nameType)
+			})
+
+			t.Run("sync", func(t *testing.T) {
+				var records []map[string]any
+				err := parser.StreamRecords(ctx, strings.NewReader(tt.input), func(_ context.Context, record map[string]any) error {
+					records = append(records, record)
+					return nil
+				})
+				require.NoError(t, err)
+				assert.Equal(t, []map[string]any{
+					{tt.idField: float64(1), tt.nameField: "Ada"},
+					{tt.idField: float64(2), tt.nameField: "Grace"},
+				}, records)
+			})
+		})
+	}
+}
+
+func TestSkipCSVRows_RestoresFieldCountCheck(t *testing.T) {
+	reader := csv.NewReader(strings.NewReader("Report title\nid,name\n1,Ada,extra\n"))
+	require.NoError(t, skipCSVRows(reader, 1))
+	_, err := reader.Read()
+	require.NoError(t, err)
+	_, err = reader.Read()
+	require.ErrorIs(t, err, csv.ErrFieldCount)
 }
