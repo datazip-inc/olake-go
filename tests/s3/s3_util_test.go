@@ -19,6 +19,7 @@ import (
 
 	"github.com/apache/arrow-go/v18/arrow"
 	"github.com/datazip-inc/olake/tests/testutils"
+	"github.com/datazip-inc/olake/tests/testutils/integration"
 	"github.com/datazip-inc/olake/tests/testutils/require"
 	"github.com/google/uuid"
 	"github.com/minio/minio-go/v7"
@@ -906,6 +907,12 @@ func (v S3TestVariant) executeTableQuery(ctx context.Context, t *testing.T, conf
 	t.Helper()
 	excluded := conf.SeedExcludedColumns
 	prefix := src.prefix + "/" + conf.TableName(tableKey) + "/"
+	// a table synced with normalization off gets the normalization off suite's files (s3_normalization_off_test.go,
+	// normalizationOffFile): the same rows, plus the capital-letter column and the null and missing values it checks
+	build := v.BuildFile
+	if !conf.Tables[tableKey].NormalizationEnabled() {
+		build = v.normalizationOffFile
+	}
 
 	switch operation {
 	case "create":
@@ -920,41 +927,71 @@ func (v S3TestVariant) executeTableQuery(ctx context.Context, t *testing.T, conf
 		src.removeUnder(ctx, t, prefix)
 
 	case "add":
-		v.seedFiles(ctx, t, src, prefix, seedValues, excluded)
+		v.seedFiles(ctx, t, src, prefix, build, seedValues, excluded)
 
 	case "insert":
-		v.insertFile(ctx, t, src, prefix, seedValues, excluded)
+		v.insertFile(ctx, t, src, prefix, build, seedValues, excluded)
 
 	case "update":
-		v.updateFile(ctx, t, src, prefix, updatedValues, excluded)
+		v.updateFile(ctx, t, src, prefix, build, updatedValues, excluded)
 
 	case "evolve-schema":
 		v.evolveFile(ctx, t, src, prefix, updatedValues, excluded)
+
+	// The partition suite's operations (see integration.PartitionAddOp): the standard files and one file per seeded
+	// row, and the move of every seeded row to another partition (s3_partition_test.go, partitionFiles).
+	case integration.PartitionAddOp:
+		v.seedFiles(ctx, t, src, prefix, build, seedValues, excluded)
+		v.partitionFiles(ctx, t, src, prefix, conf.Tables[tableKey].StreamSettings, false, excluded)
+
+	case integration.PartitionUpdateOp:
+		v.partitionFiles(ctx, t, src, prefix, conf.Tables[tableKey].StreamSettings, true, excluded)
 
 	default:
 		t.Fatalf("unsupported operation: %s", operation)
 	}
 }
 
-// seedFiles uploads the files "add" seeds: one plain file and, where the variant allows it, one gzipped, so a single
+// seedFiles uploads the files "add" seeds, rendered by build: one plain file and, where the variant allows it, one gzipped, so a single
 // stream mixing both proves compression is detected per file rather than per stream.
-func (v S3TestVariant) seedFiles(ctx context.Context, t *testing.T, src s3Source, prefix string, vals rowValues, excluded []string) {
+func (v S3TestVariant) seedFiles(ctx context.Context, t *testing.T, src s3Source, prefix string, build buildFileFn, vals rowValues, excluded []string) {
 	t.Helper()
-	v.putFile(ctx, t, src, prefix, "seed_1", v.BuildFile, 1, vals, false, false, excluded)
-	v.putFile(ctx, t, src, prefix, "seed_2", v.BuildFile, 4, vals, v.Gzipped, false, excluded)
+	v.putFile(ctx, t, src, prefix, "seed_1", build, 1, vals, false, false, excluded)
+	v.putFile(ctx, t, src, prefix, "seed_2", build, 4, vals, v.Gzipped, false, excluded)
 }
 
 // insertFile uploads a file the incremental cursor has not seen: it is stamped after the previous sync, so only its
 // rows are re-read.
-func (v S3TestVariant) insertFile(ctx context.Context, t *testing.T, src s3Source, prefix string, vals rowValues, excluded []string) {
+func (v S3TestVariant) insertFile(ctx context.Context, t *testing.T, src s3Source, prefix string, build buildFileFn, vals rowValues, excluded []string) {
 	t.Helper()
-	v.putFile(ctx, t, src, prefix, "insert_1", v.BuildFile, 7, vals, false, true, excluded)
+	v.putFile(ctx, t, src, prefix, "insert_1", build, 7, vals, false, true, excluded)
 }
 
 // updateFile uploads the changed data: object stores have no in-place update, so it arrives as another file.
-func (v S3TestVariant) updateFile(ctx context.Context, t *testing.T, src s3Source, prefix string, vals rowValues, excluded []string) {
+func (v S3TestVariant) updateFile(ctx context.Context, t *testing.T, src s3Source, prefix string, build buildFileFn, vals rowValues, excluded []string) {
 	t.Helper()
-	v.putFile(ctx, t, src, prefix, "update_1", v.BuildFile, 10, vals, false, true, excluded)
+	v.putFile(ctx, t, src, prefix, "update_1", build, 10, vals, false, true, excluded)
+}
+
+// partitionFiles uploads the partition suite's files of one table, under prefix: one file per seeded row
+// (integration.PartitionAddOp), or, when moved, one file per seeded row that repeats its id with the values of the row
+// it moves to (integration.PartitionUpdateOp, integration.PartitionMoveTarget). Every other file is gzipped where the
+// variant allows it, and the first moved file waits for the next second, so the incremental sync reads it (see
+// putFile).
+func (v S3TestVariant) partitionFiles(ctx context.Context, t *testing.T, src s3Source, prefix string, settings testutils.StreamSettings, moved bool, excluded []string) {
+	t.Helper()
+	rows := s3PartitionRows(t, v, settings)
+	for i, row := range rows {
+		name := fmt.Sprintf("partition_seed_%d", i)
+		if moved {
+			row = integration.PartitionMoveTarget(rows, i)
+			name = fmt.Sprintf("partition_move_%d", i)
+		}
+		id := int64(integration.PartitionSeedID + i)
+		values := s3PartitionValues(row)
+		v.putFile(ctx, t, src, prefix, name, v.partitionFile, id, values, v.Gzipped && i%2 == 1, moved && i == 0, excluded)
+	}
+	t.Logf("Uploaded %d partition files (moved: %t) under %s", len(rows), moved, prefix)
 }
 
 // evolveFile is an object store's ALTER TABLE: a file whose rows carry a column discover has never seen. It is

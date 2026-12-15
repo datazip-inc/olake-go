@@ -72,7 +72,11 @@ func (th *TestHandler) TestCommonSync(t *testing.T, runs []SyncRun) {
 	for _, run := range runs {
 		if len(run.Iceberg) > 0 {
 			for _, wt := range run.icebergWriters() {
-				t.Run(fmt.Sprintf("Iceberg (%s) Full load + %s tests", wt.name, run.Mode), func(t *testing.T) {
+				name := fmt.Sprintf("Iceberg (%s) Full load + %s tests", wt.name, run.Mode)
+				if run.UpdateType != "" {
+					name = fmt.Sprintf("Iceberg (%s, %s) Full load + %s tests", wt.name, run.UpdateType, run.Mode)
+				}
+				t.Run(name, func(t *testing.T) {
 					if err := th.IcebergWriter(ctx, t, wt.useArrow, func(ctx context.Context, t *testing.T) error {
 						return th.IcebergFullLoadAndSync(ctx, t, run)
 					}); err != nil {
@@ -98,7 +102,7 @@ func (th *TestHandler) IcebergFullLoadAndSync(ctx context.Context, t *testing.T,
 	t.Logf("Starting Iceberg Full load + %s tests", run.Mode)
 
 	testutils.DropIcebergTables(t, th.TableNames(), th.DestinationDB)
-	th.runSyncCases(ctx, t, "iceberg", run.SeedOp, run.Mode, run.Mode == "incremental" && !run.KeepIcebergTables, run.Iceberg)
+	th.runSyncCases(ctx, t, "iceberg", run.SeedOp, run.Mode, run.UpdateType, run.Mode == "incremental" && !run.KeepIcebergTables, run.Iceberg)
 
 	t.Logf("Iceberg Full load + %s tests completed successfully", run.Mode)
 
@@ -119,7 +123,7 @@ func (th *TestHandler) ParquetFullLoadAndSync(ctx context.Context, t *testing.T,
 	if err := testutils.DeleteParquetTables(t, th.DestinationDB, th.TableNames()); err != nil {
 		return err
 	}
-	th.runSyncCases(ctx, t, "parquet", run.SeedOp, run.Mode, true, run.Parquet)
+	th.runSyncCases(ctx, t, "parquet", run.SeedOp, run.Mode, "", true, run.Parquet)
 
 	t.Logf("Parquet Full load + %s tests completed successfully", run.Mode)
 	return nil

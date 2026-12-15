@@ -232,6 +232,14 @@ func VerifyIcebergSync(t *testing.T, tableName, icebergDB string, datatypeSchema
 	}
 	// The table's partition spec must be the regex's: same fields, in order, each with its transform
 	expected := parseExpectedPartitionFields(t, partitionRegex)
+	// the writer names each field after the destination column (destination/iceberg/iceberg.go, parsePartitionRegex:
+	// SchemaField is the resolved name), while the regex names the source column, which with normalization off must
+	// be spelled as the source spells it (an Oracle column in capitals)
+	if !settings.UseSourceColumnNames {
+		for i := range expected {
+			expected[i].Column = testutils.Reformat(expected[i].Column)
+		}
+	}
 	actual := extractPartitionFieldsFromRows(describeRows)
 	require.NotEmpty(t, actual, "Partition fields not found in Iceberg metadata")
 	require.Equal(t, expected, actual, "Partition spec does not match the regex '%s'", partitionRegex)

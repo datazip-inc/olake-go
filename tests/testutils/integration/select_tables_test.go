@@ -121,7 +121,7 @@ func TestSelectTablesUsesPerTableSettings(t *testing.T) {
 // A table's normalization setting reaches both places the catalog takes it from: the rendered template value and the
 // selected stream entry. A table that sets nothing stays on.
 func TestTableNormalizationReachesTheCatalog(t *testing.T) {
-	off := false
+	normalizationOff := false
 	doc := map[string]interface{}{
 		"streams": []interface{}{
 			map[string]interface{}{"stream": map[string]interface{}{"name": "test_table_olake_s", "namespace": "ns"}},
@@ -140,7 +140,7 @@ func TestTableNormalizationReachesTheCatalog(t *testing.T) {
 	cfg := &testutils.TestConfig{Driver: "postgres", Suite: "s", Namespace: "ns", StreamsV1: true, TestWorkingDir: dir}
 	cfg.Tables = map[string]*testutils.TableSpec{
 		"":    {ExpectedRowsByOperation: map[testutils.Operation]testutils.ExpectedRows{"add": rowOf("a")}},
-		"raw": {ExpectedRowsByOperation: map[testutils.Operation]testutils.ExpectedRows{"add": rowOf("b")}, StreamSettings: testutils.StreamSettings{Normalization: &off}},
+		"raw": {ExpectedRowsByOperation: map[testutils.Operation]testutils.ExpectedRows{"add": rowOf("b")}, StreamSettings: testutils.StreamSettings{Normalization: &normalizationOff}},
 	}
 	th := &TestHandler{TestConfig: cfg}
 

@@ -631,6 +631,13 @@ type StreamSettings struct {
 	// partition columns as columns too), and the stream's filter_config is not applied. Read it through
 	// NormalizationEnabled.
 	Normalization *bool
+	// UseSourceColumnNames is the stream's use_source_column_names setting: on, the destination keeps each source
+	// column name as it is instead of the reformatted one (types.ConfiguredStream.ResolveColumnName). Off (the
+	// default) leaves the catalog's value, false in every template, untouched.
+	UseSourceColumnNames bool
+	// AppendMode is the stream's append_mode setting; nil leaves the template's default. A source that appends by
+	// default (S3) sets it to false, with PrimaryKey, for a suite whose updates must replace rows.
+	AppendMode *bool
 }
 
 // NormalizationEnabled reports whether the stream is synced with normalization on: true unless Normalization is set
@@ -687,6 +694,12 @@ func UpdateSelectedStreams(config *TestConfig, namespace string, selections []St
 			}
 			delete(notFound, streamName)
 			stream["normalization"] = selection.NormalizationEnabled()
+			if selection.UseSourceColumnNames {
+				stream["use_source_column_names"] = true
+			}
+			if selection.AppendMode != nil {
+				stream["append_mode"] = *selection.AppendMode
+			}
 			stream["partition_regex"] = selection.PartitionRegex
 			stream["filter_config"] = filter
 			excluded := make(map[string]bool, len(selection.ExcludedColumns))

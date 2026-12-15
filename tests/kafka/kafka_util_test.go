@@ -17,6 +17,7 @@ import (
 
 	"github.com/apache/arrow-go/v18/arrow"
 	"github.com/datazip-inc/olake/tests/testutils"
+	"github.com/datazip-inc/olake/tests/testutils/integration"
 	"github.com/datazip-inc/olake/tests/testutils/require"
 	"github.com/linkedin/goavro/v2"
 	"github.com/twmb/franz-go/pkg/kadm"
@@ -217,6 +218,15 @@ var (
 	}
 )
 
+// kafkaExecuteQuery is the standard ExecuteQuery of a message format: ExecuteQueryAvro for "avro",
+// ExecuteQueryJSON otherwise.
+func kafkaExecuteQuery(dataFormat string) testutils.ExecuteQueryFn {
+	if dataFormat == "avro" {
+		return ExecuteQueryAvro
+	}
+	return ExecuteQueryJSON
+}
+
 // ExecuteQueryJSON runs operation on the JSON topics. A source-wide operation (the cases below) runs
 // once; any other operation is a topic operation and runs on every table in conf.Tables, in key
 // order, through ExecuteTableQueryJSON.
@@ -347,6 +357,14 @@ func ExecuteTableQueryJSON(ctx context.Context, t *testing.T, conf *testutils.Te
 			Partition: 0,
 		})
 		t.Logf("Added 1 message to topic '%s' on partition %d", topic, 0)
+
+	// The partition and normalization off suites' operations (kafka_partition_test.go and
+	// kafka_normalization_off_test.go, topicQuery), with the format's own messages.
+	case integration.PartitionAddOp, integration.PartitionUpdateOp, kafkaPartitionUpsertUpdateOp:
+		kafkaPartitionFormatOf(t, conf.DataFormat).topicQuery(ctx, t, conf, tableKey, operation)
+
+	case kafkaNormalizationOffAddOp, kafkaNormalizationOffUpdateOp:
+		kafkaNormalizationOffFormatOf(t, conf.DataFormat).topicQuery(ctx, t, conf, tableKey, operation)
 
 	default:
 		t.Fatalf("unsupported operation: %s", operation)
@@ -551,6 +569,14 @@ func ExecuteTableQueryAvro(ctx context.Context, t *testing.T, conf *testutils.Te
 	case "upsert_tombstone":
 		writeMessagesWithRetry(ctx, t, client, &kgo.Record{Key: avroKey, Value: nil})
 		t.Logf("Deleted 1 message from topic '%s'", topic)
+
+	// The partition and normalization off suites' operations (kafka_partition_test.go and
+	// kafka_normalization_off_test.go, topicQuery), with the format's own messages.
+	case integration.PartitionAddOp, integration.PartitionUpdateOp, kafkaPartitionUpsertUpdateOp:
+		kafkaPartitionFormatOf(t, conf.DataFormat).topicQuery(ctx, t, conf, tableKey, operation)
+
+	case kafkaNormalizationOffAddOp, kafkaNormalizationOffUpdateOp:
+		kafkaNormalizationOffFormatOf(t, conf.DataFormat).topicQuery(ctx, t, conf, tableKey, operation)
 
 	default:
 		t.Fatalf("unsupported operation: %s", operation)

@@ -181,6 +181,9 @@ func (th *TestHandler) catalogTableList(withSettings bool, destinationType strin
 			if settings.PrimaryKey != "" {
 				table.PrimaryKey = []string{settings.PrimaryKey}
 			}
+			if settings.AppendMode != nil {
+				table.AppendMode = settings.AppendMode
+			}
 			if len(th.DedupKeys) > 0 {
 				table.AppendMode = &upsert
 				table.DedupKeys = th.DedupKeys
