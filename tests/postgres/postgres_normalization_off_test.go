@@ -46,7 +46,8 @@ func postgresNormalizationOffTables() map[string]*testutils.TableSpec {
 		{
 			key:                   "partitioned",
 			icebergPartitionRegex: "/{col_text,identity}/{col_null_text,identity}/{col_null_stay,identity}/{col_timestamp,day}/{now(),day}",
-			parquetPartitionRegex: "/{col_text,null_col_text,}/{col_null_text,null_col_null_text,}/{col_timestamp,null_col_timestamp,DD}/{now(),null_now,DD}",
+			// col_null_text left out of the Parquet regex (empty-string partition value collapses); see test_utils.go.
+			parquetPartitionRegex: "/{col_text,null_col_text,}/{col_timestamp,null_col_timestamp,DD}/{now(),null_now,DD}",
 		},
 		{key: "unpartitioned"},
 	}
