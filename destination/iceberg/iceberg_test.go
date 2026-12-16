@@ -63,6 +63,18 @@ func TestIsValidTypeForColumn(t *testing.T) {
 			valid:      false,
 		},
 		{
+			name:       "date column rejects a timestamptz, whose time of day it would drop",
+			columnType: "date",
+			valueType:  "timestamptz",
+			valid:      false,
+		},
+		{
+			name:       "timestamp column takes a date",
+			columnType: "timestamp",
+			valueType:  "date",
+			valid:      true,
+		},
+		{
 			name:       "string column takes a date",
 			columnType: "string",
 			valueType:  "date",

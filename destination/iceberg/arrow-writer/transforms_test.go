@@ -195,14 +195,15 @@ func TestTransformValue(t *testing.T) {
 	raw := []byte{0, 1, 2, 3}
 
 	testCases := []struct {
-		name      string
-		transform string
-		colType   string
-		value     any
-		path      string
-		typed     any
-		wantErr   bool
-		errCode   string // telemetry code when set
+		name         string
+		transform    string
+		colType      string
+		value        any
+		path         string
+		typed        any
+		wantErr      bool
+		errCode      string // telemetry code when set
+		stateVersion int
 	}{
 		{
 			name:      "a null value is null under any transform",
@@ -411,12 +412,13 @@ func TestTransformValue(t *testing.T) {
 			typed:     int32(419686),
 		},
 		{
-			name:      "day before 1970 rounds down",
-			transform: "day",
-			colType:   "timestamptz",
-			value:     time.Date(1969, 12, 31, 12, 0, 0, 0, time.UTC),
-			path:      "1969-12-31",
-			typed:     int32(-1),
+			name:         "day before 1970 rounds down from state version 10",
+			transform:    "day",
+			colType:      "timestamptz",
+			value:        time.Date(1969, 12, 31, 12, 0, 0, 0, time.UTC),
+			stateVersion: 10,
+			path:         "1969-12-31",
+			typed:        int32(-1),
 		},
 		{
 			name:      "hour before 1970 rounds down",
@@ -433,6 +435,78 @@ func TestTransformValue(t *testing.T) {
 			value:     typeutils.NewDate(time.Date(9999, 12, 31, 0, 0, 0, 0, time.UTC)),
 			path:      "9999-12-31",
 			typed:     int32(2932896),
+		},
+		{
+			name:         "a day before 1970 rounds toward zero below state version 10",
+			transform:    "day",
+			colType:      "timestamptz",
+			value:        time.Date(1969, 12, 31, 12, 0, 0, 0, time.UTC),
+			stateVersion: 9,
+			path:         "1969-12-31",
+			typed:        int32(0),
+		},
+		{
+			name:         "an hour before 1970 rounds toward zero below state version 10",
+			transform:    "hour",
+			colType:      "timestamptz",
+			value:        time.Date(1969, 12, 31, 23, 30, 0, 0, time.UTC),
+			stateVersion: 9,
+			path:         "1969-12-31-23",
+			typed:        int32(0),
+		},
+		{
+			name:         "a day after 1970 is unchanged below state version 10",
+			transform:    "day",
+			colType:      "timestamptz",
+			value:        ts,
+			stateVersion: 9,
+			path:         "2017-11-16",
+			typed:        int32(17486),
+		},
+		{
+			name:         "an hour after 1970 is unchanged below state version 10",
+			transform:    "hour",
+			colType:      "timestamptz",
+			value:        ts,
+			stateVersion: 9,
+			path:         "2017-11-16-22",
+			typed:        int32(419686),
+		},
+		{
+			name:         "a day after 2262 saturates below state version 10",
+			transform:    "day",
+			colType:      "timestamptz",
+			value:        time.Date(9999, 12, 31, 0, 0, 0, 0, time.UTC),
+			stateVersion: 9,
+			path:         "9999-12-31",
+			typed:        int32(106751),
+		},
+		{
+			name:         "an hour after 2262 saturates below state version 10",
+			transform:    "hour",
+			colType:      "timestamptz",
+			value:        time.Date(9999, 12, 31, 0, 0, 0, 0, time.UTC),
+			stateVersion: 9,
+			path:         "9999-12-31-00",
+			typed:        int32(2562047),
+		},
+		{
+			name:         "a day before 1677 saturates below state version 10",
+			transform:    "day",
+			colType:      "timestamptz",
+			value:        time.Date(1000, 1, 1, 0, 0, 0, 0, time.UTC),
+			stateVersion: 9,
+			path:         "1000-01-01",
+			typed:        int32(-106751),
+		},
+		{
+			name:         "an hour before 1677 saturates below state version 10",
+			transform:    "hour",
+			colType:      "timestamptz",
+			value:        time.Date(1000, 1, 1, 0, 0, 0, 0, time.UTC),
+			stateVersion: 9,
+			path:         "1000-01-01-00",
+			typed:        int32(-2562047),
 		},
 		{
 			name:      "a date has no hour",
@@ -810,6 +884,9 @@ func TestTransformValue(t *testing.T) {
 
 	for _, tc := range testCases {
 		t.Run(tc.name, func(t *testing.T) {
+			loaded := constants.LoadedStateVersion
+			constants.LoadedStateVersion = tc.stateVersion
+			t.Cleanup(func() { constants.LoadedStateVersion = loaded })
 			path, typed, err := TransformValue(tc.value, tc.transform, tc.colType)
 			if tc.wantErr {
 				require.Error(t, err)
@@ -855,39 +932,6 @@ func TestConstructColPath(t *testing.T) {
 	for _, tc := range testCases {
 		t.Run(tc.name, func(t *testing.T) {
 			require.Equal(t, tc.want, ConstructColPath("a/b", "created at", tc.transform))
-		})
-	}
-}
-
-// Below state version 10 a timestamptz keeps the day and hour counts older releases wrote, so an update
-// lands in the partition of the row it replaces.
-func TestTimeTransformOlderState(t *testing.T) {
-	previous := constants.LoadedStateVersion
-	constants.LoadedStateVersion = 9
-	t.Cleanup(func() { constants.LoadedStateVersion = previous })
-
-	testCases := []struct {
-		name  string
-		unit  string
-		value time.Time
-		path  string
-		typed int32
-	}{
-		{"day before 1970 rounds toward zero", "day", time.Date(1969, 12, 31, 12, 0, 0, 0, time.UTC), "1969-12-31", 0},
-		{"hour before 1970 rounds toward zero", "hour", time.Date(1969, 12, 31, 23, 30, 0, 0, time.UTC), "1969-12-31-23", 0},
-		{"day after 2262 saturates", "day", time.Date(9999, 12, 31, 0, 0, 0, 0, time.UTC), "9999-12-31", 106751},
-		{"day after 1970 is unchanged", "day", time.Date(2017, 11, 16, 22, 31, 8, 0, time.UTC), "2017-11-16", 17486},
-		{"day before 1677 saturates", "day", time.Date(1000, 1, 1, 0, 0, 0, 0, time.UTC), "1000-01-01", -106751},
-		{"hour after 1970 is unchanged", "hour", time.Date(2017, 11, 16, 22, 31, 8, 0, time.UTC), "2017-11-16-22", 419686},
-		{"hour after 2262 saturates", "hour", time.Date(9999, 12, 31, 0, 0, 0, 0, time.UTC), "9999-12-31-00", 2562047},
-		{"hour before 1677 saturates", "hour", time.Date(1000, 1, 1, 0, 0, 0, 0, time.UTC), "1000-01-01-00", -2562047},
-	}
-	for _, tc := range testCases {
-		t.Run(tc.name, func(t *testing.T) {
-			pathStr, typedVal, err := timeTransform(tc.value, tc.unit, "timestamptz")
-			require.NoError(t, err)
-			assert.Equal(t, tc.path, pathStr)
-			assert.Equal(t, tc.typed, typedVal)
 		})
 	}
 }

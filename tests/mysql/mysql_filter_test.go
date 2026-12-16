@@ -87,14 +87,15 @@ var mysqlFilterCases = []mysqlFilterCase{
 		// t3: no primary key in the catalog (mysqlDropPrimaryKeys), so the full load reads it with LIMIT/OFFSET: the
 		// MySQL full load chunks by the catalog's key (drivers/mysql/internal/backfill.go:64), so the source table
 		// keeps its key. And of a double and a timestamp, each bound equal to the standard row's value; the
-		// timestamp has no time zone, so SQL takes it as plain text. Row 998 fails the timestamp, and the CDC
+		// timestamp has no time zone, so SQL takes it as plain text in the sync's UTC session, where the standard
+		// row's 12:00 IST (the server's zone) is 06:30. Row 998 fails the timestamp, and the CDC
 		// insert's row 999 fails the double.
 		key: "t3",
 		filter: `{
 			"logical_operator": "And",
 			"conditions": [
 				{"column": "price_double", "operator": ">=", "value": 123.456},
-				{"column": "created_timestamp", "operator": ">=", "value": "2023-01-01T12:00:00.573605"}
+				{"column": "created_timestamp", "operator": ">=", "value": "2023-01-01T06:30:00.573605"}
 			]
 		}`,
 		noPrimaryKey: true,

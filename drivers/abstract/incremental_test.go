@@ -110,23 +110,46 @@ func TestAbstractDriverFormatCursorValue(t *testing.T) {
 // ReformatCursorValue as the same value.
 func TestDateCursorRoundTrip(t *testing.T) {
 	driver := NewAbstractDriver(context.Background(), stubDriver{typ: "mysql"})
-	cursors := []struct {
+	testCases := []struct {
+		name     string
 		dataType types.DataType
 		value    any
 	}{
-		{types.Date, typeutils.NewDate(time.Date(1000, 1, 1, 0, 0, 0, 0, time.UTC))},
-		{types.Date, typeutils.NewDate(time.Date(9999, 12, 31, 0, 0, 0, 0, time.UTC))},
-		{types.TimestampNTZ, typeutils.NewTimestampNTZ(time.Date(1969, 12, 31, 23, 59, 59, 999999000, time.UTC))},
-		{types.TimestampNTZ, typeutils.NewTimestampNTZ(time.Date(2024, 3, 10, 2, 30, 0, 0, time.UTC))},
-		{types.Timestamp, time.Date(2024, 3, 10, 2, 30, 0, 0, time.UTC)},
+		{
+			name:     "the first date mysql holds",
+			dataType: types.Date,
+			value:    typeutils.NewDate(time.Date(1000, 1, 1, 0, 0, 0, 0, time.UTC)),
+		},
+		{
+			name:     "the last date mysql holds",
+			dataType: types.Date,
+			value:    typeutils.NewDate(time.Date(9999, 12, 31, 0, 0, 0, 0, time.UTC)),
+		},
+		{
+			name:     "a wall clock before 1970 keeps its micros",
+			dataType: types.TimestampNTZ,
+			value:    typeutils.NewTimestampNTZ(time.Date(1969, 12, 31, 23, 59, 59, 999999000, time.UTC)),
+		},
+		{
+			name:     "a wall clock in a DST gap of other zones",
+			dataType: types.TimestampNTZ,
+			value:    typeutils.NewTimestampNTZ(time.Date(2024, 3, 10, 2, 30, 0, 0, time.UTC)),
+		},
+		{
+			name:     "a timestamp is its UTC instant",
+			dataType: types.Timestamp,
+			value:    time.Date(2024, 3, 10, 2, 30, 0, 0, time.UTC),
+		},
 	}
-	for _, c := range cursors {
-		stream := types.NewStream("t", "db", nil)
-		stream.UpsertField("c", c.dataType, true, false)
-		stored := driver.FormatCursorValue(c.value)
-		got, err := ReformatCursorValue("c", stored, stream.Wrap(0))
-		require.NoError(t, err)
-		require.Equal(t, c.value, got, "cursor %v stored as %v", c.value, stored)
+	for _, tc := range testCases {
+		t.Run(tc.name, func(t *testing.T) {
+			stream := types.NewStream("t", "db", nil)
+			stream.UpsertField("c", tc.dataType, true, false)
+			stored := driver.FormatCursorValue(tc.value)
+			got, err := ReformatCursorValue("c", stored, stream.Wrap(0))
+			require.NoError(t, err)
+			require.Equal(t, tc.value, got, "stored as %v", stored)
+		})
 	}
 }
 

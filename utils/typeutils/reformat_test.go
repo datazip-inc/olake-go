@@ -3183,24 +3183,69 @@ func TestDateAndTimestampNTZ(t *testing.T) {
 	ist := time.FixedZone("IST", 19800)
 	shown := time.Date(2024, 3, 10, 2, 30, 0, 123456000, ist) // 2024-03-09 21:00 UTC
 
-	date := NewDate(shown)
-	assert.Equal(t, time.Date(2024, 3, 10, 0, 0, 0, 0, time.UTC), date.Time, "a date keeps the day it shows, not the UTC one")
-	assert.Equal(t, int32(19792), date.EpochDays())
-	assert.Equal(t, int32(-1), NewDate(time.Date(1969, 12, 31, 0, 0, 0, 0, time.UTC)).EpochDays())
-	assert.Equal(t, int32(-354285), NewDate(time.Date(1000, 1, 1, 0, 0, 0, 0, time.UTC)).EpochDays())
+	testCases := []struct {
+		name  string
+		value any // a Date or a TimestampNTZ
+		// wantTime is the time.Time it holds, which older state holds in its place
+		wantTime time.Time
+		wantJSON string
+		// wantDays is a Date's days from 1970
+		wantDays int32
+	}{
+		{
+			name:     "a date keeps the day it shows, not the UTC one",
+			value:    NewDate(shown),
+			wantTime: time.Date(2024, 3, 10, 0, 0, 0, 0, time.UTC),
+			wantJSON: `"2024-03-10"`,
+			wantDays: 19792,
+		},
+		{
+			name:     "a date before 1970 counts negative days",
+			value:    NewDate(time.Date(1969, 12, 31, 0, 0, 0, 0, time.UTC)),
+			wantTime: time.Date(1969, 12, 31, 0, 0, 0, 0, time.UTC),
+			wantJSON: `"1969-12-31"`,
+			wantDays: -1,
+		},
+		{
+			name:     "the first date mysql holds",
+			value:    NewDate(time.Date(1000, 1, 1, 0, 0, 0, 0, time.UTC)),
+			wantTime: time.Date(1000, 1, 1, 0, 0, 0, 0, time.UTC),
+			wantJSON: `"1000-01-01"`,
+			wantDays: -354285,
+		},
+		{
+			name:     "a wall clock keeps its clock, not the UTC one",
+			value:    NewTimestampNTZ(shown),
+			wantTime: time.Date(2024, 3, 10, 2, 30, 0, 123456000, time.UTC),
+			wantJSON: `"2024-03-10T02:30:00.123456"`,
+		},
+		{
+			name:     "a wall clock without a fraction writes none",
+			value:    NewTimestampNTZ(time.Date(2024, 3, 10, 2, 30, 0, 0, time.UTC)),
+			wantTime: time.Date(2024, 3, 10, 2, 30, 0, 0, time.UTC),
+			wantJSON: `"2024-03-10T02:30:00"`,
+		},
+	}
 
-	ntz := NewTimestampNTZ(shown)
-	assert.Equal(t, time.Date(2024, 3, 10, 2, 30, 0, 123456000, time.UTC), ntz.Time, "a wall clock keeps its clock, not the UTC one")
+	for _, tc := range testCases {
+		t.Run(tc.name, func(t *testing.T) {
+			switch v := tc.value.(type) {
+			case Date:
+				assert.Equal(t, tc.wantTime, v.Time)
+				assert.Equal(t, tc.wantDays, v.EpochDays())
+			case TimestampNTZ:
+				assert.Equal(t, tc.wantTime, v.Time)
+			}
 
-	got, err := json.Marshal(map[string]any{"d": date, "n": ntz, "z": NewTimestampNTZ(time.Date(2024, 3, 10, 2, 30, 0, 0, time.UTC))})
-	assert.NoError(t, err)
-	assert.JSONEq(t, `{"d":"2024-03-10","n":"2024-03-10T02:30:00.123456","z":"2024-03-10T02:30:00"}`, string(got))
+			got, err := json.Marshal(tc.value)
+			assert.NoError(t, err)
+			assert.JSONEq(t, tc.wantJSON, string(got))
 
-	// printed as the time.Time older state holds, so _olake_id hashes and parquet partition paths do not change
-	assert.Equal(t, "2024-03-10 00:00:00 +0000 UTC", fmt.Sprint(date))
-	older := map[string]any{"d": date.Time, "n": ntz.Time}
-	current := map[string]any{"d": date, "n": ntz}
-	for _, keys := range [][]string{{"d"}, {"n"}, {"d", "n"}} {
-		assert.Equal(t, utils.GetKeysHash(older, keys...), utils.GetKeysHash(current, keys...), "olake id of key %v", keys)
+			// printed as the time.Time older state holds, so _olake_id hashes and parquet partition paths do not change
+			assert.Equal(t, fmt.Sprint(tc.wantTime), fmt.Sprint(tc.value))
+			older := map[string]any{"k": tc.wantTime}
+			current := map[string]any{"k": tc.value}
+			assert.Equal(t, utils.GetKeysHash(older, "k"), utils.GetKeysHash(current, "k"))
+		})
 	}
 }

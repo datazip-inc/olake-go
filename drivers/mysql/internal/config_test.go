@@ -49,6 +49,29 @@ func TestConfig_URI(t *testing.T) {
 				"%2B05%3A30",
 			},
 		},
+		// MySQL variable names ignore case, so a zone parameter in another case is dropped too.
+		{
+			name: "with JDBC zone parameters in upper case",
+			config: &Config{
+				Host:     "localhost",
+				Port:     3306,
+				Username: "testuser",
+				Password: "testpass",
+				Database: "testdb",
+				JDBCURLParams: map[string]string{
+					"LOC":       "Local",
+					"TIME_ZONE": "'+05:30'",
+				},
+			},
+			expectedContains: []string{
+				"time_zone=%27%2B00%3A00%27",
+			},
+			notExpected: []string{
+				"LOC=",
+				"TIME_ZONE=",
+				"%2B05%3A30",
+			},
+		},
 		// Below state version 10 the zone parameters reach the DSN as given.
 		{
 			name: "with JDBC zone parameters at version 9",

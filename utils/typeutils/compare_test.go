@@ -87,6 +87,9 @@ func TestCompare(t *testing.T) {
 		{"date_vs_its_midnight", NewDate(baseTime), NewDate(baseTime).Time, 0},
 		{"timestamp_ntz_vs_date", NewTimestampNTZ(time.Date(2024, 1, 2, 0, 0, 1, 0, time.UTC)), NewDate(time.Date(2024, 1, 2, 0, 0, 0, 0, time.UTC)), 1},
 		{"time_vs_date", time.Date(2024, 1, 1, 23, 0, 0, 0, time.UTC), NewDate(time.Date(2024, 1, 2, 0, 0, 0, 0, time.UTC)), -1},
+		// a time against a value that is not one compares by string form, as a number against a non number does
+		{"fallback_time_vs_its_text", baseTime, baseTime.String(), 0},
+		{"fallback_date_vs_later_text", NewDate(baseTime), "9999-12-31", -1},
 
 		// custom time
 		{"custom_time_zero", Time{}, Time{}, 0},

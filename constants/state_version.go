@@ -63,6 +63,8 @@ import (
 //       in jdbc_url_params is ignored) and the binlog is formatted in UTC.
 //     * MySQL DATE maps to Date (iceberg date) and DATETIME to TimestampNTZ (iceberg timestamp without zone),
 //       where both were Timestamp.
+//     * Every driver: the arrow writer's day and hour partition values of a timestamptz round down before 1970
+//       and no longer saturate outside 1677-2262, as Iceberg counts them.
 
 var (
 	// LatestStateVersion is the current version of the state file format.

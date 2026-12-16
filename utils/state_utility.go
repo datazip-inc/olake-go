@@ -25,7 +25,8 @@ func IsDecimalSupported() bool {
 const fixedTimeSupportStateVersion = 10
 
 // IsFixedTimeSupported reports whether the loaded state (version 10 on) reads MySQL TIMESTAMP in UTC, maps
-// DATE and DATETIME to date and timestamp without zone
+// DATE and DATETIME to date and timestamp without zone, and, for every driver, counts the arrow writer's day and
+// hour partitions of a timestamptz as Iceberg does.
 func IsFixedTimeSupported() bool {
 	return constants.LoadedStateVersion >= fixedTimeSupportStateVersion
 }

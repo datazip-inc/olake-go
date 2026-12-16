@@ -82,9 +82,10 @@ func (c *Config) URI() (string, error) {
 	if utils.IsFixedTimeSupported() {
 		// A UTC session renders TIMESTAMP as its stored instant. A user time_zone would shift it, and loc would
 		// make the driver read and bind time values in another zone, so both are dropped. DATE and DATETIME
-		// carry no zone, so neither changes them.
-		for _, param := range []string{"time_zone", "loc"} {
-			if _, set := cfg.Params[param]; set {
+		// carry no zone, so neither changes them. MySQL variable names ignore case, so every spelling is dropped:
+		// the driver sends any other key as a session variable, and TIME_ZONE would race the UTC one.
+		for param := range cfg.Params {
+			if strings.EqualFold(param, "time_zone") || strings.EqualFold(param, "loc") {
 				logger.Warnf("ignoring jdbc_url_params.%s: from state version 10 OLake reads TIMESTAMP in a UTC session", param)
 				delete(cfg.Params, param)
 			}

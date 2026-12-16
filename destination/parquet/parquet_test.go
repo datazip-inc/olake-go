@@ -690,6 +690,14 @@ func TestWriteDateAndTimestampNTZ(t *testing.T) {
 			node:     ntz,
 			want:     "253402300799999999",
 		},
+		{
+			// a catalog that keeps the timestamptz column of older state gets Date values from a newer sync
+			name:     "a date into a timestamptz column is its midnight UTC",
+			dataType: types.Timestamp,
+			value:    typeutils.NewDate(time.Date(2024, 3, 10, 0, 0, 0, 0, time.UTC)),
+			node:     pqgo.TimestampAdjusted(pqgo.Microsecond, true),
+			want:     "1710028800000000",
+		},
 	}
 
 	for _, tc := range testCases {
