@@ -34,6 +34,20 @@ func NewCSVParser(config CSVConfig, stream *types.Stream) *CSVParser {
 	}
 }
 
+// validateCSVHeaders rejects a header row that repeats a column name.
+// Records and schema fields are keyed by column name, so a repeated name
+// would silently overwrite the earlier column and drop its values.
+func validateCSVHeaders(headers []string) error {
+	seen := make(map[string]struct{}, len(headers))
+	for _, header := range headers {
+		if _, exists := seen[header]; exists {
+			return fmt.Errorf("duplicate column name %q in CSV header row: column names must be unique", header)
+		}
+		seen[header] = struct{}{}
+	}
+	return nil
+}
+
 // InferSchema reads the first few rows of a CSV file to infer the schema
 // Uses small samples to avoid loading entire file into memory
 func (p *CSVParser) InferSchema(_ context.Context, reader io.Reader) (_ *types.Stream, err error) {
@@ -62,6 +76,9 @@ func (p *CSVParser) InferSchema(_ context.Context, reader io.Reader) (_ *types.S
 		headers, err = csvReader.Read()
 		if err != nil {
 			return nil, fmt.Errorf("failed to read CSV headers: %w", err)
+		}
+		if err := validateCSVHeaders(headers); err != nil {
+			return nil, err
 		}
 	} else {
 		// Read first data row to determine column count
@@ -125,6 +142,9 @@ func (p *CSVParser) StreamRecords(ctx context.Context, reader io.Reader, callbac
 		headers, err = csvReader.Read()
 		if err != nil {
 			return fmt.Errorf("failed to read CSV headers: %w", err)
+		}
+		if err := validateCSVHeaders(headers); err != nil {
+			return err
 		}
 	} else {
 		// Generate default column names based on first row
