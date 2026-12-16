@@ -57,8 +57,8 @@ func (oracleSource) Drop(ctx context.Context, user string) error {
 				END LOOP;
 			END;`)
 		}
-		if err == nil {
-			return nil
+		if err == nil || ctx.Err() != nil {
+			return err
 		}
 		time.Sleep(500 * time.Millisecond)
 	}
