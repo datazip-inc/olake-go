@@ -38,6 +38,8 @@ func TestValidateTables(t *testing.T) {
 		{"bad key", map[string]*testutils.TableSpec{"Events-1": {ExpectedRowsByOperation: map[testutils.Operation]testutils.ExpectedRows{"add": rowOf("a")}}}, "lowercase letters"},
 		{"empty key", map[string]*testutils.TableSpec{"postgres": {ExpectedRowsByOperation: map[testutils.Operation]testutils.ExpectedRows{"add": rowOf("a")}}, "": {ExpectedRowsByOperation: map[testutils.Operation]testutils.ExpectedRows{"add": rowOf("b")}}}, "lowercase letters"},
 		{"one table", map[string]*testutils.TableSpec{"postgres": {ExpectedRowsByOperation: map[testutils.Operation]testutils.ExpectedRows{"add": rowOf("a")}}}, ""},
+		{"skipped table", map[string]*testutils.TableSpec{"postgres": {ExpectSkipped: true}}, ""},
+		{"skipped table with rows", map[string]*testutils.TableSpec{"postgres": {ExpectSkipped: true, ExpectedRowsByOperation: map[testutils.Operation]testutils.ExpectedRows{"add": rowOf("a")}}}, "expects its stream skipped"},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			cfg.Tables = tc.tables

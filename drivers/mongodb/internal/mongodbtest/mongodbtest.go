@@ -78,9 +78,24 @@ func (mongoSource) Create(context.Context, string) error {
 	return nil
 }
 
+// Drop also drops the user AddUser named after the database.
 func (s mongoSource) Drop(ctx context.Context, database string) error {
 	return connect(ctx, s.service, func(client *mongo.Client) error {
+		if err := client.Database(database).RunCommand(ctx, bson.D{{Key: "dropAllUsersFromDatabase", Value: 1}}).Err(); err != nil {
+			return err
+		}
 		return client.Database(database).Drop(ctx)
+	})
+}
+
+// AddUser adds a user named after a test's database, with the root user's password and no roles. The database keeps the user.
+func AddUser(ctx context.Context, database string) error {
+	return connect(ctx, mongoService, func(client *mongo.Client) error {
+		return client.Database(database).RunCommand(ctx, bson.D{
+			{Key: "createUser", Value: database},
+			{Key: "pwd", Value: Password},
+			{Key: "roles", Value: bson.A{}},
+		}).Err()
 	})
 }
 

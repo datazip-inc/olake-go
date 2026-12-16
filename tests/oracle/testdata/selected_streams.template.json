@@ -6,6 +6,7 @@
             "sync_mode": "${sync_mode:-incremental}",
             "cursor_field": "${cursor_field:-COL_BD_MAX}",
             "filter_config": "${filter_config}",
+            "filter": "${filter}",
             "normalization": "${normalization}",
             "update_type": "${update_type}",
             "append_mode": "${append_mode}",

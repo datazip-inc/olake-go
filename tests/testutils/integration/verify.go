@@ -30,6 +30,67 @@ func requireExpectations(t *testing.T, datatypeSchema, defaultCDCColumnsSchema m
 	}
 }
 
+// verifyIcebergTableSkipped fails unless Iceberg has no table tableName in icebergDB, as it is when the sync skipped
+// its stream (testutils.TableSpec.ExpectSkipped). A scenario drops its Iceberg tables only before its first step, so
+// a table any step wrote fails every later step's check. The Iceberg writer creates icebergDB on its first write, so
+// when no stream wrote anything the namespace does not exist: that is the absence the check wants. Other Spark errors
+// are retried like VerifyIcebergSync's (transient catalog failures), and fail the check only when they persist.
+func verifyIcebergTableSkipped(ctx context.Context, t *testing.T, spark sql.SparkSession, icebergDB, tableName string) {
+	t.Helper()
+	query := fmt.Sprintf("SHOW TABLES IN %s.%s LIKE '%s'", testutils.IcebergCatalog, icebergDB, tableName)
+	t.Logf("Executing query: %s", query)
+	const maxRetries = 20
+	var err error
+	for attempt := 1; attempt <= maxRetries; attempt++ {
+		var frame sql.DataFrame
+		frame, err = spark.Sql(ctx, query)
+		var tables []types.Row
+		if err == nil {
+			tables, err = frame.Collect(ctx)
+		}
+		if err == nil {
+			require.Empty(t, tables, "the sync must skip the stream of %s, but Iceberg has the table", tableName)
+			return
+		}
+		// Spark's error for a namespace that does not exist
+		// (org.apache.iceberg.exceptions.NoSuchNamespaceException, "Namespace does not exist: <name>")
+		message := err.Error()
+		if strings.Contains(message, "NoSuchNamespaceException") || strings.Contains(message, "Namespace does not exist") || strings.Contains(message, "SCHEMA_NOT_FOUND") {
+			t.Logf("Verified the stream of %s was skipped: namespace %s does not exist", tableName, icebergDB)
+			return
+		}
+		if attempt < maxRetries {
+			t.Logf("Attempt %d/%d: failed to list the Iceberg tables of %s, retrying in 5s: %v", attempt, maxRetries, icebergDB, err)
+			time.Sleep(5 * time.Second)
+		}
+	}
+	require.NoError(t, err, "failed to list the Iceberg tables of %s after %d attempts", icebergDB, maxRetries)
+}
+
+// verifyParquetTableSkipped fails unless Parquet has no data file of tableName in parquetDB, as it is when the sync
+// skipped its stream (testutils.TableSpec.ExpectSkipped): testutils.CreateParquetView then returns its PATH_NOT_FOUND
+// error, the same one the delete check of VerifyParquetSync accepts. A scenario deletes the Parquet data files before
+// every step, so each step's check covers that step's sync. Any other error is retried like VerifyParquetSync's
+// (transient MinIO or Spark failures), and fails the check only when it persists.
+func verifyParquetTableSkipped(ctx context.Context, t *testing.T, spark sql.SparkSession, parquetDB, tableName string) {
+	t.Helper()
+	const maxRetries = 3
+	var err error
+	for attempt := 1; attempt <= maxRetries; attempt++ {
+		viewName := fmt.Sprintf("`%s_view_%d`", tableName, time.Now().UnixNano())
+		err = testutils.CreateParquetView(ctx, t, spark, viewName, parquetDB, tableName)
+		require.NotNil(t, err, "the sync must skip the stream of %s, but Parquet has its data files", tableName)
+		if strings.Contains(err.Error(), "PATH_NOT_FOUND") {
+			return
+		}
+		if attempt < maxRetries {
+			t.Logf("Attempt %d/%d: failed to list the Parquet files of %s, retrying in 2s: %v", attempt, maxRetries, tableName, err)
+			time.Sleep(2 * time.Second)
+		}
+	}
+	require.NoError(t, err, "failed to list the Parquet files of %s after %d attempts", tableName, maxRetries)
+}
+
 // TODO: Refactor parsing logic into a reusable utility functions
 // verifyIcebergSync verifies that data was correctly synchronized to Iceberg.
 //
@@ -37,13 +98,21 @@ func requireExpectations(t *testing.T, datatypeSchema, defaultCDCColumnsSchema m
 // its normalization. With normalization off, the table holds the olake columns, its partition columns and
 // each source row as JSON in "data": the rows are matched by the key read from that JSON, the values of the columns
 // the table does keep are compared, no other source column may be a column, and the partition checks stay the same.
-func VerifyIcebergSync(t *testing.T, tableName, icebergDB string, datatypeSchema, typeMapping map[string]string, defaultCDCColumnsSchema map[string]string, rows RowExpectation, opSymbol, driver string, isCDC bool, settings testutils.StreamSettings) {
+//
+// expectSkipped says the sync skipped the table's stream (testutils.TableSpec.ExpectSkipped): the only check is then
+// that Iceberg has no such table.
+func VerifyIcebergSync(t *testing.T, tableName, icebergDB string, datatypeSchema, typeMapping map[string]string, defaultCDCColumnsSchema map[string]string, rows RowExpectation, opSymbol, driver string, isCDC, expectSkipped bool, settings testutils.StreamSettings) {
 	t.Helper()
-	partitionRegex, excludedColumns, normalized := settings.IcebergPartitionRegex, settings.ExcludedColumns, settings.NormalizationEnabled()
-	requireExpectations(t, datatypeSchema, defaultCDCColumnsSchema, rows.Expected, opSymbol, driver, isCDC)
 	ctx := t.Context()
 	spark, err := testutils.SparkSession(ctx, t)
 	require.NoError(t, err, "Failed to connect to Spark Connect server")
+	// a table whose stream the sync skips has nothing to verify but that it is not in the destination
+	if expectSkipped {
+		verifyIcebergTableSkipped(ctx, t, spark, icebergDB, tableName)
+		return
+	}
+	partitionRegex, excludedColumns, normalized := settings.IcebergPartitionRegex, settings.ExcludedColumns, settings.NormalizationEnabled()
+	requireExpectations(t, datatypeSchema, defaultCDCColumnsSchema, rows.Expected, opSymbol, driver, isCDC)
 
 	fullTableName := fmt.Sprintf("%s.%s.%s", testutils.IcebergCatalog, icebergDB, tableName)
 	// The shared session caches table snapshots, so refresh to see the rows the sync just committed.
@@ -313,17 +382,24 @@ func VerifyIcebergNoDuplicates(ctx context.Context, t *testing.T, tableName, ice
 //
 // With normalization off, the files hold the olake columns and each source row as JSON
 // in "data": the rows are matched by the key read from that JSON, and no source column may be a column.
-func VerifyParquetSync(t *testing.T, tableName, parquetDB string, datatypeSchema, typeMapping map[string]string, defaultCDCColumnsSchema map[string]string, rowExpectation RowExpectation, opSymbol, driver string, isCDC bool, settings testutils.StreamSettings) {
+//
+// expectSkipped says the sync skipped the table's stream (testutils.TableSpec.ExpectSkipped): the only check is then
+// that Parquet has no data file of the table.
+func VerifyParquetSync(t *testing.T, tableName, parquetDB string, datatypeSchema, typeMapping map[string]string, defaultCDCColumnsSchema map[string]string, rowExpectation RowExpectation, opSymbol, driver string, isCDC, expectSkipped bool, settings testutils.StreamSettings) {
 	t.Helper()
+	ctx := t.Context()
+	spark, err := testutils.SparkSession(ctx, t)
+	require.NoError(t, err, "Failed to connect to Spark Connect server")
+	// a table whose stream the sync skips has nothing to verify but that it is not in the destination
+	if expectSkipped {
+		verifyParquetTableSkipped(ctx, t, spark, parquetDB, tableName)
+		return
+	}
 	partitionRegex, excludedColumns, normalized := settings.ParquetPartitionRegex, settings.ExcludedColumns, settings.NormalizationEnabled()
 	requireExpectations(t, datatypeSchema, defaultCDCColumnsSchema, rowExpectation.Expected, opSymbol, driver, isCDC)
-	ctx := t.Context()
 
 	// The layout first: it reads the files themselves, so it also holds for a sync whose rows the checks below skip.
 	testutils.VerifyParquetPartitions(ctx, t, parquetDB, tableName, partitionRegex, 0)
-
-	spark, err := testutils.SparkSession(ctx, t)
-	require.NoError(t, err, "Failed to connect to Spark Connect server")
 
 	viewName := fmt.Sprintf("`%s_view_%d`", tableName, time.Now().UnixNano())
 

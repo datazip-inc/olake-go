@@ -36,6 +36,18 @@ func TestConfig_Validate(t *testing.T) {
 			},
 		},
 		{
+			name: "a blank schema fails",
+			config: &Config{
+				Host:     "localhost",
+				Port:     5432,
+				Username: "postgres",
+				Password: "secret",
+				Database: "postgres",
+				Schemas:  []string{"public", " "},
+			},
+			expectErr: true,
+		},
+		{
 			name: "valid config with ssl require",
 			config: &Config{
 				Host:     "db.internal",

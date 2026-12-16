@@ -200,6 +200,28 @@ func ExecuteTableQuery(ctx context.Context, t *testing.T, conf *testutils.TestCo
 		insertMixedIDData(ctx, t, collection, mixedCase.docs())
 		return
 
+	// The filter suite's seed (mongodb_filter_test.go): the standard "add", except on the mixed _id table, which gets
+	// standard documents whose _id is an int64 or an ObjectID.
+	case mongodbFilterAddOp:
+		if tableKey == mongodbFilterMixedIDKey {
+			documents := mongodbFilterMixedIDDocuments[operation]
+			insertMixedIDFilterDocuments(ctx, t, collection, documents)
+			return
+		}
+		insertTestData(ctx, t, collection, "varchar_val")
+		insertFilteredSeedDocument(ctx, t, collection)
+		return
+
+	// The filter suite's CDC insert: the standard "insert", except on the mixed _id table, as above.
+	case mongodbFilterInsertOp:
+		if tableKey == mongodbFilterMixedIDKey {
+			documents := mongodbFilterMixedIDDocuments[operation]
+			insertMixedIDFilterDocuments(ctx, t, collection, documents)
+			return
+		}
+		insertCDCDocument(ctx, t, collection, "varchar_val")
+		insertFilteredCDCDocument(ctx, t, collection)
+
 	case "insert":
 		insertCDCDocument(ctx, t, collection, "varchar_val")
 		insertFilteredCDCDocument(ctx, t, collection)
@@ -449,14 +471,15 @@ var mongodbFilteredInsertOverrides = map[string]mongodbOverride{
 }
 
 // mongodbFilteredSeedOverrides are the fields the filtered document of the add step (document 999 of "add") overrides
-// on the standard document: a cursor below every other, a timestamp before the default filter's bound, a double above
-// it, and the excluded column. No suite syncs this document, so no value is checked.
+// on the standard document, with the value the destination returns for each: a cursor below every other, a timestamp
+// before the default filter's bound, a double above it, and the excluded column. Only the filter suite syncs this
+// document, in the tables whose filter keeps it (mongodb_filter_test.go).
 var mongodbFilteredSeedOverrides = map[string]mongodbOverride{
 	"id_cursor":      {source: -1},
-	"id_bigint":      {source: int64(111111111111111)},
-	"id_int":         {source: int32(0)},
-	"id_timestamp":   {source: time.Date(2021, 6, 15, 10, 0, 0, 0, time.UTC)},
-	"id_double":      {source: float64(500234.123)},
+	"id_bigint":      {source: int64(111111111111111), expected: int64(111111111111111)},
+	"id_int":         {source: int32(0), expected: int32(0)},
+	"id_timestamp":   {source: time.Date(2021, 6, 15, 10, 0, 0, 0, time.UTC), expected: arrow.Timestamp(time.Date(2021, 6, 15, 10, 0, 0, 0, time.UTC).UnixMicro())},
+	"id_double":      {source: float64(500234.123), expected: float64(500234.123)},
 	"excludedColumn": {source: 200},
 }
 

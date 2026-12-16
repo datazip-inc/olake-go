@@ -7,6 +7,7 @@ import (
 	"errors"
 	"fmt"
 	"runtime"
+	"slices"
 	"testing"
 
 	"github.com/stretchr/testify/require"
@@ -51,19 +52,82 @@ func TestNew(t *testing.T) {
 
 func TestHandlerDatabase(t *testing.T) {
 	testCases := []struct {
-		name      string
-		source    Source
-		wantFatal string
+		name   string
+		source *fakeSource
+		// contextEnded runs the test with a context that has already ended.
+		contextEnded bool
+		wantFatal    string
+		// wantCreates and wantDrops count the calls the source gets, each for the test's id.
+		wantCreates int
+		wantDrops   int
+		// wantCleanupErr is the error cleanup raises, with %s for the test's id.
+		wantCleanupErr string
 	}{
 		{
 			name:      "a source whose container is not running fails the test with the make target that starts it",
 			source:    &fakeSource{service: absentService()},
 			wantFatal: notFound,
 		},
+		{
+			name:        "a source on a running container creates the test's database once and drops it when the test ends",
+			source:      &fakeSource{service: runningService(nil)},
+			wantCreates: 1,
+			wantDrops:   1,
+		},
+		{
+			name:      "a container that is not ready fails the test with the make target that readies it",
+			source:    &fakeSource{service: runningService(errors.New("still starting"))},
+			wantFatal: "testhandler: container olake-catalog-postgres is not ready, run make testutils.postgres.start: still starting",
+		},
+		{
+			name:        "a database the source cannot create fails the test, and cleanup still drops it",
+			source:      &fakeSource{service: runningService(nil), createErr: errors.New("no space left on the server")},
+			wantFatal:   "testhandler: no space left on the server",
+			wantCreates: 1,
+			wantDrops:   1,
+		},
+		{
+			name:           "a drop that fails when the test ends is reported with the test id",
+			source:         &fakeSource{service: runningService(nil), dropErr: errors.New("database is in use")},
+			wantCreates:    1,
+			wantDrops:      1,
+			wantCleanupErr: "testhandler: cleanup of the database on olake-catalog-postgres for test id %s failed: database is in use",
+		},
+		{
+			name:         "a test whose context has ended fails before it reaches the container",
+			source:       &fakeSource{service: runningService(nil)},
+			contextEnded: true,
+			wantFatal:    "testhandler: docker ps --quiet --filter name=^olake-catalog-postgres$: context canceled: ",
+		},
 	}
 	for _, tc := range testCases {
 		t.Run(tc.name, func(t *testing.T) {
-			require.Equal(t, tc.wantFatal, fatalMessage(t, func(tb testing.TB) { New(tb).Database(tc.source) }))
+			var id, database, fatal string
+			cleanup := &cleanupErrors{}
+			t.Run("test", func(t *testing.T) {
+				cleanup.TB = t
+				var test testing.TB = cleanup
+				if tc.contextEnded {
+					test = endedTest{TB: cleanup}
+				}
+				fatal = fatalMessage(test, func(tb testing.TB) {
+					h := New(tb)
+					id = h.ID()
+					database = h.Database(tc.source)
+					h.Database(tc.source)
+				})
+			})
+			require.Equal(t, tc.wantFatal, fatal)
+			if tc.wantFatal == "" {
+				require.Equal(t, id, database, "the database is named by the test id")
+			}
+			require.ElementsMatch(t, slices.Repeat([]string{id}, tc.wantCreates), tc.source.created)
+			require.ElementsMatch(t, slices.Repeat([]string{id}, tc.wantDrops), tc.source.dropped)
+			var wantCleanup []string
+			if tc.wantCleanupErr != "" {
+				wantCleanup = []string{fmt.Sprintf(tc.wantCleanupErr, id)}
+			}
+			require.Equal(t, wantCleanup, cleanup.messages)
 		})
 	}
 }
@@ -127,20 +191,39 @@ func absentService() *Service {
 	return &Service{Container: "olake-testhandler-absent", Port: 1, Target: "testhandler.absent.start"}
 }
 
+// runningService is a container testutils.mk starts, whose readiness probe answers readyErr.
+func runningService(readyErr error) *Service {
+	return &Service{
+		Container: "olake-catalog-postgres",
+		Port:      15432,
+		Target:    "testutils.postgres.start",
+		Ready: func(context.Context, *Service) error {
+			return readyErr
+		},
+	}
+}
+
+// fakeSource records the databases the handler creates and drops on it.
 type fakeSource struct {
-	service *Service
+	service   *Service
+	createErr error
+	dropErr   error
+	created   []string
+	dropped   []string
 }
 
 func (s *fakeSource) Service() *Service {
 	return s.service
 }
 
-func (s *fakeSource) Create(context.Context, string) error {
-	return nil
+func (s *fakeSource) Create(_ context.Context, database string) error {
+	s.created = append(s.created, database)
+	return s.createErr
 }
 
-func (s *fakeSource) Drop(context.Context, string) error {
-	return nil
+func (s *fakeSource) Drop(_ context.Context, database string) error {
+	s.dropped = append(s.dropped, database)
+	return s.dropErr
 }
 
 // fakeKind counts what the handler asks of it.
@@ -183,8 +266,29 @@ func (f *fatalRecorder) Fatalf(format string, args ...any) {
 	runtime.Goexit()
 }
 
+// cleanupErrors stands in for a test so that the errors its cleanups raise can be read once it ends.
+type cleanupErrors struct {
+	testing.TB
+	messages []string
+}
+
+func (c *cleanupErrors) Errorf(format string, args ...any) {
+	c.messages = append(c.messages, fmt.Sprintf(format, args...))
+}
+
+// endedTest stands in for a test whose context has already ended.
+type endedTest struct {
+	testing.TB
+}
+
+func (e endedTest) Context() context.Context {
+	ctx, cancel := context.WithCancel(context.Background())
+	cancel()
+	return ctx
+}
+
 // fatalMessage runs body against a recorder and returns the Fatalf message it raised, if any.
-func fatalMessage(t *testing.T, body func(tb testing.TB)) string {
+func fatalMessage(t testing.TB, body func(tb testing.TB)) string {
 	t.Helper()
 	recorder := &fatalRecorder{TB: t}
 	done := make(chan struct{})
