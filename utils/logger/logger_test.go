@@ -615,21 +615,25 @@ func TestSetupAndStartProcess(t *testing.T) {
 	testCases := []struct {
 		name            string
 		command         []string
+		wantLines       int
 		wantErr         string
 		wantErrContains string
 	}{
 		{
-			name:    "ready line on stdout",
-			command: []string{"sh", "-c", "echo 'Server started on port 50051'; exec sleep 30"},
+			name:      "ready line on stdout",
+			command:   []string{"sh", "-c", "echo 'Server started on port 50051'; exec sleep 30"},
+			wantLines: 1,
 		},
 		{
-			name:    "ready line on stderr",
-			command: []string{"sh", "-c", "echo 'INFO server started on port 50051' >&2; exec sleep 30"},
+			name:      "ready line on stderr",
+			command:   []string{"sh", "-c", "echo 'INFO server started on port 50051' >&2; exec sleep 30"},
+			wantLines: 1,
 		},
 		{
-			name:    "exit before ready names the status and the first stderr line",
-			command: []string{"sh", "-c", "echo 'loading catalog'; echo 'Error: catalog unreachable' >&2; sleep 1; exit 3"},
-			wantErr: "failed to start iceberg writer: iceberg-writer exited before ready: exit status 3: Error: catalog unreachable",
+			name:      "exit before ready names the status and the first stderr line",
+			command:   []string{"sh", "-c", "echo 'loading catalog'; echo 'Error: catalog unreachable' >&2; sleep 1; exit 3"},
+			wantLines: 2,
+			wantErr:   "failed to start iceberg writer: iceberg-writer exited before ready: exit status 3: Error: catalog unreachable",
 		},
 		{
 			name:    "clean exit before ready",
@@ -645,6 +649,7 @@ func TestSetupAndStartProcess(t *testing.T) {
 
 	for _, tc := range testCases {
 		t.Run(tc.name, func(t *testing.T) {
+			_, stdout := initLoggerForTest(t, true)
 			cmd := exec.Command(tc.command[0], tc.command[1:]...)
 			t.Cleanup(func() {
 				if cmd.Process != nil {
@@ -662,6 +667,8 @@ func TestSetupAndStartProcess(t *testing.T) {
 			default:
 				require.NoError(t, err)
 			}
+			// the readers log on after SetupAndStartProcess returns, and the next test replaces the logger
+			require.Eventually(t, func() bool { return strings.Count(stdout(), "\n") == tc.wantLines }, 5*time.Second, 10*time.Millisecond)
 		})
 	}
 }
