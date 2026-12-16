@@ -68,11 +68,10 @@ func (p *XMLParser) InferSchema(_ context.Context, reader io.Reader) (_ *types.S
 		return nil, fmt.Errorf("no records found in XML file")
 	}
 
-	// Resolve schema for each sample Record and update stream schema
-	for i, record := range sampleRecords {
-		if err := typeutils.Resolve(p.stream, record); err != nil {
-			return nil, fmt.Errorf("failed to resolve schema for record %d: %w", i, err)
-		}
+	// Resolve all sample records together so a field missing from some
+	// records is marked nullable
+	if err := typeutils.Resolve(p.stream, sampleRecords...); err != nil {
+		return nil, fmt.Errorf("failed to resolve schema: %w", err)
 	}
 
 	// empty-only leaves stay nil; string type so parquet dest is not Spark binary

@@ -61,11 +61,10 @@ func (p *JSONParser) InferSchema(_ context.Context, reader io.Reader) (_ *types.
 		return nil, fmt.Errorf("no records found in JSON file")
 	}
 
-	// Resolve schema one record at a time similar to MongoDB driver
-	for i, record := range sampleRecords {
-		if err := typeutils.Resolve(p.stream, record); err != nil {
-			return nil, fmt.Errorf("failed to resolve schema for record %d: %w", i, err)
-		}
+	// Resolve all sample records together so a field missing from some
+	// records is marked nullable
+	if err := typeutils.Resolve(p.stream, sampleRecords...); err != nil {
+		return nil, fmt.Errorf("failed to resolve schema: %w", err)
 	}
 
 	logger.Infof("Inferred schema from JSON file")

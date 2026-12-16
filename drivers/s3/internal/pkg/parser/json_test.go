@@ -232,3 +232,31 @@ func TestJSONParser_InferSchema_NullableFields(t *testing.T) {
 	require.NoError(t, err)
 	assert.Equal(t, types.String, nameType, "name should be String")
 }
+
+func TestJSONParser_InferSchema_MissingFieldIsNullable(t *testing.T) {
+	jsonlData := `{"id": 1, "name": "Alice"}
+{"id": 2}
+{"id": 3, "name": "Carol", "extra": true}`
+
+	config := JSONConfig{
+		LineDelimited: true,
+	}
+
+	stream := types.NewStream("test", "test", nil)
+	parser := NewJSONParser(config, stream)
+
+	result, err := parser.InferSchema(context.Background(), strings.NewReader(jsonlData))
+	require.NoError(t, err)
+
+	found, idProp := result.Schema.GetProperty("id")
+	require.True(t, found)
+	assert.False(t, idProp.Nullable(), "id is present in every record")
+
+	found, nameProp := result.Schema.GetProperty("name")
+	require.True(t, found)
+	assert.True(t, nameProp.Nullable(), "name is missing from one record")
+
+	found, extraProp := result.Schema.GetProperty("extra")
+	require.True(t, found)
+	assert.True(t, extraProp.Nullable(), "extra only appears in the last record")
+}
