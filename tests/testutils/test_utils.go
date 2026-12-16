@@ -57,9 +57,13 @@ import (
 // NULL row, "= null" does the opposite. TestParseFilterValue expects the zero time. No suite filters on null.
 //
 // KNOWN BUG: a filter on a Kafka JSON timestamp field gives different rows on Iceberg and Parquet: the Iceberg writer
-// filters the raw record (destination/iceberg/iceberg.go:411), where the value is still a string, and Compare falls
-// back to text (utils/typeutils/compare.go:104), so "=" keeps no row; Parquet reformats the record first
-// (destination/parquet/parquet.go:618) and keeps it. No suite filters on a Kafka timestamp.
+// filters the raw record (destination/iceberg/iceberg.go:422), where the value is still a string, and Compare falls
+// back to text (utils/typeutils/compare.go:104): "2026-03-22T14:30:00Z" against the filter time printed as
+// "2026-03-22 14:30:00 +0000 UTC". At the 11th character "T" sorts after the space, so a value on the same day as the
+// filter value always compares as greater: "=" keeps no row, and ">" or ">=" keeps every value of that day (">" a
+// 06:00 value against a 12:00 bound), while "<" and "<=" drop them. Parquet reformats the record first
+// (destination/parquet/parquet.go:630) and compares times. Real sync: "=" gave no row on Iceberg and 2 on Parquet,
+// ">" gave 3 on Iceberg and 2 on Parquet. No suite filters on a Kafka timestamp value on the same day as its bound.
 //
 // KNOWN BUG: a Kafka Avro map with one entry loses its key: ExtractAvroValue (utils/typeutils/avro.go:31) unwraps every
 // one-key map as if it were a union, so {"k":"v"} lands as "v", typed string. ExpectedKafkaAvroData expects "v".
@@ -144,6 +148,11 @@ import (
 // so the partition-folder check fails. Iceberg stores "" as a distinct partition value and is correct. Surfaces on
 // the Postgres normalization off update, which sets col_null_text to "": col_null_text is left out of that suite's
 // Parquet regex (kept in its Iceberg regex). The product fix is to fall back to the default when the segment is empty.
+//
+// KNOWN BUG: a filter with "!=" on a non-null value treats a NULL row differently in the full load and in CDC: the
+// full load puts the filter into SQL (pkg/jdbc/jdbc.go, SQLFilter), where NULL != 5 is unknown and the row is dropped,
+// while CDC and incremental use the in-memory filter (utils/typeutils/filter.go:116), where nil != 5 is true and the
+// row is kept. With "n != 5", a NULL row synced by the full load is missing and one synced by CDC is present.
 //
 // The unit tests found the bugs below. A unit test that meets one is marked; the others leave the case out.
 //
@@ -339,6 +348,12 @@ type TableSpec struct {
 	RowKey                           string
 	DestinationDataTypeSchema        map[string]string
 	UpdatedDestinationDataTypeSchema map[string]string
+	// ExpectSkipped says the sync must skip the table's stream: its filter is one the sync refuses before it reads
+	// anything (protocol/sync.go: a text filter that does not parse, more than 2 conditions, an empty column, a column
+	// missing from the schema or of type null, a value the column's type does not take). The sync still exits 0 and
+	// syncs the other tables. Every step then verifies that the table is not in the destination: no Iceberg table and
+	// no Parquet data file, instead of its rows. Such a table names no ExpectedRowsByOperation.
+	ExpectSkipped bool
 	// StreamSettings are this table's stream settings: what the catalog selects the table with, the
 	// cursor its incremental syncs read, and what the verify expects of it. An empty field means "none".
 	StreamSettings
@@ -723,6 +738,7 @@ type CatalogTable struct {
 	SyncMode       string   // ${sync_mode}
 	CursorField    string   // ${cursor_field}
 	FilterConfig   string   // ${filter_config}: the filter as a JSON object, in text
+	TextFilter     string   // ${filter}: the stream's text filter
 	Normalization  *bool    // ${normalization}; nil renders the template's default
 	UpdateType     string   // ${update_type}
 	AppendMode     *bool    // ${append_mode}; nil renders the template's default
@@ -759,7 +775,7 @@ var placeholder = regexp.MustCompile(`\$\{([A-Za-z_][A-Za-z0-9_]*)(:-([^}]*))?\}
 // reads as what it renders:
 //   - ${suite} and ${table} are the suite and the table key; ${SUITE} and ${TABLE} spell them in
 //     upper case, for the drivers whose identifiers are uppercase.
-//   - ${namespace}, ${partition_regex}, ${sync_mode}, ${cursor_field}, ${filter_config},
+//   - ${namespace}, ${partition_regex}, ${sync_mode}, ${cursor_field}, ${filter_config}, ${filter},
 //     ${normalization}, ${update_type}, ${append_mode}, ${dedup_keys} and ${primary_key} are a
 //     table's namespace and settings (see CatalogTable).
 //     A test that sets one gets its value; otherwise ${name:-default} renders the default written in
@@ -772,6 +788,7 @@ func (c *TestConfig) expandPlaceholders(raw []byte, table CatalogTable) ([]byte,
 		"sync_mode":       table.SyncMode,
 		"cursor_field":    table.CursorField,
 		"filter_config":   table.FilterConfig,
+		"filter":          table.TextFilter,
 		"normalization":   boolText(table.Normalization),
 		"update_type":     table.UpdateType,
 		"append_mode":     boolText(table.AppendMode),
@@ -905,7 +922,13 @@ type StreamSettings struct {
 	IcebergPartitionRegex string
 	ParquetPartitionRegex string
 	FilterConfig          string
-	ExcludedColumns       []string
+	// TextFilter is the stream's text filter (the selected stream's "filter" field), such as `age > 18 and
+	// status = "active"`. A sync uses it only when the stream has no FilterConfig or normalization is off
+	// (types.ConfiguredStream.GetFilter). It is pushed down to the source in the full load and is not applied in the
+	// destination, so the rows a CDC or incremental sync reads are not filtered. The catalog render writes it
+	// (${filter}, testutils.CatalogTable.TextFilter); UpdateSelectedStreams leaves the "filter" field as it is.
+	TextFilter      string
+	ExcludedColumns []string
 	// CursorField is the cursor_field an incremental sync of the stream sets, "primary:fallback"
 	// when it has a fallback. UpdateSelectedStreams does not write it: the incremental cases do.
 	CursorField string
@@ -943,9 +966,10 @@ type StreamSelection struct {
 }
 
 // UpdateSelectedStreams rewrites selected_streams so only the given streams stay selected, with
-// each stream's own normalization (on unless the stream turns it off), partition regex, filter config and
-// excluded columns applied. It must be one edit for all streams: it replaces the namespace's selection, so a second
-// call for another stream would drop the first. A stream missing from selected_streams is an error.
+// each stream's own normalization (on unless the stream turns it off), partition regex, filter config and excluded
+// columns applied; it leaves the stream's text filter ("filter") as the catalog render wrote it. It must be one edit for
+// all streams: it replaces the namespace's selection, so a second call for another stream would drop the first. A
+// stream missing from selected_streams is an error.
 func UpdateSelectedStreams(config *TestConfig, namespace string, selections []StreamSelection) error {
 	if len(selections) == 0 {
 		return nil

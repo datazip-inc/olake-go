@@ -764,11 +764,19 @@ func mssqlOverriddenRow(overrides map[string]mssqlOverride) (source map[string]s
 }
 
 // mssqlFilteredOverrides are the columns the row the filter drops overrides on row 1: its cursors, the col_decimal every
-// suite's base filter drops, and its excluded column. Every other column keeps row 1's value.
+// suite's base filter drops, its excluded column, and the columns the filter suite's tables filter on
+// (mssql_filter_test.go), each set below row 1's value or to another one so every filter table drops the row: integer
+// 0, bigint 0, real 0, bit false, varchar 'filtered_val' and a 2021 datetime2. Every other column keeps row 1's value.
 var mssqlFilteredOverrides = map[string]mssqlOverride{
 	"id_cursor":          {sql: "-1"},
 	"col_cursor_decimal": {sql: "-1"},
+	"col_int":            {sql: "0", expected: int32(0)},
+	"col_bigint":         {sql: "0", expected: int64(0)},
 	"col_decimal":        {sql: "239835.89", expected: testutils.Decimal("239835.89")},
+	"col_real":           {sql: "0", expected: float32(0)},
+	"col_bit":            {sql: "0", expected: false},
+	"col_varchar":        {sql: "'filtered_val'", expected: "filtered_val"},
+	"col_datetime2":      {sql: "'2021-06-15 10:00:00'", expected: arrow.Timestamp(time.Date(2021, 6, 15, 10, 0, 0, 0, time.UTC).UnixMicro())},
 	"excludedColumn":     {sql: "200"},
 }
 
