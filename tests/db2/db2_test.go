@@ -27,9 +27,10 @@ func db2TestConfig(t *testing.T, opts ...testutils.TestConfigOption) *testutils.
 // excluded column and filter. It builds a new value on every call, so a suite can change its own copy.
 func db2StreamSettings() testutils.StreamSettings {
 	return testutils.StreamSettings{
-		CursorField:     "COL_CURSOR:COL_TIMESTAMP",
-		PartitionRegex:  "/{id, identity}",
-		ExcludedColumns: []string{"EXCLUDEDCOLUMN"},
+		CursorField:           "COL_CURSOR:COL_TIMESTAMP",
+		IcebergPartitionRegex: "/{id, identity}",
+		ParquetPartitionRegex: "/{id,null_id,}",
+		ExcludedColumns:       []string{"EXCLUDEDCOLUMN"},
 		FilterConfig: `{
                     "logical_operator": "And",
                     "conditions": [
@@ -69,20 +70,22 @@ func TestDB2Discover(t *testing.T) {
 	db2BaseConfig(t).TestDiscover(t)
 }
 
-// db2SyncConfig adds to db2BaseConfig what the sync suites verify: the rows before and after the
-// update sync, and their destination types.
-func db2SyncConfig(t *testing.T, opts ...testutils.TestConfigOption) *integration.TestHandler {
+// db2SyncConfig adds to db2BaseConfig what the sync suites verify: the expected rows setRows sets, and the
+// destination types before and after the update sync.
+func db2SyncConfig(t *testing.T, setRows func(*testutils.TableSpec), opts ...testutils.TestConfigOption) *integration.TestHandler {
 	cfg := db2BaseConfig(t, opts...)
-	cfg.Tables[db2DefaultTableKey].ExpectedData = ExpectedDB2Data
+	setRows(cfg.Tables[db2DefaultTableKey])
 	cfg.Tables[db2DefaultTableKey].DestinationDataTypeSchema = DB2ToDestinationSchema
-	cfg.Tables[db2DefaultTableKey].ExpectedUpdatedData = ExpectedUpdatedDB2Data
 	cfg.Tables[db2DefaultTableKey].UpdatedDestinationDataTypeSchema = UpdatedDB2ToDestinationSchema
 	return cfg
 }
 
 func TestDB2Sync(t *testing.T) {
 	t.Parallel()
-	db2SyncConfig(t).TestSync(t)
+	cfg := db2SyncConfig(t, setDB2ExpectedRows)
+	cfg.TestSync(t, []integration.SyncRun{
+		{Mode: "incremental", SeedOp: "add", Iceberg: cfg.IncrementalSteps(), Parquet: cfg.IncrementalSteps()},
+	})
 }
 
 // TestDB2DecimalSync partitions and filters on a DECIMAL(18,4) column. The filter cases use the decimal
@@ -92,17 +95,21 @@ func TestDB2DecimalSync(t *testing.T) {
 	testCases := []struct {
 		name      string
 		configure func(cfg *integration.TestHandler)
+		setRows   func(*testutils.TableSpec)
 	}{
 		{
-			name: "partition",
+			name:    "partition",
+			setRows: setDB2ExpectedRows,
 			configure: func(cfg *integration.TestHandler) {
-				cfg.Tables[db2DefaultTableKey].PartitionRegex = "/{col_decimal, identity}"
+				cfg.Tables[db2DefaultTableKey].IcebergPartitionRegex = "/{col_decimal, identity}"
+				cfg.Tables[db2DefaultTableKey].ParquetPartitionRegex = "/{col_decimal,null_col_decimal,}"
 			},
 		},
 		{
 			// keeps only the filtered rows and the updated row the update phase asserts; each bound sits a
 			// ten-thousandth from a kept value
-			name: "filter_inclusive",
+			name:    "filter_inclusive",
+			setRows: setDB2FilteredExpectedRows,
 			configure: func(cfg *integration.TestHandler) {
 				cfg.Tables[db2DefaultTableKey].CursorField = "COL_CURSOR_DECIMAL:COL_TIMESTAMP"
 				cfg.Tables[db2DefaultTableKey].FilterConfig = `{
@@ -120,13 +127,13 @@ func TestDB2DecimalSync(t *testing.T) {
                         }
                     ]
                 }`
-				cfg.Tables[db2DefaultTableKey].ExpectedData = ExpectedFilteredDB2Data
 			},
 		},
 		{
 			// drops the filtered rows; the 18 digit updated row drops out too if its filter value rounds
 			// through a double
-			name: "filter_exclusive",
+			name:    "filter_exclusive",
+			setRows: setDB2ExpectedRows,
 			configure: func(cfg *integration.TestHandler) {
 				cfg.Tables[db2DefaultTableKey].CursorField = "COL_CURSOR_DECIMAL:COL_TIMESTAMP"
 				cfg.Tables[db2DefaultTableKey].FilterConfig = `{
@@ -150,9 +157,11 @@ func TestDB2DecimalSync(t *testing.T) {
 	for _, tc := range testCases {
 		t.Run(tc.name, func(t *testing.T) {
 			t.Parallel()
-			cfg := db2SyncConfig(t)
+			cfg := db2SyncConfig(t, tc.setRows)
 			tc.configure(cfg)
-			cfg.TestCommonSync(t)
+			cfg.TestCommonSync(t, []integration.SyncRun{
+				{Mode: "incremental", SeedOp: "add", Iceberg: cfg.IncrementalSteps(), Parquet: cfg.IncrementalSteps()},
+			})
 			if !testutils.KeepTestData() {
 				cfg.ExecuteQuery(t.Context(), t, cfg.TestConfig, "drop")
 			}
@@ -163,9 +172,11 @@ func TestDB2DecimalSync(t *testing.T) {
 func TestDB22PC(t *testing.T) {
 	t.Parallel()
 	cfg := db2BaseConfig(t)
-	cfg.Tables[db2DefaultTableKey].ExpectedData = ExpectedDB2Data
+	setDB22PCExpectedRows(cfg.Tables[db2DefaultTableKey])
 	cfg.Tables[db2DefaultTableKey].DestinationDataTypeSchema = DB2ToDestinationSchema
-	cfg.Test2PCIntegration(t)
+	cfg.Test2PCIntegration(t, []integration.SyncRun{
+		{Mode: "incremental", SeedOp: "add", Iceberg: cfg.TwoPCIncrementalSteps(), KeepIcebergTables: true},
+	})
 }
 
 // TestDB2Compatibility pins the backward-compatibility contract: the same scenarios run on a released

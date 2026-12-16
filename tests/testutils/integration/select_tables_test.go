@@ -9,7 +9,7 @@ import (
 	"github.com/datazip-inc/olake/tests/testutils"
 )
 
-// selectTablesWith must apply each table's regex and excluded column, and keep only the tables it
+// SelectTablesWith must apply each table's regex and excluded column, and keep only the tables it
 // was given.
 func TestSelectTablesKeepsOnlyGivenTables(t *testing.T) {
 	doc := map[string]interface{}{
@@ -30,14 +30,14 @@ func TestSelectTablesKeepsOnlyGivenTables(t *testing.T) {
 		t.Fatal(err)
 	}
 	cfg := &testutils.TestConfig{Driver: "postgres", Suite: "s", Namespace: "ns", StreamsV1: true, TestWorkingDir: dir}
-	settings := testutils.StreamSettings{PartitionRegex: "/{id,identity}", ExcludedColumns: []string{"x"}}
+	settings := testutils.StreamSettings{IcebergPartitionRegex: "/{id,identity}", ParquetPartitionRegex: "/{id,null_id,}", ExcludedColumns: []string{"x"}}
 	cfg.Tables = map[string]*testutils.TableSpec{
-		"":       {ExpectedData: rowOf("a"), StreamSettings: settings},
-		"events": {ExpectedData: rowOf("b"), StreamSettings: settings},
+		"":       {ExpectedRowsByOperation: map[testutils.Operation]testutils.ExpectedRows{"add": rowOf("a")}, StreamSettings: settings},
+		"events": {ExpectedRowsByOperation: map[testutils.Operation]testutils.ExpectedRows{"add": rowOf("b")}, StreamSettings: settings},
 	}
 	th := &TestHandler{TestConfig: cfg}
 
-	if err := th.selectTablesWith(th.tables(), false); err != nil {
+	if err := th.SelectTablesWith(th.TableSpecs(), false, "iceberg"); err != nil {
 		t.Fatal(err)
 	}
 	read, err := cfg.Catalog().Read()
@@ -88,13 +88,13 @@ func TestSelectTablesUsesPerTableSettings(t *testing.T) {
 	}
 	cfg := &testutils.TestConfig{Driver: "postgres", Suite: "s", Namespace: "ns", StreamsV1: true, TestWorkingDir: dir}
 	cfg.Tables = map[string]*testutils.TableSpec{
-		"": {ExpectedData: rowOf("a"),
-			StreamSettings: testutils.StreamSettings{PartitionRegex: "/{id,identity}", ExcludedColumns: []string{"x"}}},
-		"events": {ExpectedData: rowOf("b"),
-			StreamSettings: testutils.StreamSettings{PartitionRegex: "/{event_id,bucket[4]}", ExcludedColumns: []string{"y"}}},
+		"": {ExpectedRowsByOperation: map[testutils.Operation]testutils.ExpectedRows{"add": rowOf("a")},
+			StreamSettings: testutils.StreamSettings{IcebergPartitionRegex: "/{id,identity}", ExcludedColumns: []string{"x"}}},
+		"events": {ExpectedRowsByOperation: map[testutils.Operation]testutils.ExpectedRows{"add": rowOf("b")},
+			StreamSettings: testutils.StreamSettings{IcebergPartitionRegex: "/{event_id,bucket[4]}", ExcludedColumns: []string{"y"}}},
 	}
 	th := &TestHandler{TestConfig: cfg}
-	if err := th.selectTablesWith(th.tables(), false); err != nil {
+	if err := th.SelectTablesWith(th.TableSpecs(), false, "iceberg"); err != nil {
 		t.Fatal(err)
 	}
 	read, err := cfg.Catalog().Read()
@@ -115,5 +115,54 @@ func TestSelectTablesUsesPerTableSettings(t *testing.T) {
 	eventsCols := byName["test_table_olake_events_s"]["selected_columns"].(map[string]interface{})["columns"].([]interface{})
 	if len(eventsCols) != 1 || eventsCols[0] != "event_id" {
 		t.Errorf("the events table drops its own excluded column y, got %v", eventsCols)
+	}
+}
+
+// A table's normalization setting reaches both places the catalog takes it from: the rendered template value and the
+// selected stream entry. A table that sets nothing stays on.
+func TestTableNormalizationReachesTheCatalog(t *testing.T) {
+	normalizationOff := false
+	doc := map[string]interface{}{
+		"streams": []interface{}{
+			map[string]interface{}{"stream": map[string]interface{}{"name": "test_table_olake_s", "namespace": "ns"}},
+			map[string]interface{}{"stream": map[string]interface{}{"name": "test_table_olake_raw_s", "namespace": "ns"}},
+		},
+		"selected_streams": map[string]interface{}{"ns": []interface{}{
+			map[string]interface{}{"stream_name": "test_table_olake_s"},
+			map[string]interface{}{"stream_name": "test_table_olake_raw_s"},
+		}},
+	}
+	dir := t.TempDir()
+	raw, _ := json.Marshal(doc)
+	if err := os.WriteFile(filepath.Join(dir, "streams.json"), raw, 0o600); err != nil {
+		t.Fatal(err)
+	}
+	cfg := &testutils.TestConfig{Driver: "postgres", Suite: "s", Namespace: "ns", StreamsV1: true, TestWorkingDir: dir}
+	cfg.Tables = map[string]*testutils.TableSpec{
+		"":    {ExpectedRowsByOperation: map[testutils.Operation]testutils.ExpectedRows{"add": rowOf("a")}},
+		"raw": {ExpectedRowsByOperation: map[testutils.Operation]testutils.ExpectedRows{"add": rowOf("b")}, StreamSettings: testutils.StreamSettings{Normalization: &normalizationOff}},
+	}
+	th := &TestHandler{TestConfig: cfg}
+
+	for _, table := range th.catalogTablesWithSettings("iceberg") {
+		want := table.Key != "raw"
+		if table.Normalization == nil || *table.Normalization != want {
+			t.Errorf("rendered table %q: normalization = %v, want %v", table.Key, table.Normalization, want)
+		}
+	}
+
+	if err := th.SelectTablesWith(th.TableSpecs(), false, "iceberg"); err != nil {
+		t.Fatal(err)
+	}
+	read, err := cfg.Catalog().Read()
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, raw := range read["selected_streams"].(map[string]interface{})["ns"].([]interface{}) {
+		entry := raw.(map[string]interface{})
+		want := entry["stream_name"] != "test_table_olake_raw_s"
+		if entry["normalization"] != want {
+			t.Errorf("selected stream %v: normalization = %v, want %v", entry["stream_name"], entry["normalization"], want)
+		}
 	}
 }

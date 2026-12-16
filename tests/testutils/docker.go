@@ -164,6 +164,8 @@ func DockerRunArgs(cfg *TestConfig, extraFlags []string, olakeArgs []string) []s
 		"-v", fmt.Sprintf("%s:%s", cfg.TestWorkingDir, containerTestDataDir),
 		"-e", "TELEMETRY_DISABLED=true",
 		"-e", "OLAKE_TIMING=1",
+		// a failing sync waits 1 s before its first retry, not the default 60 s (constants.RetryWaitTestEnv)
+		"-e", "OLAKE_TEST_RETRY_WAIT_SECONDS=1",
 		"-e", fmt.Sprintf("OLAKE_INDEX_DB_DIR=%s", containerTableIndexDir),
 	}
 	for _, env := range cfg.ContainerEnv {

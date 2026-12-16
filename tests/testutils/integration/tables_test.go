@@ -10,7 +10,8 @@ import (
 	"github.com/datazip-inc/olake/tests/testutils"
 )
 
-func rowOf(v string) map[string]interface{} { return map[string]interface{}{"v": v} }
+// rowOf is the expected rows of a one-row table whose row 1 holds v.
+func rowOf(v string) testutils.ExpectedRows { return testutils.ExpectedRows{1: {"v": v}} }
 
 // catalogWithStream writes a streams v1 catalog holding one stream and returns a config reading it.
 func catalogWithStream(t *testing.T, stream string) *testutils.TestConfig {
@@ -34,9 +35,9 @@ func TestValidateTables(t *testing.T) {
 		wantErr string
 	}{
 		{"no table", nil, "at least one table"},
-		{"bad key", map[string]*testutils.TableSpec{"Events-1": {ExpectedData: rowOf("a")}}, "lowercase letters"},
-		{"empty key", map[string]*testutils.TableSpec{"postgres": {ExpectedData: rowOf("a")}, "": {ExpectedData: rowOf("b")}}, "lowercase letters"},
-		{"one table", map[string]*testutils.TableSpec{"postgres": {ExpectedData: rowOf("a")}}, ""},
+		{"bad key", map[string]*testutils.TableSpec{"Events-1": {ExpectedRowsByOperation: map[testutils.Operation]testutils.ExpectedRows{"add": rowOf("a")}}}, "lowercase letters"},
+		{"empty key", map[string]*testutils.TableSpec{"postgres": {ExpectedRowsByOperation: map[testutils.Operation]testutils.ExpectedRows{"add": rowOf("a")}}, "": {ExpectedRowsByOperation: map[testutils.Operation]testutils.ExpectedRows{"add": rowOf("b")}}}, "lowercase letters"},
+		{"one table", map[string]*testutils.TableSpec{"postgres": {ExpectedRowsByOperation: map[testutils.Operation]testutils.ExpectedRows{"add": rowOf("a")}}}, ""},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			cfg.Tables = tc.tables
@@ -58,13 +59,13 @@ func TestValidateTables(t *testing.T) {
 // Every table needs its stream in the catalog, whatever its key.
 func TestValidateTablesNeedsEveryStream(t *testing.T) {
 	cfg := catalogWithStream(t, "test_table_olake_postgres_s")
-	cfg.Tables = map[string]*testutils.TableSpec{"postgres": {ExpectedData: rowOf("a")}, "events": {ExpectedData: rowOf("b")}}
+	cfg.Tables = map[string]*testutils.TableSpec{"postgres": {ExpectedRowsByOperation: map[testutils.Operation]testutils.ExpectedRows{"add": rowOf("a")}}, "events": {ExpectedRowsByOperation: map[testutils.Operation]testutils.ExpectedRows{"add": rowOf("b")}}}
 	err := (&TestHandler{TestConfig: cfg}).validateTables()
 	if err == nil || !strings.Contains(err.Error(), `table "events" needs a stream`) {
 		t.Fatalf("error = %v, want one naming the table without a stream", err)
 	}
 
-	cfg.Tables = map[string]*testutils.TableSpec{"postgres": {ExpectedData: rowOf("a")}}
+	cfg.Tables = map[string]*testutils.TableSpec{"postgres": {ExpectedRowsByOperation: map[testutils.Operation]testutils.ExpectedRows{"add": rowOf("a")}}}
 	if err := (&TestHandler{TestConfig: cfg}).validateTables(); err != nil {
 		t.Fatalf("unexpected error: %v", err)
 	}
@@ -80,9 +81,9 @@ func TestRenderCatalogRendersEveryTable(t *testing.T) {
 		t.Fatal(err)
 	}
 	cfg := &testutils.TestConfig{Driver: "postgres", Suite: "s", Namespace: "ns", StreamsV1: true, TestWorkingDir: dir}
-	cfg.Tables = map[string]*testutils.TableSpec{"postgres": {ExpectedData: rowOf("a")}, "events": {ExpectedData: rowOf("b")}}
+	cfg.Tables = map[string]*testutils.TableSpec{"postgres": {ExpectedRowsByOperation: map[testutils.Operation]testutils.ExpectedRows{"add": rowOf("a")}}, "events": {ExpectedRowsByOperation: map[testutils.Operation]testutils.ExpectedRows{"add": rowOf("b")}}}
 	th := &TestHandler{TestConfig: cfg}
-	catalog, err := th.RenderCatalog("", th.catalogTables(false))
+	catalog, err := th.RenderCatalog("", th.catalogTablesWithDefaultSettings())
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -108,7 +109,8 @@ func TestRenderCatalogRendersEveryTable(t *testing.T) {
 	}
 }
 
-// A reset renders each table's ${partition_regex} from its settings; the plain render, which discover compares against, leaves it empty.
+// A reset renders each table's ${partition_regex} from its settings for the destination it syncs to; the plain render, which
+// discover compares against, leaves it empty.
 func TestRenderCatalogFillsPartitionRegex(t *testing.T) {
 	dir := t.TempDir()
 	tmpl := `{"selected_streams":{"ns":[{"partition_regex":"${partition_regex}","stream_name":"test_table_olake_${table}_${suite}"}]},"streams":[{"stream":{"name":"test_table_olake_${table}_${suite}","namespace":"ns"}}]}`
@@ -117,8 +119,8 @@ func TestRenderCatalogFillsPartitionRegex(t *testing.T) {
 	}
 	cfg := &testutils.TestConfig{Driver: "postgres", Suite: "s", Namespace: "ns", StreamsV1: true, TestWorkingDir: dir}
 	cfg.Tables = map[string]*testutils.TableSpec{
-		"postgres": {ExpectedData: rowOf("a"), StreamSettings: testutils.StreamSettings{PartitionRegex: `/{a,identity}`}},
-		"events":   {StreamSettings: testutils.StreamSettings{PartitionRegex: `/{b "q",identity}`}},
+		"postgres": {ExpectedRowsByOperation: map[testutils.Operation]testutils.ExpectedRows{"add": rowOf("a")}, StreamSettings: testutils.StreamSettings{IcebergPartitionRegex: `/{a,identity}`, ParquetPartitionRegex: `/{a,null_a,}`}},
+		"events":   {StreamSettings: testutils.StreamSettings{IcebergPartitionRegex: `/{b "q",identity}`}},
 	}
 	th := &TestHandler{TestConfig: cfg}
 	regexOf := func(catalog testutils.CatalogFiles, table string) interface{} {
@@ -128,7 +130,7 @@ func TestRenderCatalogFillsPartitionRegex(t *testing.T) {
 		}
 		return testutils.SelectedStreamEntry(doc, "ns", "test_table_olake_"+table+"_s")["partition_regex"]
 	}
-	catalog, err := cfg.RenderCatalog("", th.catalogTables(true))
+	catalog, err := cfg.RenderCatalog("", th.catalogTablesWithSettings("iceberg"))
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -138,7 +140,18 @@ func TestRenderCatalogFillsPartitionRegex(t *testing.T) {
 	if got := regexOf(catalog, "events"); got != `/{b "q",identity}` {
 		t.Fatalf("events partition_regex = %v, want its own", got)
 	}
-	plain, err := th.RenderCatalog("plain_", th.catalogTables(false))
+	// a Parquet render writes each table's Parquet regex, and none for a table that names only an Iceberg one
+	parquet, err := th.RenderCatalog("parquet_", th.catalogTablesWithSettings("parquet"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if got := regexOf(parquet, "postgres"); got != `/{a,null_a,}` {
+		t.Fatalf("postgres parquet partition_regex = %v, want its parquet regex", got)
+	}
+	if got := regexOf(parquet, "events"); got != "" {
+		t.Fatalf("events parquet partition_regex = %v, want none", got)
+	}
+	plain, err := th.RenderCatalog("plain_", th.catalogTablesWithDefaultSettings())
 	if err != nil {
 		t.Fatal(err)
 	}

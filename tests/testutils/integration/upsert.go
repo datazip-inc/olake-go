@@ -10,50 +10,6 @@ import (
 	"github.com/datazip-inc/olake/tests/testutils"
 )
 
-type Upsert struct {
-	Name      string
-	Operation string
-	UseState  bool
-	OpSymbol  string
-	Expected  map[string]map[string]interface{} // table key to that table's expected row
-}
-
-// RunUpsertIceberg seeds a Kafka upsert stream's topic with seedOp and runs steps as Arrow Iceberg sync+verify rounds.
-func (th *TestHandler) RunUpsertIceberg(t *testing.T, seedOp string, steps []Upsert) {
-	ctx := t.Context()
-
-	if err := th.IsolateDestinationDB(); err != nil {
-		t.Fatalf("failed to isolate the destination database in the catalog: %s", err)
-	}
-	if err := setStreamsUpsert(th.TestConfig, th.Namespace, th.TableNames(), th.DedupKeys); err != nil {
-		t.Fatalf("failed to set stream upsert: %s", err)
-	}
-	if err := th.selectTablesWith(th.tables(), false); err != nil {
-		t.Fatalf("failed to update the catalog: %s", err)
-	}
-
-	if err := th.IcebergWriter(ctx, t, true, func(ctx context.Context, t *testing.T) error {
-		testutils.DropIcebergTables(t, th.TableNames(), th.DestinationDB)
-		th.ExecuteQuery(ctx, t, th.TestConfig, "drop")
-		th.ExecuteQuery(ctx, t, th.TestConfig, "create")
-		th.ExecuteQuery(ctx, t, th.TestConfig, seedOp)
-		if err := os.RemoveAll(th.tableIndexHostDir()); err != nil {
-			return fmt.Errorf("failed to clear table index: %w", err)
-		}
-
-		scenario := th.newScenario()
-		for _, tc := range steps {
-			if err := th.runSyncAndVerify(ctx, t, scenario, tc.UseState, "iceberg", tc.Operation, tc.OpSymbol, tc.Expected, true); err != nil {
-				return fmt.Errorf("%s: %w", tc.Name, err)
-			}
-		}
-		testutils.DropIcebergTables(t, th.TableNames(), th.DestinationDB)
-		return nil
-	}); err != nil {
-		t.Fatalf("upsert iceberg: %v", err)
-	}
-}
-
 // RunUpsertIcebergExpectFail seeds the topic with seedOp and asserts the first Arrow Iceberg sync fails with wantErr.
 func (th *TestHandler) RunUpsertIcebergExpectFail(t *testing.T, seedOp, wantErr string) {
 	ctx := t.Context()
@@ -64,7 +20,7 @@ func (th *TestHandler) RunUpsertIcebergExpectFail(t *testing.T, seedOp, wantErr 
 	if err := setStreamsUpsert(th.TestConfig, th.Namespace, th.TableNames(), th.DedupKeys); err != nil {
 		t.Fatalf("failed to set stream upsert: %s", err)
 	}
-	if err := th.selectTablesWith(th.tables(), false); err != nil {
+	if err := th.SelectTablesWith(th.TableSpecs(), false, "iceberg"); err != nil {
 		t.Fatalf("failed to update the catalog: %s", err)
 	}
 
@@ -76,7 +32,7 @@ func (th *TestHandler) RunUpsertIcebergExpectFail(t *testing.T, seedOp, wantErr 
 		if err := os.RemoveAll(th.tableIndexHostDir()); err != nil {
 			return fmt.Errorf("failed to clear table index: %w", err)
 		}
-		return th.runSyncAndVerify(ctx, t, th.newScenario(), false, "iceberg", "", "c", th.ExpectedData(), true)
+		return th.runSyncAndVerify(ctx, t, th.newScenario(), false, "iceberg", "", "c", th.ExpectedRowsForOperation(seedOp), true)
 	}); err == nil {
 		t.Fatalf("sync must fail (%s)", wantErr)
 	} else if !strings.Contains(err.Error(), wantErr) {

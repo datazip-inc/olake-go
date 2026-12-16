@@ -21,7 +21,7 @@ func s3TestConfig(t *testing.T, variant S3TestVariant, opts ...testutils.TestCon
 	config, err := testutils.NewTestConfig(t, constants.S3, "s3", nil,
 		append([]testutils.TestConfigOption{testutils.WithDataFormat(variant.DataFormat)}, opts...)...)
 	require.NoError(t, err, "failed to build the test config")
-	config.SetExecuteQuery(ExecuteQueryFactory(variant, nil))
+	config.SetExecuteQuery(ExecuteQueryFactory(variant))
 	return config
 }
 
@@ -29,10 +29,11 @@ func s3TestConfig(t *testing.T, variant S3TestVariant, opts ...testutils.TestCon
 // partition regex, excluded column and the variant's filter. It builds a new value on every call.
 func s3StreamSettings(variant S3TestVariant) testutils.StreamSettings {
 	return testutils.StreamSettings{
-		CursorField:     S3CursorField,
-		PartitionRegex:  S3PartitionRegex,
-		ExcludedColumns: []string{excludedColumn},
-		FilterConfig:    variant.FilterConfig,
+		CursorField:           S3CursorField,
+		IcebergPartitionRegex: S3IcebergPartitionRegex,
+		ParquetPartitionRegex: S3ParquetPartitionRegex,
+		ExcludedColumns:       []string{excludedColumn},
+		FilterConfig:          variant.FilterConfig,
 	}
 }
 
@@ -51,8 +52,6 @@ func s3BaseConfig(t *testing.T, variant S3TestVariant, opts ...testutils.TestCon
 	config := s3TestConfig(t, variant, opts...)
 	cfg := integration.NewHandler(t, config, s3Tables(variant))
 	cfg.TypeMapping = S3TypeMapping
-	// The factory refreshes this handler's writer expectations, so it is rebuilt once the handler exists.
-	config.SetExecuteQuery(ExecuteQueryFactory(variant, cfg))
 	return cfg
 }
 
@@ -68,8 +67,7 @@ func TestS3Discover(t *testing.T) {
 // update sync, and their destination types.
 func s3SyncConfig(t *testing.T, variant S3TestVariant, opts ...testutils.TestConfigOption) *integration.TestHandler {
 	cfg := s3BaseConfig(t, variant, opts...)
-	cfg.Tables[s3DefaultTableKey].ExpectedData = variant.ExpectedRowData(seedValues)
-	cfg.Tables[s3DefaultTableKey].ExpectedUpdatedData = variant.ExpectedRowData(updatedValues)
+	variant.setExpectedRows(cfg.Tables[s3DefaultTableKey])
 	cfg.Tables[s3DefaultTableKey].DestinationDataTypeSchema = variant.DestinationSchema
 	// The "evolve-schema" operation ships a file carrying a column discover has not
 	// seen (see S3TestVariant.BuildEvolvedFile), so the update sync must land it in
@@ -83,7 +81,10 @@ func TestS3Sync(t *testing.T) {
 	for _, variant := range S3TestVariants {
 		t.Run(variant.Name, func(t *testing.T) {
 			t.Parallel()
-			s3SyncConfig(t, variant).TestSync(t)
+			cfg := s3SyncConfig(t, variant)
+			cfg.TestSync(t, []integration.SyncRun{
+				{Mode: "incremental", SeedOp: "add", Iceberg: cfg.IncrementalSteps(), Parquet: cfg.IncrementalSteps()},
+			})
 		})
 	}
 }
@@ -99,7 +100,8 @@ func TestS3DecimalSync(t *testing.T) {
 		{
 			name: "partition",
 			configure: func(cfg *integration.TestHandler) {
-				cfg.Tables[s3DefaultTableKey].PartitionRegex = "/{dec64_col, identity}"
+				cfg.Tables[s3DefaultTableKey].IcebergPartitionRegex = "/{dec64_col, identity}"
+				cfg.Tables[s3DefaultTableKey].ParquetPartitionRegex = "/{dec64_col,null_dec64_col,}"
 			},
 		},
 		{
@@ -154,7 +156,9 @@ func TestS3DecimalSync(t *testing.T) {
 				t.Parallel()
 				cfg := s3SyncConfig(t, variant)
 				tc.configure(cfg)
-				cfg.TestCommonSync(t)
+				cfg.TestCommonSync(t, []integration.SyncRun{
+					{Mode: "incremental", SeedOp: "add", Iceberg: cfg.IncrementalSteps(), Parquet: cfg.IncrementalSteps()},
+				})
 				if !testutils.KeepTestData() {
 					cfg.ExecuteQuery(t.Context(), t, cfg.TestConfig, "drop")
 				}

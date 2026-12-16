@@ -63,7 +63,7 @@ func selectedByName(t *testing.T, cfg *TestConfig, namespace string) map[string]
 func TestUpdateSelectedStreamsKeepsEveryRequestedStreamWithItsOwnSettings(t *testing.T) {
 	cfg := twoStreamCatalog(t, "ns")
 	err := UpdateSelectedStreams(cfg, "ns", []StreamSelection{
-		{Name: "t_a", StreamSettings: StreamSettings{PartitionRegex: "/{id,identity}", ExcludedColumns: []string{"skip_a"}}},
+		{Name: "t_a", PartitionRegex: "/{id,identity}", StreamSettings: StreamSettings{ExcludedColumns: []string{"skip_a"}}},
 		{Name: "t_b", StreamSettings: StreamSettings{FilterConfig: `{"logical_operator":"And","conditions":[]}`}},
 	})
 	if err != nil {
@@ -88,6 +88,38 @@ func TestUpdateSelectedStreamsKeepsEveryRequestedStreamWithItsOwnSettings(t *tes
 	}
 	if filter, _ := got["t_b"]["filter_config"].(map[string]interface{}); filter["logical_operator"] != "And" {
 		t.Fatalf("filter is per stream: %v", got["t_b"]["filter_config"])
+	}
+}
+
+// A stream is selected with normalization on unless its own settings turn it off; the other streams keep theirs.
+func TestUpdateSelectedStreamsWritesEachStreamsNormalization(t *testing.T) {
+	on, off := true, false
+	for _, tc := range []struct {
+		name    string
+		setting *bool
+		want    bool
+	}{
+		{"not set is on", nil, true},
+		{"set on", &on, true},
+		{"set off", &off, false},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			cfg := twoStreamCatalog(t, "ns")
+			err := UpdateSelectedStreams(cfg, "ns", []StreamSelection{
+				{Name: "t_a", StreamSettings: StreamSettings{Normalization: tc.setting}},
+				{Name: "t_b"},
+			})
+			if err != nil {
+				t.Fatal(err)
+			}
+			got := selectedByName(t, cfg, "ns")
+			if got["t_a"]["normalization"] != tc.want {
+				t.Errorf("t_a normalization = %v, want %v", got["t_a"]["normalization"], tc.want)
+			}
+			if got["t_b"]["normalization"] != true {
+				t.Errorf("t_b sets nothing, so its normalization must stay on, got %v", got["t_b"]["normalization"])
+			}
+		})
 	}
 }
 
@@ -278,4 +310,27 @@ func TestRenderCatalogWrapsSelectedStreams(t *testing.T) {
 	if got := SelectedStreamEntry(doc, "ns", "t_b_s"); !reflect.DeepEqual(got, want) {
 		t.Fatalf("set entry = %v, want %v", got, want)
 	}
+}
+
+// A stream names one partition regex per destination, and each destination reads its own.
+func TestDestinationPartitionRegexPicksTheDestinationsRegex(t *testing.T) {
+	settings := StreamSettings{IcebergPartitionRegex: "/{id,identity}/{ts,day}", ParquetPartitionRegex: "/{ts,,DD}"}
+	if got := settings.DestinationPartitionRegex("iceberg"); got != "/{id,identity}/{ts,day}" {
+		t.Fatalf("iceberg regex = %q", got)
+	}
+	if got := settings.DestinationPartitionRegex("parquet"); got != "/{ts,,DD}" {
+		t.Fatalf("parquet regex = %q", got)
+	}
+	if got := settings.PartitionColumns("iceberg"); len(got) != 2 || got[0] != "id" || got[1] != "ts" {
+		t.Fatalf("iceberg partition columns = %v", got)
+	}
+	if got := settings.PartitionColumns("parquet"); len(got) != 1 || got[0] != "ts" {
+		t.Fatalf("parquet partition columns = %v", got)
+	}
+	defer func() {
+		if recover() == nil {
+			t.Fatal("an unknown destination type must panic")
+		}
+	}()
+	settings.DestinationPartitionRegex("delta")
 }

@@ -32,9 +32,10 @@ func postgresTestConfig(t *testing.T, opts ...testutils.TestConfigOption) *testu
 // excluded column and filter. It builds a new value on every call, so a suite can change its own copy.
 func postgresStreamSettings() testutils.StreamSettings {
 	return testutils.StreamSettings{
-		CursorField:     "col_cursor:col_int",
-		PartitionRegex:  "/{col_bigserial,identity}",
-		ExcludedColumns: []string{"excludedcolumn"},
+		CursorField:           "col_cursor:col_int",
+		IcebergPartitionRegex: "/{col_bigserial,identity}",
+		ParquetPartitionRegex: "/{col_bigserial,null_col_bigserial,}",
+		ExcludedColumns:       []string{"excludedcolumn"},
 		FilterConfig: `{
                     "logical_operator": "And",
                     "conditions": [
@@ -89,22 +90,19 @@ func TestPostgresDiscover(t *testing.T) {
 func TestPostgresUnchangedToastRecovery(t *testing.T) {
 	t.Parallel()
 	cfg := postgresBaseConfig(t)
-	cfg.Tables[postgresDefaultTableKey].ExpectedData = ExpectedPostgresData
+	setPostgresExpectedRows(cfg.Tables[postgresDefaultTableKey])
 	cfg.Tables[postgresDefaultTableKey].DestinationDataTypeSchema = PostgresToDestinationSchema
 	cfg.Tables[postgresDefaultTableKey].UpdatedDestinationDataTypeSchema = UpdatedPostgresToDestinationSchema
 	createReplicationSlot(t, cfg.TestConfig)
 	cfg.TestUnchangedToastRecovery(t)
 }
 
-// postgresSyncConfig adds to postgresBaseConfig what the sync suites verify (the rows before and after
-// the update sync, and their destination types), and
-// the replication slot the suite's source config points at.
-func postgresSyncConfig(t *testing.T, opts ...testutils.TestConfigOption) *integration.TestHandler {
+// postgresSyncConfig adds to postgresBaseConfig what the sync suites verify: the expected rows setRows sets, and the
+// destination types before and after the update sync, and the replication slot the suite's source config points at.
+func postgresSyncConfig(t *testing.T, setRows func(*testutils.TableSpec), opts ...testutils.TestConfigOption) *integration.TestHandler {
 	cfg := postgresBaseConfig(t, opts...)
-	cfg.Tables[postgresDefaultTableKey].ExpectedData = ExpectedPostgresData
+	setRows(cfg.Tables[postgresDefaultTableKey])
 	cfg.Tables[postgresDefaultTableKey].DestinationDataTypeSchema = PostgresToDestinationSchema
-	cfg.Tables[postgresDefaultTableKey].ExpectedUpdatedData = ExpectedUpdatedData
-	cfg.Tables[postgresDefaultTableKey].ExpectedCDCUpdatedData = ExpectedCDCUpdatedData
 	cfg.Tables[postgresDefaultTableKey].UpdatedDestinationDataTypeSchema = UpdatedPostgresToDestinationSchema
 	createReplicationSlot(t, cfg.TestConfig)
 	return cfg
@@ -112,7 +110,11 @@ func postgresSyncConfig(t *testing.T, opts ...testutils.TestConfigOption) *integ
 
 func TestPostgresSync(t *testing.T) {
 	t.Parallel()
-	postgresSyncConfig(t).TestSync(t)
+	cfg := postgresSyncConfig(t, setPostgresExpectedRows)
+	cfg.TestSync(t, []integration.SyncRun{
+		{Mode: "cdc", SeedOp: "add", Iceberg: cfg.CDCSteps(), Parquet: cfg.CDCSteps()},
+		{Mode: "incremental", SeedOp: "add", Iceberg: cfg.IncrementalSteps(), Parquet: cfg.IncrementalSteps()},
+	})
 }
 
 // TestPostgresDecimalSync partitions and filters on a NUMERIC(18,4) column that evolve-schema widens to NUMERIC(20,4).
@@ -122,17 +124,21 @@ func TestPostgresDecimalSync(t *testing.T) {
 	testCases := []struct {
 		name      string
 		configure func(cfg *integration.TestHandler)
+		setRows   func(*testutils.TableSpec)
 	}{
 		{
-			name: "partition",
+			name:    "partition",
+			setRows: setPostgresExpectedRows,
 			configure: func(cfg *integration.TestHandler) {
-				cfg.Tables[postgresDefaultTableKey].PartitionRegex = "/{col_decimal,identity}"
+				cfg.Tables[postgresDefaultTableKey].IcebergPartitionRegex = "/{col_decimal,identity}"
+				cfg.Tables[postgresDefaultTableKey].ParquetPartitionRegex = "/{col_decimal,null_col_decimal,}"
 			},
 		},
 		{
 			// keeps only the filtered rows and the updated row the update phase asserts; each bound sits a
 			// ten-thousandth from a kept value
-			name: "filter_inclusive",
+			name:    "filter_inclusive",
+			setRows: setPostgresFilteredExpectedRows,
 			configure: func(cfg *integration.TestHandler) {
 				cfg.Tables[postgresDefaultTableKey].CursorField = "col_cursor_decimal:col_int"
 				cfg.Tables[postgresDefaultTableKey].FilterConfig = `{
@@ -150,13 +156,13 @@ func TestPostgresDecimalSync(t *testing.T) {
                         }
                     ]
                 }`
-				cfg.Tables[postgresDefaultTableKey].ExpectedData = ExpectedFilteredData
 			},
 		},
 		{
 			// drops the filtered rows; the 18 digit updated row drops out too if its filter value rounds
 			// through a double
-			name: "filter_exclusive",
+			name:    "filter_exclusive",
+			setRows: setPostgresExpectedRows,
 			configure: func(cfg *integration.TestHandler) {
 				cfg.Tables[postgresDefaultTableKey].CursorField = "col_cursor_decimal:col_int"
 				cfg.Tables[postgresDefaultTableKey].FilterConfig = `{
@@ -180,9 +186,12 @@ func TestPostgresDecimalSync(t *testing.T) {
 	for _, tc := range testCases {
 		t.Run(tc.name, func(t *testing.T) {
 			t.Parallel()
-			cfg := postgresSyncConfig(t)
+			cfg := postgresSyncConfig(t, tc.setRows)
 			tc.configure(cfg)
-			cfg.TestCommonSync(t)
+			cfg.TestCommonSync(t, []integration.SyncRun{
+				{Mode: "cdc", SeedOp: "add", Iceberg: cfg.CDCSteps(), Parquet: cfg.CDCSteps()},
+				{Mode: "incremental", SeedOp: "add", Iceberg: cfg.IncrementalSteps(), Parquet: cfg.IncrementalSteps()},
+			})
 			if !testutils.KeepTestData() {
 				cfg.ExecuteQuery(t.Context(), t, cfg.TestConfig, "drop")
 			}
@@ -193,10 +202,13 @@ func TestPostgresDecimalSync(t *testing.T) {
 func TestPostgres2PC(t *testing.T) {
 	t.Parallel()
 	cfg := postgresBaseConfig(t)
-	cfg.Tables[postgresDefaultTableKey].ExpectedData = ExpectedPostgresData
+	setPostgres2PCExpectedRows(cfg.Tables[postgresDefaultTableKey])
 	cfg.Tables[postgresDefaultTableKey].DestinationDataTypeSchema = PostgresToDestinationSchema
 	createReplicationSlot(t, cfg.TestConfig)
-	cfg.Test2PCIntegration(t)
+	cfg.Test2PCIntegration(t, []integration.SyncRun{
+		{Mode: "cdc", SeedOp: "add", Iceberg: cfg.TwoPCCDCSteps()},
+		{Mode: "incremental", SeedOp: "add", Iceberg: cfg.TwoPCIncrementalSteps(), KeepIcebergTables: true},
+	})
 }
 
 // TestPostgres2PCMultiTable runs one CDC sync over several tables, so every run ends in several
@@ -213,7 +225,7 @@ func TestPostgres2PCMultiTable(t *testing.T) {
 func TestPostgresIcebergPosIncremental(t *testing.T) {
 	t.Parallel()
 	cfg := postgresBaseConfig(t)
-	cfg.Tables[postgresDefaultTableKey].ExpectedData = ExpectedPostgresData
+	setPostgresExpectedRows(cfg.Tables[postgresDefaultTableKey])
 	cfg.Tables[postgresDefaultTableKey].DestinationDataTypeSchema = PostgresToDestinationSchema
 	createReplicationSlot(t, cfg.TestConfig)
 	cfg.TestIcebergPosIncremental(t)

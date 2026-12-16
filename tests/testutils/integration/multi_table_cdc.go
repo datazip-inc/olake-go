@@ -288,7 +288,7 @@ func (m *multiTableRun) dropSourceTables(ctx context.Context, t *testing.T) {
 // narrow tables declare exactly what discover would.
 func (m *multiTableRun) olakeColumns() (map[string]interface{}, error) {
 	th := m.th
-	template, err := th.RenderCatalog("multi_table_template_", th.catalogTables(false))
+	template, err := th.RenderCatalog("multi_table_template_", th.catalogTablesWithDefaultSettings())
 	if err != nil {
 		return nil, err
 	}
@@ -298,8 +298,8 @@ func (m *multiTableRun) olakeColumns() (map[string]interface{}, error) {
 	}
 	// Every stream of the driver carries the same olake columns, so each table's stream adds the same set.
 	columns := map[string]interface{}{}
-	for _, spec := range th.tables() {
-		table := th.TableName(spec.Key)
+	for _, spec := range th.TableSpecs() {
+		table := th.TableName(spec.TableKey)
 		stream := testutils.AvailableStreamEntry(doc, th.Namespace, testutils.NormalizeStreamName(th.Driver, table))
 		if stream == nil {
 			return nil, fmt.Errorf("stream %s not found in %s", table, template)

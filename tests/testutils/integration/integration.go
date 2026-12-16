@@ -31,35 +31,36 @@ type TestHandler struct {
 	ParquetTypeMapping      map[string]string
 	DedupKeys               []string
 	UpsertAddOp             string
-	UpsertUpdateOp          string
-	SkipTombstone           bool
 	MultiTableSource        *MultiTableSource // the driver's source access for TestMultiTableCDC; nil for drivers that do not run it
 }
 
-// ExpectedData is every table's ExpectedData.
-func (th *TestHandler) ExpectedData() map[string]map[string]interface{} {
-	return th.rows(func(spec testutils.TableSpec) map[string]interface{} { return spec.ExpectedData })
+// seedOp is the operation that seeds the source: "add", or the upsert seed when the suite dedups.
+func (th *TestHandler) seedOp() string {
+	return testutils.Ternary(len(th.DedupKeys) > 0, testutils.Ternary(th.UpsertAddOp != "", th.UpsertAddOp, "upsert_add"), "add").(string)
 }
 
-// ExpectedUpdatedData is every table's ExpectedUpdatedData.
-func (th *TestHandler) ExpectedUpdatedData() map[string]map[string]interface{} {
-	return th.rows(func(spec testutils.TableSpec) map[string]interface{} { return spec.ExpectedUpdatedData })
+// ExpectedRowsForOperation returns, for each table key, the rows that table expects after operation (see
+// testutils.TableSpec.ExpectedRowsByOperation): what a SyncStep of a suite's own step list expects. An entry is nil when the table names no rows for it; verify
+// accepts nil rows only for a delete ("d") and fails any other op.
+func (th *TestHandler) ExpectedRowsForOperation(operation string) map[string]testutils.ExpectedRows {
+	rows := map[string]testutils.ExpectedRows{}
+	for _, spec := range th.TableSpecs() {
+		rows[spec.TableKey] = spec.ExpectedRowsByOperation[testutils.Operation(operation)]
+	}
+	return rows
 }
 
-// ExpectedCDCUpdatedData is every table's ExpectedCDCUpdatedData, else its ExpectedUpdatedData.
-func (th *TestHandler) ExpectedCDCUpdatedData() map[string]map[string]interface{} {
-	return th.rows(func(spec testutils.TableSpec) map[string]interface{} {
-		return testutils.Ternary(spec.ExpectedCDCUpdatedData != nil, spec.ExpectedCDCUpdatedData, spec.ExpectedUpdatedData).(map[string]interface{})
-	})
-}
-
-// rows picks one expected row per table, keyed by testutils.TableSpec.Key, reading the field pick names. An
-// entry is nil when the table leaves that field unset; verify accepts a nil row only for a delete
-// ("d") and fails any other op.
-func (th *TestHandler) rows(pick func(testutils.TableSpec) map[string]interface{}) map[string]map[string]interface{} {
-	rows := map[string]map[string]interface{}{}
-	for _, spec := range th.tables() {
-		rows[spec.Key] = pick(spec)
+// addRows returns, per table key, the rows of base together with the rows of more: what a table holds of one op type
+// after a step adds rows to an earlier step's.
+func addRows(base, more map[string]testutils.ExpectedRows) map[string]testutils.ExpectedRows {
+	rows := make(map[string]testutils.ExpectedRows, len(base))
+	for key, expected := range base {
+		rows[key] = expected.Merge(more[key])
+	}
+	for key, expected := range more {
+		if _, ok := rows[key]; !ok {
+			rows[key] = expected
+		}
 	}
 	return rows
 }
@@ -88,7 +89,7 @@ func NewHandler(t *testing.T, cfg *testutils.TestConfig, tables map[string]*test
 		t.Fatalf("invalid tables for the %s suite: %s", cfg.Driver, err)
 	}
 	// The suite's working catalog, rendered once its tables are known: one stream for every table.
-	if _, err := th.RenderCatalog("", th.catalogTables(false)); err != nil {
+	if _, err := th.RenderCatalog("", th.catalogTablesWithDefaultSettings()); err != nil {
 		t.Fatalf("failed to render the catalog of the %s suite: %s", cfg.Driver, err)
 	}
 	if err := th.validateTables(); err != nil {
@@ -124,20 +125,20 @@ func (th *TestHandler) validateTables() error {
 	if err != nil {
 		return fmt.Errorf("failed to read the catalog %s: %w", th.Catalog(), err)
 	}
-	for _, spec := range th.tables() {
-		name := testutils.NormalizeStreamName(th.Driver, th.TableName(spec.Key))
+	for _, spec := range th.TableSpecs() {
+		name := testutils.NormalizeStreamName(th.Driver, th.TableName(spec.TableKey))
 		if testutils.AvailableStreamEntry(doc, th.Namespace, name) == nil {
-			return fmt.Errorf("table %q needs a stream named %q in namespace %q of %s", spec.Key, name, th.Namespace, th.Catalog())
+			return fmt.Errorf("table %q needs a stream named %q in namespace %q of %s", spec.TableKey, name, th.Namespace, th.Catalog())
 		}
 	}
 	return nil
 }
 
-// tables returns the handler's tables in key order, so the order is stable
+// TableSpecs returns the handler's tables in key order, so the order is stable
 // and every run drives them in the same order. A handler must have at least one: a bare
 // TestHandler literal with no Tables is a mistake, so it fails loudly here instead of quietly
 // driving an empty table. Build handlers with NewHandler.
-func (th *TestHandler) tables() []testutils.TableSpec {
+func (th *TestHandler) TableSpecs() []testutils.TableSpec {
 	if len(th.Tables) == 0 {
 		panic("integration.TestHandler has no Tables: build it with integration.NewHandler(t, cfg, map[string]*testutils.TableSpec{...}), or list its Tables")
 	}
@@ -148,28 +149,40 @@ func (th *TestHandler) tables() []testutils.TableSpec {
 			panic(fmt.Sprintf("integration.TestHandler has a nil table %q: build it with integration.NewHandler(t, cfg, map[string]*testutils.TableSpec{...}), which rejects nil entries", key))
 		}
 		spec := *entry
-		spec.Key = key
+		spec.TableKey = key
 		specs = append(specs, spec)
 	}
 	return specs
 }
 
-// catalogTables lists the handler's tables for a render. withSettings fills
-// each table's placeholders with what the suite sets: its partition regex and filter, normalization
-// on, and the suite's primary key and dedup keys when it has them. Without it they render the
-// template's defaults.
-func (th *TestHandler) catalogTables(withSettings bool) []testutils.CatalogTable {
+// catalogTablesWithDefaultSettings lists the handler's tables for a render with the template's default settings:
+// no partition regex, filter, normalization, primary key or dedup keys of the suite.
+func (th *TestHandler) catalogTablesWithDefaultSettings() []testutils.CatalogTable {
+	return th.catalogTableList(false, "")
+}
+
+// catalogTablesWithSettings lists the handler's tables for a render with what the suite sets, for a sync to destinationType
+// ("iceberg" or "parquet"): each table's partition regex for that destination, its filter and its normalization
+// (on unless the table turns it off), and the suite's primary key and dedup keys when it has them.
+func (th *TestHandler) catalogTablesWithSettings(destinationType string) []testutils.CatalogTable {
+	return th.catalogTableList(true, destinationType)
+}
+
+func (th *TestHandler) catalogTableList(withSettings bool, destinationType string) []testutils.CatalogTable {
 	var list []testutils.CatalogTable
-	for _, spec := range th.tables() {
-		table := testutils.CatalogTable{Key: spec.Key}
+	for _, spec := range th.TableSpecs() {
+		table := testutils.CatalogTable{Key: spec.TableKey}
 		if withSettings {
 			settings := spec.StreamSettings
-			normalized, upsert := true, false
-			table.PartitionRegex = settings.PartitionRegex
+			normalized, upsert := settings.NormalizationEnabled(), false
+			table.PartitionRegex = settings.DestinationPartitionRegex(destinationType)
 			table.FilterConfig = settings.FilterConfig
 			table.Normalization = &normalized
 			if settings.PrimaryKey != "" {
 				table.PrimaryKey = []string{settings.PrimaryKey}
+			}
+			if settings.AppendMode != nil {
+				table.AppendMode = settings.AppendMode
 			}
 			if len(th.DedupKeys) > 0 {
 				table.AppendMode = &upsert
@@ -181,25 +194,32 @@ func (th *TestHandler) catalogTables(withSettings bool) []testutils.CatalogTable
 	return list
 }
 
-// resetTable drops, creates and seeds every table, then resets the catalog so the scenario starts fresh
-func (th *TestHandler) resetTable(ctx context.Context, t *testing.T) {
+// resetTable drops, creates and seeds every table, resets the catalog and drops the tables' Iceberg tables, so the
+// scenario starts fresh. destinationType is the destination the scenario syncs to, "iceberg" or "parquet": the
+// catalog is written with each table's partition regex for that destination.
+func (th *TestHandler) resetTable(ctx context.Context, t *testing.T, destinationType string) {
 	th.ExecuteQuery(ctx, t, th.TestConfig, "drop")
 	th.ExecuteQuery(ctx, t, th.TestConfig, "create")
-	th.ExecuteQuery(ctx, t, th.TestConfig, testutils.Ternary(len(th.DedupKeys) > 0, testutils.Ternary(th.UpsertAddOp != "", th.UpsertAddOp, "upsert_add"), "add").(string))
-	th.resetCatalog(t)
+	th.ExecuteQuery(ctx, t, th.TestConfig, th.seedOp())
+	th.resetCatalog(t, destinationType)
+	// A run that failed part way, or kept its data (KeepTestData), never reached its closing drop. Without this drop
+	// the next run appends to that table, and verify, which expects exactly the rows of this run, finds the old rows
+	// as duplicate or unexpected keys.
+	testutils.DropIcebergTables(t, th.TableNames(), th.DestinationDB)
 }
 
 // resetCatalog renders the catalog from its templates with the suite's settings and empties the table
 // index, so a scenario never inherits another scenario's catalog edits or index entries. Only the
 // handler's tables stay selected: that is how a suite that drives one table of a larger template
-// leaves the others out.
-func (th *TestHandler) resetCatalog(t *testing.T) {
+// leaves the others out. destinationType is the destination the next syncs run against, "iceberg" or "parquet",
+// whose partition regex each table is written with.
+func (th *TestHandler) resetCatalog(t *testing.T, destinationType string) {
 	t.Helper()
-	_, err := th.RenderCatalog("", th.catalogTables(true))
+	_, err := th.RenderCatalog("", th.catalogTablesWithSettings(destinationType))
 	require.NoError(t, err, "failed to render the catalog")
 	require.NoError(t, th.IsolateDestinationDB(), "failed to isolate the destination database in the catalog")
-	for _, spec := range th.tables() {
-		name := th.TableName(spec.Key)
+	for _, spec := range th.TableSpecs() {
+		name := th.TableName(spec.TableKey)
 		if primaryKey := spec.PrimaryKey; primaryKey != "" {
 			require.NoError(t, updateStreamPrimaryKey(th.TestConfig, th.Namespace, name, primaryKey), "failed to key the stream on %s in the catalog", primaryKey)
 		}
@@ -207,7 +227,7 @@ func (th *TestHandler) resetCatalog(t *testing.T) {
 			require.NoError(t, setStreamUpsert(th.TestConfig, th.Namespace, name, th.DedupKeys), "failed to set stream upsert")
 		}
 	}
-	require.NoError(t, th.selectTablesWith(th.tables(), false), "failed to enable normalization and partition regex in the catalog")
+	require.NoError(t, th.SelectTablesWith(th.TableSpecs(), false, destinationType), "failed to enable normalization and partition regex in the catalog")
 	require.NoError(t, os.RemoveAll(th.tableIndexHostDir()), "failed to clear table index")
 }
 
@@ -227,8 +247,8 @@ func (th *TestHandler) newScenario() *scenarioState {
 // active are the tables still being driven.
 func (s *scenarioState) active() []testutils.TableSpec {
 	var specs []testutils.TableSpec
-	for _, spec := range s.th.tables() {
-		if !s.failed[spec.Key] {
+	for _, spec := range s.th.TableSpecs() {
+		if !s.failed[spec.TableKey] {
 			specs = append(specs, spec)
 		}
 	}
@@ -239,7 +259,7 @@ func (s *scenarioState) active() []testutils.TableSpec {
 func (s *scenarioState) activeTableNames() []string {
 	var names []string
 	for _, spec := range s.active() {
-		names = append(names, s.th.TableName(spec.Key))
+		names = append(names, s.th.TableName(spec.TableKey))
 	}
 	return names
 }
@@ -271,7 +291,7 @@ func (th *TestHandler) runSyncAndVerify(
 	destinationType string,
 	operation string,
 	opSymbol string,
-	expected map[string]map[string]interface{},
+	expected map[string]testutils.ExpectedRows,
 	isCDC bool,
 ) error {
 	active := scenario.active()
@@ -288,16 +308,16 @@ func (th *TestHandler) runSyncAndVerify(
 	// still verified; later cases skip a marked table (see scenarioState.active).
 	for _, spec := range active {
 		verify := func(t *testing.T) {
-			th.verifyTable(t, spec, th.TableName(spec.Key), destinationType, operation, opSymbol, expected[spec.Key], isCDC)
+			th.verifyTable(t, spec, th.TableName(spec.TableKey), destinationType, operation, opSymbol, expected[spec.TableKey], isCDC)
 		}
-		if !t.Run(testutils.Combine("table", spec.Key), verify) {
-			scenario.failed[spec.Key] = true
+		if !t.Run(testutils.Combine("table", spec.TableKey), verify) {
+			scenario.failed[spec.TableKey] = true
 		}
 	}
 	return nil
 }
 
-// verifyTable verifies one synced table in the destination against the expected row, with the
+// verifyTable verifies one synced table in the destination against its expected rows, with the
 // schemas and settings of its spec.
 func (th *TestHandler) verifyTable(
 	t *testing.T,
@@ -306,29 +326,30 @@ func (th *TestHandler) verifyTable(
 	destinationType string,
 	operation string,
 	opSymbol string,
-	schema map[string]interface{},
+	schema testutils.ExpectedRows,
 	isCDC bool,
 ) {
 	t.Helper()
 	// Use evolved schema only for CDC "update" operation (where schema evolution is expected)
 	// Incremental "insert" uses opSymbol "u" but doesn't have schema evolution
-	evolvedSchema := operation == "update" || operation == "upsert_update" || operation == "upsert_column_update" || operation == "upsert_update_repartition" || operation == "upsert_update_partition_1"
+	evolvedSchema := operation == "update" || operation == "cdc_update" || operation == "upsert_update" || operation == "upsert_column_update" || operation == "upsert_update_repartition" || operation == "upsert_update_partition_1"
 	datatypeSchema := testutils.Ternary(evolvedSchema, spec.UpdatedDestinationDataTypeSchema, spec.DestinationDataTypeSchema).(map[string]string)
 
 	// Verification reads the destination back through Spark Connect (with retries), a real slice of
 	// sync wall-clock; time it as its own phase.
 	defer testutils.TrackPhaseTiming(t, th.Driver, destinationType+" verify")()
 	settings := spec.StreamSettings
+	rows := RowExpectation{KeyColumn: spec.RowKey, Expected: schema}
 
 	switch destinationType {
 	case "iceberg":
-		VerifyIcebergSync(t, testTable, th.DestinationDB, datatypeSchema, th.TypeMapping, th.DefaultCDCColumnsSchema, schema, opSymbol, settings.PartitionRegex, th.Driver, isCDC, settings.ExcludedColumns)
+		VerifyIcebergSync(t, testTable, th.DestinationDB, datatypeSchema, th.TypeMapping, th.DefaultCDCColumnsSchema, rows, opSymbol, th.Driver, isCDC, settings)
 	case "parquet":
 		typeMapping := th.TypeMapping
 		if th.ParquetTypeMapping != nil {
 			typeMapping = th.ParquetTypeMapping
 		}
-		VerifyParquetSync(t, testTable, th.DestinationDB, datatypeSchema, typeMapping, th.DefaultCDCColumnsSchema, schema, opSymbol, th.Driver, isCDC, settings.ExcludedColumns)
+		VerifyParquetSync(t, testTable, th.DestinationDB, datatypeSchema, typeMapping, th.DefaultCDCColumnsSchema, rows, opSymbol, th.Driver, isCDC, settings)
 	}
 }
 
@@ -365,24 +386,13 @@ func (th *TestHandler) IcebergWriter(
 	return testFunc(ctx, t)
 }
 
-type syncTestCase struct {
-	name                     string
-	operation                string
-	useState                 bool
-	opSymbol                 string
-	expected                 map[string]map[string]interface{}   // each table's expected row, keyed by table key
-	preSetup                 []func(*testutils.TestConfig) error // host-side actions executed before the sync
-	verifyNoDuplicates       bool                                // if true, assert COUNT(*) == COUNT(DISTINCT _olake_id) after sync
-	expectedRowCountByOpType int64                               // when > 0, assert COUNT(DISTINCT _olake_id) == this value (catches over-sync and under-sync)
-}
-
 // updateStreamsConfig runs updateStreamConfig on every table's stream. An incremental stream reads its own table's
 // cursor; any other mode clears cursor_field.
 func (th *TestHandler) updateStreamsConfig(syncMode string) error {
-	for _, spec := range th.tables() {
+	for _, spec := range th.TableSpecs() {
 		cursorField := testutils.Ternary(syncMode == "incremental", spec.CursorField, "").(string)
-		if err := updateStreamConfig(th.TestConfig, th.Namespace, th.TableName(spec.Key), syncMode, cursorField); err != nil {
-			return fmt.Errorf("failed to set sync mode %s on %s: %w", syncMode, th.TableName(spec.Key), err)
+		if err := updateStreamConfig(th.TestConfig, th.Namespace, th.TableName(spec.TableKey), syncMode, cursorField); err != nil {
+			return fmt.Errorf("failed to set sync mode %s on %s: %w", syncMode, th.TableName(spec.TableKey), err)
 		}
 	}
 	return nil
@@ -391,8 +401,8 @@ func (th *TestHandler) updateStreamsConfig(syncMode string) error {
 // deleteParquetFiles deletes the parquet data files of each of specs' tables from the destination.
 func (th *TestHandler) deleteParquetFiles(t *testing.T, specs []testutils.TableSpec) error {
 	for _, spec := range specs {
-		if err := testutils.DeleteParquetFiles(t, th.DestinationDB, th.TableName(spec.Key)); err != nil {
-			return fmt.Errorf("failed to delete parquet files of %s: %w", th.TableName(spec.Key), err)
+		if err := testutils.DeleteParquetFiles(t, th.DestinationDB, th.TableName(spec.TableKey)); err != nil {
+			return fmt.Errorf("failed to delete parquet files of %s: %w", th.TableName(spec.TableKey), err)
 		}
 	}
 	return nil
