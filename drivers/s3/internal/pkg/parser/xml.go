@@ -18,6 +18,12 @@ import (
 
 const defaultMaxBytesForInference int64 = 10 * 1024 * 1024
 
+// errRepeatedElement marks a repeated child element inside one parent. Records are flat
+// maps, so a second sibling with the same name would silently overwrite the first value.
+// It is fatal rather than a skippable bad record: the file is valid XML, and dropping
+// either the value or the whole record would lose data without failing the sync.
+var errRepeatedElement = errors.New("repeated XML element")
+
 // XMLParser implements the parser interface for XML files
 type XMLParser struct {
 	config XMLConfig
@@ -136,6 +142,9 @@ func (p *XMLParser) StreamRecords(ctx context.Context, reader io.Reader, callbac
 			// Parse XML element into a record
 			record, err := p.parseXMLElement(decoder, startElement, nil)
 			if err != nil {
+				if errors.Is(err, errRepeatedElement) {
+					return fmt.Errorf("failed to parse XML record %d: %w", recordCount, err)
+				}
 				if !errors.Is(err, errNullValue) {
 					logger.Warnf("skipping XML record %d due to %v", recordCount, err)
 					continue
@@ -253,8 +262,10 @@ func (p *XMLParser) parseXMLDocumentAsMap(reader io.Reader) (map[string]any, err
 }
 
 // parseXMLElement recursively parses an XML element into a map or string.
-// Unique children overwrite; nested elements are stored as JSON strings.
-// Attributes become sibling fields with a _ prefix; xmlns attributes are skipped.
+// A repeated child element name is an error: records are flat maps, so keeping only
+// one sibling would silently drop the other values. Nested elements are stored as
+// JSON strings. Attributes become sibling fields with a _ prefix; xmlns attributes
+// are skipped.
 func (p *XMLParser) parseXMLElement(decoder *xml.Decoder, startElement xml.StartElement, ns map[string]string) (any, error) {
 	ns = p.withNameSpace(ns, startElement)
 	fields := make(map[string]any)
@@ -299,7 +310,11 @@ func (p *XMLParser) parseXMLElement(decoder *xml.Decoder, startElement xml.Start
 				}
 				child = string(nestedJSON)
 			}
-			fields[p.xmlName(t.Name, p.withNameSpace(ns, t))] = child
+			childName := p.xmlName(t.Name, p.withNameSpace(ns, t))
+			if _, exists := fields[childName]; exists {
+				return nil, fmt.Errorf("%w: element <%s> repeats inside <%s>, and a record can hold only one value per element name", errRepeatedElement, childName, startElement.Name.Local)
+			}
+			fields[childName] = child
 
 		case xml.CharData:
 			if !hasChildren {
@@ -316,7 +331,11 @@ func (p *XMLParser) parseXMLElement(decoder *xml.Decoder, startElement xml.Start
 			textValue := strings.TrimSpace(text.String())
 			if hasAttributes {
 				if textValue != "" {
-					fields[p.xmlName(startElement.Name, ns)] = textValue
+					textName := p.xmlName(startElement.Name, ns)
+					if _, exists := fields[textName]; exists {
+						return nil, fmt.Errorf("%w: text of <%s> collides with its attribute field %q, and a record can hold only one value per name", errRepeatedElement, startElement.Name.Local, textName)
+					}
+					fields[textName] = textValue
 				}
 				return fields, nil
 			}
