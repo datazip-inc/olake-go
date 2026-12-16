@@ -7,7 +7,9 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"io"
 	"net/http"
+	"time"
 
 	"github.com/twmb/franz-go/pkg/kadm"
 	"github.com/twmb/franz-go/pkg/kerr"
@@ -148,16 +150,18 @@ func registryRequest(ctx context.Context, s *testhandler.Service, method, endpoi
 		return err
 	}
 	request.Header.Set("Content-Type", "application/vnd.schemaregistry.v1+json")
-	resp, err := http.DefaultClient.Do(request)
+	client := &http.Client{Timeout: time.Minute}
+	resp, err := client.Do(request)
 	if err != nil {
 		return err
 	}
 	defer resp.Body.Close()
-	if resp.StatusCode == http.StatusNotFound {
-		return errSubjectNotFound
-	}
 	if resp.StatusCode != http.StatusOK {
-		return fmt.Errorf("schema registry answered %s %s with status %d", method, endpoint, resp.StatusCode)
+		answer, _ := io.ReadAll(resp.Body)
+		if bytes.Contains(answer, []byte(`"error_code":40401`)) {
+			return errSubjectNotFound
+		}
+		return fmt.Errorf("schema registry answered %s %s with status %d: %s", method, endpoint, resp.StatusCode, answer)
 	}
 	if response == nil {
 		return nil
