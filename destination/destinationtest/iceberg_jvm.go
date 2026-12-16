@@ -38,7 +38,9 @@ func IcebergJVMConn(t testing.TB) *grpc.ClientConn {
 	t.Helper()
 	conn, err := grpc.NewClient(IcebergJVMAddr(),
 		grpc.WithTransportCredentials(insecure.NewCredentials()),
-		grpc.WithDefaultCallOptions(grpc.WaitForReady(true)))
+		grpc.WithDefaultCallOptions(grpc.WaitForReady(true)),
+		// WaitForReady alone waits forever for a JVM that died, so every call gets a minute.
+		grpc.WithDefaultServiceConfig(`{"methodConfig": [{"name": [{}], "timeout": "60s"}]}`))
 	if err != nil {
 		t.Fatalf("destinationtest: %s", err)
 	}
