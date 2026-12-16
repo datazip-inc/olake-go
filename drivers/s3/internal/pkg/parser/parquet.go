@@ -72,6 +72,9 @@ func (p *ParquetParser) InferSchema(_ context.Context, reader io.Reader) (_ *typ
 
 	// Get the schema from parquet file
 	schema := pqFile.Schema()
+	if err := validateParquetFieldNames(schema); err != nil {
+		return nil, err
+	}
 
 	// Convert parquet schema to Olake schema with proper type mapping
 	for _, field := range schema.Fields() {
@@ -82,6 +85,40 @@ func (p *ParquetParser) InferSchema(_ context.Context, reader io.Reader) (_ *typ
 
 	logger.Infof("Inferred schema with %d fields from Parquet", len(schema.Fields()))
 	return p.stream, nil
+}
+
+// validateParquetFieldNames rejects a schema that repeats a field name among siblings at any
+// level. Records are maps keyed by field name, so two same-named columns cannot both survive:
+// schema inference merges them into one field and record building overwrites one value with the
+// other, losing a column with no error. Nested structs collapse the same way during schema
+// reconstruction, so the check recurses into every group. Names that differ only by case are
+// distinct record keys and stay allowed; destination name collisions are rejected separately.
+func validateParquetFieldNames(schema *pq.Schema) error {
+	return validateParquetSiblings(schema.Fields(), "")
+}
+
+func validateParquetSiblings(fields []pq.Field, path string) error {
+	seen := make(map[string]bool, len(fields))
+	for _, field := range fields {
+		name := field.Name()
+		if seen[name] {
+			if path == "" {
+				return fmt.Errorf("parquet file has duplicate field name %q: rename one of the columns or remove it before syncing", name)
+			}
+			return fmt.Errorf("parquet file has duplicate field name %q inside %q: rename one of the columns or remove it before syncing", name, path)
+		}
+		seen[name] = true
+		if !field.Leaf() {
+			childPath := name
+			if path != "" {
+				childPath = path + "." + name
+			}
+			if err := validateParquetSiblings(field.Fields(), childPath); err != nil {
+				return err
+			}
+		}
+	}
+	return nil
 }
 
 // StreamRecords reads and streams Parquet records with context support
@@ -99,6 +136,10 @@ func (p *ParquetParser) StreamRecords(ctx context.Context, reader io.Reader, cal
 	pqFile, err := pq.OpenFile(readerAt, fileSize)
 	if err != nil {
 		return fmt.Errorf("failed to open parquet file: %w", err)
+	}
+
+	if err := validateParquetFieldNames(pqFile.Schema()); err != nil {
+		return err
 	}
 
 	// Decoder holds the per-file schema state and the leaf-column index used to decode rows.
