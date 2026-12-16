@@ -87,7 +87,6 @@ func TestDB2StreamIncrementalChanges(t *testing.T) {
 
 	for _, tc := range testCases {
 		t.Run(tc.name, func(t *testing.T) {
-			t.Parallel()
 			driver, schema := testDB2(t)
 			execInSchema(t, driver, schema, orders...)
 			discovered, err := driver.ProduceSchema(t.Context(), types.StreamID{Namespace: schema, Name: "ORDERS"})
@@ -166,7 +165,6 @@ func TestDB2FetchMaxCursorValues(t *testing.T) {
 
 	for _, tc := range testCases {
 		t.Run(tc.name, func(t *testing.T) {
-			t.Parallel()
 			driver, schema := testDB2(t)
 			execInSchema(t, driver, schema, tc.statements...)
 			stream, err := driver.ProduceSchema(t.Context(), types.StreamID{Namespace: schema, Name: "ORDERS"})

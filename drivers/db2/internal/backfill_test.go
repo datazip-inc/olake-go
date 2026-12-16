@@ -619,7 +619,6 @@ func TestDB2ChunkIterator(t *testing.T) {
 
 	for _, tc := range testCases {
 		t.Run(tc.name, func(t *testing.T) {
-			t.Parallel()
 			driver, stream, schema := db2ChunkIteratorStream(t, tc.statements, tc.afterDiscover, tc.table)
 			if tc.stream != nil {
 				tc.stream(stream)

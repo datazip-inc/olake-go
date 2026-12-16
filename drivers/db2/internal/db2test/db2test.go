@@ -5,6 +5,7 @@ import (
 	"context"
 	"database/sql"
 	"fmt"
+	"sync"
 
 	_ "github.com/ibmdb/go_ibm_db" // registers the go_ibm_db database/sql driver the source connects with
 
@@ -16,6 +17,7 @@ const (
 	Database = "TESTDB"
 	Username = "db2inst1"
 	Password = "secret1234"
+	port     = 50000
 )
 
 // Source gives each test its own schema in the shared database, since creating a DB2 database takes minutes.
@@ -24,10 +26,10 @@ var Source testhandler.Source = db2Source{}
 
 var db2Service = &testhandler.Service{
 	Container: "db2-test",
-	Port:      50000,
+	Port:      port,
 	Target:    "olake.db2.start",
-	Ready: func(ctx context.Context, s *testhandler.Service) error {
-		return exec(ctx, s, "SELECT 1 FROM SYSIBM.SYSDUMMY1")
+	Ready: func(ctx context.Context, _ *testhandler.Service) error {
+		return Exec(ctx, "SELECT 1 FROM SYSIBM.SYSDUMMY1")
 	},
 }
 
@@ -57,19 +59,18 @@ func (db2Source) Drop(ctx context.Context, schema string) error {
 	END`)
 }
 
+// connect opens one pool for the whole test run: DB2 stops the database with its last connection, and a start takes seconds.
+var connect = sync.OnceValues(func() (*sql.DB, error) {
+	return sql.Open("go_ibm_db", fmt.Sprintf("HOSTNAME=%s;PORT=%d;DATABASE=%s;UID=%s;PWD=%s;",
+		testhandler.Host, port, Database, Username, Password))
+})
+
 // Exec runs statements in order against the shared database, each committed on its own.
 func Exec(ctx context.Context, statements ...string) error {
-	return exec(ctx, db2Service, statements...)
-}
-
-// exec takes the service as an argument: Ready sits in db2Service's initializer, which cannot refer to itself.
-func exec(ctx context.Context, s *testhandler.Service, statements ...string) error {
-	db, err := sql.Open("go_ibm_db", fmt.Sprintf("HOSTNAME=%s;PORT=%d;DATABASE=%s;UID=%s;PWD=%s;",
-		testhandler.Host, s.Port, Database, Username, Password))
+	db, err := connect()
 	if err != nil {
 		return err
 	}
-	defer db.Close()
 	for _, statement := range statements {
 		if _, err := db.ExecContext(ctx, statement); err != nil {
 			return err

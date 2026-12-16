@@ -144,7 +144,6 @@ func TestDB2GetStreamNames(t *testing.T) {
 
 	for _, tc := range testCases {
 		t.Run(tc.name, func(t *testing.T) {
-			t.Parallel()
 			var driver *DB2
 			var schema string
 			if tc.expect != nil {
