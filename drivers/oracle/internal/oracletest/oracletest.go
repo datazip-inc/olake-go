@@ -37,12 +37,12 @@ func (oracleSource) Service() *testhandler.Service {
 	return oracleService
 }
 
-// Create makes the user with what the driver needs: a session and tables. DBMS_PARALLEL_EXECUTE needs
-// CREATE JOB only to run a task, which the driver never does.
+// Create makes the user with what the driver needs, a session and tables, and synonyms for a test to read through.
+// DBMS_PARALLEL_EXECUTE needs CREATE JOB only to run a task, which the driver never does.
 func (oracleSource) Create(ctx context.Context, user string) error {
 	return Exec(ctx,
 		`CREATE USER "`+user+`" IDENTIFIED BY "`+Password+`" DEFAULT TABLESPACE USERS QUOTA UNLIMITED ON USERS`,
-		`GRANT CREATE SESSION, CREATE TABLE TO "`+user+`"`,
+		`GRANT CREATE SESSION, CREATE TABLE, CREATE SYNONYM TO "`+user+`"`,
 	)
 }
 
@@ -50,20 +50,28 @@ func (oracleSource) Create(ctx context.Context, user string) error {
 func (oracleSource) Drop(ctx context.Context, user string) error {
 	var err error
 	for range 20 {
-		err = Exec(ctx, `BEGIN
-			FOR s IN (SELECT sid, serial# AS serial FROM v$session WHERE username = '`+user+`') LOOP
-				EXECUTE IMMEDIATE 'ALTER SYSTEM KILL SESSION ''' || s.sid || ',' || s.serial || ''' IMMEDIATE';
-			END LOOP;
-			FOR u IN (SELECT username FROM dba_users WHERE username = '`+user+`') LOOP
-				EXECUTE IMMEDIATE 'DROP USER "`+user+`" CASCADE';
-			END LOOP;
-		END;`)
+		if err = KillSessions(ctx, user); err == nil {
+			err = Exec(ctx, `BEGIN
+				FOR u IN (SELECT username FROM dba_users WHERE username = '`+user+`') LOOP
+					EXECUTE IMMEDIATE 'DROP USER "`+user+`" CASCADE';
+				END LOOP;
+			END;`)
+		}
 		if err == nil {
 			return nil
 		}
 		time.Sleep(500 * time.Millisecond)
 	}
 	return err
+}
+
+// KillSessions ends the user's sessions, as an administrator does to a running sync.
+func KillSessions(ctx context.Context, user string) error {
+	return Exec(ctx, `BEGIN
+		FOR s IN (SELECT sid, serial# AS serial FROM v$session WHERE username = '`+user+`') LOOP
+			EXECUTE IMMEDIATE 'ALTER SYSTEM KILL SESSION ''' || s.sid || ',' || s.serial || ''' IMMEDIATE';
+		END LOOP;
+	END;`)
 }
 
 // Exec runs statements in order as SYSTEM in the shared pluggable database.

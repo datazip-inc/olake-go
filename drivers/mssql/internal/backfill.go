@@ -180,6 +180,7 @@ func (m *MSSQL) splitViaPrimaryKey(ctx context.Context, stream types.StreamInter
 		return nil, fmt.Errorf("failed to get table extremes: %w", err)
 	}
 	// Skip if table is empty
+	// TODO: NULL sorts first, so a table with a NULL in its chunk_column also ends here and none of its rows are synced.
 	if minVal == nil {
 		return types.NewSet[types.Chunk](), nil
 	}
@@ -447,6 +448,7 @@ func (m *MSSQL) getColumnTypeMSSQL(ctx context.Context, stream types.StreamInter
 // normalizeBoundaryValue converts key boundary values into a stable SQL-safe string form
 // before storing them in chunk state and reusing them as parameters for next-boundary queries.
 func normalizeBoundaryValue(value any, pkCols []string, columnType string) string {
+	// TODO: a datetimeoffset, rowversion or hierarchyid key fails the scan, and a binary key puts most rows in one chunk
 	// Typed normalization is only for single-key chunking.
 	// Composite keys are already materialized as a single CONCAT string.
 	if len(pkCols) != 1 {

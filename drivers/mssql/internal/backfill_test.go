@@ -2,13 +2,11 @@ package driver
 
 import (
 	"context"
-	"database/sql"
 	"errors"
 	"fmt"
-	"strconv"
+	"strings"
 	"sync"
 	"testing"
-	"time"
 
 	"github.com/DATA-DOG/go-sqlmock"
 	"github.com/datazip-inc/olake/constants"
@@ -16,6 +14,7 @@ import (
 	"github.com/datazip-inc/olake/pkg/jdbc"
 	"github.com/datazip-inc/olake/types"
 	"github.com/datazip-inc/olake/utils"
+	"github.com/datazip-inc/olake/utils/testutils/testhandler"
 	"github.com/jmoiron/sqlx"
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
@@ -50,560 +49,346 @@ func newStrictMockMSSQL(t *testing.T) (*MSSQL, sqlmock.Sqlmock) {
 }
 
 func TestMSSQLGetOrSplitChunks(t *testing.T) {
-	// a heap table: with no primary key, the IAM walk probe picks the split strategy
-	stream := types.NewStream("events", "dbo", nil).Wrap(0)
-	// 1024-byte rows divide EffectiveParquetSize evenly, which fixes the physloc chunk size
-	const avgRowBytes = 1024
-	firstPage := []byte{0x50, 0, 0, 0, 1, 0, 0, 0}
-	lastPage := []byte{0x60, 0, 0, 0, 1, 0, 0, 0}
-	// SQL Server 2022 Enterprise passes the version and edition checks, leaving the permission probe
-	expectIAMWalkServer := func(mock sqlmock.Sqlmock) {
-		mock.ExpectQuery(jdbc.MSSQLIAMWalkServerPropertiesQuery()).WillReturnRows(sqlmock.NewRows([]string{"major_version", "engine_edition"}).AddRow(16, 3))
+	// 200 rows of a kilobyte each fill enough pages for a sample of half of them to always find some
+	rows := `(SELECT TOP 200 ROW_NUMBER() OVER (ORDER BY (SELECT NULL)) AS n FROM sys.all_columns) AS seq`
+	orders := []string{
+		`CREATE TABLE dbo.orders (id int PRIMARY KEY, created_at datetime2 NOT NULL, note char(900) NOT NULL)`,
+		`INSERT INTO dbo.orders SELECT n, DATEADD(minute, -n, '2024-01-01'), 'order note' FROM ` + rows,
 	}
-
-	// keyed tables split on their primary key, or on the chunk column that replaces it
-	orders := types.NewStream("orders", "dbo", nil).WithPrimaryKey("id").Wrap(0)
-	lines := types.NewStream("lines", "dbo", nil).WithPrimaryKey("order_id", "line").Wrap(0)
-	visits := types.NewStream("visits", "dbo", nil).WithPrimaryKey("id").Wrap(0)
-	visits.StreamMetadata.ChunkColumn = "created_at"
-	// three files' worth of 1024-byte rows asks for three chunks
-	chunkRows := constants.EffectiveParquetSize / avgRowBytes
-	threeChunksOfRows := 3 * chunkRows
-	threeChunkSample := utils.ComputeSamplePercent(threeChunksOfRows, 3)
-	// a uniqueidentifier's first three groups are stored little-endian
-	lowGUID := []byte{0x33, 0x22, 0x11, 0x00, 0x55, 0x44, 0x77, 0x66, 0x88, 0x99, 0xaa, 0xbb, 0xcc, 0xdd, 0xee, 0x01}
-	midGUID := []byte{0x33, 0x22, 0x11, 0x00, 0x55, 0x44, 0x77, 0x66, 0x88, 0x99, 0xaa, 0xbb, 0xcc, 0xdd, 0xee, 0x02}
-	day := func(d int) time.Time { return time.Date(2024, 1, d, 8, 30, 0, 0, time.UTC) }
-	// a heap the IAM walk cannot plan falls back to walking %%physloc%%, here a table that fits one chunk
-	expectPhysLocSplit := func(mock sqlmock.Sqlmock) {
-		mock.ExpectQuery(jdbc.MSSQLPhysLocExtremesQuery(stream)).WillReturnRows(sqlmock.NewRows([]string{"min", "max"}).AddRow(firstPage, lastPage))
-		mock.ExpectQuery(jdbc.MSSQLPhysLocNextChunkEndQuery(stream, constants.EffectiveParquetSize/avgRowBytes)).WillReturnRows(sqlmock.NewRows([]string{"physloc"}))
+	events := []string{
+		`CREATE TABLE dbo.events (id int NOT NULL, payload char(900) NOT NULL)`,
+		`INSERT INTO dbo.events SELECT n, 'event payload' FROM ` + rows,
 	}
-	physLocChunks := []types.Chunk{
-		{
-			Min: nil,
-			Max: "0x5000000001000000",
-		},
-		{
-			Min: "0x5000000001000000",
-			Max: nil,
-		},
-	}
-	expectIAMWalkAllowed := func(mock sqlmock.Sqlmock) {
-		expectIAMWalkServer(mock)
-		mock.ExpectQuery(jdbc.MSSQLIAMWalkPermissionQuery()).WillReturnRows(sqlmock.NewRows([]string{"probe"}))
-		mock.ExpectQuery(jdbc.MSSQLObjectIDQuery()).WillReturnRows(sqlmock.NewRows([]string{"object_id"}).AddRow(int64(901578250)))
-	}
-	// a table that fits one chunk samples a single key, which bounds both of its chunks
-	oneChunkSample := jdbc.MSSQLPKSampleBoundaryQuery(orders, []string{"id"}, utils.ComputeSamplePercent(1000, 1))
-	splitOn := func(boundary string) []types.Chunk {
-		return []types.Chunk{
-			{
-				Min: nil,
-				Max: boundary,
-			},
-			{
-				Min: boundary,
-				Max: nil,
-			},
+	// walked is a small table whose statistics count 40 rows, so that a sample always holds too few keys for its chunks
+	walked := func(columns string, rows ...string) []string {
+		return []string{
+			`CREATE TABLE dbo.orders (` + columns + `)`,
+			`INSERT INTO dbo.orders VALUES (` + strings.Join(rows, "), (") + `)`,
+			`UPDATE STATISTICS dbo.orders WITH ROWCOUNT = 40`,
 		}
 	}
-	// a sample too small for the chunks it needs falls back to walking the key from its extremes
-	expectKeyWalk := func(mock sqlmock.Sqlmock) {
-		mock.ExpectQuery(oneChunkSample).WillReturnRows(sqlmock.NewRows([]string{"id"}))
-		mock.ExpectQuery(jdbc.MinMaxQueryMSSQL(orders, []string{"id"})).
-			WillReturnRows(sqlmock.NewRows([]string{"min_value", "max_value"}).AddRow(int64(1), int64(3)))
+	denied := func(table string) []string {
+		return []string{
+			`GRANT VIEW DEFINITION TO public`,
+			`DENY SELECT ON dbo.` + table + ` TO public`,
+		}
+	}
+	// splitAt lists the chunks between consecutive boundaries, the first and last of them open-ended
+	splitAt := func(bounds ...string) []types.Chunk {
+		var chunks []types.Chunk
+		var lower any
+		for _, bound := range bounds {
+			chunks = append(chunks, types.Chunk{Min: lower, Max: bound})
+			lower = bound
+		}
+		return append(chunks, types.Chunk{Min: lower, Max: nil})
+	}
+
+	// the streams the mock server describes: 1000 rows of 1024 bytes, which fit one chunk
+	heap := types.NewStream("events", "dbo", nil).Wrap(0)
+	keyed := types.NewStream("orders", "dbo", nil).WithPrimaryKey("id").Wrap(0)
+	connectionLost := errors.New("read tcp: connection reset by peer")
+	expectServer := func(mock sqlmock.Sqlmock, majorVersion, engineEdition int) {
+		mock.ExpectQuery(jdbc.MSSQLIAMWalkServerPropertiesQuery()).
+			WillReturnRows(sqlmock.NewRows([]string{"major_version", "engine_edition"}).AddRow(majorVersion, engineEdition))
+	}
+	expectIAMWalkAllowed := func(mock sqlmock.Sqlmock) {
+		expectServer(mock, 16, 3)
+		mock.ExpectQuery(jdbc.MSSQLIAMWalkPermissionQuery()).WillReturnRows(sqlmock.NewRows([]string{"probe"}))
+	}
+	expectPhysLocSplit := func(mock sqlmock.Sqlmock) {
+		mock.ExpectQuery(jdbc.MSSQLPhysLocExtremesQuery(heap)).
+			WillReturnRows(sqlmock.NewRows([]string{"min", "max"}).AddRow([]byte{0x50, 0, 0, 0, 1, 0, 0, 0}, []byte{0x60, 0, 0, 0, 1, 0, 0, 0}))
+		mock.ExpectQuery(jdbc.MSSQLPhysLocNextChunkEndQuery(heap, constants.EffectiveParquetSize/1024)).WillReturnRows(sqlmock.NewRows([]string{"physloc"}))
+	}
+	physLocSplit := splitAt("0x5000000001000000")
+
+	testCases := []struct {
+		name string
+		// statements seed a table on the server, which the case splits and then reads chunk by chunk
+		statements  []string
+		table       string
+		chunkColumn string
+		// reader splits the table as a login that may only read, so it cannot look at the allocated pages
+		reader bool
+		// chunkBytes replaces the parquet file size a chunk is cut to
+		chunkBytes int64
+		// expect scripts a mock server instead, which splits stream, for a lost connection or a server no container runs
+		stream *types.ConfiguredStream
+		expect func(mock sqlmock.Sqlmock)
+		// want lists the chunks when the rows fix their boundaries; otherwise wantCount is how many there are
+		want      []types.Chunk
+		wantCount int
+		// wantRows is how many rows the chunks read, each exactly once
+		wantRows   int
+		wantToSync int64
+		wantErr    string
+	}{
+		{
+			name:       "a primary key splits on sampled keys",
+			statements: orders,
+			table:      "orders",
+			chunkBytes: 60000,
+			wantCount:  6,
+			wantRows:   200,
+			wantToSync: 200,
+		},
+		{
+			name:        "a chunk column splits the table in place of its primary key",
+			statements:  orders,
+			table:       "orders",
+			chunkColumn: "created_at",
+			chunkBytes:  60000,
+			wantCount:   6,
+			wantRows:    200,
+			wantToSync:  200,
+		},
+		{
+			name:       "too few sampled keys fall back to walking the primary key",
+			statements: walked("id int PRIMARY KEY", "1", "2", "3", "4", "5", "6"),
+			table:      "orders",
+			chunkBytes: 3000,
+			want:       splitAt("1", "3", "5"),
+			wantRows:   6,
+			wantToSync: 40,
+		},
+		{
+			// key columns order by name, so (order_id, line) walks as (line, order_id)
+			name:       "a composite primary key walks its key tuples column by column",
+			statements: walked("order_id int, line int, PRIMARY KEY (order_id, line)", "7, 1", "8, 1", "5, 2", "6, 2"),
+			table:      "orders",
+			chunkBytes: 3000,
+			want:       splitAt("1,7", "2,5"),
+			wantRows:   4,
+			wantToSync: 40,
+		},
+		{
+			name:       "a date key bounds its chunks at the day",
+			statements: walked("id date PRIMARY KEY", "'2024-01-02'", "'2024-01-03'", "'2024-01-04'"),
+			table:      "orders",
+			chunkBytes: 1,
+			want:       splitAt("2024-01-02", "2024-01-03", "2024-01-04"),
+			wantRows:   3,
+			wantToSync: 40,
+		},
+		{
+			name:       "a time key keeps every digit of its fraction",
+			statements: walked("id time PRIMARY KEY, seq int", "'08:30:00', 1", "'08:30:00.5', 2", "'08:30:00.5000001', 3"),
+			table:      "orders",
+			chunkBytes: 1,
+			want:       splitAt("08:30:00", "08:30:00.5", "08:30:00.5000001"),
+			wantRows:   3,
+			wantToSync: 40,
+		},
+		{
+			name:       "a datetime key bounds its chunks at the millisecond",
+			statements: walked("id datetime PRIMARY KEY", "'2024-01-02 08:30:00'", "'2024-01-02 08:30:00.003'", "'2024-01-02 08:30:00.007'"),
+			table:      "orders",
+			chunkBytes: 1,
+			want:       splitAt("2024-01-02 08:30:00", "2024-01-02 08:30:00.003", "2024-01-02 08:30:00.007"),
+			wantRows:   3,
+			wantToSync: 40,
+		},
+		{
+			name:       "a decimal key bounds its chunks in the order of its numbers",
+			statements: walked("id decimal(10, 2) PRIMARY KEY", "-3", "12.5", "100"),
+			table:      "orders",
+			chunkBytes: 1,
+			want:       splitAt("-3.00", "12.50", "100.00"),
+			wantRows:   3,
+			wantToSync: 40,
+		},
+		{
+			// SQL Server orders uniqueidentifiers by their last group first
+			name: "a uniqueidentifier key bounds its chunks in the server's order",
+			statements: walked("id uniqueidentifier PRIMARY KEY",
+				"'FF112233-4455-6677-8899-AABBCCDDEE01'", "'88112233-4455-6677-8899-AABBCCDDEE02'", "'00112233-4455-6677-8899-AABBCCDDEE03'"),
+			table:      "orders",
+			chunkBytes: 1,
+			want: splitAt("ff112233-4455-6677-8899-aabbccddee01", "88112233-4455-6677-8899-aabbccddee02",
+				"00112233-4455-6677-8899-aabbccddee03"),
+			wantRows:   3,
+			wantToSync: 40,
+		},
+		{
+			name: "a binary key splits into chunks that read every row once",
+			statements: []string{
+				`CREATE TABLE dbo.orders (id varbinary(4) PRIMARY KEY, note char(900) NOT NULL)`,
+				`INSERT INTO dbo.orders SELECT CAST(CAST(n AS int) AS varbinary(4)), 'order note' FROM ` + rows,
+			},
+			table:      "orders",
+			chunkBytes: 60000,
+			wantCount:  6,
+			wantRows:   200,
+			wantToSync: 200,
+		},
+		{
+			name:       "a table without a key splits on its allocated pages",
+			statements: events,
+			table:      "events",
+			chunkBytes: 3 * usableBytesPerPage,
+			wantCount:  9,
+			wantRows:   200,
+			wantToSync: 200,
+		},
+		{
+			name:       "a login that cannot look at the allocated pages splits by physloc",
+			statements: events,
+			table:      "events",
+			reader:     true,
+			chunkBytes: 60000,
+			wantCount:  6,
+			wantRows:   200,
+			wantToSync: 200,
+		},
+		{
+			name:       "an empty table has no chunks",
+			statements: orders[:1],
+			table:      "orders",
+		},
+		{
+			name:       "a keyed table emptied since its statistics has no chunks",
+			statements: append(orders[:1:1], `UPDATE STATISTICS dbo.orders WITH ROWCOUNT = 1000`),
+			table:      "orders",
+			wantToSync: 1000,
+		},
+		{
+			name:       "a table without a key emptied since its statistics has no chunks",
+			statements: append(events[:1:1], `UPDATE STATISTICS dbo.events WITH ROWCOUNT = 1000`),
+			table:      "events",
+			wantToSync: 1000,
+		},
+		{
+			name:       "rows the statistics do not count yet fail the split",
+			statements: append(orders[:2:2], `UPDATE STATISTICS dbo.orders WITH ROWCOUNT = 0`),
+			table:      "orders",
+			wantErr:    "Please run UPDATE STATISTICS",
+		},
+		{
+			name:       "an empty table the login may not read fails the split",
+			statements: append(orders[:1:1], denied("orders")...),
+			table:      "orders",
+			reader:     true,
+			wantErr:    "failed to check if table has rows",
+		},
+		{
+			name:       "a table without a key that the login may not read fails the split",
+			statements: append(events[:2:2], denied("events")...),
+			table:      "events",
+			reader:     true,
+			wantToSync: 200,
+			wantErr:    "failed to get %physloc% extremes",
+		},
+		{
+			name:        "a chunk column that cannot be computed fails the split",
+			statements:  append(orders[:2:2], `ALTER TABLE dbo.orders ADD ratio AS 1 / (id - id)`),
+			table:       "orders",
+			chunkColumn: "ratio",
+			wantToSync:  200,
+			wantErr:     "failed to get table extremes",
+		},
+		{
+			name:       "a table that is gone fails the split",
+			statements: orders[:1],
+			table:      "gone",
+			wantErr:    "failed to get approx row count and avg row size",
+		},
+		{
+			name:   "a server older than SQL Server 2012 splits by physloc",
+			stream: heap,
+			expect: func(mock sqlmock.Sqlmock) {
+				expectServer(mock, 10, 3)
+				expectPhysLocSplit(mock)
+			},
+			want:       physLocSplit,
+			wantToSync: 1000,
+		},
+		{
+			name:   "Azure SQL Database, which blocks the IAM walk, splits by physloc",
+			stream: heap,
+			expect: func(mock sqlmock.Sqlmock) {
+				expectServer(mock, 12, 5)
+				expectPhysLocSplit(mock)
+			},
+			want:       physLocSplit,
+			wantToSync: 1000,
+		},
+		{
+			name:   "a connection lost at the server's properties splits by physloc",
+			stream: heap,
+			expect: func(mock sqlmock.Sqlmock) {
+				mock.ExpectQuery(jdbc.MSSQLIAMWalkServerPropertiesQuery()).WillReturnError(connectionLost)
+				expectPhysLocSplit(mock)
+			},
+			want:       physLocSplit,
+			wantToSync: 1000,
+		},
+		{
+			// an error the server sends after the result header surfaces only once the rows are read
+			name:   "a permission result that fails while read splits by physloc",
+			stream: heap,
+			expect: func(mock sqlmock.Sqlmock) {
+				expectServer(mock, 16, 3)
+				mock.ExpectQuery(jdbc.MSSQLIAMWalkPermissionQuery()).
+					WillReturnRows(sqlmock.NewRows([]string{"probe"}).AddRow(0).RowError(0, errors.New("the user does not have permission to perform this action")))
+				expectPhysLocSplit(mock)
+			},
+			want:       physLocSplit,
+			wantToSync: 1000,
+		},
+		{
+			name:   "a table dropped before the IAM walk falls back to physloc",
+			stream: heap,
+			expect: func(mock sqlmock.Sqlmock) {
+				expectIAMWalkAllowed(mock)
+				mock.ExpectQuery(jdbc.MSSQLObjectIDQuery()).WillReturnRows(sqlmock.NewRows([]string{"object_id"}).AddRow(nil))
+				expectPhysLocSplit(mock)
+			},
+			want:       physLocSplit,
+			wantToSync: 1000,
+		},
+		{
+			name:   "a connection lost at the IAM walk falls back to physloc",
+			stream: heap,
+			expect: func(mock sqlmock.Sqlmock) {
+				expectIAMWalkAllowed(mock)
+				mock.ExpectQuery(jdbc.MSSQLObjectIDQuery()).WillReturnRows(sqlmock.NewRows([]string{"object_id"}).AddRow(int64(901578250)))
+				mock.ExpectQuery(jdbc.MSSQLIAMWalkQuery()).WillReturnError(connectionLost)
+				expectPhysLocSplit(mock)
+			},
+			want:       physLocSplit,
+			wantToSync: 1000,
+		},
+		{
+			name:   "a connection lost while the IAM walk is read falls back to physloc",
+			stream: heap,
+			expect: func(mock sqlmock.Sqlmock) {
+				expectIAMWalkAllowed(mock)
+				mock.ExpectQuery(jdbc.MSSQLObjectIDQuery()).WillReturnRows(sqlmock.NewRows([]string{"object_id"}).AddRow(int64(901578250)))
+				mock.ExpectQuery(jdbc.MSSQLIAMWalkQuery()).
+					WillReturnRows(sqlmock.NewRows([]string{"file_id", "page_id"}).AddRow(1, 80).RowError(0, connectionLost))
+				expectPhysLocSplit(mock)
+			},
+			want:       physLocSplit,
+			wantToSync: 1000,
+		},
+		{
+			name:   "a connection lost at the key's column type fails the split",
+			stream: keyed,
+			expect: func(mock sqlmock.Sqlmock) {
+				mock.ExpectQuery(jdbc.MSSQLPKSampleBoundaryQuery(keyed, []string{"id"}, utils.ComputeSamplePercent(1000, 1))).WillReturnRows(sqlmock.NewRows([]string{"id"}))
+				mock.ExpectQuery(jdbc.MinMaxQueryMSSQL(keyed, []string{"id"})).WillReturnRows(sqlmock.NewRows([]string{"min_value", "max_value"}).AddRow(int64(1), int64(3)))
+				mock.ExpectQuery(jdbc.MSSQLColumnTypeQuery()).WithArgs("dbo", "orders", "id").WillReturnError(connectionLost)
+			},
+			wantToSync: 1000,
+			wantErr:    "failed to get table column type",
+		},
 	}
 
 	destination.RegisteredWriters[chunkTestDestination] = func(any) (destination.Writer, func(context.Context), error) {
 		return chunkTestWriter{}, nil, nil
 	}
 	t.Cleanup(func() { delete(destination.RegisteredWriters, chunkTestDestination) })
-	pool, err := destination.NewWriterPool(t.Context(), &types.WriterConfig{Type: chunkTestDestination}, nil, 1)
-	require.NoError(t, err)
-
-	testCases := []struct {
-		name   string
-		stream *types.ConfiguredStream
-		// rowCount is the table's row count in its statistics
-		rowCount int64
-		// chunkBytes, when set, replaces the chunk target for the case.
-		chunkBytes int64
-		// expect queues the queries after the row statistics: the probes and the split they lead to
-		expect  func(mock sqlmock.Sqlmock)
-		want    []types.Chunk
-		wantErr string
-	}{
-		{
-			name:     "permission probe passes and the IAM walk plans the chunks",
-			stream:   stream,
-			rowCount: 1000,
-			expect: func(mock sqlmock.Sqlmock) {
-				expectIAMWalkServer(mock)
-				mock.ExpectQuery(jdbc.MSSQLIAMWalkPermissionQuery()).WillReturnRows(sqlmock.NewRows([]string{"probe"}))
-				mock.ExpectQuery(jdbc.MSSQLObjectIDQuery()).WillReturnRows(sqlmock.NewRows([]string{"object_id"}).AddRow(int64(901578250)))
-				mock.ExpectQuery(jdbc.MSSQLIAMWalkQuery()).WillReturnRows(sqlmock.NewRows([]string{"file_id", "page_id"}).AddRow(1, 80))
-			},
-			// a single allocated page fits in one open-ended chunk
-			want: []types.Chunk{
-				{
-					Min: nil,
-					Max: nil,
-				},
-			},
-		},
-		{
-			name:     "permission query fails and physloc splits the table",
-			stream:   stream,
-			rowCount: 1000,
-			expect: func(mock sqlmock.Sqlmock) {
-				expectIAMWalkServer(mock)
-				mock.ExpectQuery(jdbc.MSSQLIAMWalkPermissionQuery()).WillReturnError(errors.New("VIEW DATABASE STATE permission denied in database 'app'"))
-				mock.ExpectQuery(jdbc.MSSQLPhysLocExtremesQuery(stream)).WillReturnRows(sqlmock.NewRows([]string{"min", "max"}).AddRow(firstPage, lastPage))
-				mock.ExpectQuery(jdbc.MSSQLPhysLocNextChunkEndQuery(stream, constants.EffectiveParquetSize/avgRowBytes)).WillReturnRows(sqlmock.NewRows([]string{"physloc"}))
-			},
-			want: []types.Chunk{
-				{
-					Min: nil,
-					Max: "0x5000000001000000",
-				},
-				{
-					Min: "0x5000000001000000",
-					Max: nil,
-				},
-			},
-		},
-		{
-			// an error the server sends after the result header surfaces only once the rows are read
-			name:     "permission result fails while read and physloc splits the table",
-			stream:   stream,
-			rowCount: 1000,
-			expect: func(mock sqlmock.Sqlmock) {
-				expectIAMWalkServer(mock)
-				mock.ExpectQuery(jdbc.MSSQLIAMWalkPermissionQuery()).WillReturnRows(sqlmock.NewRows([]string{"probe"}).AddRow(0).RowError(0, errors.New("the user does not have permission to perform this action")))
-				mock.ExpectQuery(jdbc.MSSQLPhysLocExtremesQuery(stream)).WillReturnRows(sqlmock.NewRows([]string{"min", "max"}).AddRow(firstPage, lastPage))
-				mock.ExpectQuery(jdbc.MSSQLPhysLocNextChunkEndQuery(stream, constants.EffectiveParquetSize/avgRowBytes)).WillReturnRows(sqlmock.NewRows([]string{"physloc"}))
-			},
-			want: []types.Chunk{
-				{
-					Min: nil,
-					Max: "0x5000000001000000",
-				},
-				{
-					Min: "0x5000000001000000",
-					Max: nil,
-				},
-			},
-		},
-		{
-			name:     "a primary key splits on evenly spaced sampled keys",
-			stream:   orders,
-			rowCount: threeChunksOfRows,
-			expect: func(mock sqlmock.Sqlmock) {
-				mock.ExpectQuery(jdbc.MSSQLPKSampleBoundaryQuery(orders, []string{"id"}, threeChunkSample)).
-					WillReturnRows(sqlmock.NewRows([]string{"id"}).AddRow(int64(10)).AddRow(int64(20)).AddRow(int64(30)).AddRow(int64(40)).AddRow(int64(50)).AddRow(int64(60)))
-			},
-			want: []types.Chunk{
-				{
-					Min: nil,
-					Max: "10",
-				},
-				{
-					Min: "10",
-					Max: "30",
-				},
-				{
-					Min: "30",
-					Max: "50",
-				},
-				{
-					Min: "50",
-					Max: nil,
-				},
-			},
-		},
-		{
-			name:     "a chunk column replaces the primary key and keeps datetime2 boundaries as SQL Server literals",
-			stream:   visits,
-			rowCount: threeChunksOfRows,
-			expect: func(mock sqlmock.Sqlmock) {
-				createdAt := sqlmock.NewColumn("created_at").OfType("DATETIME2", time.Time{})
-				mock.ExpectQuery(jdbc.MSSQLPKSampleBoundaryQuery(visits, []string{"created_at"}, threeChunkSample)).
-					WillReturnRows(sqlmock.NewRowsWithColumnDefinition(createdAt).AddRow(day(1)).AddRow(day(2)).AddRow(day(3)).AddRow(day(4)).AddRow(day(5)).AddRow(day(6)))
-			},
-			want: []types.Chunk{
-				{
-					Min: nil,
-					Max: "2024-01-01 08:30:00",
-				},
-				{
-					Min: "2024-01-01 08:30:00",
-					Max: "2024-01-03 08:30:00",
-				},
-				{
-					Min: "2024-01-03 08:30:00",
-					Max: "2024-01-05 08:30:00",
-				},
-				{
-					Min: "2024-01-05 08:30:00",
-					Max: nil,
-				},
-			},
-		},
-		{
-			name:     "too few sampled keys fall back to walking the primary key",
-			stream:   orders,
-			rowCount: threeChunksOfRows,
-			expect: func(mock sqlmock.Sqlmock) {
-				mock.ExpectQuery(jdbc.MSSQLPKSampleBoundaryQuery(orders, []string{"id"}, threeChunkSample)).
-					WillReturnRows(sqlmock.NewRows([]string{"id"}).AddRow(int64(10)).AddRow(int64(20)))
-				mock.ExpectQuery(jdbc.MinMaxQueryMSSQL(orders, []string{"id"})).
-					WillReturnRows(sqlmock.NewRows([]string{"min_value", "max_value"}).AddRow(int64(1), threeChunksOfRows))
-				mock.ExpectQuery(jdbc.MSSQLColumnTypeQuery()).WithArgs("dbo", "orders", "id").
-					WillReturnRows(sqlmock.NewRows([]string{"DATA_TYPE"}).AddRow("int"))
-				walk := jdbc.MSSQLNextChunkEndQuery(orders, []string{"id"}, chunkRows)
-				mock.ExpectQuery(walk).WithArgs("1").WillReturnRows(sqlmock.NewRows([]string{"key_str"}).AddRow(chunkRows + 1))
-				mock.ExpectQuery(walk).WithArgs(strconv.FormatInt(chunkRows+1, 10)).WillReturnRows(sqlmock.NewRows([]string{"key_str"}).AddRow(2*chunkRows + 1))
-				mock.ExpectQuery(walk).WithArgs(strconv.FormatInt(2*chunkRows+1, 10)).WillReturnRows(sqlmock.NewRows([]string{"key_str"}))
-			},
-			want: []types.Chunk{
-				{
-					Min: nil,
-					Max: "1",
-				},
-				{
-					Min: "1",
-					Max: strconv.FormatInt(chunkRows+1, 10),
-				},
-				{
-					Min: strconv.FormatInt(chunkRows+1, 10),
-					Max: strconv.FormatInt(2*chunkRows+1, 10),
-				},
-				{
-					Min: strconv.FormatInt(2*chunkRows+1, 10),
-					Max: nil,
-				},
-			},
-		},
-		{
-			name:     "a failing sample falls back to walking a uniqueidentifier key in its canonical text",
-			stream:   orders,
-			rowCount: 1000,
-			expect: func(mock sqlmock.Sqlmock) {
-				mock.ExpectQuery(jdbc.MSSQLPKSampleBoundaryQuery(orders, []string{"id"}, utils.ComputeSamplePercent(1000, 1))).
-					WillReturnError(errors.New("TABLESAMPLE is not supported on this table"))
-				mock.ExpectQuery(jdbc.MinMaxQueryMSSQL(orders, []string{"id"})).
-					WillReturnRows(sqlmock.NewRows([]string{"min_value", "max_value"}).AddRow(lowGUID, midGUID))
-				mock.ExpectQuery(jdbc.MSSQLColumnTypeQuery()).WithArgs("dbo", "orders", "id").
-					WillReturnRows(sqlmock.NewRows([]string{"DATA_TYPE"}).AddRow("uniqueidentifier"))
-				walk := jdbc.MSSQLNextChunkEndQuery(orders, []string{"id"}, chunkRows)
-				mock.ExpectQuery(walk).WithArgs("00112233-4455-6677-8899-aabbccddee01").WillReturnRows(sqlmock.NewRows([]string{"key_str"}).AddRow(midGUID))
-				mock.ExpectQuery(walk).WithArgs("00112233-4455-6677-8899-aabbccddee02").WillReturnRows(sqlmock.NewRows([]string{"key_str"}))
-			},
-			want: []types.Chunk{
-				{
-					Min: nil,
-					Max: "00112233-4455-6677-8899-aabbccddee01",
-				},
-				{
-					Min: "00112233-4455-6677-8899-aabbccddee01",
-					Max: "00112233-4455-6677-8899-aabbccddee02",
-				},
-				{
-					Min: "00112233-4455-6677-8899-aabbccddee02",
-					Max: nil,
-				},
-			},
-		},
-		{
-			// key columns order by name, so (order_id, line) walks as (line, order_id)
-			name:     "a composite primary key walks its key tuples column by column",
-			stream:   lines,
-			rowCount: threeChunksOfRows,
-			expect: func(mock sqlmock.Sqlmock) {
-				mock.ExpectQuery(jdbc.MSSQLPKSampleBoundaryQuery(lines, []string{"line", "order_id"}, threeChunkSample)).
-					WillReturnRows(sqlmock.NewRows([]string{"key"}))
-				mock.ExpectQuery(jdbc.MinMaxQueryMSSQL(lines, []string{"line", "order_id"})).
-					WillReturnRows(sqlmock.NewRows([]string{"min_value", "max_value"}).AddRow("1,7", "3,9"))
-				walk := jdbc.MSSQLNextChunkEndQuery(lines, []string{"line", "order_id"}, chunkRows)
-				mock.ExpectQuery(walk).WithArgs("1", "1", "7").WillReturnRows(sqlmock.NewRows([]string{"key_str"}).AddRow("2,5"))
-				mock.ExpectQuery(walk).WithArgs("2", "2", "5").WillReturnRows(sqlmock.NewRows([]string{"key_str"}))
-			},
-			want: []types.Chunk{
-				{
-					Min: nil,
-					Max: "1,7",
-				},
-				{
-					Min: "1,7",
-					Max: "2,5",
-				},
-				{
-					Min: "2,5",
-					Max: nil,
-				},
-			},
-		},
-		{
-			name:     "an empty table has no chunks",
-			stream:   orders,
-			rowCount: 0,
-			expect: func(mock sqlmock.Sqlmock) {
-				mock.ExpectQuery(jdbc.MSSQLTableExistsQuery(orders)).WillReturnRows(sqlmock.NewRows([]string{"has_rows"}).AddRow(false))
-			},
-			want: []types.Chunk{},
-		},
-		{
-			name:     "rows the statistics do not count yet fail the split",
-			stream:   orders,
-			rowCount: 0,
-			expect: func(mock sqlmock.Sqlmock) {
-				mock.ExpectQuery(jdbc.MSSQLTableExistsQuery(orders)).WillReturnRows(sqlmock.NewRows([]string{"has_rows"}).AddRow(true))
-			},
-			wantErr: "Please run UPDATE STATISTICS",
-		},
-		{
-			name:     "a failing check for rows fails the split",
-			stream:   orders,
-			rowCount: 0,
-			expect: func(mock sqlmock.Sqlmock) {
-				mock.ExpectQuery(jdbc.MSSQLTableExistsQuery(orders)).WillReturnError(errors.New("connection reset"))
-			},
-			wantErr: "failed to check if table has rows",
-		},
-		{
-			name:       "the IAM walk cuts a chunk at every chunk's worth of pages",
-			stream:     stream,
-			rowCount:   1000,
-			chunkBytes: 3 * usableBytesPerPage,
-			expect: func(mock sqlmock.Sqlmock) {
-				expectIAMWalkAllowed(mock)
-				pages := sqlmock.NewRows([]string{"file_id", "page_id"})
-				for page := 86; page >= 80; page-- {
-					pages.AddRow(1, page)
-				}
-				mock.ExpectQuery(jdbc.MSSQLIAMWalkQuery()).WillReturnRows(pages)
-			},
-			// a boundary is the page's %%physloc%%: page id and file id little-endian, then the end-of-page slot
-			want: []types.Chunk{
-				{
-					Min: nil,
-					Max: "0x530000000100ffff",
-				},
-				{
-					Min: "0x530000000100ffff",
-					Max: "0x560000000100ffff",
-				},
-				{
-					Min: "0x560000000100ffff",
-					Max: nil,
-				},
-			},
-		},
-		{
-			name:     "an IAM walk that finds no pages falls back to physloc",
-			stream:   stream,
-			rowCount: 1000,
-			expect: func(mock sqlmock.Sqlmock) {
-				expectIAMWalkAllowed(mock)
-				mock.ExpectQuery(jdbc.MSSQLIAMWalkQuery()).WillReturnRows(sqlmock.NewRows([]string{"file_id", "page_id"}))
-				expectPhysLocSplit(mock)
-			},
-			want: physLocChunks,
-		},
-		{
-			name:     "an IAM walk that cannot find the table falls back to physloc",
-			stream:   stream,
-			rowCount: 1000,
-			expect: func(mock sqlmock.Sqlmock) {
-				expectIAMWalkServer(mock)
-				mock.ExpectQuery(jdbc.MSSQLIAMWalkPermissionQuery()).WillReturnRows(sqlmock.NewRows([]string{"probe"}))
-				mock.ExpectQuery(jdbc.MSSQLObjectIDQuery()).WillReturnError(sql.ErrNoRows)
-				expectPhysLocSplit(mock)
-			},
-			want: physLocChunks,
-		},
-		{
-			name:     "a failing IAM walk falls back to physloc",
-			stream:   stream,
-			rowCount: 1000,
-			expect: func(mock sqlmock.Sqlmock) {
-				expectIAMWalkAllowed(mock)
-				mock.ExpectQuery(jdbc.MSSQLIAMWalkQuery()).WillReturnError(errors.New("the user does not have permission to perform this action"))
-				expectPhysLocSplit(mock)
-			},
-			want: physLocChunks,
-		},
-		{
-			name:     "an IAM walk page it cannot read falls back to physloc",
-			stream:   stream,
-			rowCount: 1000,
-			expect: func(mock sqlmock.Sqlmock) {
-				expectIAMWalkAllowed(mock)
-				mock.ExpectQuery(jdbc.MSSQLIAMWalkQuery()).WillReturnRows(sqlmock.NewRows([]string{"file_id", "page_id"}).AddRow(1, "not a page"))
-				expectPhysLocSplit(mock)
-			},
-			want: physLocChunks,
-		},
-		{
-			name:     "an IAM walk that fails while read falls back to physloc",
-			stream:   stream,
-			rowCount: 1000,
-			expect: func(mock sqlmock.Sqlmock) {
-				expectIAMWalkAllowed(mock)
-				mock.ExpectQuery(jdbc.MSSQLIAMWalkQuery()).WillReturnRows(sqlmock.NewRows([]string{"file_id", "page_id"}).AddRow(1, 80).RowError(0, errors.New("connection reset")))
-				expectPhysLocSplit(mock)
-			},
-			want: physLocChunks,
-		},
-		{
-			name:     "a server older than SQL Server 2012 splits by physloc",
-			stream:   stream,
-			rowCount: 1000,
-			expect: func(mock sqlmock.Sqlmock) {
-				mock.ExpectQuery(jdbc.MSSQLIAMWalkServerPropertiesQuery()).WillReturnRows(sqlmock.NewRows([]string{"major_version", "engine_edition"}).AddRow(10, 3))
-				expectPhysLocSplit(mock)
-			},
-			want: physLocChunks,
-		},
-		{
-			name:     "Azure SQL Database blocks the IAM walk and splits by physloc",
-			stream:   stream,
-			rowCount: 1000,
-			expect: func(mock sqlmock.Sqlmock) {
-				mock.ExpectQuery(jdbc.MSSQLIAMWalkServerPropertiesQuery()).WillReturnRows(sqlmock.NewRows([]string{"major_version", "engine_edition"}).AddRow(12, 5))
-				expectPhysLocSplit(mock)
-			},
-			want: physLocChunks,
-		},
-		{
-			name:     "server properties it cannot read split by physloc",
-			stream:   stream,
-			rowCount: 1000,
-			expect: func(mock sqlmock.Sqlmock) {
-				mock.ExpectQuery(jdbc.MSSQLIAMWalkServerPropertiesQuery()).WillReturnError(errors.New("connection reset"))
-				expectPhysLocSplit(mock)
-			},
-			want: physLocChunks,
-		},
-		{
-			name:     "physloc walks from chunk end to chunk end up to the table's end",
-			stream:   stream,
-			rowCount: 1000,
-			expect: func(mock sqlmock.Sqlmock) {
-				midPage := []byte{0x58, 0, 0, 0, 1, 0, 0, 0}
-				mock.ExpectQuery(jdbc.MSSQLIAMWalkServerPropertiesQuery()).WillReturnRows(sqlmock.NewRows([]string{"major_version", "engine_edition"}).AddRow(10, 3))
-				mock.ExpectQuery(jdbc.MSSQLPhysLocExtremesQuery(stream)).WillReturnRows(sqlmock.NewRows([]string{"min", "max"}).AddRow(firstPage, lastPage))
-				walk := jdbc.MSSQLPhysLocNextChunkEndQuery(stream, constants.EffectiveParquetSize/avgRowBytes)
-				mock.ExpectQuery(walk).WithArgs(firstPage).WillReturnRows(sqlmock.NewRows([]string{"physloc"}).AddRow(midPage))
-				mock.ExpectQuery(walk).WithArgs(midPage).WillReturnRows(sqlmock.NewRows([]string{"physloc"}))
-			},
-			want: []types.Chunk{
-				{
-					Min: nil,
-					Max: "0x5000000001000000",
-				},
-				{
-					Min: "0x5000000001000000",
-					Max: "0x5800000001000000",
-				},
-				{
-					Min: "0x5800000001000000",
-					Max: nil,
-				},
-			},
-		},
-		{
-			name:     "failing physloc extremes fail the split",
-			stream:   stream,
-			rowCount: 1000,
-			expect: func(mock sqlmock.Sqlmock) {
-				mock.ExpectQuery(jdbc.MSSQLIAMWalkServerPropertiesQuery()).WillReturnRows(sqlmock.NewRows([]string{"major_version", "engine_edition"}).AddRow(10, 3))
-				mock.ExpectQuery(jdbc.MSSQLPhysLocExtremesQuery(stream)).WillReturnError(errors.New("connection reset"))
-			},
-			wantErr: "failed to get %physloc% extremes",
-		},
-		{
-			name:     "a heap emptied since its statistics has no chunks",
-			stream:   stream,
-			rowCount: 1000,
-			expect: func(mock sqlmock.Sqlmock) {
-				mock.ExpectQuery(jdbc.MSSQLIAMWalkServerPropertiesQuery()).WillReturnRows(sqlmock.NewRows([]string{"major_version", "engine_edition"}).AddRow(10, 3))
-				mock.ExpectQuery(jdbc.MSSQLPhysLocExtremesQuery(stream)).WillReturnRows(sqlmock.NewRows([]string{"min", "max"}).AddRow(nil, nil))
-			},
-			want: []types.Chunk{},
-		},
-		{
-			name:     "a keyed table emptied since its statistics has no chunks",
-			stream:   orders,
-			rowCount: 1000,
-			expect: func(mock sqlmock.Sqlmock) {
-				mock.ExpectQuery(oneChunkSample).WillReturnRows(sqlmock.NewRows([]string{"id"}))
-				mock.ExpectQuery(jdbc.MinMaxQueryMSSQL(orders, []string{"id"})).WillReturnRows(sqlmock.NewRows([]string{"min_value", "max_value"}).AddRow(nil, nil))
-			},
-			want: []types.Chunk{},
-		},
-		{
-			name:     "sampled keys that fail while read fall back to a key walk, whose failing extremes fail the split",
-			stream:   orders,
-			rowCount: 1000,
-			expect: func(mock sqlmock.Sqlmock) {
-				mock.ExpectQuery(oneChunkSample).WillReturnRows(sqlmock.NewRows([]string{"id"}).AddRow(int64(1)).RowError(0, errors.New("connection reset")))
-				mock.ExpectQuery(jdbc.MinMaxQueryMSSQL(orders, []string{"id"})).WillReturnError(errors.New("connection reset"))
-			},
-			wantErr: "failed to get table extremes",
-		},
-		{
-			name:     "a key whose column type cannot be read fails the split",
-			stream:   orders,
-			rowCount: 1000,
-			expect: func(mock sqlmock.Sqlmock) {
-				expectKeyWalk(mock)
-				mock.ExpectQuery(jdbc.MSSQLColumnTypeQuery()).WithArgs("dbo", "orders", "id").WillReturnError(errors.New("connection reset"))
-			},
-			wantErr: "failed to get table column type",
-		},
-		{
-			name:     "a date key bounds its chunks as a SQL Server date literal",
-			stream:   orders,
-			rowCount: 1000,
-			expect: func(mock sqlmock.Sqlmock) {
-				id := sqlmock.NewColumn("id").OfType("DATE", time.Time{})
-				mock.ExpectQuery(oneChunkSample).WillReturnRows(sqlmock.NewRowsWithColumnDefinition(id).AddRow(day(2)))
-			},
-			want: splitOn("2024-01-02"),
-		},
-		{
-			name:     "a time key bounds its chunks as a SQL Server time literal",
-			stream:   orders,
-			rowCount: 1000,
-			expect: func(mock sqlmock.Sqlmock) {
-				id := sqlmock.NewColumn("id").OfType("TIME", time.Time{})
-				mock.ExpectQuery(oneChunkSample).WillReturnRows(sqlmock.NewRowsWithColumnDefinition(id).AddRow(time.Date(1, 1, 1, 8, 30, 0, 500000000, time.UTC)))
-			},
-			want: splitOn("08:30:00.5"),
-		},
-		{
-			name:     "a decimal key bounds its chunks with the digits SQL Server sent",
-			stream:   orders,
-			rowCount: 1000,
-			expect: func(mock sqlmock.Sqlmock) {
-				id := sqlmock.NewColumn("id").OfType("DECIMAL", []byte{})
-				mock.ExpectQuery(oneChunkSample).WillReturnRows(sqlmock.NewRowsWithColumnDefinition(id).AddRow([]byte("12.50")))
-			},
-			want: splitOn("12.50"),
-		},
-		{
-			name:     "a binary key bounds its chunks in hex",
-			stream:   orders,
-			rowCount: 1000,
-			expect: func(mock sqlmock.Sqlmock) {
-				id := sqlmock.NewColumn("id").OfType("VARBINARY", []byte{})
-				mock.ExpectQuery(oneChunkSample).WillReturnRows(sqlmock.NewRowsWithColumnDefinition(id).AddRow([]byte{0x0a, 0x0b}))
-			},
-			want: splitOn("0x0a0b"),
-		},
-	}
 
 	for _, tc := range testCases {
 		t.Run(tc.name, func(t *testing.T) {
@@ -612,17 +397,55 @@ func TestMSSQLGetOrSplitChunks(t *testing.T) {
 				constants.EffectiveParquetSize = tc.chunkBytes
 				t.Cleanup(func() { constants.EffectiveParquetSize = defaultBytes })
 			}
-			m, mock := newStrictMockMSSQL(t)
-			mock.ExpectQuery(jdbc.MSSQLTableRowStatsQuery()).WillReturnRows(sqlmock.NewRows([]string{"row_count", "avg_row_bytes"}).AddRow(tc.rowCount, []byte(strconv.Itoa(avgRowBytes))))
-			tc.expect(mock)
+			var m *MSSQL
+			stream := tc.stream
+			if tc.expect != nil {
+				var mock sqlmock.Sqlmock
+				m, mock = newStrictMockMSSQL(t)
+				mock.ExpectQuery(jdbc.MSSQLTableRowStatsQuery()).WillReturnRows(sqlmock.NewRows([]string{"row_count", "avg_row_bytes"}).AddRow(1000, []byte("1024")))
+				tc.expect(mock)
+			} else {
+				config := testConfig(testhandler.New(t))
+				if tc.reader {
+					useReader(t, config)
+				}
+				m = connectStandard(t, config, tc.statements...)
+				discovered, err := m.ProduceSchema(t.Context(), types.StreamID{Namespace: "dbo", Name: tc.table})
+				require.NoError(t, err)
+				stream = discovered.Wrap(0)
+				stream.StreamMetadata.ChunkColumn = tc.chunkColumn
+			}
+			pool, err := destination.NewWriterPool(t.Context(), &types.WriterConfig{Type: chunkTestDestination}, nil, 1)
+			require.NoError(t, err)
 
-			chunks, err := m.GetOrSplitChunks(t.Context(), pool, tc.stream)
+			chunks, err := m.GetOrSplitChunks(t.Context(), pool, stream)
+
+			assert.Equal(t, tc.wantToSync, pool.GetStats().TotalRecordsToSync.Load(), "records to sync come from the table statistics")
 			if tc.wantErr != "" {
 				require.ErrorContains(t, err, tc.wantErr)
 				return
 			}
 			require.NoError(t, err)
-			assert.ElementsMatch(t, tc.want, chunks.Array())
+			if tc.want != nil {
+				assert.ElementsMatch(t, tc.want, chunks.Array())
+			} else {
+				assert.Equal(t, tc.wantCount, chunks.Len())
+			}
+			if tc.expect != nil {
+				return // a mock server holds no rows to read
+			}
+			reads := map[string]int{}
+			for _, chunk := range chunks.Array() {
+				err := m.ChunkIterator(t.Context(), stream, chunk, func(_ context.Context, record map[string]any, _ int64) error {
+					reads[fmt.Sprint(record)]++
+					return nil
+				})
+				require.NoError(t, err, "chunk %v", chunk)
+			}
+			for row, count := range reads {
+				assert.Equal(t, 1, count, "row %s read by more than one chunk", row)
+			}
+			assert.Len(t, reads, tc.wantRows, "distinct rows read")
 		})
 	}
 }

@@ -3,18 +3,22 @@ package driver
 import (
 	"context"
 	"fmt"
+	"strings"
 	"testing"
 
 	"github.com/datazip-inc/olake/utils/errs"
 	go_ibm_db "github.com/ibmdb/go_ibm_db"
 	"github.com/stretchr/testify/assert"
+	"github.com/stretchr/testify/require"
 )
 
 func TestClassify(t *testing.T) {
 	testCases := []struct {
 		name string
-		err  error
-		want errs.Failure
+		// statement fails on the server with the error classified; without one, err is.
+		statement string
+		err       error
+		want      errs.Failure
 	}{
 		{
 			name: "an SQLCODE that splits its SQLSTATE decides the category, the SQLSTATE stays the code",
@@ -29,14 +33,12 @@ func TestClassify(t *testing.T) {
 			},
 		},
 		{
-			name: "a mapped SQLSTATE names its category",
-			err: fmt.Errorf("failed to query column metadata: %w", &go_ibm_db.Error{APIName: "SQLExecute", Diag: []go_ibm_db.DiagRecord{
-				{State: "42704", NativeError: -204, Message: "SQL0204N is an undefined name"},
-			}}),
+			name:      "a mapped SQLSTATE names its category",
+			statement: `SELECT * FROM "%[1]s".MISSING`,
 			want: errs.Failure{
 				Category:     errs.ObjectNotFound,
 				ClassifiedBy: errs.ClassifiedByVendor,
-				Code:         "42704",
+				Code:         "42S02",
 				Component:    "db2",
 			},
 		},
@@ -55,7 +57,17 @@ func TestClassify(t *testing.T) {
 			},
 		},
 		{
-			name: "an unmapped SQLSTATE stays unclassified with the first state as its code",
+			name:      "an unmapped SQLSTATE of the server stays unclassified with its code",
+			statement: `BEGIN SIGNAL SQLSTATE '75001' SET MESSAGE_TEXT = 'olake test failure'; END`,
+			want: errs.Failure{
+				Category:     errs.Unclassified,
+				ClassifiedBy: errs.ClassifiedByDefault,
+				Code:         "75001",
+				Component:    "db2",
+			},
+		},
+		{
+			name: "records with unmapped states stay unclassified with the first state as their code",
 			err: &go_ibm_db.Error{APIName: "SQLExecute", Diag: []go_ibm_db.DiagRecord{
 				{State: "", Message: "general record"},
 				{State: "0A000", Message: "SQL0270N function not supported"},
@@ -88,7 +100,15 @@ func TestClassify(t *testing.T) {
 
 	for _, tc := range testCases {
 		t.Run(tc.name, func(t *testing.T) {
-			assert.Equal(t, tc.want, errs.From(errs.Classify(tc.err)))
+			err := tc.err
+			if tc.statement != "" {
+				driver, schema := testDB2(t)
+				_, cause := driver.client.ExecContext(t.Context(), strings.ReplaceAll(tc.statement, "%[1]s", schema))
+				require.Error(t, cause)
+				err = fmt.Errorf("failed to query column metadata: %w", cause)
+			}
+
+			assert.Equal(t, tc.want, errs.From(errs.Classify(err)))
 		})
 	}
 }

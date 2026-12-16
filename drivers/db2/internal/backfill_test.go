@@ -58,221 +58,43 @@ func TestDB2GetOrSplitChunks(t *testing.T) {
 		return stream.Wrap(0)
 	}
 	byID := ordersStream("ID")
-	byIDAndRegion := ordersStream("REGION", "ID")
-	byChunkColumn := ordersStream("ID")
-	byChunkColumn.StreamMetadata.ChunkColumn = "SEQ"
 	withoutKey := ordersStream()
-	// a chunk holds one parquet file: of rows for key ranges, of pages for RID ranges
-	rowsPerChunk := int64(math.Ceil(float64(constants.EffectiveParquetSize) / 300))
-	pagesPerChunk := int64(math.Ceil(float64(constants.EffectiveParquetSize) / 4096))
-	statsErr := errors.New("SQL0551N: the user does not have the privilege")
+	connectionLost := errors.New("SQL30081N: a communication error has been detected")
 	rowCount := func(mock sqlmock.Sqlmock, stream types.StreamInterface, rows int64) {
 		mock.ExpectQuery(jdbc.DB2ApproxRowCountQuery(stream)).WillReturnRows(sqlmock.NewRows([]string{"card"}).AddRow(rows))
 	}
-	avgRowSize := func(mock sqlmock.Sqlmock, stream types.StreamInterface) {
-		mock.ExpectQuery(jdbc.DB2AvgRowSizeQuery(stream)).WillReturnRows(sqlmock.NewRows([]string{"avg_row_size"}).AddRow(300))
+	// 100 orders numbered from 1
+	orders := []string{
+		`CREATE TABLE "%[1]s".ORDERS (ID INTEGER NOT NULL PRIMARY KEY, NOTE VARCHAR(40))`,
+		`INSERT INTO "%[1]s".ORDERS (ID, NOTE) WITH SEQ (N) AS (SELECT 1 FROM SYSIBM.SYSDUMMY1 UNION ALL SELECT N + 1 FROM SEQ WHERE N < 100) SELECT N, 'order note' FROM SEQ`,
 	}
-	nextChunkEnd := func(mock sqlmock.Sqlmock, stream types.StreamInterface, columns []string, after []any, next any) {
-		query := jdbc.DB2NextChunkEndQuery(stream, columns, rowsPerChunk)
-		rows := sqlmock.NewRows([]string{"key_str"})
-		if next != nil {
-			rows.AddRow(next)
-		}
-		mock.ExpectQuery(query).WithArgs(db2SQLMockArgs(after)...).WillReturnRows(rows)
-	}
+	ordersStats := `CALL SYSPROC.ADMIN_CMD('RUNSTATS ON TABLE "%[1]s"."ORDERS" AND INDEXES ALL')`
 
 	testCases := []struct {
-		name   string
-		stream *types.ConfiguredStream
-		expect func(mock sqlmock.Sqlmock)
-		// statements seed a table on the DB2 server instead, which the case splits and then reads chunk by chunk
+		name string
+		// statements seed a table on the DB2 server, which the case splits and then reads chunk by chunk
 		statements  []string
 		table       string
 		chunkColumn string
 		key         []string
-		// chunkBytes, when set, replaces the parquet file size a chunk is cut to
+		// chunkBytes replaces the parquet file size a chunk is cut to
 		chunkBytes int64
-		wantChunks []types.Chunk
-		// wantRows is how many distinct rows the chunks of a seeded table read, each exactly once
+		// expect scripts a mock server instead, which splits stream, for a connection lost at one query
+		stream *types.ConfiguredStream
+		expect func(mock sqlmock.Sqlmock)
+		// wantCount is how many chunks the table splits into, and wantRows how many rows they read, each exactly once
+		wantCount  int
 		wantRows   int
 		wantToSync int64
 		wantErr    string
 	}{
 		{
-			name:   "a primary key splits the table into key ranges of one parquet file each",
-			stream: byID,
-			expect: func(mock sqlmock.Sqlmock) {
-				rowCount(mock, byID, 1000)
-				avgRowSize(mock, byID)
-				mock.ExpectQuery(jdbc.DB2MinMaxPKQuery(byID, []string{"ID"})).WillReturnRows(sqlmock.NewRows([]string{"min_value", "max_value"}).AddRow(int64(1), int64(900)))
-				nextChunkEnd(mock, byID, []string{"ID"}, []any{"1"}, int64(400))
-				nextChunkEnd(mock, byID, []string{"ID"}, []any{"400"}, int64(800))
-				nextChunkEnd(mock, byID, []string{"ID"}, []any{"800"}, nil)
-			},
-			wantChunks: []types.Chunk{
-				{Min: nil, Max: "1"},
-				{Min: "1", Max: "400"},
-				{Min: "400", Max: "800"},
-				{Min: "800", Max: nil},
-			},
-			wantToSync: 1000,
-		},
-		{
-			name:   "a composite key passes every key part of the last boundary to the next",
-			stream: byIDAndRegion,
-			expect: func(mock sqlmock.Sqlmock) {
-				columns := []string{"ID", "REGION"}
-				rowCount(mock, byIDAndRegion, 1000)
-				avgRowSize(mock, byIDAndRegion)
-				mock.ExpectQuery(jdbc.DB2MinMaxPKQuery(byIDAndRegion, columns)).WillReturnRows(sqlmock.NewRows([]string{"min_value", "max_value"}).AddRow("1,EU", "9,US"))
-				nextChunkEnd(mock, byIDAndRegion, columns, []any{"1", "1", "EU"}, "5,AP")
-				nextChunkEnd(mock, byIDAndRegion, columns, []any{"5", "5", "AP"}, nil)
-			},
-			wantChunks: []types.Chunk{
-				{Min: nil, Max: "1,EU"},
-				{Min: "1,EU", Max: "5,AP"},
-				{Min: "5,AP", Max: nil},
-			},
-			wantToSync: 1000,
-		},
-		{
-			name:   "a chunk column takes the place of the primary key",
-			stream: byChunkColumn,
-			expect: func(mock sqlmock.Sqlmock) {
-				rowCount(mock, byChunkColumn, 1000)
-				avgRowSize(mock, byChunkColumn)
-				mock.ExpectQuery(jdbc.DB2MinMaxPKQuery(byChunkColumn, []string{"SEQ"})).WillReturnRows(sqlmock.NewRows([]string{"min_value", "max_value"}).AddRow(int64(10), int64(20)))
-				nextChunkEnd(mock, byChunkColumn, []string{"SEQ"}, []any{"10"}, nil)
-			},
-			wantChunks: []types.Chunk{
-				{Min: nil, Max: "10"},
-				{Min: "10", Max: nil},
-			},
-			wantToSync: 1000,
-		},
-		{
-			name:   "a keyed table emptied since its statistics has no chunks",
-			stream: byID,
-			expect: func(mock sqlmock.Sqlmock) {
-				rowCount(mock, byID, 1000)
-				avgRowSize(mock, byID)
-				mock.ExpectQuery(jdbc.DB2MinMaxPKQuery(byID, []string{"ID"})).WillReturnRows(sqlmock.NewRows([]string{"min_value", "max_value"}).AddRow(nil, nil))
-			},
-			wantChunks: []types.Chunk{},
-			wantToSync: 1000,
-		},
-		{
-			name:   "a table without a key splits into RID ranges sized by its pages",
-			stream: withoutKey,
-			expect: func(mock sqlmock.Sqlmock) {
-				rowCount(mock, withoutKey, 1000)
-				mock.ExpectQuery(jdbc.DB2MinMaxRidQuery(withoutKey)).WillReturnRows(sqlmock.NewRows([]string{"min_rid", "max_rid"}).AddRow(int64(0), int64(100)))
-				mock.ExpectQuery(jdbc.DB2PageStatsQuery(withoutKey)).WillReturnRows(sqlmock.NewRows([]string{"pagesize", "npages"}).AddRow(int64(4096), 3*pagesPerChunk))
-			},
-			wantChunks: []types.Chunk{
-				{Min: int64(0), Max: int64(34)},
-				{Min: int64(34), Max: int64(68)},
-				{Min: int64(68), Max: int64(101)},
-			},
-			wantToSync: 1000,
-		},
-		{
-			name:   "an empty table has no chunks",
-			stream: byID,
-			expect: func(mock sqlmock.Sqlmock) {
-				rowCount(mock, byID, 0)
-				mock.ExpectQuery(jdbc.DB2TableStatsExistQuery(byID)).WillReturnRows(sqlmock.NewRows([]string{"has_rows"}).AddRow(false))
-			},
-			wantChunks: []types.Chunk{},
-		},
-		{
-			name:   "a table with rows but no statistics asks for RUNSTATS",
-			stream: byID,
-			expect: func(mock sqlmock.Sqlmock) {
-				rowCount(mock, byID, -1)
-				mock.ExpectQuery(jdbc.DB2TableStatsExistQuery(byID)).WillReturnRows(sqlmock.NewRows([]string{"has_rows"}).AddRow(true))
-			},
-			wantErr: "RUNSTATS ON TABLE SALES.ORDERS",
-		},
-		{
-			name:   "a failed row count fails the split",
-			stream: byID,
-			expect: func(mock sqlmock.Sqlmock) {
-				mock.ExpectQuery(jdbc.DB2ApproxRowCountQuery(byID)).WillReturnError(statsErr)
-			},
-			wantErr: "failed to get approx row count",
-		},
-		{
-			name:   "a failed key range read fails the split",
-			stream: byID,
-			expect: func(mock sqlmock.Sqlmock) {
-				rowCount(mock, byID, 1000)
-				avgRowSize(mock, byID)
-				mock.ExpectQuery(jdbc.DB2MinMaxPKQuery(byID, []string{"ID"})).WillReturnError(statsErr)
-			},
-			wantToSync: 1000,
-			wantErr:    "failed to get table extremes",
-		},
-		{
-			name:   "failed page statistics fail the split",
-			stream: withoutKey,
-			expect: func(mock sqlmock.Sqlmock) {
-				rowCount(mock, withoutKey, 1000)
-				mock.ExpectQuery(jdbc.DB2MinMaxRidQuery(withoutKey)).WillReturnRows(sqlmock.NewRows([]string{"min_rid", "max_rid"}).AddRow(int64(0), int64(100)))
-				mock.ExpectQuery(jdbc.DB2PageStatsQuery(withoutKey)).WillReturnError(statsErr)
-			},
-			wantToSync: 1000,
-			wantErr:    "failed to get the page size and number of pages",
-		},
-		{
-			name:   "a failed check for rows fails the split",
-			stream: byID,
-			expect: func(mock sqlmock.Sqlmock) {
-				rowCount(mock, byID, -1)
-				mock.ExpectQuery(jdbc.DB2TableStatsExistQuery(byID)).WillReturnError(statsErr)
-			},
-			wantErr: "failed to check if table has rows",
-		},
-		{
-			name:   "a failed average row size read fails the split",
-			stream: byID,
-			expect: func(mock sqlmock.Sqlmock) {
-				rowCount(mock, byID, 1000)
-				mock.ExpectQuery(jdbc.DB2AvgRowSizeQuery(byID)).WillReturnError(statsErr)
-			},
-			wantToSync: 1000,
-			wantErr:    "failed to get avg row size",
-		},
-		{
-			name:   "an average row size that is no number fails the split",
-			stream: byID,
-			expect: func(mock sqlmock.Sqlmock) {
-				rowCount(mock, byID, 1000)
-				mock.ExpectQuery(jdbc.DB2AvgRowSizeQuery(byID)).WillReturnRows(sqlmock.NewRows([]string{"avg_row_size"}).AddRow("unknown"))
-			},
-			wantToSync: 1000,
-			wantErr:    "failed to convert avg row size to float",
-		},
-		{
-			name:   "a failed row id range read fails the split",
-			stream: withoutKey,
-			expect: func(mock sqlmock.Sqlmock) {
-				rowCount(mock, withoutKey, 1000)
-				mock.ExpectQuery(jdbc.DB2MinMaxRidQuery(withoutKey)).WillReturnError(statsErr)
-			},
-			wantToSync: 1000,
-			wantErr:    "failed to get the min and max rid",
-		},
-		{
-			name: "a keyed table splits into key ranges that read every row once",
-			statements: []string{
-				`CREATE TABLE "%[1]s".ORDERS (ID INTEGER NOT NULL PRIMARY KEY, NOTE VARCHAR(40))`,
-				`INSERT INTO "%[1]s".ORDERS (ID, NOTE) WITH SEQ (N) AS (SELECT 1 FROM SYSIBM.SYSDUMMY1 UNION ALL SELECT N + 1 FROM SEQ WHERE N < 100) SELECT N, 'order note' FROM SEQ`,
-				`CALL SYSPROC.ADMIN_CMD('RUNSTATS ON TABLE "%[1]s"."ORDERS" AND INDEXES ALL')`,
-			},
+			name:       "a keyed table splits into key ranges that read every row once",
+			statements: append(orders, ordersStats),
 			table:      "ORDERS",
 			key:        []string{"ID"},
 			chunkBytes: 400,
+			wantCount:  8,
 			wantRows:   100,
 			wantToSync: 100,
 		},
@@ -281,11 +103,12 @@ func TestDB2GetOrSplitChunks(t *testing.T) {
 			statements: []string{
 				`CREATE TABLE "%[1]s".ORDERS (ID INTEGER NOT NULL, REGION VARCHAR(8) NOT NULL, PRIMARY KEY (ID, REGION))`,
 				`INSERT INTO "%[1]s".ORDERS (ID, REGION) WITH SEQ (N) AS (SELECT 0 FROM SYSIBM.SYSDUMMY1 UNION ALL SELECT N + 1 FROM SEQ WHERE N < 99) SELECT N / 2, CASE MOD(N, 2) WHEN 0 THEN 'EU' ELSE 'US' END FROM SEQ`,
-				`CALL SYSPROC.ADMIN_CMD('RUNSTATS ON TABLE "%[1]s"."ORDERS" AND INDEXES ALL')`,
+				ordersStats,
 			},
 			table:      "ORDERS",
 			key:        []string{"ID", "REGION"},
 			chunkBytes: 400,
+			wantCount:  6,
 			wantRows:   100,
 			wantToSync: 100,
 		},
@@ -294,12 +117,13 @@ func TestDB2GetOrSplitChunks(t *testing.T) {
 			statements: []string{
 				`CREATE TABLE "%[1]s".ORDERS (ID INTEGER NOT NULL PRIMARY KEY, SEQ INTEGER NOT NULL)`,
 				`INSERT INTO "%[1]s".ORDERS (ID, SEQ) WITH SEQ (N) AS (SELECT 1 FROM SYSIBM.SYSDUMMY1 UNION ALL SELECT N + 1 FROM SEQ WHERE N < 100) SELECT N, 1000 - N FROM SEQ`,
-				`CALL SYSPROC.ADMIN_CMD('RUNSTATS ON TABLE "%[1]s"."ORDERS" AND INDEXES ALL')`,
+				ordersStats,
 			},
 			table:       "ORDERS",
 			chunkColumn: "SEQ",
 			key:         []string{"ID"},
 			chunkBytes:  400,
+			wantCount:   6,
 			wantRows:    100,
 			wantToSync:  100,
 		},
@@ -313,8 +137,80 @@ func TestDB2GetOrSplitChunks(t *testing.T) {
 			table:      "EVENTS",
 			key:        []string{"ID"},
 			chunkBytes: 4096,
+			wantCount:  7,
 			wantRows:   100,
 			wantToSync: 100,
+		},
+		{
+			name:       "a keyed table emptied since its statistics has no chunks",
+			statements: append(orders, ordersStats, `DELETE FROM "%[1]s".ORDERS`),
+			table:      "ORDERS",
+			wantToSync: 100,
+		},
+		{
+			name:       "an empty table has no chunks",
+			statements: orders[:1],
+			table:      "ORDERS",
+		},
+		{
+			name:       "a table with rows but no statistics asks for RUNSTATS",
+			statements: orders,
+			table:      "ORDERS",
+			wantErr:    "Please run CLP command:\tRUNSTATS ON TABLE",
+		},
+		{
+			name:       "a table that is gone fails the split",
+			statements: orders,
+			table:      "GONE",
+			wantErr:    "failed to get approx row count",
+		},
+		{
+			name:        "a chunk column the table does not have fails the split",
+			statements:  append(orders, ordersStats),
+			table:       "ORDERS",
+			chunkColumn: "GONE",
+			wantToSync:  100,
+			wantErr:     "failed to get table extremes",
+		},
+		{
+			name:   "a connection lost at the check for rows fails the split",
+			stream: byID,
+			expect: func(mock sqlmock.Sqlmock) {
+				rowCount(mock, byID, -1)
+				mock.ExpectQuery(jdbc.DB2TableStatsExistQuery(byID)).WillReturnError(connectionLost)
+			},
+			wantErr: "failed to check if table has rows",
+		},
+		{
+			name:   "a connection lost at the average row size fails the split",
+			stream: byID,
+			expect: func(mock sqlmock.Sqlmock) {
+				rowCount(mock, byID, 1000)
+				mock.ExpectQuery(jdbc.DB2AvgRowSizeQuery(byID)).WillReturnError(connectionLost)
+			},
+			wantToSync: 1000,
+			wantErr:    "failed to get avg row size",
+		},
+		{
+			name:   "a connection lost at the row id range fails the split",
+			stream: withoutKey,
+			expect: func(mock sqlmock.Sqlmock) {
+				rowCount(mock, withoutKey, 1000)
+				mock.ExpectQuery(jdbc.DB2MinMaxRidQuery(withoutKey)).WillReturnError(connectionLost)
+			},
+			wantToSync: 1000,
+			wantErr:    "failed to get the min and max rid",
+		},
+		{
+			name:   "a connection lost at the page statistics fails the split",
+			stream: withoutKey,
+			expect: func(mock sqlmock.Sqlmock) {
+				rowCount(mock, withoutKey, 1000)
+				mock.ExpectQuery(jdbc.DB2MinMaxRidQuery(withoutKey)).WillReturnRows(sqlmock.NewRows([]string{"min_rid", "max_rid"}).AddRow(int64(0), int64(100)))
+				mock.ExpectQuery(jdbc.DB2PageStatsQuery(withoutKey)).WillReturnError(connectionLost)
+			},
+			wantToSync: 1000,
+			wantErr:    "failed to get the page size and number of pages",
 		},
 	}
 
@@ -332,7 +228,11 @@ func TestDB2GetOrSplitChunks(t *testing.T) {
 			}
 			var driver *DB2
 			stream := tc.stream
-			if tc.statements != nil {
+			if tc.expect != nil {
+				var mock sqlmock.Sqlmock
+				driver, mock = newStrictMockDB2(t)
+				tc.expect(mock)
+			} else {
 				var schema string
 				driver, schema = testDB2(t)
 				execInSchema(t, driver, schema, tc.statements...)
@@ -340,10 +240,6 @@ func TestDB2GetOrSplitChunks(t *testing.T) {
 				require.NoError(t, err)
 				stream = discovered.Wrap(0)
 				stream.StreamMetadata.ChunkColumn = tc.chunkColumn
-			} else {
-				var mock sqlmock.Sqlmock
-				driver, mock = newStrictMockDB2(t)
-				tc.expect(mock)
 			}
 			pool, err := destination.NewWriterPool(t.Context(), &types.WriterConfig{Type: db2ChunkTestDestination}, nil, 1)
 			require.NoError(t, err)
@@ -356,11 +252,7 @@ func TestDB2GetOrSplitChunks(t *testing.T) {
 				return
 			}
 			require.NoError(t, err)
-			if tc.statements == nil {
-				assert.ElementsMatch(t, tc.wantChunks, chunks.Array())
-				return
-			}
-			assert.Greater(t, chunks.Len(), 2, "a chunk holds fewer rows than the table")
+			assert.Equal(t, tc.wantCount, chunks.Len())
 			reads := map[string]int{}
 			for _, chunk := range chunks.Array() {
 				err := driver.ChunkIterator(t.Context(), stream, chunk, func(_ context.Context, record map[string]any, _ int64) error {
@@ -727,6 +619,7 @@ func TestDB2ChunkIterator(t *testing.T) {
 
 	for _, tc := range testCases {
 		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
 			driver, stream, schema := db2ChunkIteratorStream(t, tc.statements, tc.afterDiscover, tc.table)
 			if tc.stream != nil {
 				tc.stream(stream)

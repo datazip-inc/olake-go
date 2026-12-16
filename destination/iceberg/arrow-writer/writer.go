@@ -136,6 +136,7 @@ func (w *ArrowWriter) getRecordPartition(record types.RawRecord, olakeTimestamp 
 		values = append(values, typedVal)
 	}
 
+	// TODO: timestamps that differ below the second, or a NULL and the text "null", give one path, so they share a file and its partition value.
 	return strings.Join(paths, "/"), values, nil
 }
 

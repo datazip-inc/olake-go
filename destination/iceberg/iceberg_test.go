@@ -1,8 +1,9 @@
 package iceberg
 
 import (
+	"bytes"
+	"cmp"
 	"context"
-	"errors"
 	"maps"
 	"math"
 	"slices"
@@ -10,6 +11,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/goccy/go-json"
 	"github.com/spf13/viper"
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
@@ -275,105 +277,102 @@ var olakeColumns = map[string]string{
 	constants.CdcTimestamp:   "timestamptz",
 }
 
-// memoryIndex is a stream index held in memory, which a test reads back after the writer synced it.
-type memoryIndex struct {
-	rows       map[string]types.RowLocation
-	snapshotID int64
-	truncated  bool
-	// failing names the method that fails: LastCommittedSnapshot or Commit.
-	failing string
+// writers are the two ways to write a table, by the value of arrow_writes that picks each.
+var writers = map[string]bool{"legacy": false, "arrow": true}
+
+// createdBy is the library that a Parquet file names as its writer, by the value of arrow_writes.
+var createdBy = map[bool]string{false: "parquet-mr", true: "parquet-go"}
+
+// newIceberg returns the destination on the shared JVM, with the Arrow writer or the legacy one.
+func newIceberg(t *testing.T, arrow bool) *Iceberg {
+	return &Iceberg{config: &Config{UseArrowWrites: arrow}, server: sharedJVM(t)}
 }
 
-var errIndexUnavailable = errors.New("stream index unavailable")
-
-func (m *memoryIndex) Lookup(key string) (types.RowLocation, bool, error) {
-	loc, found := m.rows[key]
-	return loc, found, nil
-}
-
-func (m *memoryIndex) Commit(batch *types.StreamIndexThread, snapshotID *int64) error {
-	if m.failing == "Commit" {
-		return errIndexUnavailable
-	}
-	if snapshotID != nil {
-		m.snapshotID = *snapshotID
-	}
-	return batch.Range(func(key string, loc types.RowLocation) error {
-		m.rows[key] = loc
-		return nil
-	})
-}
-
-func (m *memoryIndex) LastCommittedSnapshot() (int64, error) {
-	if m.failing == "LastCommittedSnapshot" {
-		return 0, errIndexUnavailable
-	}
-	return m.snapshotID, nil
-}
-
-func (m *memoryIndex) Truncate() error {
-	m.rows, m.truncated = map[string]types.RowLocation{}, true
-	return nil
-}
-
-func (m *memoryIndex) Close() error {
-	return nil
-}
-
-// commitUsers commits a users row for each id to the stream's table, as the backfill thread threadID does.
-func commitUsers(t *testing.T, stream *types.ConfiguredStream, threadID string, ids ...int64) {
+// commitUsers commits changes to the stream's table, as the thread of options does.
+func commitUsers(t *testing.T, arrow bool, stream *types.ConfiguredStream, options *destination.Options, changes ...types.RawRecord) {
 	t.Helper()
-	writer, _, _ := openUsersTable(t, stream, threadID)
-	records := make([]types.RawRecord, 0, len(ids))
-	for _, id := range ids {
-		records = append(records, types.RawRecord{
-			Data:         map[string]any{"id": id, "name": "user " + strconv.FormatInt(id, 10)},
-			OlakeColumns: map[string]any{constants.OlakeID: strconv.FormatInt(id, 10), constants.OpType: "r", constants.OlakeTimestamp: time.Now().UTC()},
-		})
-	}
-	_, flattened, _, err := writer.FlattenAndCleanData(t.Context(), records)
+	i := newIceberg(t, arrow)
+	_, _, err := i.Setup(t.Context(), stream, nil, options)
 	require.NoError(t, err)
-	require.NoError(t, writer.Write(t.Context(), flattened))
-	require.NoError(t, writer.Close(t.Context(), nil))
+	_, records, _, err := i.FlattenAndCleanData(t.Context(), testCopyRecords(changes))
+	require.NoError(t, err)
+	require.NoError(t, i.Write(t.Context(), records))
+	require.NoError(t, i.Close(t.Context(), nil))
 }
 
 func TestIcebergSetup(t *testing.T) {
+	normalized := map[string]string{"id": "long", "name": "string"}
 	testCases := []struct {
 		name           string
 		normalization  bool
 		partitionRegex string
-		// updateType is the stream's update_type; empty keeps the default.
-		updateType string
-		canceled   bool
-		// committed are the ids of the rows a backfill thread committed to the table before Setup.
-		committed []int64
-		// index is the stream index the thread syncs; nil syncs without one.
-		index *memoryIndex
+		// updateType is the stream's update_type, and previousType the one its earlier syncs had when that differs.
+		updateType   string
+		previousType string
+		canceled     bool
+		// committed are the rows a backfill committed to the table before Setup, and changes what a sync without the
+		// stream index committed after it.
+		committed []types.RawRecord
+		changes   []types.RawRecord
+		// index is the stream index the thread syncs, nil without one; indexed has it hold the backfill already.
+		index   *destinationtest.MemoryIndex
+		indexed bool
 		// want is the table's schema besides the olake columns, as the writer reports it back.
 		want map[string]string
-		// wantIndexed are the ids the stream index holds after Setup, each at its own row of one data file.
-		wantIndexed []string
+		// wantRebuilt is whether Setup emptied the stream index first, and wantDeleted the rows it deletes by position.
 		wantRebuilt bool
+		wantDeleted int
 		wantErr     string
 	}{
 		{
 			name:          "leaves a stream index that is at the table's snapshot as it is",
 			normalization: true,
-			index: &memoryIndex{
-				rows: map[string]types.RowLocation{},
-			},
-			want: map[string]string{"id": "long", "name": "string"},
+			updateType:    "pos",
+			index:         &destinationtest.MemoryIndex{Rows: map[string]types.RowLocation{}},
+			want:          normalized,
 		},
 		{
 			name:          "rebuilds a stream index that has not indexed the table's rows",
 			normalization: true,
-			committed:     []int64{1, 2},
-			index: &memoryIndex{
-				rows: map[string]types.RowLocation{},
-			},
-			want:        map[string]string{"id": "long", "name": "string"},
-			wantIndexed: []string{"1", "2"},
-			wantRebuilt: true,
+			updateType:    "pos",
+			committed:     []types.RawRecord{userChange(1, "r"), userChange(2, "r")},
+			index:         &destinationtest.MemoryIndex{},
+			want:          normalized,
+			wantRebuilt:   true,
+		},
+		{
+			name:          "adds to a stream index only the rows committed since its snapshot",
+			normalization: true,
+			updateType:    "pos",
+			committed:     []types.RawRecord{userChange(1, "r"), userChange(2, "r")},
+			changes:       []types.RawRecord{userChange(3, "c")},
+			index:         &destinationtest.MemoryIndex{},
+			indexed:       true,
+			want:          normalized,
+		},
+		{
+			name:          "a stream that moves to positional deletes rewrites the table's equality deletes",
+			normalization: true,
+			updateType:    "pos",
+			previousType:  "eq",
+			committed:     []types.RawRecord{userChange(1, "r"), userChange(2, "r")},
+			changes:       []types.RawRecord{userChange(1, "u")},
+			index:         &destinationtest.MemoryIndex{},
+			want:          normalized,
+			wantRebuilt:   true,
+			wantDeleted:   1,
+		},
+		{
+			name:          "a stream that moves to deletion vectors rewrites the table's equality deletes",
+			normalization: true,
+			updateType:    "dv",
+			previousType:  "eq",
+			committed:     []types.RawRecord{userChange(1, "r"), userChange(2, "r")},
+			changes:       []types.RawRecord{userChange(1, "u")},
+			index:         &destinationtest.MemoryIndex{},
+			want:          normalized,
+			wantRebuilt:   true,
+			wantDeleted:   1,
 		},
 		{
 			name: "creates a table that keeps each record in one data column",
@@ -382,7 +381,7 @@ func TestIcebergSetup(t *testing.T) {
 		{
 			name:          "creates a column for each field when normalization is on",
 			normalization: true,
-			want:          map[string]string{"id": "long", "name": "string"},
+			want:          normalized,
 		},
 		{
 			name:           "a table partitioned without normalization keeps its partition column",
@@ -393,7 +392,7 @@ func TestIcebergSetup(t *testing.T) {
 			name:           "partitions a normalized table by a transform of the sync time",
 			normalization:  true,
 			partitionRegex: "/{now(),day}/{name,identity}",
-			want:           map[string]string{"id": "long", "name": "string"},
+			want:           normalized,
 		},
 		{
 			name:           "a partition regex without a column and transform pair fails",
@@ -413,30 +412,51 @@ func TestIcebergSetup(t *testing.T) {
 			updateType:    "unknown",
 			wantErr:       "failed to load or create table",
 		},
+		{
+			name:          "a stream index that cannot report its checkpoint fails",
+			normalization: true,
+			updateType:    "pos",
+			index:         &destinationtest.MemoryIndex{Failing: "LastCommittedSnapshot"},
+			wantErr:       "failed to read stream index checkpoint",
+		},
+		{
+			name:          "a stream index that cannot be emptied fails",
+			normalization: true,
+			updateType:    "pos",
+			committed:     []types.RawRecord{userChange(1, "r")},
+			index:         &destinationtest.MemoryIndex{Failing: "Truncate"},
+			wantErr:       "failed to empty stream index",
+		},
+		{
+			name:          "a stream index that cannot take the table's rows fails",
+			normalization: true,
+			updateType:    "pos",
+			committed:     []types.RawRecord{userChange(1, "r")},
+			index:         &destinationtest.MemoryIndex{Failing: "Commit"},
+			wantErr:       "failed to checkpoint stream index",
+		},
 	}
 	for _, tc := range testCases {
 		t.Run(tc.name, func(t *testing.T) {
 			// The cases share one writer JVM, each in a namespace of its own.
 			t.Parallel()
-			dest := testhandler.New(t).Destination(destinationtest.IcebergJVM)
-			stream := types.NewStream("users", "public", nil)
-			stream.UpsertField("id", types.Int64, false, false)
-			stream.UpsertField("name", types.String, true, false)
-			stream.UpsertField(constants.OlakeID, types.String, false, true)
-			stream.UpsertField(constants.OpType, types.String, false, true)
-			stream.UpsertField(constants.OlakeTimestamp, types.TimestampMicro, false, true)
-			stream.UpsertField(constants.CdcTimestamp, types.TimestampMicro, true, true)
-			configured := stream.Wrap(0)
-			configured.StreamMetadata.DestinationDatabase = dest.Database
-			configured.StreamMetadata.Normalization = &tc.normalization
-			configured.StreamMetadata.PartitionRegex = tc.partitionRegex
-			if tc.updateType != "" {
-				configured.StreamMetadata.UpdateType = &tc.updateType
+			table := destinationtest.NewIcebergTable(t, nil)
+			stream := usersStream(table.Namespace, tc.normalization, usersColumns)
+			stream.StreamMetadata.PartitionRegex = tc.partitionRegex
+			updateType := cmp.Or(tc.previousType, tc.updateType, "eq")
+			stream.StreamMetadata.UpdateType = &updateType
+			if tc.committed != nil {
+				backfill := &destination.Options{ThreadID: table.Namespace + "_backfill", Backfill: true}
+				if tc.indexed {
+					backfill.TableIndex = tc.index
+				}
+				commitUsers(t, false, stream, backfill, tc.committed...)
 			}
-			if len(tc.committed) > 0 {
-				commitUsers(t, configured, dest.Database+"_backfill", tc.committed...)
+			if tc.changes != nil {
+				commitUsers(t, false, stream, &destination.Options{ThreadID: table.Namespace + "_changes"}, tc.changes...)
 			}
-			options := &destination.Options{ThreadID: dest.Database, Backfill: true}
+			updateType = cmp.Or(tc.updateType, "eq")
+			options := &destination.Options{ThreadID: table.Namespace, Backfill: true}
 			if tc.index != nil {
 				options.TableIndex = tc.index
 			}
@@ -447,8 +467,8 @@ func TestIcebergSetup(t *testing.T) {
 				cancel()
 			}
 
-			i := &Iceberg{config: &Config{}, server: sharedJVM(t)}
-			got, _, err := i.Setup(ctx, configured, nil, options)
+			i := newIceberg(t, false)
+			got, _, err := i.Setup(ctx, stream, nil, options)
 			if tc.wantErr != "" {
 				require.ErrorContains(t, err, tc.wantErr)
 				return
@@ -456,25 +476,15 @@ func TestIcebergSetup(t *testing.T) {
 			require.NoError(t, err)
 			// Close ends the writer session Setup opened in the shared JVM.
 			require.NoError(t, i.Close(t.Context(), nil))
-			want := maps.Clone(olakeColumns)
-			maps.Copy(want, tc.want)
-			require.Equal(t, want, got)
-			if tc.index == nil {
-				return
+			require.Equal(t, withColumns(olakeColumns, tc.want), got)
+			if tc.index != nil {
+				files := table.Files(t)
+				require.Len(t, files.DeletedRows, tc.wantDeleted)
+				require.Empty(t, files.DeletedIDs)
+				require.Equal(t, files.Locations, tc.index.Rows)
+				require.Equal(t, tc.wantRebuilt, tc.index.Truncated)
+				require.Equal(t, len(tc.committed) > 0, tc.index.SnapshotID != 0)
 			}
-			require.Equal(t, tc.wantRebuilt, tc.index.truncated)
-			require.Equal(t, tc.wantRebuilt, tc.index.snapshotID != 0)
-			require.ElementsMatch(t, tc.wantIndexed, slices.Collect(maps.Keys(tc.index.rows)))
-			files := map[string]bool{}
-			var positions, wantPositions []int64
-			for _, loc := range tc.index.rows {
-				files[loc.FilePath] = true
-				positions = append(positions, loc.Position)
-				wantPositions = append(wantPositions, int64(len(wantPositions)))
-			}
-			require.ElementsMatch(t, wantPositions, positions)
-			require.LessOrEqual(t, len(files), 1)
-			require.NotContains(t, files, "")
 		})
 	}
 }
@@ -752,9 +762,9 @@ func usersStream(namespace string, normalization bool, columns map[string]types.
 }
 
 // openUsersTable opens a writer session on the stream's table in the shared JVM, as the sync thread threadID does.
-func openUsersTable(t *testing.T, stream *types.ConfiguredStream, threadID string) (*Iceberg, map[string]string, *types.MetadataState) {
+func openUsersTable(t *testing.T, arrow bool, stream *types.ConfiguredStream, threadID string) (*Iceberg, map[string]string, *types.MetadataState) {
 	t.Helper()
-	i := &Iceberg{config: &Config{}, server: sharedJVM(t)}
+	i := newIceberg(t, arrow)
 	schema, state, err := i.Setup(t.Context(), stream, nil, &destination.Options{ThreadID: threadID, Backfill: true})
 	require.NoError(t, err)
 	return i, schema.(map[string]string), state
@@ -765,6 +775,25 @@ func withColumns(schema map[string]string, columns map[string]string) map[string
 	merged := maps.Clone(schema)
 	maps.Copy(merged, columns)
 	return merged
+}
+
+// ownCheckTable puts the table Check makes in a namespace beside the test's own namespace. When the test ends it closes
+// the session Check leaves open in thread and drops that namespace.
+func ownCheckTable(t *testing.T, namespace, thread string) {
+	t.Helper()
+	previousPrefix := viper.Get(constants.DestinationDatabasePrefix)
+	viper.Set(constants.DestinationDatabasePrefix, namespace)
+	server := sharedJVM(t)
+	t.Cleanup(func() {
+		viper.Set(constants.DestinationDatabasePrefix, previousPrefix)
+		ctx := context.Background()
+		_, err := server.SendClientRequest(ctx, &proto.IcebergPayload{
+			Type:     proto.IcebergPayload_CLOSE_SESSION,
+			Metadata: &proto.IcebergPayload_Metadata{ThreadId: thread},
+		})
+		assert.NoError(t, err)
+		assert.NoError(t, destinationtest.IcebergJVM.Drop(ctx, namespace+"_test_olake"))
+	})
 }
 
 func TestIcebergCheck(t *testing.T) {
@@ -784,22 +813,10 @@ func TestIcebergCheck(t *testing.T) {
 	}
 	for _, tc := range testCases {
 		t.Run(tc.name, func(t *testing.T) {
-			dest := testhandler.New(t).Destination(destinationtest.IcebergJVM)
-			// The prefix puts the check table in a namespace of this test's own beside the test's namespace, so this
-			// cleanup closes the session Check leaves open and drops that namespace itself.
-			previousPrefix := viper.Get(constants.DestinationDatabasePrefix)
-			viper.Set(constants.DestinationDatabasePrefix, dest.Database)
-			t.Cleanup(func() { viper.Set(constants.DestinationDatabasePrefix, previousPrefix) })
+			table := destinationtest.NewIcebergTable(t, nil)
 			server := sharedJVM(t)
-			server.defaultServerID = dest.Database
-			t.Cleanup(func() {
-				ctx := context.Background()
-				_, _ = server.SendClientRequest(ctx, &proto.IcebergPayload{
-					Type:     proto.IcebergPayload_CLOSE_SESSION,
-					Metadata: &proto.IcebergPayload_Metadata{ThreadId: dest.Database},
-				})
-				assert.NoError(t, destinationtest.IcebergJVM.Drop(ctx, dest.Database+"_test_olake"))
-			})
+			server.defaultServerID = table.Namespace
+			ownCheckTable(t, table.Namespace, server.defaultServerID)
 			ctx, cancel := context.WithCancel(t.Context())
 			defer cancel()
 			if tc.canceled {
@@ -812,6 +829,17 @@ func TestIcebergCheck(t *testing.T) {
 				return
 			}
 			require.NoError(t, err)
+			// Check leaves its record uncommitted, where no reader sees it.
+			_, err = server.SendClientRequest(t.Context(), &proto.IcebergPayload{
+				Type:     proto.IcebergPayload_COMMIT,
+				Metadata: &proto.IcebergPayload_Metadata{ThreadId: server.defaultServerID},
+			})
+			require.NoError(t, err)
+			table.Namespace += "_test_olake"
+			table.Name = table.Namespace
+			rows := table.Files(t).Live
+			require.Len(t, rows, 1)
+			require.Equal(t, `{"name":"olake"}`, rows[0][constants.StringifiedData])
 		})
 	}
 }
@@ -892,27 +920,29 @@ func TestIcebergEvolveSchema(t *testing.T) {
 		},
 	}
 	for _, tc := range testCases {
-		t.Run(tc.name, func(t *testing.T) {
-			t.Parallel()
-			dest := testhandler.New(t).Destination(destinationtest.IcebergJVM)
-			i, table, _ := openUsersTable(t, usersStream(dest.Database, tc.normalization, columns), dest.Database)
-			t.Cleanup(func() { _ = i.Close(context.Background(), nil) })
-			var global, batch any = table, withColumns(table, tc.batch)
-			if tc.notAColumnMap {
-				global = []string{"id"}
-			}
-			if tc.batchNotAColumnMap {
-				batch = []string{"id"}
-			}
+		for writer, arrow := range writers {
+			t.Run(tc.name+" with the "+writer+" writer", func(t *testing.T) {
+				t.Parallel()
+				dest := testhandler.New(t).Destination(destinationtest.IcebergJVM)
+				i, table, _ := openUsersTable(t, arrow, usersStream(dest.Database, tc.normalization, columns), dest.Database)
+				t.Cleanup(func() { _ = i.Close(context.Background(), nil) })
+				var global, batch any = table, withColumns(table, tc.batch)
+				if tc.notAColumnMap {
+					global = []string{"id"}
+				}
+				if tc.batchNotAColumnMap {
+					batch = []string{"id"}
+				}
 
-			got, err := i.EvolveSchema(t.Context(), global, batch)
-			if tc.wantErr != "" {
-				require.ErrorContains(t, err, tc.wantErr)
-				return
-			}
-			require.NoError(t, err)
-			require.Equal(t, withColumns(table, tc.want), got)
-		})
+				got, err := i.EvolveSchema(t.Context(), global, batch)
+				if tc.wantErr != "" {
+					require.ErrorContains(t, err, tc.wantErr)
+					return
+				}
+				require.NoError(t, err)
+				require.Equal(t, withColumns(table, tc.want), got)
+			})
+		}
 	}
 }
 
@@ -958,7 +988,7 @@ func TestIcebergDropStreams(t *testing.T) {
 			t.Parallel()
 			dest := testhandler.New(t).Destination(destinationtest.IcebergJVM)
 			if tc.created {
-				created, _, _ := openUsersTable(t, usersStream(dest.Database, true, withExtra), dest.Database+"_create")
+				created, _, _ := openUsersTable(t, false, usersStream(dest.Database, true, withExtra), dest.Database+"_create")
 				require.NoError(t, created.Close(t.Context(), nil))
 			}
 			var streams []types.StreamInterface
@@ -978,7 +1008,7 @@ func TestIcebergDropStreams(t *testing.T) {
 				return
 			}
 			require.NoError(t, err)
-			reopened, table, _ := openUsersTable(t, usersStream(dest.Database, true, usersColumns), dest.Database+"_reopen")
+			reopened, table, _ := openUsersTable(t, false, usersStream(dest.Database, true, usersColumns), dest.Database+"_reopen")
 			t.Cleanup(func() { _ = reopened.Close(context.Background(), nil) })
 			require.Equal(t, withColumns(olakeColumns, tc.want), table)
 		})
@@ -1021,36 +1051,37 @@ func TestIcebergClose(t *testing.T) {
 		},
 	}
 	for _, tc := range testCases {
-		t.Run(tc.name, func(t *testing.T) {
-			t.Parallel()
-			dest := testhandler.New(t).Destination(destinationtest.IcebergJVM)
-			stream := usersStream(dest.Database, true, usersColumns)
-			thread := dest.Database + "_writer"
-			i, _, _ := openUsersTable(t, stream, thread)
-			_, records, _, err := i.FlattenAndCleanData(t.Context(), []types.RawRecord{
-				{
-					Data:         map[string]any{"id": int64(1), "name": "a"},
-					OlakeColumns: map[string]any{constants.OlakeID: "1", constants.OpType: "r", constants.OlakeTimestamp: time.Now().UTC()},
-				},
-			})
-			require.NoError(t, err)
-			require.NoError(t, i.Write(t.Context(), records))
-			ctx, cancel := context.WithCancel(t.Context())
-			defer cancel()
-			if tc.canceled {
-				cancel()
-			}
-
-			err = i.Close(ctx, tc.metadata)
-			if tc.wantErr != "" {
-				require.ErrorContains(t, err, tc.wantErr)
-			} else {
+		for writer, arrow := range writers {
+			t.Run(tc.name+" with the "+writer+" writer", func(t *testing.T) {
+				t.Parallel()
+				table := destinationtest.NewIcebergTable(t, nil)
+				stream := usersStream(table.Namespace, true, usersColumns)
+				thread := table.Namespace + "_writer"
+				i, schema, _ := openUsersTable(t, arrow, stream, thread)
+				_, records, _, err := i.FlattenAndCleanData(t.Context(), []types.RawRecord{userChange(1, "r")})
 				require.NoError(t, err)
-			}
-			reopened, _, state := openUsersTable(t, stream, dest.Database+"_reader")
-			t.Cleanup(func() { _ = reopened.Close(context.Background(), nil) })
-			require.Equal(t, tc.wantState(thread), *state)
-		})
+				require.NoError(t, i.Write(t.Context(), records))
+				ctx, cancel := context.WithCancel(t.Context())
+				defer cancel()
+				if tc.canceled {
+					cancel()
+				}
+
+				err = i.Close(ctx, tc.metadata)
+				if tc.wantErr != "" {
+					require.ErrorContains(t, err, tc.wantErr)
+					require.Empty(t, table.Files(t).Live)
+				} else {
+					require.NoError(t, err)
+					require.Equal(t, []map[string]any{userRow(1, "r")}, table.Files(t).Live)
+				}
+				_, err = i.EvolveSchema(t.Context(), schema, schema)
+				require.ErrorContains(t, err, "No active session for thread "+thread)
+				reopened, _, state := openUsersTable(t, arrow, stream, table.Namespace+"_reader")
+				t.Cleanup(func() { _ = reopened.Close(context.Background(), nil) })
+				require.Equal(t, tc.wantState(thread), *state)
+			})
+		}
 	}
 }
 
@@ -1066,147 +1097,262 @@ func userChange(id int64, op string) types.RawRecord {
 	}
 }
 
+// userRow is how the table stores userChange.
+func userRow(id int64, op string) map[string]any {
+	return map[string]any{
+		constants.OlakeID:        strconv.FormatInt(id, 10),
+		constants.OpType:         op,
+		constants.OlakeTimestamp: "2024-03-05 07:08:09Z",
+		constants.CdcTimestamp:   nil,
+		"id":                     float64(id),
+		"name":                   "user " + strconv.FormatInt(id, 10),
+	}
+}
+
 func TestIcebergWrite(t *testing.T) {
+	// The table has no city column until a batch brings it.
+	cityChange, cityRow := userChange(3, "c"), userRow(3, "c")
+	cityChange.Data["city"], cityRow["city"] = "Pune", "Pune"
+	// Every case changes a table whose rows 1 and 2 a backfill committed.
 	testCases := []struct {
-		name       string
-		updateType string
-		dedupKeys  []string
-		// committed are the ids a backfill committed before the change stream's batch.
-		committed []int64
-		records   []types.RawRecord
-		// wantOps are the ops the batch's records carry once written.
-		wantOps []string
+		name           string
+		updateType     string
+		partitionRegex string
+		dedupKeys      []string
+		changes        []types.RawRecord
 		// failing names the stream index method that fails once the table is open.
 		failing string
-		// wantMoved are the ids the batch wrote, in its order, each at its own row of one new data file.
-		wantMoved   []string
-		wantIndexed []string
-		wantErr     string
+		want    []map[string]any
+		// wantPartitions are the partition values of each data file, of a partitioned table only.
+		wantPartitions []map[string]any
+		wantErr        string
 	}{
 		{
-			name:        "an update and an insert move their rows to the file the batch writes",
-			updateType:  "pos",
-			committed:   []int64{1, 2},
-			records:     []types.RawRecord{userChange(1, "u"), userChange(3, "c")},
-			wantOps:     []string{"u", "c"},
-			wantMoved:   []string{"1", "3"},
-			wantIndexed: []string{"1", "2", "3"},
+			name:       "an update and an insert leave each row once when old versions are deleted by id",
+			updateType: "eq",
+			changes:    []types.RawRecord{userChange(1, "u"), userChange(3, "c")},
+			want:       []map[string]any{userRow(1, "u"), userRow(2, "r"), userRow(3, "c")},
 		},
 		{
-			name:        "an update deleted by a deletion vector moves its row to the file the batch writes",
-			updateType:  "dv",
-			committed:   []int64{1, 2},
-			records:     []types.RawRecord{userChange(1, "u")},
-			wantOps:     []string{"u"},
-			wantMoved:   []string{"1"},
-			wantIndexed: []string{"1", "2"},
+			name:       "an update and an insert leave each row once when old versions are deleted by position",
+			updateType: "pos",
+			changes:    []types.RawRecord{userChange(1, "u"), userChange(3, "c")},
+			want:       []map[string]any{userRow(1, "u"), userRow(2, "r"), userRow(3, "c")},
 		},
 		{
-			name:        "an update of a row the table lacks is stored as an insert when the stream dedups",
-			updateType:  "pos",
-			dedupKeys:   []string{"id"},
-			committed:   []int64{1},
-			records:     []types.RawRecord{userChange(9, "u")},
-			wantOps:     []string{"c"},
-			wantMoved:   []string{"9"},
-			wantIndexed: []string{"1", "9"},
+			name:       "an update and an insert leave each row once when old versions are deleted by a deletion vector",
+			updateType: "dv",
+			changes:    []types.RawRecord{userChange(1, "u"), userChange(3, "c")},
+			want:       []map[string]any{userRow(1, "u"), userRow(2, "r"), userRow(3, "c")},
 		},
 		{
-			name:        "an update of a row the table lacks stays an update when the stream does not dedup",
-			updateType:  "pos",
-			committed:   []int64{1},
-			records:     []types.RawRecord{userChange(9, "u")},
-			wantOps:     []string{"u"},
-			wantMoved:   []string{"9"},
-			wantIndexed: []string{"1", "9"},
+			name:           "a partitioned table keeps the rows of each partition in files of their own",
+			updateType:     "pos",
+			partitionRegex: "/{id,identity}",
+			changes:        []types.RawRecord{userChange(1, "u"), userChange(3, "c")},
+			want:           []map[string]any{userRow(1, "u"), userRow(2, "r"), userRow(3, "c")},
+			wantPartitions: []map[string]any{
+				{"id": int64(1)},
+				{"id": int64(2)},
+				{"id": int64(1)},
+				{"id": int64(3)},
+			},
 		},
 		{
-			name:        "an empty batch moves no row",
-			updateType:  "pos",
-			committed:   []int64{1},
-			wantIndexed: []string{"1"},
+			name:           "both writers give a row the same bucket, truncated value and hour",
+			updateType:     "eq",
+			partitionRegex: "/{id,bucket[16]}/{id,truncate[2]}/{name,bucket[16]}/{name,truncate[5]}/{now(),hour}",
+			changes:        []types.RawRecord{userChange(3, "c")},
+			want:           []map[string]any{userRow(1, "r"), userRow(2, "r"), userRow(3, "c")},
+			wantPartitions: []map[string]any{
+				{"id_bucket": int32(4), "id_trunc": int64(0), "name_bucket": int32(8), "name_trunc": "user ", "_olake_timestamp_hour": int32(474895)},
+				{"id_bucket": int32(4), "id_trunc": int64(2), "name_bucket": int32(13), "name_trunc": "user ", "_olake_timestamp_hour": int32(474895)},
+				{"id_bucket": int32(3), "id_trunc": int64(2), "name_bucket": int32(7), "name_trunc": "user ", "_olake_timestamp_hour": int32(474895)},
+			},
+		},
+		{
+			name:       "a column that a batch brings is stored with its rows",
+			updateType: "pos",
+			changes:    []types.RawRecord{cityChange},
+			want:       []map[string]any{userRow(1, "r"), userRow(2, "r"), cityRow},
+		},
+		{
+			name:       "an update of a row the table lacks is stored as an insert when the stream dedups",
+			updateType: "pos",
+			dedupKeys:  []string{"id"},
+			changes:    []types.RawRecord{userChange(9, "u")},
+			want:       []map[string]any{userRow(1, "r"), userRow(2, "r"), userRow(9, "c")},
+		},
+		{
+			name:       "an update of a row the table lacks stays an update when the stream does not dedup",
+			updateType: "pos",
+			changes:    []types.RawRecord{userChange(9, "u")},
+			want:       []map[string]any{userRow(1, "r"), userRow(2, "r"), userRow(9, "u")},
+		},
+		{
+			name:       "an empty batch changes no row",
+			updateType: "pos",
+			want:       []map[string]any{userRow(1, "r"), userRow(2, "r")},
 		},
 		{
 			name:       "a stream index that cannot report its checkpoint fails the commit",
 			updateType: "pos",
-			committed:  []int64{1},
-			records:    []types.RawRecord{userChange(1, "u")},
+			changes:    []types.RawRecord{userChange(1, "u")},
 			failing:    "LastCommittedSnapshot",
 			wantErr:    "failed to get last committed snapshot ID",
 		},
 		{
 			name:       "a stream index that cannot take the batch's rows fails the commit",
 			updateType: "pos",
-			committed:  []int64{1},
-			records:    []types.RawRecord{userChange(1, "u")},
+			changes:    []types.RawRecord{userChange(1, "u")},
 			failing:    "Commit",
 			wantErr:    "failed to apply stream index",
 		},
 	}
 	for _, tc := range testCases {
-		t.Run(tc.name, func(t *testing.T) {
-			t.Parallel()
-			dest := testhandler.New(t).Destination(destinationtest.IcebergJVM)
-			stream := usersStream(dest.Database, true, usersColumns)
-			stream.StreamMetadata.UpdateType = &tc.updateType
-			stream.StreamMetadata.DedupKeys = tc.dedupKeys
-			commitUsers(t, stream, dest.Database+"_backfill", tc.committed...)
-			index := &memoryIndex{rows: map[string]types.RowLocation{}}
-			i := &Iceberg{config: &Config{}, server: sharedJVM(t)}
-			_, _, err := i.Setup(t.Context(), stream, nil, &destination.Options{ThreadID: dest.Database + "_cdc", TableIndex: index})
-			require.NoError(t, err)
-			committed := maps.Clone(index.rows)
-			index.failing = tc.failing
-			_, records, _, err := i.FlattenAndCleanData(t.Context(), tc.records)
-			require.NoError(t, err)
+		for writer, arrow := range writers {
+			t.Run(tc.name+" with the "+writer+" writer", func(t *testing.T) {
+				t.Parallel()
+				table := destinationtest.NewIcebergTable(t, nil)
+				stream := usersStream(table.Namespace, true, usersColumns)
+				stream.StreamMetadata.UpdateType = &tc.updateType
+				stream.StreamMetadata.PartitionRegex = tc.partitionRegex
+				stream.StreamMetadata.DedupKeys = tc.dedupKeys
+				commitUsers(t, arrow, stream, &destination.Options{ThreadID: table.Namespace + "_backfill", Backfill: true}, userChange(1, "r"), userChange(2, "r"))
+				index := &destinationtest.MemoryIndex{}
+				options := &destination.Options{ThreadID: table.Namespace + "_cdc"}
+				if tc.updateType != "eq" {
+					options.TableIndex = index
+				}
+				i := newIceberg(t, arrow)
+				schema, _, err := i.Setup(t.Context(), stream, nil, options)
+				require.NoError(t, err)
+				index.Failing = tc.failing
+				evolution, records, batchSchema, err := i.FlattenAndCleanData(t.Context(), testCopyRecords(tc.changes))
+				require.NoError(t, err)
+				if evolution {
+					_, err = i.EvolveSchema(t.Context(), schema, batchSchema)
+					require.NoError(t, err)
+				}
 
-			require.NoError(t, i.Write(t.Context(), records))
-			err = i.Close(t.Context(), nil)
-			if tc.wantErr != "" {
-				require.ErrorContains(t, err, tc.wantErr)
-				return
-			}
-			require.NoError(t, err)
-			var ops []string
-			for _, record := range records {
-				ops = append(ops, record.OlakeColumns[constants.OpType].(string))
-			}
-			require.Equal(t, tc.wantOps, ops)
-			require.ElementsMatch(t, tc.wantIndexed, slices.Collect(maps.Keys(index.rows)))
-			for id, location := range committed {
-				if !slices.Contains(tc.wantMoved, id) {
-					require.Equal(t, location, index.rows[id], "row %s the batch did not write", id)
+				require.NoError(t, i.Write(t.Context(), records))
+				err = i.Close(t.Context(), nil)
+				if tc.wantErr != "" {
+					require.ErrorContains(t, err, tc.wantErr)
+					return
 				}
-			}
-			for position, id := range tc.wantMoved {
-				location := index.rows[id]
-				require.Equal(t, types.RowLocation{FilePath: index.rows[tc.wantMoved[0]].FilePath, Position: int64(position)}, location, "row %s", id)
-				for _, previous := range committed {
-					require.NotEqual(t, previous.FilePath, location.FilePath, "row %s", id)
+				require.NoError(t, err)
+				files := table.Files(t)
+				require.ElementsMatch(t, tc.want, files.Live)
+				if tc.partitionRegex != "" {
+					require.ElementsMatch(t, tc.wantPartitions, slices.Collect(maps.Values(files.Partitions)))
 				}
-			}
-		})
+				if tc.updateType != "eq" {
+					require.Equal(t, files.Locations, index.Rows)
+				}
+				for path, data := range files.Data {
+					require.True(t, bytes.Contains(data, []byte(createdBy[arrow])), path)
+				}
+			})
+		}
 	}
 }
 
 func TestIcebergRecoverUnavailableValues(t *testing.T) {
+	// unsent is a change to row 1 whose name the source left out.
+	unsent := func(op string) types.RawRecord {
+		record := userChange(1, op)
+		record.Data["name"], record.UnavailableColumns = constants.UnavailableValue, []string{"name"}
+		return record
+	}
 	testCases := []struct {
-		name    string
-		records []types.RawRecord
-		want    int
+		name          string
+		normalization bool
+		// committed are the rows a backfill committed, and written what the thread wrote since without a commit.
+		committed []types.RawRecord
+		written   []types.RawRecord
+		// unindexed leaves the thread without a stream index, as in equality mode.
+		unindexed bool
+		records   []types.RawRecord
+		// want are the names the records carry afterwards.
+		want []any
 	}{
 		{
-			name:    "a writer without a stream index keeps every record as it is",
-			records: []types.RawRecord{userChange(1, "u"), userChange(2, "u")},
-			want:    2,
+			name:          "reads a name the source left out from the committed row",
+			normalization: true,
+			committed:     []types.RawRecord{userChange(1, "r"), userChange(2, "r")},
+			records:       []types.RawRecord{unsent("u"), userChange(2, "u")},
+			want:          []any{"user 1", "user 2"},
+		},
+		{
+			name:      "reads it from the JSON text of a stream that is not normalized",
+			committed: []types.RawRecord{userChange(1, "r"), userChange(2, "r")},
+			records:   []types.RawRecord{unsent("u"), userChange(2, "u")},
+			want:      []any{json.RawMessage(`"user 1"`), "user 2"},
+		},
+		{
+			name:          "reads it from the row the thread wrote and has not committed",
+			normalization: true,
+			written:       []types.RawRecord{userChange(2, "c"), userChange(1, "c")},
+			records:       []types.RawRecord{unsent("u")},
+			want:          []any{"user 1"},
+		},
+		{
+			name:          "a deleted row's name stays unavailable",
+			normalization: true,
+			committed:     []types.RawRecord{userChange(1, "r")},
+			written:       []types.RawRecord{userChange(1, "d")},
+			records:       []types.RawRecord{unsent("u")},
+			want:          []any{constants.UnavailableValue},
+		},
+		{
+			name:          "the name of a row the table lacks stays unavailable",
+			normalization: true,
+			committed:     []types.RawRecord{userChange(2, "r")},
+			records:       []types.RawRecord{unsent("u")},
+			want:          []any{constants.UnavailableValue},
+		},
+		{
+			name:          "a writer without a stream index keeps every record as it is",
+			normalization: true,
+			committed:     []types.RawRecord{userChange(1, "r")},
+			unindexed:     true,
+			records:       []types.RawRecord{unsent("u")},
+			want:          []any{constants.UnavailableValue},
 		},
 	}
 	for _, tc := range testCases {
-		t.Run(tc.name, func(t *testing.T) {
-			got, err := (&Iceberg{}).RecoverUnavailableValues(t.Context(), tc.records)
-			require.NoError(t, err)
-			require.Equal(t, tc.want, got)
-		})
+		for writer, arrow := range writers {
+			t.Run(tc.name+" with the "+writer+" writer", func(t *testing.T) {
+				t.Parallel()
+				table := destinationtest.NewIcebergTable(t, nil)
+				stream := usersStream(table.Namespace, tc.normalization, usersColumns)
+				updateType := "pos"
+				stream.StreamMetadata.UpdateType = &updateType
+				commitUsers(t, arrow, stream, &destination.Options{ThreadID: table.Namespace + "_backfill", Backfill: true}, tc.committed...)
+				options := &destination.Options{ThreadID: table.Namespace + "_cdc"}
+				if !tc.unindexed {
+					options.TableIndex = &destinationtest.MemoryIndex{}
+				}
+				i := newIceberg(t, arrow)
+				_, _, err := i.Setup(t.Context(), stream, nil, options)
+				require.NoError(t, err)
+				t.Cleanup(func() { _ = i.Close(context.Background(), nil) })
+				_, written, _, err := i.FlattenAndCleanData(t.Context(), testCopyRecords(tc.written))
+				require.NoError(t, err)
+				require.NoError(t, i.Write(t.Context(), written))
+
+				records := testCopyRecords(tc.records)
+				count, err := i.RecoverUnavailableValues(t.Context(), records)
+				require.NoError(t, err)
+				require.Equal(t, len(records), count)
+				var names []any
+				for _, record := range records {
+					names = append(names, record.Data["name"])
+				}
+				require.Equal(t, tc.want, names)
+			})
+		}
 	}
 }
 
@@ -1240,27 +1386,6 @@ func TestIcebergSpec(t *testing.T) {
 	for _, tc := range testCases {
 		t.Run(tc.name, func(t *testing.T) {
 			require.Equal(t, tc.want, (&Iceberg{}).Spec())
-		})
-	}
-}
-
-// TestNewWriterPool covers the Iceberg writer the pool makes; a valid config would start a JVM on the shared port.
-func TestNewWriterPool(t *testing.T) {
-	testCases := []struct {
-		name    string
-		config  map[string]any
-		wantErr string
-	}{
-		{
-			name:    "a config without an S3 path starts no writer",
-			config:  map[string]any{},
-			wantErr: "s3_path is required",
-		},
-	}
-	for _, tc := range testCases {
-		t.Run(tc.name, func(t *testing.T) {
-			_, err := destination.NewWriterPool(t.Context(), &types.WriterConfig{Type: types.Iceberg, WriterConfig: tc.config}, nil, 0)
-			require.ErrorContains(t, err, tc.wantErr)
 		})
 	}
 }

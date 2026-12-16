@@ -22,6 +22,12 @@ const (
 	password = "olake-bastion"
 )
 
+// PrivateHost and PrivateIP reach testhandler.Host from the bastion alone, so a connection to either came through the tunnel.
+const (
+	PrivateHost = "database.olake.test"
+	PrivateIP   = "192.0.2.1"
+)
+
 // Bastion starts an SSH server on a free local port that forwards each direct-tcpip channel to the address it names,
 // and returns the ssh_config that logs in to it. The server and its connections close when the test ends.
 func Bastion(t testing.TB) *utils.SSHConfig {
@@ -107,6 +113,9 @@ func forward(newChannel ssh.NewChannel) {
 	if err := ssh.Unmarshal(newChannel.ExtraData(), &target); err != nil {
 		_ = newChannel.Reject(ssh.ConnectionFailed, err.Error())
 		return
+	}
+	if target.Host == PrivateHost || target.Host == PrivateIP {
+		target.Host = testhandler.Host
 	}
 	upstream, err := net.Dial("tcp", net.JoinHostPort(target.Host, strconv.FormatUint(uint64(target.Port), 10)))
 	if err != nil {

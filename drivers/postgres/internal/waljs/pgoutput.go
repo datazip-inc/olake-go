@@ -72,6 +72,8 @@ func (p *pgoutputReplicator) StreamChanges(ctx context.Context, db *sqlx.DB, ins
 					return fmt.Errorf("%w: no records found in given initial wait time, try increasing it or do full load", constants.ErrNonRetryable)
 				}
 
+				// TODO: a connection lost partway through a transaction ends in EOF too. The rows read so far are then
+				// committed, and the next sync reads the whole transaction again, so they land twice.
 				if errors.Is(err, context.Canceled) || strings.Contains(err.Error(), "EOF") {
 					return nil
 				}

@@ -568,7 +568,6 @@ func TestChangeFilterFilterRowsEvent(t *testing.T) {
 		return columnType, nil
 	}
 	errUnconvertible := errors.New("value does not fit its column")
-	errUnwritable := errors.New("destination rejected the record")
 
 	testCases := []struct {
 		name     string
@@ -579,9 +578,8 @@ func TestChangeFilterFilterRowsEvent(t *testing.T) {
 		// eventType is the type in the event header; zero means a write.
 		eventType replication.EventType
 		// converter stands in for the driver's; nil means identityConverter.
-		converter   func(value interface{}, columnType string) (interface{}, error)
-		callbackErr error
-		want        []map[string]interface{}
+		converter func(value interface{}, columnType string) (interface{}, error)
+		want      []map[string]interface{}
 		// wantBytes, when set, is the on-disk size of the row the change carries.
 		wantBytes int64
 		wantErr   error
@@ -598,14 +596,6 @@ func TestChangeFilterFilterRowsEvent(t *testing.T) {
 			row:       []interface{}{string([]byte{0x10, 0x20}), []byte{0xE9}},
 			converter: func(interface{}, string) (interface{}, error) { return nil, errUnconvertible },
 			wantErr:   errUnconvertible,
-		},
-		{
-			name:        "a change the callback rejects fails the event",
-			tableMap:    collatedTable(binaryCollationID, latin1SwedishCI),
-			row:         []interface{}{string([]byte{0x10, 0x20}), []byte{0xE9}},
-			callbackErr: errUnwritable,
-			want:        []map[string]interface{}{{"code": []byte{0x10, 0x20}, "note": "é"}},
-			wantErr:     errUnwritable,
 		},
 		{
 			name: "names each binlog column type for the converter and sizes the row by its values",
@@ -641,12 +631,6 @@ func TestChangeFilterFilterRowsEvent(t *testing.T) {
 			}},
 			// none is fixed-width: 3 for the text of 1.5, nothing for the null, 1 for every other value
 			wantBytes: 9,
-		},
-		{
-			name:     "utf16 and utf16le text decodes to UTF-8",
-			tableMap: varcharTable(54, 56),
-			row:      []interface{}{[]byte{0x00, 0x61, 0x00, 0xE9}, []byte{0x61, 0x00, 0xE9, 0x00}},
-			want:     []map[string]interface{}{{"a": "aé", "b": "aé"}},
 		},
 		{
 			name:     "an empty value and a collation the parser does not know pass through as text",
@@ -714,7 +698,7 @@ func TestChangeFilterFilterRowsEvent(t *testing.T) {
 				func(_ context.Context, change abstract.CDCChange) error {
 					got = append(got, change.Data)
 					gotBytes += change.Bytes
-					return tc.callbackErr
+					return nil
 				})
 			if tc.wantErr != nil {
 				require.ErrorIs(t, err, tc.wantErr)

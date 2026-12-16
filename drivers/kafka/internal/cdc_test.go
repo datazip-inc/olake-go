@@ -1,6 +1,7 @@
 package driver
 
 import (
+	"cmp"
 	"context"
 	"encoding/base64"
 	"encoding/json"
@@ -8,6 +9,7 @@ import (
 	"slices"
 	"sync"
 	"testing"
+	"time"
 
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
@@ -176,6 +178,10 @@ func TestKafkaStreamChanges(t *testing.T) {
 		name string
 		// messages go to the test's topic in this order; a nil value is a tombstone.
 		messages [][]byte
+		// partitions is how many partitions the topic has, and messages go to them in turn. threads is how many readers may
+		// share them. Each is 1 when unset.
+		partitions int32
+		threads    int
 		// keys are the keys of the messages at the same index; a missing key leaves the message unkeyed.
 		keys [][]byte
 		// dedupKeys, when set, make the stream upsert on them.
@@ -185,6 +191,10 @@ func TestKafkaStreamChanges(t *testing.T) {
 		schemaType string
 		schema     string
 		framed     [][]byte
+		// framedKeys are keys given and framed the same way.
+		framedKeys [][]byte
+		// committed is the offset the consumer group committed at the broker before this sync.
+		committed int64
 		// metadata is what the destination committed for the stream, handed to StreamChanges.
 		metadata any
 		// callbackErr is what the destination returns for every change.
@@ -192,7 +202,9 @@ func TestKafkaStreamChanges(t *testing.T) {
 		canceled    bool
 		// canceledMidStream cancels the sync as the first change reaches the destination.
 		canceledMidStream bool
-		want              []abstract.CDCChange
+		// takenOver starts another sync of the same consumer group as the first change reaches the destination.
+		takenOver bool
+		want      []abstract.CDCChange
 		// wantCommitted is the offset the consumer group has committed once the sync ends.
 		wantCommitted int64
 		wantErr       string
@@ -210,6 +222,36 @@ func TestKafkaStreamChanges(t *testing.T) {
 			messages: [][]byte{alice, bob},
 			want: []abstract.CDCChange{
 				{Kind: "create", Data: map[string]any{"id": json.Number("1"), "name": "alice", Partition: int32(0), Offset: int64(0)}},
+				{Kind: "create", Data: map[string]any{"id": json.Number("2"), "name": "bob", Partition: int32(0), Offset: int64(1)}},
+			},
+			wantCommitted: 2,
+		},
+		{
+			name:       "one reader reads every partition to its end",
+			messages:   [][]byte{alice, bob},
+			partitions: 2,
+			want: []abstract.CDCChange{
+				{Kind: "create", Data: map[string]any{"id": json.Number("1"), "name": "alice", Partition: int32(0), Offset: int64(0)}},
+				{Kind: "create", Data: map[string]any{"id": json.Number("2"), "name": "bob", Partition: int32(1), Offset: int64(0)}},
+			},
+			wantCommitted: 1,
+		},
+		{
+			name:       "two readers read one partition each",
+			messages:   [][]byte{alice, bob},
+			partitions: 2,
+			threads:    2,
+			want: []abstract.CDCChange{
+				{Kind: "create", Data: map[string]any{"id": json.Number("1"), "name": "alice", Partition: int32(0), Offset: int64(0)}},
+				{Kind: "create", Data: map[string]any{"id": json.Number("2"), "name": "bob", Partition: int32(1), Offset: int64(0)}},
+			},
+			wantCommitted: 1,
+		},
+		{
+			name:      "goes on from the offset the consumer group committed",
+			messages:  [][]byte{alice, bob},
+			committed: 1,
+			want: []abstract.CDCChange{
 				{Kind: "create", Data: map[string]any{"id": json.Number("2"), "name": "bob", Partition: int32(0), Offset: int64(1)}},
 			},
 			wantCommitted: 2,
@@ -256,6 +298,73 @@ func TestKafkaStreamChanges(t *testing.T) {
 			wantCommitted: 2,
 		},
 		{
+			// The olake id is the md5 of the key as it is stored.
+			name:      "a JSON key is the same row however it is spelled",
+			messages:  [][]byte{alice, nil},
+			keys:      [][]byte{[]byte(`{"id":1,"region":"eu"}`), []byte(`{ "region": "eu", "id": 1 }`)},
+			dedupKeys: []string{Key},
+			want: []abstract.CDCChange{
+				{
+					Kind:         "update",
+					Data:         map[string]any{"id": json.Number("1"), "name": "alice", Partition: int32(0), Offset: int64(0), Key: `{"id":1,"region":"eu"}`},
+					ExtraColumns: map[string]any{constants.OlakeID: "4a02102fe4e1e6f78363caf21da8c098"},
+				},
+				{
+					Kind:         "delete",
+					Data:         map[string]any{Key: `{"id":1,"region":"eu"}`},
+					ExtraColumns: map[string]any{constants.OlakeID: "4a02102fe4e1e6f78363caf21da8c098"},
+				},
+			},
+			wantCommitted: 2,
+		},
+		{
+			name:       "an Avro string key is the same row as the plain key",
+			messages:   [][]byte{alice},
+			schemaType: "AVRO",
+			schema:     `{"type":"string","avro.java.string":"String"}`,
+			framedKeys: [][]byte{[]byte(`"user-1"`)},
+			dedupKeys:  []string{Key},
+			want: []abstract.CDCChange{
+				{
+					Kind:         "update",
+					Data:         map[string]any{"id": json.Number("1"), "name": "alice", Partition: int32(0), Offset: int64(0), Key: storedUserKey},
+					ExtraColumns: map[string]any{constants.OlakeID: storedUserKey},
+				},
+			},
+			wantCommitted: 1,
+		},
+		{
+			name:       "a dedup key the value lacks comes from the record of the message key",
+			messages:   [][]byte{[]byte(`{"name":"alice"}`)},
+			schemaType: "AVRO",
+			schema:     `{"type":"record","name":"user_key","fields":[{"name":"id","type":"long"}]}`,
+			framedKeys: [][]byte{[]byte(`{"id":1}`)},
+			dedupKeys:  []string{"id"},
+			want: []abstract.CDCChange{
+				{
+					Kind: "update",
+					// The stored key is the key's Avro bytes without the schema id, and 0x02 is Avro's 1.
+					Data:         map[string]any{"id": int64(1), "name": "alice", Partition: int32(0), Offset: int64(0), Key: base64.StdEncoding.EncodeToString([]byte{0x02})},
+					ExtraColumns: map[string]any{constants.OlakeID: utils.GetKeysHash(map[string]any{"id": int64(1)}, "id")},
+				},
+			},
+			wantCommitted: 1,
+		},
+		{
+			// The olake id is the md5 of {"id":1,"region":null}.
+			name:      "several dedup keys make one id, with null for a field the message lacks",
+			messages:  [][]byte{alice},
+			dedupKeys: []string{"region", "id"},
+			want: []abstract.CDCChange{
+				{
+					Kind:         "update",
+					Data:         map[string]any{"id": json.Number("1"), "name": "alice", Partition: int32(0), Offset: int64(0)},
+					ExtraColumns: map[string]any{constants.OlakeID: "23e4630913907d3f2e77bd67d253f5b2"},
+				},
+			},
+			wantCommitted: 1,
+		},
+		{
 			name:      "an unkeyed message of a key upsert appends by its partition and offset",
 			messages:  [][]byte{alice},
 			dedupKeys: []string{Key},
@@ -300,10 +409,23 @@ func TestKafkaStreamChanges(t *testing.T) {
 			wantErr:  "exceeds partition end offset",
 		},
 		{
+			name:      "a broker ahead of the destination fails, as the messages between them would be lost",
+			messages:  [][]byte{alice, bob, alice},
+			committed: 2,
+			metadata:  `{"partition_0": 1}`,
+			wantErr:   "is ahead of destination metadata offset",
+		},
+		{
 			name:     "destination metadata of another consumer group fails",
 			messages: [][]byte{alice},
 			metadata: `{"consumer_group_id": "another-group", "partition_0": 1}`,
 			wantErr:  "consumer_group_id mismatch",
+		},
+		{
+			name:     "destination metadata that is not JSON fails",
+			messages: [][]byte{alice},
+			metadata: "partition_0",
+			wantErr:  "failed to unmarshal metadata state",
 		},
 		{
 			name:     "destination metadata that is not text fails",
@@ -406,6 +528,12 @@ func TestKafkaStreamChanges(t *testing.T) {
 			wantErr:           context.Canceled.Error(),
 		},
 		{
+			name:      "stops once another sync of the same consumer group takes its partitions",
+			messages:  [][]byte{alice, bob},
+			takenOver: true,
+			wantErr:   "partition loss during consumer group rebalance",
+		},
+		{
 			name:     "fails when the broker cannot be asked which partitions the reader holds",
 			messages: [][]byte{alice},
 			canceled: true,
@@ -426,25 +554,51 @@ func TestKafkaStreamChanges(t *testing.T) {
 			t.Parallel()
 			h := testhandler.New(t)
 			config := testConfig(h)
-			messages := tc.messages
+			topic := h.Database(kafkatest.Source)
+			messages, keys, partitions := tc.messages, tc.keys, max(tc.partitions, 1)
+			config.MaxThreads = max(tc.threads, 1)
 			if tc.framed != nil {
 				messages = append(slices.Clone(messages), registeredMessages(t, h, config, tc.schemaType, tc.schema, tc.framed)...)
 			}
-			k := &Kafka{config: config}
-			require.NoError(t, k.Setup(t.Context()))
-			t.Cleanup(func() { _ = k.Close() })
-			topic := h.Database(kafkatest.Source)
+			if tc.framedKeys != nil {
+				keys = registeredMessages(t, h, config, tc.schemaType, tc.schema, tc.framedKeys)
+			}
+			producer, err := kgo.NewClient(kgo.SeedBrokers(config.BootstrapServers), kgo.RecordPartitioner(kgo.ManualPartitioner()))
+			require.NoError(t, err)
+			t.Cleanup(producer.Close)
+			admin := kadm.NewClient(producer)
+			if partitions > 1 {
+				added, err := admin.CreatePartitions(t.Context(), int(partitions)-1, topic)
+				require.NoError(t, err)
+				require.NoError(t, added.Error())
+			}
+			var partition int32
 			for i, message := range messages {
-				record := &kgo.Record{Topic: topic, Value: message}
-				if i < len(tc.keys) {
-					record.Key = tc.keys[i]
+				record := &kgo.Record{Topic: topic, Partition: partition, Value: message}
+				partition = (partition + 1) % partitions
+				if i < len(keys) {
+					record.Key = keys[i]
 				}
-				require.NoError(t, k.client.ProduceSync(t.Context(), record).FirstErr())
+				require.NoError(t, producer.ProduceSync(t.Context(), record).FirstErr())
+			}
+			if tc.committed > 0 {
+				offsets := kadm.Offsets{}
+				offsets.AddOffset(topic, 0, tc.committed, -1)
+				require.NoError(t, admin.CommitAllOffsets(t.Context(), config.ConsumerGroupID, offsets))
 			}
 			stream := types.NewStream(topic, "topics", nil).Wrap(0)
 			stream.StreamMetadata.DedupKeys = tc.dedupKeys
-			k.SetupState(&types.State{RWMutex: &sync.RWMutex{}, Type: types.GlobalType})
-			require.NoError(t, k.PreCDC(t.Context(), []types.StreamInterface{stream}))
+			// start opens a sync up to its readers holding their partitions.
+			start := func() *Kafka {
+				own := *config
+				k := &Kafka{config: &own}
+				require.NoError(t, k.Setup(t.Context()))
+				t.Cleanup(func() { _ = k.Close() })
+				k.SetupState(&types.State{RWMutex: &sync.RWMutex{}, Type: types.GlobalType})
+				require.NoError(t, k.PreCDC(t.Context(), []types.StreamInterface{stream}))
+				return k
+			}
+			k := start()
 			var metadataStates map[string]any
 			if tc.metadata != nil {
 				metadataStates = map[string]any{stream.ID(): tc.metadata}
@@ -457,26 +611,48 @@ func TestKafkaStreamChanges(t *testing.T) {
 			}
 
 			var got []abstract.CDCChange
-			_, err := k.StreamChanges(ctx, 0, metadataStates, func(_ context.Context, change abstract.CDCChange) error {
+			collect := func(_ context.Context, change abstract.CDCChange) error {
 				// the broker stamps the time it appended the message
 				delete(change.Data, KafkaTimestamp)
 				got = append(got, abstract.CDCChange{Kind: change.Kind, Data: change.Data, ExtraColumns: change.ExtraColumns})
 				if tc.canceledMidStream {
 					cancel()
 				}
+				if tc.takenOver {
+					start()
+					require.Eventually(t, func() bool {
+						stop, _ := k.readerManager.FetchExitState()
+						return stop
+					}, 30*time.Second, 20*time.Millisecond, "the broker tells the reader that it lost its partitions")
+				}
 				return tc.callbackErr
-			})
-			if tc.wantErr != "" {
-				require.ErrorContains(t, err, tc.wantErr)
-				return
 			}
-			require.NoError(t, err)
-			require.NoError(t, k.PostCDC(t.Context(), 0))
+			for reader := range k.MaxConnections() {
+				_, err := k.StreamChanges(ctx, reader, metadataStates, collect)
+				if tc.wantErr != "" {
+					require.ErrorContains(t, err, tc.wantErr)
+					return
+				}
+				require.NoError(t, err)
+				require.NoError(t, k.PostCDC(t.Context(), reader))
+				if tc.threads > 1 {
+					require.Len(t, got, len(tc.want)*(reader+1)/tc.threads, "each reader reads its own share of the partitions")
+				}
+			}
+			require.Equal(t, config.MaxThreads, k.MaxConnections())
+			// Which reader holds which partition is the broker's choice.
+			slices.SortStableFunc(got, func(a, b abstract.CDCChange) int {
+				first, _ := a.Data[Partition].(int32)
+				second, _ := b.Data[Partition].(int32)
+				return cmp.Compare(first, second)
+			})
 			require.Equal(t, tc.want, got)
-			offsets, err := kadm.NewClient(k.client).FetchOffsets(t.Context(), k.config.ConsumerGroupID)
+			offsets, err := admin.FetchOffsets(t.Context(), config.ConsumerGroupID)
 			require.NoError(t, err)
-			committed, _ := offsets.Lookup(topic, 0)
-			require.Equal(t, tc.wantCommitted, committed.At)
+			for partition := range partitions {
+				committed, _ := offsets.Lookup(topic, partition)
+				require.Equal(t, tc.wantCommitted, committed.At)
+			}
 		})
 	}
 }

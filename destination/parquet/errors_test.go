@@ -13,11 +13,12 @@ import (
 	"github.com/stretchr/testify/require"
 
 	"github.com/datazip-inc/olake/destination"
+	"github.com/datazip-inc/olake/destination/destinationtest"
 	"github.com/datazip-inc/olake/utils/errs"
 )
 
 func TestClassify(t *testing.T) {
-	wrongSecret, _ := minioConfig(t)
+	wrongSecret := s3Config(destinationtest.NewS3Bucket(t))
 	wrongSecret.SecretKey = "wrong"
 	checkErr := (&Parquet{config: wrongSecret}).Check(t.Context())
 	readOnly := t.TempDir()

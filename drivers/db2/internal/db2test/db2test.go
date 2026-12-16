@@ -41,12 +41,15 @@ func (db2Source) Create(ctx context.Context, schema string) error {
 	return Exec(ctx, `CREATE SCHEMA "`+schema+`"`)
 }
 
-// Drop drops the schema's tables, views and aliases in one round trip, then the schema, which DB2 drops only when empty.
+// Drop drops the schema's tables, views, aliases and types in one round trip, then the schema, which DB2 drops only when empty.
 func (db2Source) Drop(ctx context.Context, schema string) error {
 	return Exec(ctx, `BEGIN
 		FOR object AS SELECT TABNAME, TYPE FROM SYSCAT.TABLES WHERE TABSCHEMA = '`+schema+`' DO
 			EXECUTE IMMEDIATE 'DROP ' || CASE object.TYPE WHEN 'V' THEN 'VIEW' WHEN 'A' THEN 'ALIAS' ELSE 'TABLE' END ||
 				' "`+schema+`"."' || object.TABNAME || '"';
+		END FOR;
+		FOR type AS SELECT TYPENAME FROM SYSCAT.DATATYPES WHERE TYPESCHEMA = '`+schema+`' DO
+			EXECUTE IMMEDIATE 'DROP TYPE "`+schema+`"."' || type.TYPENAME || '"';
 		END FOR;
 		IF EXISTS (SELECT 1 FROM SYSCAT.SCHEMATA WHERE SCHEMANAME = '`+schema+`') THEN
 			EXECUTE IMMEDIATE 'DROP SCHEMA "`+schema+`" RESTRICT';

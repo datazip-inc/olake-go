@@ -2,28 +2,14 @@ package driver
 
 import (
 	"context"
-	"database/sql/driver"
 	"errors"
-	"fmt"
 	"testing"
 	"time"
 
-	"github.com/DATA-DOG/go-sqlmock"
-	"github.com/datazip-inc/olake/constants"
-	"github.com/datazip-inc/olake/pkg/jdbc"
 	"github.com/datazip-inc/olake/types"
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 )
-
-// db2SQLMockArgs turns query arguments into what sqlmock expects.
-func db2SQLMockArgs(args []any) []driver.Value {
-	values := make([]driver.Value, 0, len(args))
-	for _, arg := range args {
-		values = append(values, arg)
-	}
-	return values
-}
 
 func TestDB2StreamIncrementalChanges(t *testing.T) {
 	orders := []string{
@@ -101,6 +87,7 @@ func TestDB2StreamIncrementalChanges(t *testing.T) {
 
 	for _, tc := range testCases {
 		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
 			driver, schema := testDB2(t)
 			execInSchema(t, driver, schema, orders...)
 			discovered, err := driver.ProduceSchema(t.Context(), types.StreamID{Namespace: schema, Name: "ORDERS"})
@@ -129,62 +116,67 @@ func TestDB2StreamIncrementalChanges(t *testing.T) {
 }
 
 func TestDB2FetchMaxCursorValues(t *testing.T) {
-	cursorStream := func(cursorType types.DataType, cursorField string, cursorColumns ...string) *types.ConfiguredStream {
-		stream := types.NewStream("ORDERS", "SALES", nil)
-		for _, column := range cursorColumns {
-			stream.UpsertField(column, cursorType, true, false)
-		}
-		stream.SyncMode = types.INCREMENTAL
-		stream.CursorField = cursorField
-		return stream.Wrap(0)
+	orders := []string{
+		`CREATE TABLE "%[1]s".ORDERS (ID INTEGER, NOTE VARCHAR(20), CODE CHAR(4), UPDATED TIMESTAMP, CREATED DATE)`,
+		`INSERT INTO "%[1]s".ORDERS VALUES (1, 'first', 'a', '2024-01-01 00:00:00', '2024-01-01'), (2, 'second', 'b', '2024-01-02 03:04:05.000006', '2024-01-02'), (3, NULL, NULL, NULL, NULL)`,
 	}
-	table := jdbc.QuoteTable("SALES", "ORDERS", constants.DB2)
-	updated := jdbc.QuoteIdentifier("UPDATED", constants.DB2)
-	created := jdbc.QuoteIdentifier("CREATED", constants.DB2)
-	maxQueryErr := errors.New("SQL0204N: SALES.ORDERS is an undefined name")
 
 	testCases := []struct {
 		name          string
-		stream        *types.ConfiguredStream
-		expect        func(mock sqlmock.Sqlmock)
+		statements    []string
+		cursorField   string
+		dropped       bool
 		wantPrimary   any
 		wantSecondary any
 		wantErr       string
 	}{
 		{
-			name:   "a numeric max is returned as read",
-			stream: cursorStream(types.Int64, "UPDATED", "UPDATED"),
-			expect: func(mock sqlmock.Sqlmock) {
-				mock.ExpectQuery(fmt.Sprintf("SELECT MAX(%s) FROM %s", updated, table)).WillReturnRows(sqlmock.NewRows([]string{"max"}).AddRow(int64(42)))
-			},
-			wantPrimary: int64(42),
+			name:        "a number is returned as read",
+			statements:  orders,
+			cursorField: "ID",
+			wantPrimary: int32(3),
 		},
 		{
-			name:   "both cursors' maxima are read in one query, text read as bytes becomes a string",
-			stream: cursorStream(types.String, "UPDATED:CREATED", "UPDATED", "CREATED"),
-			expect: func(mock sqlmock.Sqlmock) {
-				mock.ExpectQuery(fmt.Sprintf("SELECT MAX(%s), MAX(%s) FROM %s", updated, created, table)).
-					WillReturnRows(sqlmock.NewRows([]string{"max_updated", "max_created"}).AddRow([]byte("2024-02-01"), []byte("2024-01-01")))
-			},
-			wantPrimary:   "2024-02-01",
-			wantSecondary: "2024-01-01",
+			name:          "both maxima of a cursor pair are text",
+			statements:    orders,
+			cursorField:   "NOTE:CODE",
+			wantPrimary:   "second",
+			wantSecondary: "b   ",
 		},
 		{
-			name:   "a failed max query fails",
-			stream: cursorStream(types.Int64, "UPDATED", "UPDATED"),
-			expect: func(mock sqlmock.Sqlmock) {
-				mock.ExpectQuery(fmt.Sprintf("SELECT MAX(%s) FROM %s", updated, table)).WillReturnError(maxQueryErr)
-			},
-			wantErr: maxQueryErr.Error(),
+			name:          "a timestamp keeps its microseconds and a date starts its day",
+			statements:    orders,
+			cursorField:   "UPDATED:CREATED",
+			wantPrimary:   time.Date(2024, 1, 2, 3, 4, 5, 6000, time.UTC),
+			wantSecondary: time.Date(2024, 1, 2, 0, 0, 0, 0, time.UTC),
+		},
+		{
+			name:        "an empty table has no maximum",
+			statements:  orders[:1],
+			cursorField: "ID",
+		},
+		{
+			name:        "a table dropped since discover fails",
+			statements:  orders,
+			cursorField: "ID",
+			dropped:     true,
+			wantErr:     "SQL0204N",
 		},
 	}
 
 	for _, tc := range testCases {
 		t.Run(tc.name, func(t *testing.T) {
-			driver, mock := newStrictMockDB2(t)
-			tc.expect(mock)
+			t.Parallel()
+			driver, schema := testDB2(t)
+			execInSchema(t, driver, schema, tc.statements...)
+			stream, err := driver.ProduceSchema(t.Context(), types.StreamID{Namespace: schema, Name: "ORDERS"})
+			require.NoError(t, err)
+			stream.SyncMode, stream.CursorField = types.INCREMENTAL, tc.cursorField
+			if tc.dropped {
+				execInSchema(t, driver, schema, `DROP TABLE "%[1]s".ORDERS`)
+			}
 
-			primary, secondary, err := driver.FetchMaxCursorValues(t.Context(), tc.stream)
+			primary, secondary, err := driver.FetchMaxCursorValues(t.Context(), stream.Wrap(0))
 
 			if tc.wantErr != "" {
 				require.ErrorContains(t, err, tc.wantErr)

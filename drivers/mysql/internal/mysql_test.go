@@ -19,6 +19,8 @@ import (
 	"github.com/datazip-inc/olake/pkg/jdbc"
 	"github.com/datazip-inc/olake/types"
 	"github.com/datazip-inc/olake/utils"
+	"github.com/datazip-inc/olake/utils/testutils"
+	"github.com/datazip-inc/olake/utils/testutils/sshtest"
 	"github.com/datazip-inc/olake/utils/testutils/testhandler"
 	"github.com/datazip-inc/olake/utils/typeutils"
 )
@@ -656,7 +658,9 @@ func TestMySQLSetup(t *testing.T) {
 		wantWaitTime int
 		// wantZoneOffset is the UTC offset, in seconds, of the zone TIMESTAMP values are read in
 		wantZoneOffset int
-		wantErr        string
+		// wantTLS is whether the server sees an encrypted connection
+		wantTLS bool
+		wantErr string
 	}{
 		{
 			name:      "connects for standard replication without cdc",
@@ -684,6 +688,27 @@ func TestMySQLSetup(t *testing.T) {
 				config.JDBCURLParams = map[string]string{"time_zone": "'+05:30'"}
 			},
 			wantZoneOffset: 5*3600 + 30*60,
+		},
+		{
+			name: "an ssh bastion tunnels the connection",
+			configure: func(config *Config) {
+				config.SSHConfig = sshtest.Bastion(t)
+				config.Host = sshtest.PrivateHost
+			},
+		},
+		{
+			name: "ssl encrypts the connection",
+			configure: func(config *Config) {
+				config.SSLConfiguration = &utils.SSLConfig{Mode: utils.SSLModeRequire}
+			},
+			wantTLS: true,
+		},
+		{
+			name: "a server certificate that the given authority did not sign fails to connect",
+			configure: func(config *Config) {
+				config.SSLConfiguration = &utils.SSLConfig{Mode: utils.SSLModeVerifyCA, ServerCA: testutils.GenerateTestCerts().CACert}
+			},
+			wantErr: "certificate signed by unknown authority",
 		},
 		{
 			name: "a wrong password fails to connect",
@@ -732,6 +757,9 @@ func TestMySQLSetup(t *testing.T) {
 			require.Equal(t, tc.wantWaitTime, m.cdcConfig.InitialWaitTime)
 			_, offset := time.Date(2024, 1, 1, 0, 0, 0, 0, m.effectiveTZ).Zone()
 			require.Equal(t, tc.wantZoneOffset, offset)
+			var tlsVersion string
+			require.NoError(t, m.client.QueryRowContext(t.Context(), "SELECT VARIABLE_VALUE FROM performance_schema.session_status WHERE VARIABLE_NAME = 'Ssl_version'").Scan(&tlsVersion))
+			require.Equal(t, tc.wantTLS, tlsVersion != "", "the connection's TLS version is %q", tlsVersion)
 		})
 	}
 }

@@ -16,6 +16,7 @@ import (
 	"github.com/datazip-inc/olake/types"
 	"github.com/datazip-inc/olake/utils"
 	"github.com/datazip-inc/olake/utils/testutils"
+	"github.com/datazip-inc/olake/utils/testutils/sshtest"
 	"github.com/datazip-inc/olake/utils/testutils/testhandler"
 )
 
@@ -105,6 +106,8 @@ func TestPostgresStreamChanges(t *testing.T) {
 	testCases := []struct {
 		name       string
 		statements []string
+		// tunneled reads the changes through an ssh bastion.
+		tunneled bool
 		// savedState, when set, replaces the global state PreCDC saved.
 		savedState any
 		// metadataStates builds the positions the destination committed, by stream, from the WAL position
@@ -118,6 +121,14 @@ func TestPostgresStreamChanges(t *testing.T) {
 		{
 			name:       "streams an insert",
 			statements: []string{`INSERT INTO users VALUES (1, 'alice')`},
+			want: []abstract.CDCChange{
+				{Kind: "insert", Data: map[string]any{"id": int32(1), "name": "alice"}},
+			},
+		},
+		{
+			name:       "streams through an ssh bastion",
+			statements: []string{`INSERT INTO users VALUES (1, 'alice')`},
+			tunneled:   true,
 			want: []abstract.CDCChange{
 				{Kind: "insert", Data: map[string]any{"id": int32(1), "name": "alice"}},
 			},
@@ -237,6 +248,10 @@ func TestPostgresStreamChanges(t *testing.T) {
 				`CREATE PUBLICATION olake_publication FOR TABLE users, orders`,
 				`SELECT pg_create_logical_replication_slot('`+config.Database+`', 'pgoutput')`))
 			config.UpdateMethod = map[string]any{"replication_slot": config.Database, "publication": "olake_publication", "initial_wait_time": 120}
+			if tc.tunneled {
+				config.SSHConfig = sshtest.Bastion(t)
+				config.Host = sshtest.PrivateIP
+			}
 			p := &Postgres{config: config}
 			require.NoError(t, p.Setup(t.Context()))
 			t.Cleanup(p.CloseConnection)

@@ -462,6 +462,7 @@ func (e *TableMapEvent) isNumericColumn(i int) bool {
 // mysqlStringDecoders maps MySQL charset names to their byte-to-UTF-8 decoder functions.
 // Charsets not listed here fall back to a raw string cast (passthrough), which is correct
 // for utf8/utf8mb4/ascii since their bytes are already valid UTF-8.
+// TODO: gbk, sjis, utf32 and the other charsets missing here pass through undecoded, while the backfill reads UTF-8
 var mysqlStringDecoders = map[string]func([]byte) (string, error){
 	"utf8":    decodeRawString,
 	"utf8mb3": decodeRawString,

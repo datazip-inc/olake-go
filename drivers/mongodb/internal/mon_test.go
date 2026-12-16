@@ -5,7 +5,9 @@ import (
 	"encoding/json"
 	"maps"
 	"math"
+	"net"
 	"slices"
+	"strconv"
 	"testing"
 	"time"
 
@@ -18,6 +20,7 @@ import (
 	"github.com/datazip-inc/olake/drivers/mongodb/internal/mongodbtest"
 	"github.com/datazip-inc/olake/types"
 	"github.com/datazip-inc/olake/utils"
+	"github.com/datazip-inc/olake/utils/testutils/sshtest"
 	"github.com/datazip-inc/olake/utils/testutils/testhandler"
 )
 
@@ -278,11 +281,29 @@ func TestMongoSetup(t *testing.T) {
 			wantChecks: []string{"change_streams", "oplog_retention"},
 		},
 		{
+			name: "a cdc config whose user may not open a change stream fails",
+			editConfig: func(config *Config) {
+				require.NoError(t, mongodbtest.AddUser(t.Context(), config.Database))
+				config.AuthDB, config.Username = config.Database, config.Database
+				config.UpdateMethod = map[string]any{"type": constants.UpdateMethodCDC}
+			},
+			wantErr: "change_streams",
+		},
+		{
 			name: "a config without hosts fails",
 			editConfig: func(config *Config) {
 				config.Hosts = nil
 			},
 			wantErr: "failed to validate config",
+		},
+		{
+			name: "an SSH bastion tunnels the connection",
+			editConfig: func(config *Config) {
+				config.SSHConfig = sshtest.Bastion(t)
+				config.Hosts = []string{net.JoinHostPort(sshtest.PrivateHost, strconv.Itoa(mongodbtest.Source.Service().Port))}
+			},
+			wantCDC:    true,
+			wantChecks: []string{"change_streams", "oplog_retention"},
 		},
 		{
 			// Nothing listens on port 1.

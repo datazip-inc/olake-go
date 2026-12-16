@@ -7,6 +7,7 @@ import (
 	"testing"
 
 	"github.com/DATA-DOG/go-sqlmock"
+	"github.com/datazip-inc/olake/drivers/mssql/internal/mssqltest"
 	"github.com/datazip-inc/olake/pkg/jdbc"
 	"github.com/datazip-inc/olake/types"
 	"github.com/datazip-inc/olake/utils/testutils/testhandler"
@@ -304,39 +305,92 @@ func TestMSSQLPrerequisites(t *testing.T) {
 	testCases := []struct {
 		name         string
 		updateMethod any
-		// wantDatabaseCDC is the database CDC check Setup recorded, nil when it recorded none.
-		wantDatabaseCDC *types.PrerequisiteResult
+		// capturedTable enables CDC on the database, whose first captured table brings the capture job.
+		capturedTable bool
+		// reader connects as a login that may only read the database.
+		reader bool
+		// primary manages capture instances through a connection of its own, as the server's administrator.
+		primary bool
+		// want holds each check Setup recorded: the value it found, marked when the check passed.
+		want map[string]string
 	}{
 		{
 			name:         "standard replication records no checks",
 			updateMethod: map[string]any{"type": "Standalone"},
+			want:         map[string]string{},
 		},
 		{
 			name: "a config without an update method records that the database has no CDC, without failing",
-			wantDatabaseCDC: &types.PrerequisiteResult{
-				Name:   prerequisiteDatabaseCDC,
-				Passed: false,
+			want: map[string]string{
+				"database_cdc":           "disabled",
+				"capture_instance_admin": "db_owner, passed",
+				"cdc_capture_job":        "no capture job",
+				"view_database_state":    "granted, passed",
+			},
+		},
+		{
+			name:          "an administrator of a captured database passes every check",
+			updateMethod:  map[string]any{"type": "CDC"},
+			capturedTable: true,
+			want: map[string]string{
+				"database_cdc":           "enabled, passed",
+				"capture_instance_admin": "db_owner, passed",
+				"cdc_capture_job":        "present, passed",
+				"view_database_state":    "granted, passed",
+			},
+		},
+		{
+			name:          "a login that may only read lacks the rights the checks look for",
+			capturedTable: true,
+			reader:        true,
+			want: map[string]string{
+				"database_cdc":           "enabled, passed",
+				"capture_instance_admin": "not db_owner",
+				"cdc_capture_job":        "no SELECT on msdb.dbo.cdc_jobs",
+				"view_database_state":    "missing",
+			},
+		},
+		{
+			// capture instances are created on the primary, so membership is checked there
+			name:    "the primary's login is the one that must be db_owner",
+			reader:  true,
+			primary: true,
+			want: map[string]string{
+				"database_cdc":           "disabled",
+				"capture_instance_admin": "db_owner, passed",
+				"cdc_capture_job":        "no SELECT on msdb.dbo.cdc_jobs",
+				"view_database_state":    "missing",
 			},
 		},
 	}
 	for _, tc := range testCases {
 		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
 			config := testConfig(testhandler.New(t))
 			config.UpdateMethod = tc.updateMethod
+			config.ManageCaptureInstances = true
+			if tc.capturedTable {
+				require.NoError(t, mssqltest.Exec(t.Context(), config.Database, "CREATE TABLE dbo.users (id int PRIMARY KEY)"))
+				require.NoError(t, mssqltest.EnableCDC(t.Context(), config.Database, "users"))
+			}
+			if tc.primary {
+				config.PrimaryConfig = &PrimaryConfig{Host: config.Host, Port: config.Port, Username: config.Username, Password: config.Password}
+			}
+			if tc.reader {
+				useReader(t, config)
+			}
 			m := &MSSQL{config: config}
 			require.NoError(t, m.Setup(t.Context()))
 			t.Cleanup(func() { _ = m.Close() })
 
-			var gotDatabaseCDC *types.PrerequisiteResult
+			got := map[string]string{}
 			for _, check := range m.Prerequisites() {
-				if check.Name == prerequisiteDatabaseCDC {
-					gotDatabaseCDC = &types.PrerequisiteResult{Name: check.Name, Passed: check.Passed}
+				got[check.Name] = check.CurrentValue
+				if check.Passed {
+					got[check.Name] += ", passed"
 				}
 			}
-			require.Equal(t, tc.wantDatabaseCDC, gotDatabaseCDC)
-			if tc.wantDatabaseCDC == nil {
-				require.Empty(t, m.Prerequisites())
-			}
+			require.Equal(t, tc.want, got)
 		})
 	}
 }

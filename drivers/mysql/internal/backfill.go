@@ -134,6 +134,7 @@ func (m *MySQL) GetOrSplitChunks(ctx context.Context, pool *destination.WriterPo
 
 	pkColumns := stream.GetStream().SourceDefinedPrimaryKey.Array()
 	if chunkColumn := stream.Self().StreamMetadata.ChunkColumn; chunkColumn != "" {
+		// TODO: no chunk reads the rows whose chunk column is NULL, and nothing rejects a nullable one
 		pkColumns = []string{chunkColumn}
 	}
 	sort.Strings(pkColumns)
@@ -243,6 +244,7 @@ func (m *MySQL) splitViaPrimaryKey(ctx context.Context, stream types.StreamInter
 		currentVal := minVal
 		for {
 			// Split the current value into parts
+			// TODO: a comma in a text part shifts the parts after it, and the walk can then go on forever
 			columns := strings.Split(utils.ConvertToString(currentVal), ",")
 
 			// Create args array with the correct number of arguments for the query
@@ -255,6 +257,7 @@ func (m *MySQL) splitViaPrimaryKey(ctx context.Context, stream types.StreamInter
 			}
 
 			var nextValRaw any
+			// TODO: a failed query leaves nextValRaw nil, so the rest of the table becomes one chunk and the error below is never returned.
 			err := tx.QueryRowContext(ctx, query, args...).Scan(&nextValRaw)
 			if err == sql.ErrNoRows || nextValRaw == nil {
 				break
@@ -382,6 +385,7 @@ func (m *MySQL) splitEvenlyForString(ctx context.Context, stream types.StreamInt
 		rangeSlice = append(rangeSlice, bounds.MaxPadded)
 
 		// Align boundaries with actual DB values using MySQL collation ordering
+		// TODO: keys that mostly share a prefix double this up to 49,152 subselects, 2.4 GB on the server for a table of 60 rows
 		query, args := jdbc.MySQLDistinctAlignedPKValuesWithCollationQuery(stream, pkColumn, rangeSlice, columnCollationType, bounds.MinPadded, bounds.MaxPadded)
 		rows, err := m.client.QueryContext(ctx, query, args...)
 		if err != nil {

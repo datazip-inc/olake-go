@@ -5,9 +5,12 @@ import (
 	"fmt"
 	"os"
 	"path/filepath"
+	"strings"
 	"testing"
 
 	"github.com/datazip-inc/olake/destination"
+	"github.com/datazip-inc/olake/destination/destinationtest"
+	"github.com/datazip-inc/olake/types"
 	"github.com/datazip-inc/olake/utils/errs"
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
@@ -58,12 +61,45 @@ func startupWithReport(t *testing.T, report *errdetails.ErrorInfo) error {
 	return withStartupReport(startupError(restStartupLine), path)
 }
 
+// setupError is the error the shared writer JVM itself raises for a users table that edit made impossible.
+func setupError(t *testing.T, edit func(metadata *types.StreamMetadata)) error {
+	t.Helper()
+	thread := destinationtest.NewIcebergTable(t, nil).Namespace
+	stream := usersStream(thread, true, usersColumns)
+	edit(&stream.StreamMetadata)
+	_, _, err := newIceberg(t, false).Setup(t.Context(), stream, nil, &destination.Options{ThreadID: thread})
+	require.Error(t, err)
+	return err
+}
+
 func TestClassifyJavaFailure(t *testing.T) {
 	testCases := []struct {
 		name     string
 		err      error
 		expected errs.Failure
+		// message is the part of the failure's message that does not name this run.
+		message string
 	}{
+		// raised by the writer itself, so Java and Go agree on the name of each fact it sends
+		{
+			name: "a partition the column's type cannot have",
+			err:  setupError(t, func(metadata *types.StreamMetadata) { metadata.PartitionRegex = "/{id,year}" }),
+			expected: errs.Failure{
+				Category: errs.SchemaUnsupported, ClassifiedBy: errs.ClassifiedByVendor, Code: "ValidationException",
+				Origin: "PartitionSpec.checkCompatibility", Operation: "GET_OR_CREATE_TABLE",
+			},
+			message: "Invalid source type long for transform: year",
+		},
+		{
+			name: "a table name longer than storage allows",
+			err:  setupError(t, func(metadata *types.StreamMetadata) { metadata.DestinationTable = strings.Repeat("x", 300) }),
+			expected: errs.Failure{
+				Category: errs.Unclassified, ClassifiedBy: errs.ClassifiedByDefault, Code: "XMinioInvalidObjectName",
+				ErrorType: "software.amazon.awssdk.services.s3.model.S3Exception",
+				Origin:    "S3OutputStream.completeUploads", Operation: "GET_OR_CREATE_TABLE", HTTPStatus: 400,
+			},
+			message: "Object name contains unsupported characters",
+		},
 		// one class from several throw sites: same category, origin says which
 		{
 			name: "no aws credentials",
@@ -480,6 +516,10 @@ func TestClassifyJavaFailure(t *testing.T) {
 			got := errs.From(errs.Classify(tc.err))
 			assert.Equal(t, component, got.Component)
 			got.Component = ""
+			if tc.message != "" {
+				assert.Contains(t, got.Message, tc.message)
+				got.Message = ""
+			}
 			assert.Equal(t, tc.expected, got)
 		})
 	}

@@ -10,6 +10,20 @@ import (
 )
 
 func TestBastion(t *testing.T) {
+	echo := func(t *testing.T, client *ssh.Client, address string) error {
+		conn, err := client.Dial("tcp", address)
+		if err != nil {
+			return err
+		}
+		defer conn.Close()
+		_, err = conn.Write([]byte("ping"))
+		require.NoError(t, err)
+		reply := make([]byte, 4)
+		_, err = io.ReadFull(conn, reply)
+		require.NoError(t, err)
+		require.Equal(t, "ping", string(reply))
+		return nil
+	}
 	testCases := []struct {
 		name string
 		// open opens a channel through a client logged in to the bastion.
@@ -19,18 +33,15 @@ func TestBastion(t *testing.T) {
 		{
 			name: "forwards a channel to the address it names",
 			open: func(t *testing.T, client *ssh.Client) error {
-				conn, err := client.Dial("tcp", echoServer(t))
-				if err != nil {
-					return err
-				}
-				defer conn.Close()
-				_, err = conn.Write([]byte("ping"))
+				return echo(t, client, echoServer(t))
+			},
+		},
+		{
+			name: "forwards the private host to the local one",
+			open: func(t *testing.T, client *ssh.Client) error {
+				_, port, err := net.SplitHostPort(echoServer(t))
 				require.NoError(t, err)
-				reply := make([]byte, 4)
-				_, err = io.ReadFull(conn, reply)
-				require.NoError(t, err)
-				require.Equal(t, "ping", string(reply))
-				return nil
+				return echo(t, client, net.JoinHostPort(PrivateHost, port))
 			},
 		},
 		{
