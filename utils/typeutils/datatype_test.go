@@ -66,6 +66,9 @@ func TestTypeFromValue(t *testing.T) {
 		{name: "float64_positive", input: float64(2.718281828), expected: types.Float64},
 		{name: "float64_zero", input: float64(0), expected: types.Float64},
 
+		{name: "date", input: NewDate(time.Now()), expected: types.Date},
+		{name: "timestamp_ntz", input: NewTimestampNTZ(time.Now()), expected: types.TimestampNTZ},
+
 		{name: "string_regular", input: "hello world", expected: types.String},
 		{name: "string_empty", input: "", expected: types.String},
 		{name: "string_date", input: "2024-12-18", expected: types.Timestamp},

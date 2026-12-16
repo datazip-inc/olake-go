@@ -508,8 +508,110 @@ func TestWrite(t *testing.T) {
 	}
 }
 
-// TestFlattenAndCleanData checks when a decimal value evolves its column, after a first batch that
-// adds the olake columns.
+// TestWriteDateAndTimestampNTZ reads back the parquet column type and the value stored: a date's days from
+// 1970 and a wall-clock timestamp's micros without zone, whatever zone the value was read in.
+func TestWriteDateAndTimestampNTZ(t *testing.T) {
+	ist := time.FixedZone("IST", 19800)
+	ntz := pqgo.TimestampAdjusted(pqgo.Microsecond, false)
+	testCases := []struct {
+		name     string
+		dataType types.DataType
+		value    any
+		node     pqgo.Node
+		want     string
+	}{
+		{
+			name:     "a date is its days from 1970",
+			dataType: types.Date,
+			value:    typeutils.NewDate(time.Date(2024, 3, 10, 0, 0, 0, 0, time.UTC)),
+			node:     pqgo.Date(),
+			want:     "19792",
+		},
+		{
+			name:     "a date read in another zone keeps its calendar day",
+			dataType: types.Date,
+			value:    typeutils.NewDate(time.Date(1969, 12, 31, 23, 0, 0, 0, ist)),
+			node:     pqgo.Date(),
+			want:     "-1",
+		},
+		{
+			// outside the 1677-2262 span of a time.Duration from 1970
+			name:     "the earliest mysql date",
+			dataType: types.Date,
+			value:    typeutils.NewDate(time.Date(1000, 1, 1, 0, 0, 0, 0, time.UTC)),
+			node:     pqgo.Date(),
+			want:     "-354285",
+		},
+		{
+			name:     "the latest mysql date",
+			dataType: types.Date,
+			value:    typeutils.NewDate(time.Date(9999, 12, 31, 0, 0, 0, 0, time.UTC)),
+			node:     pqgo.Date(),
+			want:     "2932896",
+		},
+		{
+			name:     "a timestamp without zone is its wall clock as micros",
+			dataType: types.TimestampNTZ,
+			value:    typeutils.NewTimestampNTZ(time.Date(2024, 3, 10, 2, 30, 0, 123456000, time.UTC)),
+			node:     ntz,
+			want:     "1710037800123456",
+		},
+		{
+			name:     "a timestamp without zone read in another zone keeps its wall clock",
+			dataType: types.TimestampNTZ,
+			value:    typeutils.NewTimestampNTZ(time.Date(1969, 12, 31, 23, 59, 59, 0, ist)),
+			node:     ntz,
+			want:     "-1000000",
+		},
+		{
+			name:     "the earliest mysql datetime",
+			dataType: types.TimestampNTZ,
+			value:    typeutils.NewTimestampNTZ(time.Date(1000, 1, 1, 0, 0, 0, 0, time.UTC)),
+			node:     ntz,
+			want:     "-30610224000000000",
+		},
+		{
+			name:     "the latest mysql datetime",
+			dataType: types.TimestampNTZ,
+			value:    typeutils.NewTimestampNTZ(time.Date(9999, 12, 31, 23, 59, 59, 999999000, time.UTC)),
+			node:     ntz,
+			want:     "253402300799999999",
+		},
+	}
+
+	for _, tc := range testCases {
+		t.Run(tc.name, func(t *testing.T) {
+			dir := t.TempDir()
+			p := newParquet(t, dir, newStream(true, "", map[string]types.DataType{"id": types.Int64, "name": types.String, "at": tc.dataType}), 0, 0)
+			writeBatch(t, p, []types.RawRecord{rec(0, map[string]any{"at": tc.value})})
+			if err := p.Close(context.Background(), nil); err != nil {
+				t.Fatalf("Close: %v", err)
+			}
+
+			files := parquetFiles(t, dir)
+			if len(files) != 1 {
+				t.Fatalf("got %d files, want 1", len(files))
+			}
+			pf := openParquet(t, files[0])
+			at, found := pf.Schema().Lookup("at")
+			if !found {
+				t.Fatal("at column missing from the file")
+			}
+			if !pqgo.EqualNodes(pqgo.Optional(tc.node), at.Node) {
+				t.Errorf("node %v, want %v", at.Node, tc.node)
+			}
+			rows, buffer := pf.RowGroups()[0].Rows(), make([]pqgo.Row, 1)
+			defer rows.Close()
+			if n, _ := rows.ReadRows(buffer); n != 1 {
+				t.Fatalf("read %d rows, want 1", n)
+			}
+			if got := valueText(buffer[0][at.ColumnIndex]); got != tc.want {
+				t.Errorf("stored %q, want %q", got, tc.want)
+			}
+		})
+	}
+}
+
 func TestFlattenAndCleanData(t *testing.T) {
 	column := types.DecimalOf(10, 2)
 	testCases := []struct {
@@ -607,6 +709,18 @@ func TestParquetGetPartitionedFilePath(t *testing.T) {
 			pattern: "/{pk, default, }",
 			values:  map[string]any{},
 			want:    "default",
+		},
+		{
+			name:    "a date renders as the timestamp older state wrote",
+			pattern: "/{pk, default, }",
+			values:  map[string]any{"pk": typeutils.NewDate(time.Date(2024, 3, 10, 0, 0, 0, 0, time.UTC))},
+			want:    "2024-03-10 00:00:00 +0000 UTC",
+		},
+		{
+			name:    "a date takes a granularity",
+			pattern: "/{pk, default, DD}",
+			values:  map[string]any{"pk": typeutils.NewDate(time.Date(2024, 3, 10, 0, 0, 0, 0, time.UTC))},
+			want:    "10",
 		},
 	}
 

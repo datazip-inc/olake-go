@@ -53,10 +53,16 @@ import (
 //     * A filter value on a binary column is hex, since JSON cannot carry bytes.
 //     * Older state keeps every one of those as text so existing destination columns do not change type.
 //
-//   - Version 9: (Current Version) Exact decimal columns map to decimal(p,s).
+//   - Version 9: Exact decimal columns map to decimal(p,s).
 //     * A decimal-family column of precision up to 38 maps to decimal(p,s) where it was Float64
 //     * Values and decimal cursors keep the column's exact digits and scale.
 //     * Older state keeps those columns as Float64 so existing destination columns do not change type.
+//
+//   - Version 10: (Current Version) MySQL TIMESTAMP is read in UTC; DATE and DATETIME map to date and timestamp without zone.
+//     * MySQL TIMESTAMP is read as its UTC instant: the session runs at time_zone '+00:00' (a time_zone or loc
+//       in jdbc_url_params is ignored) and the binlog is formatted in UTC.
+//     * MySQL DATE maps to Date (iceberg date) and DATETIME to TimestampNTZ (iceberg timestamp without zone),
+//       where both were Timestamp.
 
 var (
 	// LatestStateVersion is the current version of the state file format.

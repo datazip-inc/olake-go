@@ -22,6 +22,42 @@ func TestIsValidTypeForColumn(t *testing.T) {
 		valid      bool
 	}{
 		{
+			name:       "timestamptz column of an older sync takes a date",
+			columnType: "timestamptz",
+			valueType:  "date",
+			valid:      true,
+		},
+		{
+			name:       "timestamptz column of an older sync takes a timestamp without zone",
+			columnType: "timestamptz",
+			valueType:  "timestamp",
+			valid:      true,
+		},
+		{
+			name:       "date column takes a date",
+			columnType: "date",
+			valueType:  "date",
+			valid:      true,
+		},
+		{
+			name:       "date column rejects a timestamp, which iceberg v2 cannot promote it to",
+			columnType: "date",
+			valueType:  "timestamp",
+			valid:      false,
+		},
+		{
+			name:       "timestamp column rejects a timestamptz",
+			columnType: "timestamp",
+			valueType:  "timestamptz",
+			valid:      false,
+		},
+		{
+			name:       "string column takes a date",
+			columnType: "string",
+			valueType:  "date",
+			valid:      true,
+		},
+		{
 			name:       "binary column accepts bytes",
 			columnType: "binary",
 			valueType:  "binary",

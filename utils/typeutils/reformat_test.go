@@ -149,6 +149,50 @@ func TestReformatValue(t *testing.T) {
 			expected:    nil,
 			expectedErr: nil,
 		},
+
+		// ===== Date and TimestampNTZ keep the wall clock they show =====
+		{
+			name:     "date from mysql text",
+			dataType: types.Date,
+			value:    []uint8("2024-03-10"),
+			expected: Date{time.Date(2024, 3, 10, 0, 0, 0, 0, time.UTC)},
+		},
+		{
+			name:     "date drops a time of day and zone",
+			dataType: types.Date,
+			value:    time.Date(2024, 3, 10, 23, 30, 0, 0, time.FixedZone("EST", -5*3600)),
+			expected: Date{time.Date(2024, 3, 10, 0, 0, 0, 0, time.UTC)},
+		},
+		{
+			name:     "date before 1970",
+			dataType: types.Date,
+			value:    "1000-01-01",
+			expected: Date{time.Date(1000, 1, 1, 0, 0, 0, 0, time.UTC)},
+		},
+		{
+			name:     "timestamp_ntz keeps micros",
+			dataType: types.TimestampNTZ,
+			value:    []uint8("9999-12-31 23:59:59.999999"),
+			expected: TimestampNTZ{time.Date(9999, 12, 31, 23, 59, 59, 999999000, time.UTC)},
+		},
+		{
+			name:     "timestamp_ntz keeps the wall clock of a zoned time",
+			dataType: types.TimestampNTZ,
+			value:    time.Date(2024, 11, 3, 1, 30, 0, 0, time.FixedZone("EDT", -4*3600)),
+			expected: TimestampNTZ{time.Date(2024, 11, 3, 1, 30, 0, 0, time.UTC)},
+		},
+		{
+			name:     "timestamp_ntz read again is unchanged",
+			dataType: types.TimestampNTZ,
+			value:    TimestampNTZ{time.Date(2024, 1, 2, 3, 4, 5, 6000, time.UTC)},
+			expected: TimestampNTZ{time.Date(2024, 1, 2, 3, 4, 5, 6000, time.UTC)},
+		},
+		{
+			name:     "a date read as a timestamp is midnight UTC",
+			dataType: types.Timestamp,
+			value:    Date{time.Date(2024, 3, 10, 0, 0, 0, 0, time.UTC)},
+			expected: time.Date(2024, 3, 10, 0, 0, 0, 0, time.UTC),
+		},
 		{
 			name:        "datatype null",
 			dataType:    types.Null,
@@ -644,6 +688,39 @@ func TestParseFilterValue(t *testing.T) {
 		expected    any
 		expectedErr error
 	}{
+		// ===== Date and TimestampNTZ strict parsing =====
+		{
+			name:     "date filter",
+			dataType: types.Date,
+			value:    "2023-01-01",
+			expected: Date{time.Date(2023, 1, 1, 0, 0, 0, 0, time.UTC)},
+		},
+		{
+			name:     "timestamp_ntz filter ignores a Z",
+			dataType: types.TimestampNTZ,
+			value:    "2023-01-01T10:00:00Z",
+			expected: TimestampNTZ{time.Date(2023, 1, 1, 10, 0, 0, 0, time.UTC)},
+		},
+		{
+			name:     "timestamp_ntz filter keeps the wall clock of an offset",
+			dataType: types.TimestampNTZ,
+			value:    "2023-01-01T10:00:00+05:30",
+			expected: TimestampNTZ{time.Date(2023, 1, 1, 10, 0, 0, 0, time.UTC)},
+		},
+		{
+			name:        "date filter invalid",
+			dataType:    types.Date,
+			value:       "not-a-date",
+			expected:    nil,
+			expectedErr: fmt.Errorf("string does not start with date pattern (YYYY-MM-DD)"),
+		},
+		{
+			name:        "timestamp_ntz filter with a month out of range",
+			dataType:    types.TimestampNTZ,
+			value:       "2024-13-45",
+			expected:    nil,
+			expectedErr: fmt.Errorf("failed to parse datetime from available formats: parsing time \"2024-13-45\": month out of range"),
+		},
 		// ===== Timestamp strict parsing =====
 		{
 			name:        "timestamp valid",
@@ -3098,5 +3175,32 @@ func TestReformatTimeValue(t *testing.T) {
 			}
 			assert.Equal(t, tc.expected, result)
 		})
+	}
+}
+
+// TestDateAndTimestampNTZ checks the wall clock each keeps, the days a date stores and the text each writes.
+func TestDateAndTimestampNTZ(t *testing.T) {
+	ist := time.FixedZone("IST", 19800)
+	shown := time.Date(2024, 3, 10, 2, 30, 0, 123456000, ist) // 2024-03-09 21:00 UTC
+
+	date := NewDate(shown)
+	assert.Equal(t, time.Date(2024, 3, 10, 0, 0, 0, 0, time.UTC), date.Time, "a date keeps the day it shows, not the UTC one")
+	assert.Equal(t, int32(19792), date.EpochDays())
+	assert.Equal(t, int32(-1), NewDate(time.Date(1969, 12, 31, 0, 0, 0, 0, time.UTC)).EpochDays())
+	assert.Equal(t, int32(-354285), NewDate(time.Date(1000, 1, 1, 0, 0, 0, 0, time.UTC)).EpochDays())
+
+	ntz := NewTimestampNTZ(shown)
+	assert.Equal(t, time.Date(2024, 3, 10, 2, 30, 0, 123456000, time.UTC), ntz.Time, "a wall clock keeps its clock, not the UTC one")
+
+	got, err := json.Marshal(map[string]any{"d": date, "n": ntz, "z": NewTimestampNTZ(time.Date(2024, 3, 10, 2, 30, 0, 0, time.UTC))})
+	assert.NoError(t, err)
+	assert.JSONEq(t, `{"d":"2024-03-10","n":"2024-03-10T02:30:00.123456","z":"2024-03-10T02:30:00"}`, string(got))
+
+	// printed as the time.Time older state holds, so _olake_id hashes and parquet partition paths do not change
+	assert.Equal(t, "2024-03-10 00:00:00 +0000 UTC", fmt.Sprint(date))
+	older := map[string]any{"d": date.Time, "n": ntz.Time}
+	current := map[string]any{"d": date, "n": ntz}
+	for _, keys := range [][]string{{"d"}, {"n"}, {"d", "n"}} {
+		assert.Equal(t, utils.GetKeysHash(older, keys...), utils.GetKeysHash(current, keys...), "olake id of key %v", keys)
 	}
 }

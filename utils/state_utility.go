@@ -19,3 +19,13 @@ const decimalSupportStateVersion = 9
 func IsDecimalSupported() bool {
 	return constants.LoadedStateVersion >= decimalSupportStateVersion
 }
+
+// fixedTimeSupportStateVersion is the first state version that reads MySQL TIMESTAMP as its UTC instant, keeps
+// DATE and DATETIME zoneless, and counts day and hour partitions as Iceberg does for every driver.
+const fixedTimeSupportStateVersion = 10
+
+// IsFixedTimeSupported reports whether the loaded state (version 10 on) reads MySQL TIMESTAMP in UTC, maps
+// DATE and DATETIME to date and timestamp without zone
+func IsFixedTimeSupported() bool {
+	return constants.LoadedStateVersion >= fixedTimeSupportStateVersion
+}

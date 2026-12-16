@@ -1,8 +1,11 @@
 package typeutils
 
 import (
+	"encoding/json"
 	"strings"
 	"time"
+
+	"github.com/datazip-inc/olake/constants"
 )
 
 type Time struct {
@@ -47,4 +50,48 @@ func (ct Time) Compare(u Time) int {
 		return 1
 	}
 	return 0
+}
+
+// Date is a calendar day with no time of day or zone, such as a MySQL DATE. It holds midnight UTC
+// of the day, and is written to a date column.
+//
+// Date and TimestampNTZ print as the time.Time they embed, which is what _olake_id hashes: a String
+// method on either would change the ids of existing rows.
+type Date struct {
+	time.Time
+}
+
+// TimestampNTZ is a date and wall-clock time with no zone, such as a MySQL DATETIME. It holds the wall
+// clock read as UTC, and is written to a timestamp (without zone) column.
+type TimestampNTZ struct {
+	time.Time
+}
+
+// NewDate keeps the calendar day t shows, dropping its time of day and zone.
+func NewDate(t time.Time) Date {
+	year, month, day := t.Date()
+	return Date{time.Date(year, month, day, 0, 0, 0, 0, time.UTC)}
+}
+
+// NewTimestampNTZ keeps the wall clock t shows, dropping its zone.
+func NewTimestampNTZ(t time.Time) TimestampNTZ {
+	year, month, day := t.Date()
+	hour, minute, second := t.Clock()
+	return TimestampNTZ{time.Date(year, month, day, hour, minute, second, t.Nanosecond(), time.UTC)}
+}
+
+// EpochDays is the number of days from 1970-01-01, as an iceberg or parquet date column stores it.
+// The division is exact: a Date is midnight UTC.
+func (d Date) EpochDays() int32 {
+	return int32(d.Unix() / 86400) // #nosec G115 -- days of years 1..9999 fit int32
+}
+
+// MarshalJSON writes the day alone, with no time or zone.
+func (d Date) MarshalJSON() ([]byte, error) {
+	return json.Marshal(d.Format(constants.StateDateFormat))
+}
+
+// MarshalJSON writes the wall clock with no zone.
+func (t TimestampNTZ) MarshalJSON() ([]byte, error) {
+	return json.Marshal(t.Format(constants.StateTimestampNTZFormat))
 }

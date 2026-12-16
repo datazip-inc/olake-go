@@ -128,10 +128,46 @@ func TestToProtoFieldValue(t *testing.T) {
 			want:    &proto.IcebergPayload_IceRecord_FieldValue_StringValue{StringValue: "42"},
 		},
 		{
-			name:    "a type olake does not model becomes text",
+			name:    "a date written as text is its days from 1970",
 			iceType: "date",
 			value:   "2024-01-02",
-			want:    &proto.IcebergPayload_IceRecord_FieldValue_StringValue{StringValue: "2024-01-02"},
+			want:    &proto.IcebergPayload_IceRecord_FieldValue_IntValue{IntValue: 19724},
+		},
+		{
+			name:    "a date is its days from 1970",
+			iceType: "date",
+			value:   typeutils.NewDate(sample),
+			want:    &proto.IcebergPayload_IceRecord_FieldValue_IntValue{IntValue: 19724},
+		},
+		{
+			name:    "a date before 1970 counts back",
+			iceType: "date",
+			value:   typeutils.NewDate(time.Date(1969, 12, 31, 0, 0, 0, 0, time.UTC)),
+			want:    &proto.IcebergPayload_IceRecord_FieldValue_IntValue{IntValue: -1},
+		},
+		{
+			name:    "a timestamp without zone is its wall clock as micros",
+			iceType: "timestamp",
+			value:   typeutils.NewTimestampNTZ(time.Date(2024, 1, 2, 3, 4, 5, 0, time.FixedZone("IST", 19800))),
+			want:    &proto.IcebergPayload_IceRecord_FieldValue_LongValue{LongValue: sample.UnixMicro()},
+		},
+		{
+			name:    "a wall clock into a timestamptz column is read as UTC",
+			iceType: "timestamptz",
+			value:   typeutils.NewTimestampNTZ(sample),
+			want:    &proto.IcebergPayload_IceRecord_FieldValue_LongValue{LongValue: sample.UnixMicro()},
+		},
+		{
+			name:    "a date into a timestamptz column is its midnight UTC",
+			iceType: "timestamptz",
+			value:   typeutils.NewDate(sample),
+			want:    &proto.IcebergPayload_IceRecord_FieldValue_LongValue{LongValue: time.Date(2024, 1, 2, 0, 0, 0, 0, time.UTC).UnixMicro()},
+		},
+		{
+			name:    "a value that is not a date is rejected",
+			iceType: "date",
+			value:   true,
+			wantErr: true,
 		},
 		{
 			name:    "bytes that are not utf-8",
