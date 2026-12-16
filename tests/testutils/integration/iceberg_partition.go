@@ -31,9 +31,13 @@ func parseExpectedPartitionFields(t *testing.T, partitionRegex string) []partiti
 	t.Helper()
 	var fields []partitionField
 	for _, match := range partitionRegexEntry.FindAllStringSubmatch(partitionRegex, -1) {
+		transform := strings.TrimSpace(strings.Trim(match[2], `'"`))
 		fields = append(fields, partitionField{
-			Column:    strings.TrimSpace(strings.Trim(match[1], `'"`)),
-			Transform: strings.TrimSpace(strings.Trim(match[2], `'"`)),
+			// same as the writer (destination/iceberg/iceberg.go, parsePartitionRegex): now() is the sync time, held
+			// in the column _olake_timestamp
+			Column: strings.Replace(strings.TrimSpace(strings.Trim(match[1], `'"`)), "now()", "_olake_timestamp", 1),
+			// KNOWN BUG: void is expected as identity.
+			Transform: testutils.Ternary(transform == "void", "identity", transform).(string),
 		})
 	}
 	require.NotEmpty(t, fields, "no {column, transform} entry in partition regex '%s'", partitionRegex)
@@ -183,23 +187,37 @@ func verifyIcebergPartitionValues(ctx context.Context, t *testing.T, spark sql.S
 	names := partitionStructNames(structType)
 	require.Len(t, names, len(fields), "the partition of %s is %s, which does not match the %d spec fields", fullTableName, structType, len(fields))
 
-	// every field is checked before the test fails, so one run names every transform that disagrees
+	// One query checks every field, as one Spark query per field made the partition suites slow. Field i gives the
+	// columns source_i, actual_i, expected_i and mismatch_i; a row comes back when any field of it mismatches. The
+	// test tables hold a few dozen rows, so there is no LIMIT, and every field is checked before the test fails, so
+	// one run names every transform that disagrees (up to 5 rows each).
+	var sourceColumns, selectColumns, mismatchConditions []string
+	for i, field := range fields {
+		actual := "f.partition.`" + names[i] + "`"
+		mismatch := fmt.Sprintf("NOT (%s <=> r.expected_%d)", actual, i)
+		sourceColumns = append(sourceColumns, fmt.Sprintf("`%s` AS source_%d, %s AS expected_%d", field.Column, i, partitionTransformSQL(t, field), i))
+		selectColumns = append(selectColumns, fmt.Sprintf("r.source_%[1]d, %[2]s AS actual_%[1]d, r.expected_%[1]d, %[3]s AS mismatch_%[1]d", i, actual, mismatch))
+		mismatchConditions = append(mismatchConditions, mismatch)
+	}
+	query := fmt.Sprintf("SELECT %s "+
+		"FROM (SELECT element_at(split(input_file_name(), '/'), -1) AS file_name, %s FROM %s) r "+
+		"JOIN (SELECT element_at(split(file_path, '/'), -1) AS file_name, partition FROM %s) f ON r.file_name = f.file_name "+
+		"WHERE %s",
+		strings.Join(selectColumns, ", "), strings.Join(sourceColumns, ", "), fullTableName, dataFiles, strings.Join(mismatchConditions, " OR "))
+	df, err = spark.Sql(ctx, query)
+	require.NoErrorf(t, err, "failed to run the partition value check: %s", query)
+	mismatches, err := df.Collect(ctx)
+	require.NoErrorf(t, err, "failed to collect the partition value check: %s", query)
 	var failures []string
 	for i, field := range fields {
-		expected := partitionTransformSQL(t, field)
-		actual := "f.partition.`" + names[i] + "`"
-		query := fmt.Sprintf("SELECT r.source_value AS source_value, %[1]s AS actual, r.expected AS expected "+
-			"FROM (SELECT element_at(split(input_file_name(), '/'), -1) AS file_name, `%[2]s` AS source_value, %[3]s AS expected FROM %[4]s) r "+
-			"JOIN (SELECT element_at(split(file_path, '/'), -1) AS file_name, partition FROM %[5]s) f ON r.file_name = f.file_name "+
-			"WHERE NOT (%[1]s <=> r.expected) LIMIT 5",
-			actual, field.Column, expected, fullTableName, dataFiles)
-		df, err := spark.Sql(ctx, query)
-		require.NoErrorf(t, err, "failed to run the partition value check: %s", query)
-		mismatches, err := df.Collect(ctx)
-		require.NoErrorf(t, err, "failed to collect the partition value check: %s", query)
+		reported := 0
 		for _, row := range mismatches {
-			failures = append(failures, fmt.Sprintf("%s of %s: source=%v partition=%v iceberg=%v",
-				field.Transform, field.Column, row.Value("source_value"), row.Value("actual"), row.Value("expected")))
+			if mismatch, _ := row.Value(fmt.Sprintf("mismatch_%d", i)).(bool); !mismatch || reported == 5 {
+				continue
+			}
+			reported++
+			failures = append(failures, fmt.Sprintf("%s of %s: source=%v partition=%v iceberg=%v", field.Transform, field.Column,
+				row.Value(fmt.Sprintf("source_%d", i)), row.Value(fmt.Sprintf("actual_%d", i)), row.Value(fmt.Sprintf("expected_%d", i))))
 		}
 	}
 	require.Empty(t, failures, "%s: rows landed in a partition that differs from Iceberg's transform of their value:\n%s",

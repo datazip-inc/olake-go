@@ -18,6 +18,133 @@ import (
 	"github.com/datazip-inc/olake/tests/testutils/constants"
 )
 
+// TODO: check every known bug below. Each one is described here only, and is marked with "// KNOWN BUG:" at each
+// place a suite skips it or does not check it; grep -rn "KNOWN BUG:" tests/ lists them.
+// Each may be a product bug that gives users inconsistent data type mapping, wrong partition values or wrong data.
+// Once the product is fixed, remove the skips its ID marks and its entry here, so the tests cover the case again.
+//
+// KNOWN BUG: with normalization off, FlattenAndCleanData copies each partition column into the
+// record even when its value is nil (destination/iceberg/iceberg.go:400), and the legacy writer's toProtoFieldValue
+// (destination/iceberg/legacy-writer/writer.go:276) cannot convert nil: a NULL int (or long, double) partition value
+// fails the sync ("failed to reformat rawValue[<nil>] ... as int32 value", retried until it gives up), and a NULL
+// string one is written as the text "<nil>". The arrow writer and Parquet are correct. Skipped with ArrowOnly.
+//
+// KNOWN BUG: the arrow writer treats the zero time, 0001-01-01T00:00:00Z, as NULL: identityTransform,
+// timeTransform and bucketTransform return NULL for it (destination/iceberg/arrow-writer/transforms.go:127, :163 and
+// :211), because ReformatDate turns a nil value into the zero time. A real 0001-01-01 value then lands in the NULL
+// partition, where Iceberg's transform gives another one (day -719162, bucket[4] 0), and under identity the column
+// reads back as NULL. The legacy writer and Parquet are correct. Skipped by leaving the column out of the regexes.
+//
+// KNOWN BUG: the arrow writer's day and hour transforms compute v.Sub(epoch)
+// (destination/iceberg/arrow-writer/transforms.go:177 and :180), and a time.Duration holds only about 292 years, so a
+// date after 2262 (or before 1677) lands in a capped partition: 9999-12-31 gives day 106751, where Iceberg gives
+// 2932896. The legacy writer and Parquet are correct. Skipped by leaving the column out of the regexes.
+//
+// KNOWN BUG: the Java writer has no "void" case and builds an identity field instead (IcebergUtil.java,
+// "Unknown transform: void. Using identity transform instead."), on both writers, and the arrow writer writes NULL as
+// its partition value. So the spec check expects identity for void, and a void column reads back as NULL on the arrow
+// writer, so no row checks its value. Expect "void" in
+// the spec check once the writer builds it with alwaysNull.
+//
+// KNOWN BUG: with normalization off the S3 XML source keeps one row per file and loses records: it clears
+// row_identifier (drivers/s3/internal/backfill.go:244), and the parser keeps only the last of same-named sibling
+// elements (drivers/s3/internal/pkg/parser/xml.go, parseXMLElement). A file with two <order> records gives one row that
+// holds only the second. The XML variant of the normalization off suite is skipped.
+//
+// KNOWN BUG: a filter on a timestamp column with a null value is inverted: ParseFilterValue
+// (utils/typeutils/reformat.go:110) turns null into the zero time through ReformatDate, so the in-memory filter of
+// CDC, incremental and S3/Kafka syncs compares against 0001-01-01: "!= null" drops a real 0001-01-01 row and keeps a
+// NULL row, "= null" does the opposite. TestParseFilterValue expects the zero time. No suite filters on null.
+//
+// KNOWN BUG: a filter on a Kafka JSON timestamp field gives different rows on Iceberg and Parquet: the Iceberg writer
+// filters the raw record (destination/iceberg/iceberg.go:411), where the value is still a string, and Compare falls
+// back to text (utils/typeutils/compare.go:104), so "=" keeps no row; Parquet reformats the record first
+// (destination/parquet/parquet.go:618) and keeps it. No suite filters on a Kafka timestamp.
+//
+// KNOWN BUG: a Kafka Avro map with one entry loses its key: ExtractAvroValue (utils/typeutils/avro.go:31) unwraps every
+// one-key map as if it were a union, so {"k":"v"} lands as "v", typed string. ExpectedKafkaAvroData expects "v".
+//
+// KNOWN BUG: Kafka Avro discover takes types from sampled values, not from the Avro schema (TODO in
+// drivers/kafka/internal/kafka.go:194), so a ["null","int"] field holding a value is discovered as not nullable
+// (["integer_small"]) and a field that is always null as ["null"]. The Avro discover templates expect it.
+//
+// KNOWN BUG: a Kafka Avro decimal loses precision: ExtractAvroValue (utils/typeutils/avro.go:26) turns the *big.Rat of
+// the decimal logical type into a float64, so a decimal(20,4) such as 12345678901234.5678 keeps only about 16
+// significant digits and lands as a double. ExpectedKafkaAvroData expects the rounded double.
+//
+// KNOWN BUG: MySQL FLOAT loses precision in backfill: the server sends FLOAT as six-digit text, so 3.402823466e38 lands
+// as 3.40282e38, while CDC reads the binlog value 3.4028235e38. The MySQL suites seed 3.4e38 so both agree.
+//
+// KNOWN BUG: MySQL JSON differs between backfill ({"key": "value"}) and CDC ({"key":"value"}, go-mysql json.Marshal):
+// the column is a string with no reformatting (drivers/mysql/internal/datatype_conversion.go:71). No suite has a JSON
+// column.
+//
+// KNOWN BUG: MySQL TIME(6) with a zero fraction differs between backfill (-838:59:59.000000) and CDC (-838:59:59):
+// go-mysql prints the fraction only when it is not zero. The MySQL suites use only non-zero fractions.
+//
+// KNOWN BUG: Postgres bytea differs between backfill and CDC, and backfill corrupts it: backfill reads the raw bytes
+// into a string, so bytes that are not valid UTF-8 (0x89, 0xff) become U+FFFD, while CDC writes the text form
+// (\x89504e47ff). The column is a string (drivers/postgres/internal/datatype_conversion.go:44). No suite has bytea.
+//
+// KNOWN BUG: Postgres arrays differ between backfill ({1,2,3}) and CDC (["{1,2,3}"], one string inside an array). No
+// suite has an array column.
+//
+// KNOWN BUG: the legacy writer fails on string values that are not valid UTF-8 (Postgres bytea, MSSQL geometry and
+// geography): it sends them as proto strings (destination/iceberg/legacy-writer/writer.go:343), and the sync fails with
+// "grpc: error while marshaling ... invalid UTF-8", retried until it gives up. Only MySQL maps binary columns to the
+// binary type. No suite has such a column.
+//
+// KNOWN BUG: the Kafka _cdc_timestamp column is inconsistent between normalization on and off. The Kafka driver does
+// not register the CDC-timestamp column (supportsCdcColumn returns false for Kafka, drivers/abstract/abstract.go:496),
+// yet the CDC path still sets its value on every record (drivers/abstract/cdc.go:152). With normalization off the raw
+// Iceberg table has no _cdc_timestamp column (types/type_schema.go ToIceberg keeps only registered olake columns), so
+// the value is dropped; with normalization on the Kafka tables still carry it (ExpectedKafkaDefaultCDCColumnsSchema).
+// So the column is present with normalization on and absent with it off. The kafka normalization off suite leaves
+// _cdc_timestamp out of kafkaNormalizationOffCDCColumnsSchema.
+//
+// KNOWN BUG: Oracle NUMBER(p,0) with p above 18 fails the sync: the driver maps every NUMBER(p,0) with p above 9 to
+// int64 (drivers/oracle/internal/datatype_conversion.go:60 and :91), and ParseInt rejects a wider value ("failed to
+// change string 99999999999999999999999999999999999999 to int64", retried until it gives up). The Oracle suites cap
+// col_number_38_int at 18 digits.
+//
+// KNOWN BUG: an Oracle BINARY_DOUBLE incremental cursor loses rows: go-ora binds the float64 cursor as a NUMBER and
+// encodes large exponents wrong (1.7976931348623157e308 arrives as about 1.8e52), so the next sync reads the old rows
+// again, hits "cursor(s) mismatch" (drivers/abstract/incremental.go:132), returns without error and reads 0 records: a
+// new row with a higher cursor value (2e200 after rows at 1e200) is never synced. DB2 binds a native double and reads
+// it. The Oracle suites use COL_CURSOR:COL_SMALLINT as the cursor.
+//
+// KNOWN BUG: an Oracle BFILE column lands as {"Valid":true}: go-ora reports the type as OCIFileLocator, which the type
+// map does not know, so the value is marshaled as JSON with only its Valid field, and the directory and file name are
+// lost. No suite has a BFILE column.
+//
+// KNOWN BUG: MongoDB NaN, +Infinity and -Infinity land as NULL and are discovered as ["null"]
+// (drivers/mongodb/internal/mon.go:31, on purpose, because encoding/json cannot write them), while Postgres keeps NaN.
+// The MongoDB suites expect NULL.
+//
+// KNOWN BUG: MongoDB Binary lands as hex text (BinData "binary" as "62696e617279"), typed string
+// (drivers/mongodb/internal/mon.go:387), while MySQL binary columns use the binary type. The MongoDB suites expect the
+// hex text.
+//
+// KNOWN BUG: with normalization off, a float column holding Infinity or NaN fails the sync: FlattenAndCleanData
+// json.Marshals the whole raw row (destination/iceberg/iceberg.go:385), and encoding/json cannot marshal +Inf, -Inf
+// or NaN ("json: unsupported value: +Inf"), so the writer close fails and the sync retries until it gives up. The
+// normalized path writes each column through arrow/proto and is correct. The Postgres normalization off suite leaves
+// col_float_nan and col_float_inf out with ExcludedColumns.
+//
+// KNOWN BUG: with update_type pos, the arrow writer leaves the old row in place when an update moves it to another
+// partition: its position delete files carry no lower and upper bounds on file_path and pos (the legacy writer's do),
+// so Iceberg scopes the delete to its own partition, the new one, and never applies it to the old data file. The table
+// then holds the old "r" or "u" row and the new "u" row for one key. The legacy writer and dv are correct. The duplicate
+// check (VerifyIcebergNoDuplicates) counts only the step's _op_type, so it does not see the old row.
+//
+// KNOWN BUG: the Parquet writer collapses an empty-string partition value into nothing, so the partition column
+// vanishes from the folder path. getPartitionedFilePath (destination/parquet/parquet.go) returns the default
+// placeholder for a NULL value, but for "" it returns fmt.Sprintf("%v", "") = "", which filepath.Join drops. A row
+// with col="" and a row with col absent then land in the same folder, and the folder no longer encodes that column,
+// so the partition-folder check fails. Iceberg stores "" as a distinct partition value and is correct. Surfaces on
+// the Postgres normalization off update, which sets col_null_text to "": col_null_text is left out of that suite's
+// Parquet regex (kept in its Iceberg regex). The product fix is to fall back to the default when the segment is empty.
+
 const (
 	SyncTimeout = 10 * time.Minute
 
@@ -631,6 +758,13 @@ type StreamSettings struct {
 	// partition columns as columns too), and the stream's filter_config is not applied. Read it through
 	// NormalizationEnabled.
 	Normalization *bool
+	// UseSourceColumnNames is the stream's use_source_column_names setting: on, the destination keeps each source
+	// column name as it is instead of the reformatted one (types.ConfiguredStream.ResolveColumnName). Off (the
+	// default) leaves the catalog's value, false in every template, untouched.
+	UseSourceColumnNames bool
+	// AppendMode is the stream's append_mode setting; nil leaves the template's default. A source that appends by
+	// default (S3) sets it to false, with PrimaryKey, for a suite whose updates must replace rows.
+	AppendMode *bool
 }
 
 // NormalizationEnabled reports whether the stream is synced with normalization on: true unless Normalization is set
@@ -687,6 +821,12 @@ func UpdateSelectedStreams(config *TestConfig, namespace string, selections []St
 			}
 			delete(notFound, streamName)
 			stream["normalization"] = selection.NormalizationEnabled()
+			if selection.UseSourceColumnNames {
+				stream["use_source_column_names"] = true
+			}
+			if selection.AppendMode != nil {
+				stream["append_mode"] = *selection.AppendMode
+			}
 			stream["partition_regex"] = selection.PartitionRegex
 			stream["filter_config"] = filter
 			excluded := make(map[string]bool, len(selection.ExcludedColumns))
