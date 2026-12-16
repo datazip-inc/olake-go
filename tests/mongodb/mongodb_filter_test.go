@@ -276,6 +276,23 @@ var mongodbFilterCases = []mongodbFilterCase{
 		}`,
 		expectSkipped: true,
 	},
+	{
+		// t16: And of an integer lower bound equal to the standard documents' id_int (100) and an upper bound equal
+		// to the updated document 1's id_int (200), so each bound sits exactly on a real document (the compare's
+		// equal line). id_int compares exactly, so a ">=" that stops matching equality (acts like ">") drops the
+		// standard documents and a "<=" that stops matching equality (acts like "<") drops the updated document 1 --
+		// either fails verify. MongoDB does not retype a field on update, so id_int stays stable. The standard
+		// documents (100) and the updated document 1 (200) are kept; both documents 999 hold id_int 0, so both are
+		// dropped (like t3).
+		key: "t16",
+		filter: `{
+			"logical_operator": "And",
+			"conditions": [
+				{"column": "id_int", "operator": ">=", "value": 100},
+				{"column": "id_int", "operator": "<=", "value": 200}
+			]
+		}`,
+	},
 }
 
 // mongodbFilterMixedIDRows are t1's expected rows of one operation: the standard row of each document, or the updated
