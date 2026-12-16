@@ -363,6 +363,10 @@ func TestMSSQLPrerequisites(t *testing.T) {
 			},
 		},
 	}
+	// msdb has a cdc_jobs table only while some table on the server is captured, so one stays captured for every case
+	captured := testhandler.New(t).Database(mssqltest.Source)
+	require.NoError(t, mssqltest.Exec(t.Context(), captured, "CREATE TABLE dbo.users (id int PRIMARY KEY)"))
+	require.NoError(t, mssqltest.EnableCDC(t.Context(), captured, "users"))
 	for _, tc := range testCases {
 		t.Run(tc.name, func(t *testing.T) {
 			t.Parallel()
