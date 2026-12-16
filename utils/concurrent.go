@@ -96,7 +96,6 @@ func ConcurrentC[T any](ctx context.Context, next *Next[T], concurrency int, exe
 	select {
 	case <-done:
 		if next.err != nil {
-			// TODO: returns without waiting for the executions already scheduled, so they run on after ConcurrentC returns.
 			return next.err
 		}
 

@@ -180,7 +180,7 @@ func TestOracleGetOrSplitChunks(t *testing.T) {
 			wantErr:    "failed to check for rows",
 		},
 		{
-			// its rows have logical rowids, which Oracle does not compare as strings
+			// KNOWN BUG: its rows have logical rowids, which Oracle does not compare as strings
 			name: "an index-organized table fails the split",
 			statements: []string{
 				`CREATE TABLE ORDERS (ID NUMBER PRIMARY KEY) ORGANIZATION INDEX`,

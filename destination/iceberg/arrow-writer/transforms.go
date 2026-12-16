@@ -150,8 +150,6 @@ func identityTransform(val any, colType string) (pathStr string, typedVal any, e
 	}
 }
 
-// TODO: day and hour stop at time.Duration's limit, so a 9999-12-31 row lands in 2262-04-11 and a query for its date
-// skips its file. Before 1970 they also round up where Iceberg rounds down.
 func timeTransform(val any, unit string, colType string) (pathStr string, typedVal any, err error) {
 	if colType != "timestamptz" {
 		return "", nil, fmt.Errorf("unsupported time transform %q", unit)

@@ -101,7 +101,6 @@ func (d *DB2) splitTableIntoChunks(ctx context.Context, stream types.StreamInter
 		chunks := types.NewSet[types.Chunk]()
 
 		pkColumns := stream.GetStream().SourceDefinedPrimaryKey.Array()
-		// TODO: no chunk reads the rows whose chunk column is NULL, and nothing rejects a nullable one
 		if chunkColumn != "" {
 			pkColumns = []string{chunkColumn}
 		}
@@ -127,7 +126,6 @@ func (d *DB2) splitTableIntoChunks(ctx context.Context, stream types.StreamInter
 		query := jdbc.DB2NextChunkEndQuery(stream, pkColumns, chunkSize)
 		currentVal := minVal
 		for {
-			// TODO: a comma in a text key cuts it or shifts the parts after it, and the walk can then go on forever
 			columns := strings.Split(utils.ConvertToString(currentVal), ",")
 
 			args := make([]interface{}, 0)
@@ -139,7 +137,6 @@ func (d *DB2) splitTableIntoChunks(ctx context.Context, stream types.StreamInter
 			}
 			var nextValRaw interface{}
 			err := d.client.QueryRowContext(ctx, query, args...).Scan(&nextValRaw)
-			// TODO: a failed query leaves nextValRaw nil, so it ends the split like the table end and the error below never returns
 			if err == sql.ErrNoRows || nextValRaw == nil {
 				break
 			} else if err != nil {

@@ -191,7 +191,6 @@ func (s *Store) List(ctx context.Context, prefix string) ([]string, error) {
 }
 
 func (s *Store) Copy(ctx context.Context, srcKey, dstKey string) error {
-	// TODO: a + stays as it is here and S3 reportedly reads it as a space, so committing such a partition value may fail
 	escaped := strings.ReplaceAll(url.PathEscape(srcKey), "%2F", "/")
 	_, err := s.client.CopyObjectWithContext(ctx, &awss3.CopyObjectInput{
 		Bucket:     aws.String(s.bucket),
@@ -230,7 +229,6 @@ func (s *Store) IsRateLimitError(err error) bool {
 		return true
 	}
 	var batchErr awserr.Error
-	// TODO: a BatchError's OrigErr is a list that errors.As does not look into, so a throttled batch goes to single deletes without a pause.
 	if errors.As(err, &batchErr) {
 		return isThrottled(batchErr.OrigErr())
 	}

@@ -87,7 +87,6 @@ func (m *MSSQL) checkCaptureJob(ctx context.Context) (string, bool, error) {
 	case errors.As(err, &serverErr) && (serverErr.Number == errSelectDenied || serverErr.Number == errDatabaseDenied):
 		return "no SELECT on msdb.dbo.cdc_jobs", false, nil
 	case err != nil:
-		// TODO: a server that captures no table has no cdc_jobs table either, so the check says "unavailable", not "no capture job"
 		return "", false, err
 	}
 	return "present", true, nil

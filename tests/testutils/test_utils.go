@@ -19,7 +19,7 @@ import (
 )
 
 // TODO: check every known bug below. Each one is described here only, and is marked with "// KNOWN BUG:" at each
-// place a suite skips it or does not check it; grep -rn "KNOWN BUG:" tests/ lists them.
+// place a suite skips it or does not check it; grep -rn "KNOWN BUG:" . lists them.
 // Each may be a product bug that gives users inconsistent data type mapping, wrong partition values or wrong data.
 // Once the product is fixed, remove the skips its ID marks and its entry here, so the tests cover the case again.
 //
@@ -89,10 +89,10 @@ import (
 // KNOWN BUG: Postgres arrays differ between backfill ({1,2,3}) and CDC (["{1,2,3}"], one string inside an array). No
 // suite has an array column.
 //
-// KNOWN BUG: the legacy writer fails on string values that are not valid UTF-8 (Postgres bytea, MSSQL geometry and
-// geography): it sends them as proto strings (destination/iceberg/legacy-writer/writer.go:343), and the sync fails with
-// "grpc: error while marshaling ... invalid UTF-8", retried until it gives up. Only MySQL maps binary columns to the
-// binary type. No suite has such a column.
+// KNOWN BUG: the legacy writer fails on string values that are not valid UTF-8 (Postgres bytea, Oracle RAW and BLOB,
+// MSSQL geometry and geography): it sends them as proto strings (destination/iceberg/legacy-writer/writer.go:343), and
+// the sync fails with "grpc: error while marshaling ... invalid UTF-8", retried until it gives up. Only MySQL maps
+// binary columns to the binary type. No suite has such a value: the Oracle suites hold text in RAW and BLOB.
 //
 // KNOWN BUG: the Kafka _cdc_timestamp column is inconsistent between normalization on and off. The Kafka driver does
 // not register the CDC-timestamp column (supportsCdcColumn returns false for Kafka, drivers/abstract/abstract.go:496),
@@ -144,6 +144,163 @@ import (
 // so the partition-folder check fails. Iceberg stores "" as a distinct partition value and is correct. Surfaces on
 // the Postgres normalization off update, which sets col_null_text to "": col_null_text is left out of that suite's
 // Parquet regex (kept in its Iceberg regex). The product fix is to fall back to the default when the segment is empty.
+//
+// The unit tests found the bugs below. A unit test that meets one is marked; the others leave the case out.
+//
+// KNOWN BUG: the arrow writer's day and hour transforms round a time before 1970 up, where Iceberg rounds down, so the
+// row lands one partition late and a query for its date skips its file
+// (destination/iceberg/arrow-writer/transforms.go:177 and :180).
+//
+// KNOWN BUG: the arrow writer groups rows by partition path, and timestamps that differ below the second, or a NULL and
+// the text "null", have the same path, so they share a file and its partition value (getRecordPartition,
+// destination/iceberg/arrow-writer/writer.go:139).
+//
+// KNOWN BUG: a destination config that fails to load stays set, so the next call returns a writer instead of the error.
+// Iceberg's has no server (destination/iceberg/iceberg.go:695) and Parquet's uses that config
+// (destination/parquet/parquet.go:823).
+//
+// KNOWN BUG: the Parquet S3 copy leaves a + in the source key as it is, and S3 reportedly reads it as a space, so
+// committing such a partition value may fail (Store.Copy, destination/parquet/s3/s3.go:194). MinIO keeps the +, so the
+// unit test passes.
+//
+// KNOWN BUG: after S3 throttles a batch delete, the Parquet writer goes to single deletes without a pause: a
+// BatchError's OrigErr is a list, which errors.As does not look into (Store.IsRateLimitError,
+// destination/parquet/s3/s3.go:232).
+//
+// KNOWN BUG: the writer pool's thread count falls only when a Close commits, so a failed NewWriter or an aborted Close
+// stays counted as running (WriterPool.NewWriter, destination/writers.go:177).
+//
+// KNOWN BUG: a chunk_column that holds NULLs loses rows. DB2 (drivers/db2/internal/backfill.go:104) and MySQL
+// (drivers/mysql/internal/backfill.go:137) never read the rows where it is NULL, and SQL Server syncs no row of the
+// table (drivers/mssql/internal/backfill.go:183).
+//
+// KNOWN BUG: a comma in a text key splits it, because chunk bounds join a key's parts with commas. The split can then
+// go on forever on DB2 (drivers/db2/internal/backfill.go:129) and MySQL (drivers/mysql/internal/backfill.go:246), and
+// the chunks fail or repeat rows, as they do for leading spaces, which are trimmed (buildLexicographicChunkCondition,
+// pkg/jdbc/jdbc.go:271).
+//
+// KNOWN BUG: a failed query for the next chunk bound passes for the end of the table, so the rest of the table becomes
+// one chunk and the error is lost: DB2 (drivers/db2/internal/backfill.go:140), SQL Server
+// (drivers/mssql/internal/backfill.go:224 and :272) and MySQL (drivers/mysql/internal/backfill.go:258).
+//
+// KNOWN BUG: chunk scans quote every bound as plain text, but SQL Server needs N'...' for nvarchar and 0x... for
+// binary, and MySQL needs \ escaped and a BIT as a number. Such keys lose rows, repeat them or fail the sync
+// (buildLexicographicChunkCondition, pkg/jdbc/jdbc.go:260).
+//
+// KNOWN BUG: a DB2 key of type date, time, timestamp or bit data fails the sync, as does a text key with a quote or a
+// comma in it. Leading spaces are trimmed, so such keys repeat rows (DB2PKChunkScanQuery, pkg/jdbc/jdbc.go:1856).
+//
+// KNOWN BUG: SQL Server's row estimate adds the rows up once per allocation unit, so a table with a varchar(max) column
+// counts each row twice (MSSQLTableRowStatsQuery, pkg/jdbc/jdbc.go:1134).
+//
+// KNOWN BUG: Reader.Capture leaves its rows open when a record fails, so the connection stays checked out until ctx
+// ends (pkg/jdbc/reader.go:50).
+//
+// KNOWN BUG: after a record fails, MapScanConcurrent still scans every remaining row of the chunk
+// (pkg/jdbc/reader.go:173).
+//
+// KNOWN BUG: DB2 setup hangs past its 30 s limit on a server that never answers, such as ssl against a plain port,
+// because go_ibm_db's connect ignores the context (DB2.Setup, drivers/db2/internal/db2.go:77).
+//
+// KNOWN BUG: DB2 VARCHAR, GRAPHIC and CLOB values lose their own leading and trailing spaces, not only CHAR padding
+// (buildResolvedConverters, drivers/db2/internal/readbatch.go:297).
+//
+// KNOWN BUG: a schema registry outage loses Kafka messages: a failed schema fetch counts as a message that does not
+// parse, so the sync skips the message and commits past it (processKafkaMessages, drivers/kafka/internal/cdc.go:384).
+//
+// KNOWN BUG: a Kafka sync can end as if done after another sync took over its consumer group: the rejoin overwrites
+// nonRetryableExit, so its rows land twice and the group's offset moves back (CreateReader, pkg/kafka/reader.go:316).
+//
+// KNOWN BUG: Kafka Avro keys and values whose schema is a primitive such as "string" are never decoded, because that
+// schema is not a JSON object (NormalizeAvroSchema, utils/typeutils/avro.go:52).
+//
+// KNOWN BUG: MongoDB's timestamp strategy can read a document twice, because the chunk before the last one ends a
+// second after the last one starts (timestampStrategy, drivers/mongodb/internal/backfill.go:294).
+//
+// KNOWN BUG: a MongoDB chunk bound that is a date, bool, binData or object turns into text, so its chunk can read _ids
+// that other chunks read too, and a chunk from an ObjectID to a date or bool fails the backfill (reformatID,
+// drivers/mongodb/internal/backfill.go:752).
+//
+// KNOWN BUG: a MongoDB client whose ping fails is never disconnected, so its pool and monitor goroutines leak
+// (Mongo.Setup, drivers/mongodb/internal/mon.go:177).
+//
+// KNOWN BUG: a SQL Server key of type datetimeoffset, rowversion or hierarchyid fails the scan, and a binary key puts
+// most rows in one chunk (normalizeBoundaryValue, drivers/mssql/internal/backfill.go:448).
+//
+// KNOWN BUG: a SQL Server that uses the certificate it generated for itself can be out of reach over ssl: Go refuses
+// the negative serial number such a certificate can have, unless GODEBUG holds x509negativeserial=1 (buildURI,
+// drivers/mssql/internal/config.go:152). TestMSSQLSetup sets it.
+//
+// KNOWN BUG: the SQL Server ssl modes verify-ca and verify-full pass validation and then connect unencrypted, without a
+// warning (buildURI, drivers/mssql/internal/config.go:155).
+//
+// KNOWN BUG: SQL Server time values lose their fractional seconds: 03:04:05.1234567 lands as 03:04:05
+// (dataTypeConverter, drivers/mssql/internal/mssql.go:353).
+//
+// KNOWN BUG: on a SQL Server that captures no table, and so has no cdc_jobs table, the capture job check says
+// "unavailable" instead of "no capture job" (checkCaptureJob, drivers/mssql/internal/prerequisites.go:90).
+// TestMSSQLPrerequisites keeps a table captured.
+//
+// KNOWN BUG: MySQL string keys that mostly share a prefix keep doubling the split query, up to 49,152 subselects and
+// 2.4 GB on the server for a table of 60 rows (splitEvenlyForString, drivers/mysql/internal/backfill.go:385).
+//
+// KNOWN BUG: MySQL CDC drops the changes in a TransactionPayloadEvent (binlog_transaction_compression=ON,
+// drivers/mysql/internal/binlog/binlog.go:251), in a PARTIAL_UPDATE_ROWS_EVENT (binlog_row_value_options=PARTIAL_JSON)
+// and in MariaDB's compressed rows events (FilterRowsEvent, drivers/mysql/internal/binlog/filter.go:73).
+//
+// KNOWN BUG: MySQL CDC does not decode gbk, sjis, utf32 and the other charsets mysqlStringDecoders lacks, while the
+// server sends them to the backfill as UTF-8 (drivers/mysql/internal/binlog/filter.go:464).
+//
+// KNOWN BUG: a MySQL BIT column wider than 8 bits arrives as more than one byte and fails the backfill (ReformatInt32,
+// utils/typeutils/reformat.go:441).
+//
+// KNOWN BUG: an Oracle index-organized table fails the backfill. Oracle does not compare its logical rowids with ROWID
+// strings, so the split fails, or the chunk scan does with ORA-01410 (Oracle.ChunkIterator,
+// drivers/oracle/internal/backfill.go:50). TestOracleGetOrSplitChunks expects the failure.
+//
+// KNOWN BUG: a Postgres chunk_column on an empty table fails the backfill: the only chunk has no bounds, so its scan
+// query ends in a bare WHERE (splitTableIntoChunks, drivers/postgres/internal/backfill.go:192).
+//
+// KNOWN BUG: a Postgres chunk_column of a text or timestamp type fails the backfill, because the split and the chunk
+// scan put its values in the query unquoted (nextChunkEnd, drivers/postgres/internal/backfill.go:215).
+//
+// KNOWN BUG: a Postgres host name that only the SSH bastion resolves fails, because pgx looks the host up locally
+// before it dials (Postgres.Setup, drivers/postgres/internal/postgres.go:123). The product fix is to set LookupFunc
+// too.
+//
+// KNOWN BUG: the Postgres CDC byte count adds 2 bytes for each zero digit group that Postgres strips, as in 10000 or
+// 0.00001 (NumericBinaryBytes, drivers/postgres/internal/waljs/bytes.go:30).
+//
+// KNOWN BUG: Postgres CDC takes a connection lost partway through a transaction for the end of the stream. It commits
+// the rows read so far, and the next sync reads the whole transaction again, so they land twice (StreamChanges,
+// drivers/postgres/internal/waljs/pgoutput.go:75).
+//
+// KNOWN BUG: an S3 CSV file whose skip_rows lines are wider or narrower than its header fails, because csv.Reader pins
+// the field count to the first skipped row (drivers/s3/internal/pkg/parser/csv.go:52 and :114).
+//
+// KNOWN BUG: an S3 CSV read error that persists, such as a dropped connection, loops forever instead of failing the
+// sync (CSVParser.StreamRecords, drivers/s3/internal/pkg/parser/csv.go:175).
+//
+// KNOWN BUG: a malformed S3 JSON line or array element loops forever instead of being skipped, because json.Decoder
+// returns the same error on every call (JSONParser.StreamRecords, drivers/s3/internal/pkg/parser/json.go:98 and :133).
+//
+// KNOWN BUG: the S3 path_prefix "data" also lists "database/x.csv", as a stream named "base", because the prefix lacks
+// a trailing slash (S3.GetStreamNames, drivers/s3/internal/s3.go:124).
+//
+// KNOWN BUG: discover and sync without --config fail on an unreadable file named "not-set", the flag's default, instead
+// of with "--config not passed" (protocol/discover.go:48 and protocol/sync.go:39).
+//
+// KNOWN BUG: a stream state key that is not a string ends the walk over the keys, so every key after it is silently
+// left out of the state file (StreamState.MarshalJSON, types/state.go:309).
+//
+// KNOWN BUG: ConcurrentC returns an iterator's error without waiting for the executions it already scheduled, so they
+// run on (utils/concurrent.go:99).
+//
+// KNOWN BUG: logger.Error, Warn, Info, Debug and Fatal format only the first of several values: Error("x: %s", err)
+// logs "x: %s%!(EXTRA ...)" (utils/logger/logger.go:58).
+//
+// KNOWN BUG: SizeOf adds the -1 of an element it cannot size to the header, so a nil interface counts 15 bytes and an
+// unsupported element is not -1 (utils/memory.go:136).
 
 const (
 	SyncTimeout = 10 * time.Minute

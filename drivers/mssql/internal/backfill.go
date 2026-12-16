@@ -180,7 +180,6 @@ func (m *MSSQL) splitViaPrimaryKey(ctx context.Context, stream types.StreamInter
 		return nil, fmt.Errorf("failed to get table extremes: %w", err)
 	}
 	// Skip if table is empty
-	// TODO: NULL sorts first, so a table with a NULL in its chunk_column also ends here and none of its rows are synced.
 	if minVal == nil {
 		return types.NewSet[types.Chunk](), nil
 	}
@@ -222,7 +221,6 @@ func (m *MSSQL) splitViaPrimaryKey(ctx context.Context, stream types.StreamInter
 		var nextValRaw interface{}
 		err := m.client.QueryRowContext(ctx, query, args...).Scan(&nextValRaw)
 		// Stop if we've reached the end of the table
-		// TODO: a failed query leaves nextValRaw nil, so the rest of the table becomes one chunk and the error below is never returned.
 		if err == sql.ErrNoRows || nextValRaw == nil {
 			break
 		}
@@ -271,7 +269,6 @@ func (m *MSSQL) splitViaPhysLoc(ctx context.Context, stream types.StreamInterfac
 		var next []byte
 		err := m.client.QueryRowContext(ctx, query, current).Scan(&next)
 		// End of table reached: no more rows with physloc > current
-		// TODO: a failed query leaves next nil, so the rest of the table becomes one chunk and the error below is never returned.
 		if err == sql.ErrNoRows || next == nil || bytes.Equal(current, next) {
 			chunks.Insert(types.Chunk{Min: utils.HexEncode(current), Max: nil})
 			break
@@ -448,7 +445,6 @@ func (m *MSSQL) getColumnTypeMSSQL(ctx context.Context, stream types.StreamInter
 // normalizeBoundaryValue converts key boundary values into a stable SQL-safe string form
 // before storing them in chunk state and reusing them as parameters for next-boundary queries.
 func normalizeBoundaryValue(value any, pkCols []string, columnType string) string {
-	// TODO: a datetimeoffset, rowversion or hierarchyid key fails the scan, and a binary key puts most rows in one chunk
 	// Typed normalization is only for single-key chunking.
 	// Composite keys are already materialized as a single CONCAT string.
 	if len(pkCols) != 1 {

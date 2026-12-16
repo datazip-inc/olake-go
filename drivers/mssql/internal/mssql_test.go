@@ -227,7 +227,7 @@ func TestMSSQLGetStreamNames(t *testing.T) {
 func TestMSSQLSetup(t *testing.T) {
 	// unreachablePort has no server behind it, so a connection to it is refused at once.
 	const unreachablePort = 1
-	// The server's own certificate can have a negative serial number, which Go refuses by default.
+	// KNOWN BUG: the server's own certificate can have a negative serial number, which Go refuses by default.
 	t.Setenv("GODEBUG", "x509negativeserial=1")
 	testCases := []struct {
 		name string

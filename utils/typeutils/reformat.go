@@ -438,7 +438,6 @@ func ReformatInt32(v any) (int32, error) {
 		//nolint:gosec // G115: value range checked by parse and conversion
 		return int32(intValue), nil
 	case []uint8:
-		// TODO: a MySQL BIT column wider than 8 bits arrives as more bytes and fails the backfill
 		if len(v) == 1 {
 			return int32(v[0]), nil
 		}

@@ -496,6 +496,7 @@ func TestMySQLGetOrSplitChunks(t *testing.T) {
 			wantErr:    "failed to fetch column datatype and max length for column code",
 		},
 		{
+			// KNOWN BUG: the walk takes the failed query for the end of the table, so only the commit reports it
 			name: "a connection lost during the key walk fails the split",
 			expect: func(mock sqlmock.Sqlmock) {
 				expectKey(mock).WillReturnRows(sqlmock.NewRows([]string{"DATA_TYPE", "CHARACTER_MAXIMUM_LENGTH", "COLLATION_NAME"}).AddRow("text", 65535, "utf8mb4_bin"))

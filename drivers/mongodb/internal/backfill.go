@@ -291,7 +291,6 @@ func (m *Mongo) timestampStrategy(ctx context.Context, collection *mongo.Collect
 			Max: maxObjectID,
 		})
 	}
-	// TODO: the chunk before ends at last+1s, so a document whose _id falls in that second is read twice.
 	chunks = append(chunks, types.Chunk{
 		Min: generateMinObjectID(last),
 		Max: nil,
@@ -750,8 +749,6 @@ func reformatID(v interface{}) (interface{}, error) {
 	case int32, int64, float64:
 		return t, nil
 	default:
-		// TODO: a date, bool, binData or object bound turns into text, so its chunk can read _ids that other chunks read too,
-		// and a chunk from an ObjectID to a date or bool fails the backfill
 		// fallback
 		return utils.ConvertToString(v), nil
 	}

@@ -306,7 +306,6 @@ func (s *StreamState) MarshalJSON() ([]byte, error) {
 	s.State.Range(func(key, value interface{}) bool {
 		strKey, ok := key.(string)
 		if !ok {
-			// TODO: false ends Range, so every key after a non-string key is silently left out of the state file
 			return false
 		}
 		stateMap[strKey] = value

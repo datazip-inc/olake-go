@@ -120,7 +120,6 @@ func (p *Postgres) Setup(ctx context.Context) error {
 	if p.sshClient != nil {
 		logger.Info("Connecting to Postgres via SSH tunnel")
 		// Allows pgx to use the SSH client to connect to the database
-		// TODO: pgx looks the host up locally before it dials, so a name only the bastion resolves fails; set LookupFunc too
 		pgCfg.DialFunc = func(_ context.Context, _, addr string) (net.Conn, error) {
 			return p.sshClient.Dial("tcp", addr)
 		}

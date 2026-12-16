@@ -313,8 +313,6 @@ func (r *ReaderManager) CreateReader(readerID, clientID string, enableRebalanceC
 		// Exit gracefully when a rebalance is detected via assign/revoke callbacks.
 		onRebalance := func(_ context.Context, client *kgo.Client, _ map[string][]int32) {
 			if r.RebalanceDetected(client) {
-				// TODO: when another sync took the group over, the rejoin lands here and overwrites nonRetryableExit. A sync
-				// slow to look then ends as if done: its rows land twice and the group's offset moves back.
 				r.exitMode.Store(gracefulExit)
 			}
 		}

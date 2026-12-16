@@ -149,12 +149,9 @@ func (c *Config) buildURI(host string, port int, username, password string, jdbc
 		case utils.SSLModeDisable:
 			query.Set("encrypt", "disable")
 		case utils.SSLModeRequire:
-			// TODO: a server that uses the certificate it generated for itself can't be reached. Go refuses the negative
-			// serial number such a certificate has, unless GODEBUG holds x509negativeserial=1.
 			query.Set("encrypt", "true")
 			query.Set("TrustServerCertificate", "true")
 		default:
-			// TODO: verify-ca and verify-full pass validation, land here and connect unencrypted, without a warning.
 			query.Set("encrypt", "disable")
 		}
 	}

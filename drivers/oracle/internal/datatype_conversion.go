@@ -21,7 +21,6 @@ var oracleTypeToDataTypes = map[string]types.DataType{
 	"binary_double": types.Float64,
 
 	// String types
-	// TODO: RAW and BLOB bytes become strings as they are, and the legacy Iceberg writer rejects invalid UTF-8
 	"varchar2":    types.String,
 	"nvarchar2":   types.String,
 	"char":        types.String,

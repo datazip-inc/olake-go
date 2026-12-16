@@ -257,8 +257,6 @@ func PostgresChunkScanQuery(stream types.StreamInterface, filterColumn string, c
 //	(c1 > m1) OR (c1 = m1 AND c2 > m2) OR (c1 = m1 AND c2 = m2 AND c3 >= m3)
 func buildLexicographicChunkCondition(quotedColumns []string, chunk types.Chunk, extraFilter string) string {
 	// formatSQLLiteral returns a properly escaped and quoted string literal for SQL
-	// TODO: SQL Server needs N'…' for nvarchar and 0x… for binary, and MySQL needs \ escaped and a BIT as a number. Until
-	// then such keys lose rows, repeat them or fail the sync.
 	formatSQLLiteral := func(val any) string {
 		if val == nil {
 			return "NULL"
@@ -270,7 +268,6 @@ func buildLexicographicChunkCondition(quotedColumns []string, chunk types.Chunk,
 		return fmt.Sprintf("'%s'", escaped)
 	}
 
-	// TODO: a text key's own comma splits it and its leading spaces are trimmed, so its chunks fail or repeat rows
 	splitBoundaryValues := func(boundary any) []string {
 		if boundary == nil {
 			return nil
@@ -1134,7 +1131,6 @@ func MSSQLChunkScanQuery(stream types.StreamInterface, filterColumns []string, c
 }
 
 // MSSQLTableRowStatsQuery returns the query to fetch the estimated row count and average row size of a table in MSSQL
-// TODO: it adds the rows up once per allocation unit, so a table with a varchar(max) column counts each row twice
 func MSSQLTableRowStatsQuery() string {
 	return `
 		SELECT 
@@ -1857,8 +1853,6 @@ func DB2PKChunkScanQuery(stream types.StreamInterface, filterColumns []string, c
 	quotedTable := QuoteTable(stream.Namespace(), stream.Name(), constants.DB2)
 
 	// TODO: check if we need to remove tuple comparison and construct the query manually for DB2
-	// TODO: a date, time, timestamp or bit data key fails the sync, as does a text key with a ' or a comma in it. Leading
-	// spaces are trimmed, so such keys repeat rows.
 	buildSQLTuple := func(val any) string {
 		parts := strings.Split(val.(string), ",")
 		for i, part := range parts {
