@@ -54,28 +54,25 @@ func Bastion(t testing.TB) *utils.SSHConfig {
 		t.Fatalf("sshtest: %s", err)
 	}
 
-	var mu sync.Mutex
 	var conns []net.Conn
+	var accepting sync.WaitGroup
 	t.Cleanup(func() {
 		_ = listener.Close()
-		mu.Lock()
-		defer mu.Unlock()
+		accepting.Wait()
 		for _, conn := range conns {
 			_ = conn.Close()
 		}
 	})
-	go func() {
+	accepting.Go(func() {
 		for {
 			conn, err := listener.Accept()
 			if err != nil {
 				return
 			}
-			mu.Lock()
 			conns = append(conns, conn)
-			mu.Unlock()
 			go serve(conn, config)
 		}
-	}()
+	})
 	return &utils.SSHConfig{
 		Host:     testhandler.Host,
 		Port:     listener.Addr().(*net.TCPAddr).Port,
