@@ -155,9 +155,9 @@ import (
 // the text "null", have the same path, so they share a file and its partition value (getRecordPartition,
 // destination/iceberg/arrow-writer/writer.go:139).
 //
-// KNOWN BUG: a destination config that fails to load stays set, so the next call returns a writer instead of the error.
-// Iceberg's has no server (destination/iceberg/iceberg.go:695) and Parquet's uses that config
-// (destination/parquet/parquet.go:823).
+// KNOWN BUG: a destination config that fails to load stays set, so a second call would return a writer instead of the
+// error: Iceberg's would have no server (destination/iceberg/iceberg.go:695) and Parquet's would use that config
+// (destination/parquet/parquet.go:823). No user can hit it: every command exits at the first failure.
 //
 // KNOWN BUG: the Parquet S3 copy leaves a + in the source key as it is, and S3 reportedly reads it as a space, so
 // committing such a partition value may fail (Store.Copy, destination/parquet/s3/s3.go:194). MinIO keeps the +, so the
@@ -175,26 +175,26 @@ import (
 // table (drivers/mssql/internal/backfill.go:183).
 //
 // KNOWN BUG: a comma in a text key splits it, because chunk bounds join a key's parts with commas. The split can then
-// go on forever on DB2 (drivers/db2/internal/backfill.go:129) and MySQL (drivers/mysql/internal/backfill.go:246), and
-// the chunks fail or repeat rows, as they do for leading spaces, which are trimmed (buildLexicographicChunkCondition,
-// pkg/jdbc/jdbc.go:271).
+// go on forever on DB2 (drivers/db2/internal/backfill.go:129), MySQL (drivers/mysql/internal/backfill.go:246) and SQL
+// Server (drivers/mssql/internal/backfill.go:210), and the chunks fail or repeat rows, as they do for leading spaces,
+// which are trimmed (buildLexicographicChunkCondition, pkg/jdbc/jdbc.go:271; for DB2, DB2PKChunkScanQuery, :1856).
 //
 // KNOWN BUG: a failed query for the next chunk bound passes for the end of the table, so the rest of the table becomes
 // one chunk and the error is lost: DB2 (drivers/db2/internal/backfill.go:140), SQL Server
 // (drivers/mssql/internal/backfill.go:224 and :272) and MySQL (drivers/mysql/internal/backfill.go:258).
 //
-// KNOWN BUG: chunk scans quote every bound as plain text, but SQL Server needs N'...' for nvarchar and 0x... for
-// binary, and MySQL needs \ escaped and a BIT as a number. Such keys lose rows, repeat them or fail the sync
-// (buildLexicographicChunkCondition, pkg/jdbc/jdbc.go:260).
+// KNOWN BUG: chunk scans quote every bound as plain text, but SQL Server needs N'...' for nvarchar, and MySQL needs \
+// escaped and a BIT as a number. Such keys lose rows, repeat them or fail the sync (buildLexicographicChunkCondition,
+// pkg/jdbc/jdbc.go:260).
 //
-// KNOWN BUG: a DB2 key of type date, time, timestamp or bit data fails the sync, as does a text key with a quote or a
-// comma in it. Leading spaces are trimmed, so such keys repeat rows (DB2PKChunkScanQuery, pkg/jdbc/jdbc.go:1856).
+// KNOWN BUG: a DB2 key of type date, time, timestamp or bit data fails the sync, as does a text key with a quote in it
+// (DB2PKChunkScanQuery, pkg/jdbc/jdbc.go:1856).
 //
 // KNOWN BUG: SQL Server's row estimate adds the rows up once per allocation unit, so a table with a varchar(max) column
 // counts each row twice (MSSQLTableRowStatsQuery, pkg/jdbc/jdbc.go:1134).
 //
-// KNOWN BUG: Reader.Capture leaves its rows open when a record fails, so the connection stays checked out until ctx
-// ends (pkg/jdbc/reader.go:50).
+// KNOWN BUG: Reader.Capture returns from a failed scan without closing its rows (pkg/jdbc/reader.go:50). No user can
+// hit it: every caller rolls its transaction back, which closes them.
 //
 // KNOWN BUG: after a record fails, MapScanConcurrent still scans every remaining row of the chunk
 // (pkg/jdbc/reader.go:173).
@@ -221,11 +221,14 @@ import (
 // that other chunks read too, and a chunk from an ObjectID to a date or bool fails the backfill (reformatID,
 // drivers/mongodb/internal/backfill.go:752).
 //
-// KNOWN BUG: a MongoDB client whose ping fails is never disconnected, so its pool and monitor goroutines leak
-// (Mongo.Setup, drivers/mongodb/internal/mon.go:177).
+// KNOWN BUG: a MongoDB client whose ping fails is never disconnected, so its pool and monitor goroutines run until the
+// process ends (Mongo.Setup, drivers/mongodb/internal/mon.go:177). No user can hit it: every command exits when Setup
+// fails.
 //
-// KNOWN BUG: a SQL Server key of type datetimeoffset, rowversion or hierarchyid fails the scan, and a binary key puts
-// most rows in one chunk (normalizeBoundaryValue, drivers/mssql/internal/backfill.go:448).
+// KNOWN BUG: a SQL Server key of type datetimeoffset, rowversion or hierarchyid fails the scan. A binary key puts
+// nearly all rows in one or two chunks, though each is read once, and its split never ends when sampling finds too few
+// keys (drivers/mssql/internal/backfill.go:210). As part of a composite key it repeats rows or fails the sync
+// (normalizeBoundaryValue, drivers/mssql/internal/backfill.go:448).
 //
 // KNOWN BUG: a SQL Server that uses the certificate it generated for itself can be out of reach over ssl: Go refuses
 // the negative serial number such a certificate can have, unless GODEBUG holds x509negativeserial=1 (buildURI,
@@ -290,17 +293,17 @@ import (
 // KNOWN BUG: discover and sync without --config fail on an unreadable file named "not-set", the flag's default, instead
 // of with "--config not passed" (protocol/discover.go:48 and protocol/sync.go:39).
 //
-// KNOWN BUG: a stream state key that is not a string ends the walk over the keys, so every key after it is silently
-// left out of the state file (StreamState.MarshalJSON, types/state.go:309).
+// KNOWN BUG: a stream state key that is not a string would end the walk over the keys and silently leave out the ones
+// after it (StreamState.MarshalJSON, types/state.go:309). No user can hit it: the product stores only string keys.
 //
 // KNOWN BUG: ConcurrentC returns an iterator's error without waiting for the executions it already scheduled, so they
-// run on (utils/concurrent.go:99).
+// run on (utils/concurrent.go:99). No user can hit it: no product code calls ConcurrentC.
 //
 // KNOWN BUG: logger.Error, Warn, Info, Debug and Fatal format only the first of several values: Error("x: %s", err)
 // logs "x: %s%!(EXTRA ...)" (utils/logger/logger.go:58).
 //
 // KNOWN BUG: SizeOf adds the -1 of an element it cannot size to the header, so a nil interface counts 15 bytes and an
-// unsupported element is not -1 (utils/memory.go:136).
+// unsupported element is not -1 (utils/memory.go:136). No user can hit it: no product code calls SizeOf.
 
 const (
 	SyncTimeout = 10 * time.Minute
