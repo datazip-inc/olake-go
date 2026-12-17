@@ -193,3 +193,14 @@ func TestOracleCompatibility(t *testing.T) {
 	}
 	testHandler.RunBackwardCompatibility(t)
 }
+
+// TestOracleClearDestination runs clear-destination on three streams whose destination tables the suite writes
+// itself, on Iceberg and on Parquet, and checks the destination and the state after it clears one stream and after it
+// clears all three (integration.TestClearDestination). Oracle has no CDC and keeps its cursor per stream, so the state has stream entries only.
+func TestOracleClearDestination(t *testing.T) {
+	t.Parallel()
+	conf := oracleTestConfig(t)
+	tables := integration.ClearDestinationTables()
+	cfg := integration.NewHandler(t, conf, tables)
+	cfg.TestClearDestination(t, nil)
+}

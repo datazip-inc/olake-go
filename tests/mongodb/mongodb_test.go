@@ -188,3 +188,14 @@ func TestMongodbCompatibility(t *testing.T) {
 	}
 	testHandler.RunBackwardCompatibility(t)
 }
+
+// TestMongodbClearDestination runs clear-destination on three streams whose destination tables the suite writes
+// itself, on Iceberg and on Parquet, and checks the destination and the state after it clears one stream and after it
+// clears all three (integration.TestClearDestination). MongoDB keeps its change stream position per stream, so the state has stream entries only.
+func TestMongodbClearDestination(t *testing.T) {
+	t.Parallel()
+	conf := mongodbTestConfig(t)
+	tables := integration.ClearDestinationTables()
+	cfg := integration.NewHandler(t, conf, tables)
+	cfg.TestClearDestination(t, nil)
+}

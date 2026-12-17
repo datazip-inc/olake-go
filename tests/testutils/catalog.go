@@ -88,7 +88,7 @@ func (c *TestConfig) RenderCatalog(prefix string, tables []CatalogTable) (Catalo
 // settleRenderedSettings finishes the settings a placeholder cannot spell on its own. A
 // placeholder sits inside a JSON string, so a setting that is not text renders as text first and is
 // given its type here:
-//   - cursor_field, update_type, filter_config, normalization, append_mode and dedup_keys that
+//   - cursor_field, update_type, filter_config, filter, normalization, append_mode and dedup_keys that
 //     rendered empty are dropped, because olake leaves an unset one out of the catalog;
 //   - normalization and append_mode become booleans, filter_config the JSON object it spells,
 //     dedup_keys and source_defined_primary_key the list of their comma-separated names.
@@ -103,7 +103,7 @@ func settleRenderedSettings(doc map[string]interface{}) error {
 		return list
 	}
 	settle := func(entry map[string]interface{}) error {
-		for _, key := range []string{"cursor_field", "update_type", "filter_config", "normalization", "append_mode", "dedup_keys"} {
+		for _, key := range []string{"cursor_field", "update_type", "filter_config", "filter", "normalization", "append_mode", "dedup_keys"} {
 			if entry[key] == "" {
 				delete(entry, key)
 			}

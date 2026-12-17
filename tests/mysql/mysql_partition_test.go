@@ -27,8 +27,8 @@ import (
 // mysqlPartitionSeed holds, for each column a partition regex names, the override of the seeded row that sets it
 // (mysqlOverride: the SQL literal and the value the destination returns, nil when not checked). Every value differs from row 1's, so the seeded row lands in
 // another partition; a column under truncate gets a value that truncates to another partition too. The timestamps
-// lie after 1970 and before year 2200, so a mismatch is a transform that differs from Iceberg's and not a writer
-// limit on far or pre-epoch dates. A truncated text or bytes column gets a value no longer than the width, so the
+// lie after 1970 and before year 2200, so a mismatch is a transform that differs from Iceberg's, not the far or
+// pre-epoch day and hour counts that state below version 10 keeps. A truncated text or bytes column gets a value no longer than the width, so the
 // seeded row takes the "not cut" side of truncate while row 1's long value takes the "cut" side.
 var mysqlPartitionSeed = map[string]mysqlOverride{
 	// t3 only (use_source_column_names): row 1 holds 100
@@ -64,7 +64,7 @@ var mysqlPartitionSeed = map[string]mysqlOverride{
 	"col_null_blob":    {sql: "X'00'", expected: []byte{0x00}},
 	"col_null_tinyint": {sql: "127", expected: int32(127)},
 	"created_timestamp": {sql: "'2024-07-01 15:30:00.573605'",
-		expected: arrow.Timestamp(time.Date(2024, 7, 1, 15, 30, 0, 573605000, time.UTC).UnixMicro())},
+		expected: arrow.Timestamp(time.Date(2024, 7, 1, 10, 0, 0, 573605000, time.UTC).UnixMicro())},
 	"col_datetime_edge": {sql: "'2000-02-29 23:59:59.999999'",
 		expected: arrow.Timestamp(time.Date(2000, 2, 29, 23, 59, 59, 999999000, time.UTC).UnixMicro())},
 	"col_null_datetime": {sql: "'2024-01-01 00:00:00'",
@@ -72,8 +72,8 @@ var mysqlPartitionSeed = map[string]mysqlOverride{
 	"col_val_to_null_datetime": {sql: "'2024-01-01 01:00:00'",
 		expected: arrow.Timestamp(time.Date(2024, 1, 1, 1, 0, 0, 0, time.UTC).UnixMicro())},
 	"col_timestamp_edge": {sql: "'2038-01-19 03:14:07.999999'",
-		expected: arrow.Timestamp(time.Date(2038, 1, 19, 3, 14, 7, 999999000, time.UTC).UnixMicro())},
-	"col_date_edge": {sql: "'2000-02-29'", expected: arrow.Timestamp(time.Date(2000, 2, 29, 0, 0, 0, 0, time.UTC).UnixMicro())},
+		expected: arrow.Timestamp(time.Date(2038, 1, 18, 21, 44, 7, 999999000, time.UTC).UnixMicro())},
+	"col_date_edge": {sql: "'2000-02-29'", expected: arrow.Date32FromTime(time.Date(2000, 2, 29, 0, 0, 0, 0, time.UTC))},
 	// the seeded value of the void column is not checked (see t3)
 	"col_null_date": {sql: "'2024-01-01'", expected: nil},
 }
@@ -92,8 +92,8 @@ type mysqlPartitionCase struct {
 var mysqlPartitionCases = []mysqlPartitionCase{
 	{
 		// identity on every type but timestamps (bytes and fixed bytes included), nulls under identity, bucket and
-		// truncate, and the four time units; col_datetime_edge holds year 1000 in row 1 (month only: day and hour are
-		// wrong on far dates). Its Parquet regex holds every Parquet branch but the two whole-regex ones: the five
+		// truncate, and the four time units; col_datetime_edge holds year 1000 in row 1 (under day: Iceberg's count,
+		// -354285, which state below version 10 saturates). Its Parquet regex holds every Parquet branch but the two whole-regex ones: the five
 		// granularities, a granularity the writer does not know (QQ), a granularity on a value that is not a
 		// timestamp, a group with fewer than three parts, an empty default, a null with a default, a bytes value
 		// (base64 in the folder name), and now().
@@ -107,8 +107,8 @@ var mysqlPartitionCases = []mysqlPartitionCase{
 			"/{data_fixed_binary,identity}/{col_null_double,identity}" +
 			"/{col_null_decimal,bucket[4]}/{col_null_text,truncate[3]}" +
 			"/{col_null_blob,bucket[4]}/{col_null_tinyint,truncate[10]}" +
-			"/{created_timestamp,year}/{col_datetime_edge,month}" +
-			"/{col_null_datetime,day}/{col_val_to_null_datetime,hour}",
+			"/{created_timestamp,year}/{col_datetime_edge,day}" +
+			"/{col_null_datetime,month}/{col_val_to_null_datetime,hour}",
 		parquetRegex: "/{created_timestamp,null_created_timestamp,YYYY}/{created_timestamp,null_created_timestamp,MM}" +
 			"/{created_timestamp,null_created_timestamp,HH}/{col_datetime_edge,null_col_datetime_edge,WW}" +
 			"/{col_datetime_edge,null_col_datetime_edge,DD}/{created_timestamp,null_created_timestamp,QQ}" +
@@ -130,7 +130,7 @@ var mysqlPartitionCases = []mysqlPartitionCase{
 		parquetRegex: "",
 	},
 	{
-		// identity on timestamps (col_timestamp_edge holds the first second after the epoch, col_date_edge year 1000)
+		// identity on dates and timestamps (col_timestamp_edge holds the first second after the epoch, col_date_edge year 1000)
 		// and on a decimal, void, now() and use_source_column_names. KNOWN BUG: the spec check expects
 		// identity for void, and no row checks the void column. Its Parquet regex is one group with fewer than three
 		// parts and no leading "/": the groups leave nothing, so the result is empty and the files land in the table

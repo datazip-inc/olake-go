@@ -35,9 +35,18 @@ func (mysqlSource) Create(ctx context.Context, database string) error {
 	return exec(ctx, mysqlService, "CREATE DATABASE `"+database+"`")
 }
 
-// Drop gives up on a lock that a leaked transaction holds instead of hanging.
+// Drop also drops the user AddUser named after the database. It gives up on a lock that a leaked transaction holds instead of hanging.
 func (mysqlSource) Drop(ctx context.Context, database string) error {
-	return exec(ctx, mysqlService, "SET SESSION lock_wait_timeout = 30", "DROP DATABASE IF EXISTS `"+database+"`")
+	return exec(ctx, mysqlService, "SET SESSION lock_wait_timeout = 30", "DROP DATABASE IF EXISTS `"+database+"`", "DROP USER IF EXISTS `"+database+"`")
+}
+
+// AddUser adds a user named after a test's database, with root's password and these grants. Drop removes the user.
+func AddUser(ctx context.Context, database string, grants ...string) error {
+	statements := []string{"CREATE USER `" + database + "` IDENTIFIED BY '" + RootPassword + "'"}
+	for _, grant := range grants {
+		statements = append(statements, "GRANT "+grant+" TO `"+database+"`")
+	}
+	return exec(ctx, mysqlService, statements...)
 }
 
 // exec runs statements on the server as root, one after another in one session.

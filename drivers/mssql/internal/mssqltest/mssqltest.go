@@ -42,7 +42,14 @@ func (mssqlSource) Create(ctx context.Context, database string) error {
 // Dropping the database also drops its CDC jobs, so it takes cdcJobLock.
 func (mssqlSource) Drop(ctx context.Context, database string) error {
 	return Exec(ctx, "master", cdcJobLock+"IF DB_ID(N'"+database+"') IS NOT NULL BEGIN "+
-		"ALTER DATABASE ["+database+"] SET SINGLE_USER WITH ROLLBACK IMMEDIATE; DROP DATABASE ["+database+"] END")
+		"ALTER DATABASE ["+database+"] SET SINGLE_USER WITH ROLLBACK IMMEDIATE; DROP DATABASE ["+database+"] END; "+
+		"IF SUSER_ID(N'"+database+"') IS NOT NULL DROP LOGIN ["+database+"]")
+}
+
+// AddReader adds a login that may only read a test's database, named after it and with Password. Drop removes it.
+func AddReader(ctx context.Context, database string) error {
+	return Exec(ctx, database, "CREATE LOGIN ["+database+"] WITH PASSWORD = N'"+Password+"'; CREATE USER ["+database+"] FOR LOGIN ["+database+"]; "+
+		"ALTER ROLE db_datareader ADD MEMBER ["+database+"]")
 }
 
 // cdcJobLock makes the batches that add or drop a database's CDC jobs take turns across every test process:

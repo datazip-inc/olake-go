@@ -234,6 +234,16 @@ func ReadParquetTableObject(ctx context.Context, client *minio.Client, parquetDB
 	return data, nil
 }
 
+// PutParquetTableObject writes one object into a table's folder, by its key relative to that folder: a suite that
+// fills the destination itself, without a sync, writes its data files with it.
+func PutParquetTableObject(ctx context.Context, client *minio.Client, parquetDB, tableName, key string, data []byte) error {
+	objectKey := parquetTablePath(parquetDB, tableName) + key
+	if _, err := client.PutObject(ctx, ParquetTestBucket, objectKey, bytes.NewReader(data), int64(len(data)), minio.PutObjectOptions{}); err != nil {
+		return fmt.Errorf("failed to write %s: %s", objectKey, err)
+	}
+	return nil
+}
+
 // parquetObject is one object of a parquet table's folder, by its key relative to that folder.
 type parquetObject struct {
 	key  string

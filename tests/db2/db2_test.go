@@ -195,3 +195,14 @@ func TestDB2Compatibility(t *testing.T) {
 	}
 	testHandler.RunBackwardCompatibility(t)
 }
+
+// TestDB2ClearDestination runs clear-destination on three streams whose destination tables the suite writes
+// itself, on Iceberg and on Parquet, and checks the destination and the state after it clears one stream and after it
+// clears all three (integration.TestClearDestination). DB2 has no CDC and keeps its cursor per stream (types.StreamType), so the state has stream entries only.
+func TestDB2ClearDestination(t *testing.T) {
+	t.Parallel()
+	conf := db2TestConfig(t)
+	tables := integration.ClearDestinationTables()
+	cfg := integration.NewHandler(t, conf, tables)
+	cfg.TestClearDestination(t, nil)
+}

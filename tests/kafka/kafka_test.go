@@ -410,3 +410,22 @@ func TestKafkaUpsert(t *testing.T) {
 		})
 	}
 }
+
+// TestKafkaClearDestination runs clear-destination, for each message format, on three streams whose destination tables
+// the suite writes itself, on Iceberg and on Parquet, and checks the destination and the state after it clears one
+// stream and after it clears all three (integration.TestClearDestination). Kafka keeps a global state, the consumer
+// group (drivers/kafka/internal/cdc.go SetGlobal), with the IDs of the streams it holds.
+func TestKafkaClearDestination(t *testing.T) {
+	t.Parallel()
+	for _, format := range kafkaFormats {
+		t.Run(format.name, func(t *testing.T) {
+			t.Parallel()
+			newTestConfig := testutils.Ternary(format.name == "AVRO-Format", kafkaAvroTestConfig, kafkaJSONTestConfig).(func(*testing.T, ...testutils.TestConfigOption) *testutils.TestConfig)
+			conf := newTestConfig(t)
+			tables := integration.ClearDestinationTables()
+			cfg := integration.NewHandler(t, conf, tables)
+			globalState := map[string]any{"consumer_group_id": "olake-consumer-group-cleardestination"}
+			cfg.TestClearDestination(t, globalState)
+		})
+	}
+}

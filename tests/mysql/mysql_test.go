@@ -89,9 +89,16 @@ func mysqlRowsConfig(t *testing.T, setRows func(*testutils.TableSpec), opts ...t
 	return cfg
 }
 
+// TestMySQLSync asks for a +05:30 session through jdbc_url_params, which OLake replaces with UTC: TIMESTAMP columns
+// must land as the instant MySQL stores, DATE as a date and DATETIME as its wall clock with no zone. Reading the
+// session's wall clock as UTC would shift every TIMESTAMP by 5:30.
 func TestMySQLSync(t *testing.T) {
 	t.Parallel()
 	cfg := mysqlSyncConfig(t)
+	require.NoError(t, testutils.EditJSONFile(cfg.GetFilePath("source.json"), func(config map[string]any) error {
+		config["jdbc_url_params"] = map[string]any{"time_zone": "'+05:30'"}
+		return nil
+	}), "failed to set the session zone of the source config")
 	cfg.TestSync(t, []integration.SyncRun{
 		{Mode: "cdc", SeedOp: "add", Iceberg: cfg.CDCSteps(), Parquet: cfg.CDCSteps()},
 		{Mode: "incremental", SeedOp: "add", Iceberg: cfg.IncrementalSteps(), Parquet: cfg.IncrementalSteps()},
@@ -325,4 +332,16 @@ func TestMySQLCompatibility(t *testing.T) {
 		return cfg
 	}
 	testHandler.RunBackwardCompatibility(t)
+}
+
+// TestMySQLClearDestination runs clear-destination on three streams whose destination tables the suite writes
+// itself, on Iceberg and on Parquet, and checks the destination and the state after it clears one stream and after it
+// clears all three (integration.TestClearDestination). MySQL keeps a global state, the binlog position (MySQLGlobalState), with the IDs of the streams it holds.
+func TestMySQLClearDestination(t *testing.T) {
+	t.Parallel()
+	conf := mysqlTestConfig(t)
+	tables := integration.ClearDestinationTables()
+	cfg := integration.NewHandler(t, conf, tables)
+	globalState := map[string]any{"server_id": 1000, "state": map[string]any{"position": map[string]any{"Name": "mysql-bin.000003", "Pos": 4}}}
+	cfg.TestClearDestination(t, globalState)
 }

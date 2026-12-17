@@ -149,6 +149,50 @@ func TestReformatValue(t *testing.T) {
 			expected:    nil,
 			expectedErr: nil,
 		},
+
+		// ===== Date and DateTime keep the wall clock they show =====
+		{
+			name:     "date from mysql text",
+			dataType: types.Date,
+			value:    []uint8("2024-03-10"),
+			expected: Date{time.Date(2024, 3, 10, 0, 0, 0, 0, time.UTC)},
+		},
+		{
+			name:     "date drops a time of day and zone",
+			dataType: types.Date,
+			value:    time.Date(2024, 3, 10, 23, 30, 0, 0, time.FixedZone("EST", -5*3600)),
+			expected: Date{time.Date(2024, 3, 10, 0, 0, 0, 0, time.UTC)},
+		},
+		{
+			name:     "date before 1970",
+			dataType: types.Date,
+			value:    "1000-01-01",
+			expected: Date{time.Date(1000, 1, 1, 0, 0, 0, 0, time.UTC)},
+		},
+		{
+			name:     "datetime keeps micros",
+			dataType: types.DateTime,
+			value:    []uint8("9999-12-31 23:59:59.999999"),
+			expected: DateTime{time.Date(9999, 12, 31, 23, 59, 59, 999999000, time.UTC)},
+		},
+		{
+			name:     "datetime keeps the wall clock of a zoned time",
+			dataType: types.DateTime,
+			value:    time.Date(2024, 11, 3, 1, 30, 0, 0, time.FixedZone("EDT", -4*3600)),
+			expected: DateTime{time.Date(2024, 11, 3, 1, 30, 0, 0, time.UTC)},
+		},
+		{
+			name:     "datetime read again is unchanged",
+			dataType: types.DateTime,
+			value:    DateTime{time.Date(2024, 1, 2, 3, 4, 5, 6000, time.UTC)},
+			expected: DateTime{time.Date(2024, 1, 2, 3, 4, 5, 6000, time.UTC)},
+		},
+		{
+			name:     "a date read as a timestamp is midnight UTC",
+			dataType: types.Timestamp,
+			value:    Date{time.Date(2024, 3, 10, 0, 0, 0, 0, time.UTC)},
+			expected: time.Date(2024, 3, 10, 0, 0, 0, 0, time.UTC),
+		},
 		{
 			name:        "datatype null",
 			dataType:    types.Null,
@@ -644,6 +688,39 @@ func TestParseFilterValue(t *testing.T) {
 		expected    any
 		expectedErr error
 	}{
+		// ===== Date and DateTime strict parsing =====
+		{
+			name:     "date filter",
+			dataType: types.Date,
+			value:    "2023-01-01",
+			expected: Date{time.Date(2023, 1, 1, 0, 0, 0, 0, time.UTC)},
+		},
+		{
+			name:     "datetime filter ignores a Z",
+			dataType: types.DateTime,
+			value:    "2023-01-01T10:00:00Z",
+			expected: DateTime{time.Date(2023, 1, 1, 10, 0, 0, 0, time.UTC)},
+		},
+		{
+			name:     "datetime filter keeps the wall clock of an offset",
+			dataType: types.DateTime,
+			value:    "2023-01-01T10:00:00+05:30",
+			expected: DateTime{time.Date(2023, 1, 1, 10, 0, 0, 0, time.UTC)},
+		},
+		{
+			name:        "date filter invalid",
+			dataType:    types.Date,
+			value:       "not-a-date",
+			expected:    nil,
+			expectedErr: fmt.Errorf("string does not start with date pattern (YYYY-MM-DD)"),
+		},
+		{
+			name:        "datetime filter with a month out of range",
+			dataType:    types.DateTime,
+			value:       "2024-13-45",
+			expected:    nil,
+			expectedErr: fmt.Errorf("failed to parse datetime from available formats: parsing time \"2024-13-45\": month out of range"),
+		},
 		// ===== Timestamp strict parsing =====
 		{
 			name:        "timestamp valid",
@@ -3097,6 +3174,78 @@ func TestReformatTimeValue(t *testing.T) {
 				assert.NoError(t, err)
 			}
 			assert.Equal(t, tc.expected, result)
+		})
+	}
+}
+
+// TestDateAndDateTime checks the wall clock each keeps, the days a date stores and the text each writes.
+func TestDateAndDateTime(t *testing.T) {
+	ist := time.FixedZone("IST", 19800)
+	shown := time.Date(2024, 3, 10, 2, 30, 0, 123456000, ist) // 2024-03-09 21:00 UTC
+
+	testCases := []struct {
+		name  string
+		value any // a Date or a DateTime
+		// wantTime is the time.Time it holds, which older state holds in its place
+		wantTime time.Time
+		wantJSON string
+		// wantDays is a Date's days from 1970
+		wantDays int32
+	}{
+		{
+			name:     "a date keeps the day it shows, not the UTC one",
+			value:    NewDate(shown),
+			wantTime: time.Date(2024, 3, 10, 0, 0, 0, 0, time.UTC),
+			wantJSON: `"2024-03-10"`,
+			wantDays: 19792,
+		},
+		{
+			name:     "a date before 1970 counts negative days",
+			value:    NewDate(time.Date(1969, 12, 31, 0, 0, 0, 0, time.UTC)),
+			wantTime: time.Date(1969, 12, 31, 0, 0, 0, 0, time.UTC),
+			wantJSON: `"1969-12-31"`,
+			wantDays: -1,
+		},
+		{
+			name:     "the first date mysql holds",
+			value:    NewDate(time.Date(1000, 1, 1, 0, 0, 0, 0, time.UTC)),
+			wantTime: time.Date(1000, 1, 1, 0, 0, 0, 0, time.UTC),
+			wantJSON: `"1000-01-01"`,
+			wantDays: -354285,
+		},
+		{
+			name:     "a wall clock keeps its clock, not the UTC one",
+			value:    NewDateTime(shown),
+			wantTime: time.Date(2024, 3, 10, 2, 30, 0, 123456000, time.UTC),
+			wantJSON: `"2024-03-10T02:30:00.123456"`,
+		},
+		{
+			name:     "a wall clock without a fraction writes none",
+			value:    NewDateTime(time.Date(2024, 3, 10, 2, 30, 0, 0, time.UTC)),
+			wantTime: time.Date(2024, 3, 10, 2, 30, 0, 0, time.UTC),
+			wantJSON: `"2024-03-10T02:30:00"`,
+		},
+	}
+
+	for _, tc := range testCases {
+		t.Run(tc.name, func(t *testing.T) {
+			switch v := tc.value.(type) {
+			case Date:
+				assert.Equal(t, tc.wantTime, v.Time)
+				assert.Equal(t, tc.wantDays, v.EpochDays())
+			case DateTime:
+				assert.Equal(t, tc.wantTime, v.Time)
+			}
+
+			got, err := json.Marshal(tc.value)
+			assert.NoError(t, err)
+			assert.JSONEq(t, tc.wantJSON, string(got))
+
+			// printed as the time.Time older state holds, so _olake_id hashes and parquet partition paths do not change
+			assert.Equal(t, fmt.Sprint(tc.wantTime), fmt.Sprint(tc.value))
+			older := map[string]any{"k": tc.wantTime}
+			current := map[string]any{"k": tc.value}
+			assert.Equal(t, utils.GetKeysHash(older, "k"), utils.GetKeysHash(current, "k"))
 		})
 	}
 }

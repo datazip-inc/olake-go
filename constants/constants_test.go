@@ -39,6 +39,11 @@ func TestSizeFromEnv(t *testing.T) {
 			env:  "1MB",
 			want: defaultBytes,
 		},
+		{
+			name: "a fraction of a MB keeps the default",
+			env:  "1.5",
+			want: defaultBytes,
+		},
 	}
 	for _, tc := range testCases {
 		t.Run(tc.name, func(t *testing.T) {

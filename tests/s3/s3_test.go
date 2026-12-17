@@ -186,3 +186,20 @@ func TestS3Compatibility(t *testing.T) {
 		})
 	}
 }
+
+// TestS3ClearDestination runs clear-destination, for each source format variant, on three streams whose destination
+// tables the suite writes itself, on Iceberg and on Parquet, and checks the destination and the state after it clears
+// one stream and after it clears all three (integration.TestClearDestination). S3 has no CDC and keeps its cursor per
+// stream, so the state has stream entries only.
+func TestS3ClearDestination(t *testing.T) {
+	t.Parallel()
+	for _, variant := range S3TestVariants {
+		t.Run(variant.Name, func(t *testing.T) {
+			t.Parallel()
+			conf := s3TestConfig(t, variant)
+			tables := integration.ClearDestinationTables()
+			cfg := integration.NewHandler(t, conf, tables)
+			cfg.TestClearDestination(t, nil)
+		})
+	}
+}

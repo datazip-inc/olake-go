@@ -366,6 +366,10 @@ func ExecuteTableQueryJSON(ctx context.Context, t *testing.T, conf *testutils.Te
 	case kafkaNormalizationOffAddOp, kafkaNormalizationOffUpdateOp:
 		kafkaNormalizationOffFormatOf(t, conf.DataFormat).topicQuery(ctx, t, conf, tableKey, operation)
 
+	// The filter suite's seed (kafka_filter_test.go, topicQuery), with the format's own messages.
+	case kafkaFilterAddOp:
+		findKafkaFilterFormat(t, conf.DataFormat).topicQuery(ctx, t, conf, tableKey)
+
 	default:
 		t.Fatalf("unsupported operation: %s", operation)
 	}
@@ -577,6 +581,10 @@ func ExecuteTableQueryAvro(ctx context.Context, t *testing.T, conf *testutils.Te
 
 	case kafkaNormalizationOffAddOp, kafkaNormalizationOffUpdateOp:
 		kafkaNormalizationOffFormatOf(t, conf.DataFormat).topicQuery(ctx, t, conf, tableKey, operation)
+
+	// The filter suite's seed (kafka_filter_test.go, topicQuery), with the format's own messages.
+	case kafkaFilterAddOp:
+		findKafkaFilterFormat(t, conf.DataFormat).topicQuery(ctx, t, conf, tableKey)
 
 	default:
 		t.Fatalf("unsupported operation: %s", operation)

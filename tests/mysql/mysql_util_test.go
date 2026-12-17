@@ -121,7 +121,8 @@ var seedColumns = []seedColumn{
 	{name: "col_year", datatype: "YEAR", value: "1901"},
 	{name: "col_date_edge", datatype: "DATE", value: `'1000-01-01'`},
 	{name: "col_datetime_edge", datatype: "DATETIME(6)", value: `'1000-01-01 00:00:00'`},
-	{name: "col_timestamp_edge", datatype: "TIMESTAMP(6) NULL", value: `'1970-01-01 00:00:01'`},
+	// TIMESTAMP's smallest value, 1970-01-01 00:00:01 UTC, as the server's zone (IST) spells it
+	{name: "col_timestamp_edge", datatype: "TIMESTAMP(6) NULL", value: `'1970-01-01 05:30:01'`},
 	{name: "price_double_max", datatype: "DOUBLE", value: "1.7976931348623157e308"},
 	{name: "price_double_tiny", datatype: "DOUBLE", value: "2.2250738585072014e-308"},
 	{name: "price_double_negzero", datatype: "DOUBLE", value: "-0"},
@@ -149,6 +150,12 @@ var seedColumns = []seedColumn{
 	{name: "col_bit", datatype: "BIT(8)", value: "b'10101010'"},
 	{name: "col_point", datatype: "POINT", value: "ST_GeomFromText('POINT(1 2)')"},
 	{name: "col_time", datatype: "TIME(6)", value: `'12:34:56.123456'`},
+	// fractional second precisions besides 6: 0 and 3 (the binlog holds 0, 2 and 3 fraction bytes for precision 0, 3 and 6)
+	{name: "col_datetime_fsp0", datatype: "DATETIME", value: `'2023-01-01 12:00:01'`},
+	{name: "col_datetime_fsp3", datatype: "DATETIME(3)", value: `'2023-01-01 12:00:00.573'`},
+	{name: "col_timestamp_fsp0", datatype: "TIMESTAMP NULL", value: `'2023-01-01 12:00:01'`},
+	{name: "col_timestamp_fsp3", datatype: "TIMESTAMP(3) NULL", value: `'2023-01-01 12:00:00.573'`},
+	{name: "col_time_fsp0", datatype: "TIME", value: `'12:34:56'`},
 	{name: "col_tinyblob", datatype: "TINYBLOB", value: `X'00FF01'`},
 	{name: "col_mediumblob", datatype: "MEDIUMBLOB", value: `X'89504E47'`},
 	{name: "col_longblob", datatype: "LONGBLOB", value: `X'DEADBEEF'`},
@@ -550,11 +557,9 @@ func ExecuteTableQuery(ctx context.Context, t *testing.T, conf *testutils.TestCo
 
 	case "add":
 		insertTestData(ctx, t, db, integrationTestTable, excludedColumns, "'varchar_val'")
-		return // Early return since we handle all inserts in the helper function
 
 	case "insert":
 		insertCDCRows(ctx, t, db, integrationTestTable, seedCols, "'varchar_val'")
-		return
 
 	case "insert_2pc":
 		query = insertRowQuery(integrationTestTable, seedCols,
@@ -562,18 +567,15 @@ func ExecuteTableQuery(ctx context.Context, t *testing.T, conf *testutils.TestCo
 
 	case "post_recovery":
 		// the 2PC suite's sync after recovery reads what is already in the source
-		return
 
 	// The partition suite's operations (see integration.PartitionAddOp): the standard rows and one seeded row per
 	// partition column, the move of every seeded row to another partition, and the delete of the first seeded row.
 	case integration.PartitionAddOp:
 		insertTestData(ctx, t, db, integrationTestTable, excludedColumns, "'varchar_val'")
 		insertPartitionRows(ctx, t, db, conf, tableKey, seedCols)
-		return
 
 	case integration.PartitionUpdateOp, integration.PartitionCDCUpdateOp:
 		movePartitionRows(ctx, t, db, conf, tableKey)
-		return
 
 	case integration.PartitionDeleteOp:
 		query = fmt.Sprintf("DELETE FROM %s WHERE %s = %d", integrationTestTable, mysqlRowKey, integration.PartitionSeedID)
@@ -592,8 +594,102 @@ func ExecuteTableQuery(ctx context.Context, t *testing.T, conf *testutils.TestCo
 		t.Fatalf("Unsupported operation: %s", operation)
 	}
 
-	_, err = db.ExecContext(ctx, query)
-	require.NoError(t, err, "Failed to execute %s operation", operation)
+	if query != "" {
+		_, err = db.ExecContext(ctx, query)
+		require.NoError(t, err, "Failed to execute %s operation", operation)
+	}
+	requireSourceEpochs(ctx, t, db, conf.Tables[tableKey], integrationTestTable, seedCols, operation)
+}
+
+// requireSourceEpochs checks that the rows the sync after operation expects hold, in every DATE, DATETIME and
+// TIMESTAMP column, the value MySQL itself counts from 1970: a TIMESTAMP's instant (UNIX_TIMESTAMP) and a DATE's or
+// DATETIME's wall clock, in micros. The verify then compares the destination with the same rows, so the two checks
+// together hold the destination to MySQL's epoch. An operation whose sync expects no rows checks nothing.
+func requireSourceEpochs(ctx context.Context, t *testing.T, db *sqlx.DB, spec *testutils.TableSpec, table string, seedCols []seedColumn, operation string) {
+	t.Helper()
+	if spec == nil {
+		return
+	}
+	rows := spec.ExpectedRowsByOperation[testutils.Operation(operation)]
+	if len(rows) == 0 {
+		return
+	}
+	var columns, epochs []string
+	for _, col := range seedCols {
+		datatype := strings.ToUpper(col.datatype)
+		switch {
+		case strings.HasPrefix(datatype, "TIMESTAMP"):
+			epochs = append(epochs, fmt.Sprintf("CAST(UNIX_TIMESTAMP(%s) * 1000000 AS SIGNED)", col.name))
+		case strings.HasPrefix(datatype, "DATE"): // DATE and DATETIME
+			epochs = append(epochs, fmt.Sprintf("TIMESTAMPDIFF(MICROSECOND, '1970-01-01', %s)", col.name))
+		default:
+			continue
+		}
+		columns = append(columns, col.name)
+	}
+	if len(columns) == 0 {
+		return
+	}
+	// rows by key as KeyString spells it, since MySQL scans the key back as another integer type
+	byKey := make(map[string]map[string]any, len(rows))
+	keys := make([]string, 0, len(rows))
+	for key, row := range rows {
+		byKey[testutils.KeyString(key)] = row
+		keys = append(keys, testutils.KeyString(key))
+	}
+	query := fmt.Sprintf("SELECT %s, %s FROM %s WHERE %s IN (%s)", spec.RowKey, strings.Join(epochs, ", "), table, spec.RowKey, strings.Join(keys, ", "))
+	result, err := db.QueryContext(ctx, query)
+	require.NoError(t, err, "failed to read the epochs of %s", table)
+	defer result.Close()
+
+	read := 0
+	for result.Next() {
+		values, err := sqlx.SliceScan(result)
+		require.NoError(t, err, "failed to scan the epochs of %s", table)
+		key := testutils.KeyString(scannedInt(t, values[0]))
+		expected, found := byKey[key]
+		require.Truef(t, found, "%s returned row %s, which the sync after %s does not expect", table, key, operation)
+		want, got := map[string]any{}, map[string]any{}
+		for i, column := range columns {
+			value, named := expected[column]
+			if !named {
+				continue // a column the row leaves unchecked
+			}
+			switch v := value.(type) {
+			case nil:
+				want[column] = nil
+			case arrow.Timestamp:
+				want[column] = int64(v)
+			case arrow.Date32:
+				want[column] = int64(v) * 24 * int64(time.Hour/time.Microsecond)
+			default:
+				t.Fatalf("row %s expects %s as %T, which is not a date or timestamp", key, column, value)
+			}
+			got[column] = scannedInt(t, values[i+1])
+		}
+		require.Equalf(t, want, got, "row %s of %s: MySQL's epoch (got) differs from the expected row (want)", key, table)
+		read++
+	}
+	require.NoError(t, result.Err(), "failed to read the epochs of %s", table)
+	require.Equalf(t, len(rows), read, "%s holds %d of the %d rows the sync after %s expects", table, read, len(rows), operation)
+}
+
+// scannedInt is a scanned integer as an int64, nil for NULL. The driver hands an integer back as int64, or as its text.
+func scannedInt(t *testing.T, value any) any {
+	t.Helper()
+	switch v := value.(type) {
+	case nil:
+		return nil
+	case int64:
+		return v
+	case []byte:
+		n, err := strconv.ParseInt(string(v), 10, 64)
+		require.NoError(t, err, "%q is not an integer", v)
+		return n
+	default:
+		t.Fatalf("scanned %T, not an integer", value)
+		return nil
+	}
 }
 
 // insertCDCRows inserts the row the CDC insert case syncs, with varcharValue in name_varchar, and a row the filter drops.
@@ -731,7 +827,7 @@ var mysqlFilteredOverrides = map[string]mysqlOverride{
 	"name_mediumtext":               {sql: "'filtered medium'", expected: "filtered medium"},
 	"name_longtext":                 {sql: "'filtered long'", expected: "filtered long"},
 	"created_date":                  {sql: "'2022-06-15 10:00:00'"},
-	"created_timestamp":             {sql: "'2021-06-15 10:00:00'", expected: arrow.Timestamp(time.Date(2021, 6, 15, 10, 0, 0, 0, time.UTC).UnixNano() / int64(time.Microsecond))},
+	"created_timestamp":             {sql: "'2021-06-15 10:00:00'", expected: arrow.Timestamp(time.Date(2021, 6, 15, 4, 30, 0, 0, time.UTC).UnixNano() / int64(time.Microsecond))},
 	"is_active":                     {sql: "0", expected: int32(0)},
 	"long_varchar":                  {sql: "'filtered long varchar'", expected: "filtered long varchar"},
 	"name_bool":                     {sql: "0", expected: int32(0)},
@@ -842,7 +938,7 @@ var mysqlUpdateOverrides = map[string]mysqlOverride{
 	"name_mediumtext":               {sql: "'upd medium'", expected: "upd medium"},
 	"name_longtext":                 {sql: "'upd long'", expected: "upd long"},
 	"created_date":                  {sql: "'2024-07-01 15:30:00.573605'", expected: arrow.Timestamp(time.Date(2024, 7, 1, 15, 30, 0, 573605000, time.UTC).UnixNano() / int64(time.Microsecond))},
-	"created_timestamp":             {sql: "'2024-07-01 15:30:00.573605'", expected: arrow.Timestamp(time.Date(2024, 7, 1, 15, 30, 0, 573605000, time.UTC).UnixNano() / int64(time.Microsecond))},
+	"created_timestamp":             {sql: "'2024-07-01 15:30:00.573605'", expected: arrow.Timestamp(time.Date(2024, 7, 1, 10, 0, 0, 573605000, time.UTC).UnixNano() / int64(time.Microsecond))},
 	"is_active":                     {sql: "0", expected: int32(0)},
 	"long_varchar":                  {sql: "'updated long...'", expected: "updated long..."},
 	"name_bool":                     {sql: "0", expected: int32(0)},
@@ -869,9 +965,9 @@ var mysqlUpdateOverrides = map[string]mysqlOverride{
 	"id_int_edge":                   {sql: "2147483647", expected: int32(2147483647)},
 	"id_bigint_edge":                {sql: "9223372036854775807", expected: int64(9223372036854775807)},
 	"col_year":                      {sql: "2155", expected: int64(2155)},
-	"col_date_edge":                 {sql: `'9999-12-31'`, expected: arrow.Timestamp(time.Date(9999, 12, 31, 0, 0, 0, 0, time.UTC).UnixMicro())},
+	"col_date_edge":                 {sql: `'9999-12-31'`, expected: arrow.Date32FromTime(time.Date(9999, 12, 31, 0, 0, 0, 0, time.UTC))},
 	"col_datetime_edge":             {sql: `'9999-12-31 23:59:59.999999'`, expected: arrow.Timestamp(time.Date(9999, 12, 31, 23, 59, 59, 999999000, time.UTC).UnixMicro())},
-	"col_timestamp_edge":            {sql: `'2038-01-19 03:14:07.999999'`, expected: arrow.Timestamp(time.Date(2038, 1, 19, 3, 14, 7, 999999000, time.UTC).UnixMicro())},
+	"col_timestamp_edge":            {sql: `'2038-01-19 03:14:07.999999'`, expected: arrow.Timestamp(time.Date(2038, 1, 18, 21, 44, 7, 999999000, time.UTC).UnixMicro())},
 	"price_double_max":              {sql: "-1.7976931348623157e308", expected: float64(-1.7976931348623157e308)},
 	"price_double_tiny":             {sql: "-2.2250738585072014e-308", expected: float64(-2.2250738585072014e-308)},
 	"price_double_negzero":          {sql: "0", expected: float64(0)},
@@ -888,9 +984,9 @@ var mysqlUpdateOverrides = map[string]mysqlOverride{
 	"col_null_double":               {sql: "1.5", expected: float64(1.5)},
 	"col_null_text":                 {sql: `''`, expected: ""},
 	"col_null_varchar":              {sql: `'x'`, expected: "x"},
-	"col_null_date":                 {sql: `'2024-01-01'`, expected: arrow.Timestamp(time.Date(2024, 1, 1, 0, 0, 0, 0, time.UTC).UnixMicro())},
+	"col_null_date":                 {sql: `'2024-01-01'`, expected: arrow.Date32FromTime(time.Date(2024, 1, 1, 0, 0, 0, 0, time.UTC))},
 	"col_null_datetime":             {sql: `'2024-01-01 00:00:00'`, expected: arrow.Timestamp(time.Date(2024, 1, 1, 0, 0, 0, 0, time.UTC).UnixMicro())},
-	"col_null_timestamp":            {sql: `'2024-01-01 00:00:00'`, expected: arrow.Timestamp(time.Date(2024, 1, 1, 0, 0, 0, 0, time.UTC).UnixMicro())},
+	"col_null_timestamp":            {sql: `'2024-01-01 00:00:00'`, expected: arrow.Timestamp(time.Date(2023, 12, 31, 18, 30, 0, 0, time.UTC).UnixMicro())},
 	"col_null_enum":                 {sql: `'a'`, expected: "a"},
 	"col_null_blob":                 {sql: `X'00'`, expected: []byte{0x00}},
 	"col_val_to_null_text":          {sql: "NULL", expected: mysqlNull},
@@ -899,6 +995,11 @@ var mysqlUpdateOverrides = map[string]mysqlOverride{
 	"col_bit":                       {sql: "b'01010101'", expected: int32(85)},
 	"col_point":                     {sql: "ST_GeomFromText('POINT(3 4)')", expected: "POINT(3 4)"},
 	"col_time":                      {sql: `'23:59:59.654321'`, expected: "23:59:59.654321"},
+	"col_datetime_fsp0":             {sql: `'2024-07-01 15:30:01'`, expected: arrow.Timestamp(time.Date(2024, 7, 1, 15, 30, 1, 0, time.UTC).UnixMicro())},
+	"col_datetime_fsp3":             {sql: `'2024-07-01 15:30:00.123'`, expected: arrow.Timestamp(time.Date(2024, 7, 1, 15, 30, 0, 123000000, time.UTC).UnixMicro())},
+	"col_timestamp_fsp0":            {sql: `'2024-07-01 15:30:01'`, expected: arrow.Timestamp(time.Date(2024, 7, 1, 10, 0, 1, 0, time.UTC).UnixMicro())},
+	"col_timestamp_fsp3":            {sql: `'2024-07-01 15:30:00.123'`, expected: arrow.Timestamp(time.Date(2024, 7, 1, 10, 0, 0, 123000000, time.UTC).UnixMicro())},
+	"col_time_fsp0":                 {sql: `'23:59:59'`, expected: "23:59:59"},
 	"col_tinyblob":                  {sql: `X'FE02'`, expected: []byte{0xfe, 0x02}},
 	"col_mediumblob":                {sql: `X'0A0B0C'`, expected: []byte{0x0a, 0x0b, 0x0c}},
 	"col_longblob":                  {sql: `X'00'`, expected: []byte{0x00}},
@@ -1039,7 +1140,9 @@ func setMySQLBinaryKeyExpectedRows(spec *testutils.TableSpec) {
 	}
 }
 
-// ExpectedMySQLData is the base row: what every seed row and inserted row holds.
+// ExpectedMySQLData is the base row: what every seed row and inserted row holds. The test server runs in IST (TZ in
+// drivers/mysql/docker-compose.yml) and the seeding sessions keep its zone, so MySQL reads a TIMESTAMP literal as IST:
+// an expected TIMESTAMP, here and in every override, is that instant in UTC, 5h30 before the literal.
 var ExpectedMySQLData = map[string]interface{}{
 	"id_bigint":             int64(123456789012345),
 	"id_int":                int32(100),
@@ -1082,7 +1185,7 @@ var ExpectedMySQLData = map[string]interface{}{
 	"name_mediumtext":               "mediumtext_val",
 	"name_longtext":                 "longtext_val",
 	"created_date":                  arrow.Timestamp(time.Date(2023, 1, 1, 12, 0, 0, 573605000, time.UTC).UnixNano() / int64(time.Microsecond)),
-	"created_timestamp":             arrow.Timestamp(time.Date(2023, 1, 1, 12, 0, 0, 573605000, time.UTC).UnixNano() / int64(time.Microsecond)),
+	"created_timestamp":             arrow.Timestamp(time.Date(2023, 1, 1, 6, 30, 0, 573605000, time.UTC).UnixNano() / int64(time.Microsecond)),
 	"is_active":                     int32(1),
 	"long_varchar":                  "long_varchar_val",
 	"name_bool":                     int32(1),
@@ -1109,6 +1212,11 @@ var ExpectedMySQLData = map[string]interface{}{
 	"col_bit":                       int32(170),
 	"col_point":                     "POINT(1 2)",
 	"col_time":                      "12:34:56.123456",
+	"col_datetime_fsp0":             arrow.Timestamp(time.Date(2023, 1, 1, 12, 0, 1, 0, time.UTC).UnixMicro()),
+	"col_datetime_fsp3":             arrow.Timestamp(time.Date(2023, 1, 1, 12, 0, 0, 573000000, time.UTC).UnixMicro()),
+	"col_timestamp_fsp0":            arrow.Timestamp(time.Date(2023, 1, 1, 6, 30, 1, 0, time.UTC).UnixMicro()),
+	"col_timestamp_fsp3":            arrow.Timestamp(time.Date(2023, 1, 1, 6, 30, 0, 573000000, time.UTC).UnixMicro()),
+	"col_time_fsp0":                 "12:34:56",
 	"col_tinyblob":                  []byte{0x00, 0xff, 0x01},
 	"col_mediumblob":                []byte{0x89, 0x50, 0x4e, 0x47},
 	"col_longblob":                  []byte{0xde, 0xad, 0xbe, 0xef},
@@ -1119,7 +1227,7 @@ var ExpectedMySQLData = map[string]interface{}{
 	"col_multilinestring":           "MULTILINESTRING((0 0,1 1),(2 2,3 3))",
 	"col_multipolygon":              "MULTIPOLYGON(((0 0,1 0,1 1,0 1,0 0)))",
 	"col_geomcollection":            "GEOMETRYCOLLECTION(POINT(1 1),LINESTRING(0 0,1 1))",
-	"col_date_edge":                 arrow.Timestamp(time.Date(1000, 1, 1, 0, 0, 0, 0, time.UTC).UnixMicro()),
+	"col_date_edge":                 arrow.Date32FromTime(time.Date(1000, 1, 1, 0, 0, 0, 0, time.UTC)),
 	"col_datetime_edge":             arrow.Timestamp(time.Date(1000, 1, 1, 0, 0, 0, 0, time.UTC).UnixMicro()),
 	"col_timestamp_edge":            arrow.Timestamp(time.Date(1970, 1, 1, 0, 0, 1, 0, time.UTC).UnixMicro()),
 	"price_double_max":              float64(1.7976931348623157e308),
@@ -1232,6 +1340,11 @@ var MySQLToDestinationSchema = map[string]string{
 	"col_bit":                       "bit",
 	"col_point":                     "point",
 	"col_time":                      "time",
+	"col_datetime_fsp0":             "datetime",
+	"col_datetime_fsp3":             "datetime",
+	"col_timestamp_fsp0":            "timestamp",
+	"col_timestamp_fsp3":            "timestamp",
+	"col_time_fsp0":                 "time",
 	"col_tinyblob":                  "tinyblob",
 	"col_mediumblob":                "mediumblob",
 	"col_longblob":                  "longblob",
@@ -1343,6 +1456,11 @@ var EvolvedMySQLToDestinationSchema = map[string]string{
 	"col_bit":                       "bit",
 	"col_point":                     "point",
 	"col_time":                      "time",
+	"col_datetime_fsp0":             "datetime",
+	"col_datetime_fsp3":             "datetime",
+	"col_timestamp_fsp0":            "timestamp",
+	"col_timestamp_fsp3":            "timestamp",
+	"col_time_fsp0":                 "time",
 	"col_tinyblob":                  "tinyblob",
 	"col_mediumblob":                "mediumblob",
 	"col_longblob":                  "longblob",
@@ -1408,8 +1526,8 @@ var MySQLTypeMapping = map[string]string{
 	"binary(8)":          "fixed[8]",
 	"blob":               "binary",
 	"char":               "string",
-	"datetime":           "timestamp",
-	"date":               "timestamp",
+	"datetime":           "timestamp_ntz",
+	"date":               "date",
 	"year":               "bigint",
 	"decimal(10,2)":      "decimal(10,2)",
 	"decimal(18,4)":      "decimal(18,4)",
