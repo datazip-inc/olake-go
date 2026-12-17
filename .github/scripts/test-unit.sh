@@ -116,6 +116,12 @@ END {
 }'
 }
 
+# table.md is what Codecov's own code makes of cover.txt, so a change that counts lines differently fails here.
+if ! cover_markdown <.github/scripts/testdata/cover.txt | diff .github/scripts/testdata/table.md -; then
+    echo "cover_markdown no longer counts lines as Codecov does" >&2
+    exit 1
+fi
+
 # Left unquoted on purpose: the newline-separated patterns word-split into separate arguments.
 packages=$(go list -m -f '{{.Dir}}' | sed "s#^$(pwd)#.#"'; s#$#/...#')
 coverpkg=$(echo $packages | tr ' ' ',')
