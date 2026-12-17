@@ -136,7 +136,7 @@ func TestDateCursorRoundTrip(t *testing.T) {
 			value:    typeutils.NewDateTime(time.Date(1969, 12, 31, 23, 59, 59, 999999000, time.UTC)),
 		},
 		{
-			name:     "a wall clock in a DST gap of other zones",
+			name:     "a wall clock in New York's spring-forward gap is kept",
 			dataType: types.DateTime,
 			value:    typeutils.NewDateTime(time.Date(2024, 3, 10, 2, 30, 0, 0, time.UTC)),
 		},

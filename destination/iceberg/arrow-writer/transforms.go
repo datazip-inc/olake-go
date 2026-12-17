@@ -36,6 +36,12 @@ import (
 
 const NULL = "null"
 
+// telemetry codes of the partition specs a time transform cannot take
+const (
+	codePartitionHourOfDate           = "iceberg.partition_hour_of_date"
+	codePartitionTransformUnsupported = "iceberg.partition_transform_unsupported_type"
+)
+
 var transformPattern = regexp.MustCompile(`^([a-zA-Z]+)(?:\[(\d+)\])?$`)
 
 func parseTransform(transform string) (base string, arg int, err error) {
@@ -179,10 +185,10 @@ func identityTransform(val any, colType string) (pathStr string, typedVal any, e
 func timeTransform(val any, unit string, colType string) (pathStr string, typedVal any, err error) {
 	switch {
 	case colType == "date" && unit == "hour":
-		return "", nil, errs.Precondition(errs.ConfigInvalid, "iceberg.partition_hour_of_date",
+		return "", nil, errs.Precondition(errs.ConfigInvalid, codePartitionHourOfDate,
 			fmt.Errorf("unsupported time transform %q for colType %q: a date has no hours", unit, colType))
 	case colType != "date" && colType != "timestamp" && colType != "timestamptz":
-		return "", nil, errs.Precondition(errs.ConfigInvalid, "iceberg.partition_transform_unsupported_type",
+		return "", nil, errs.Precondition(errs.ConfigInvalid, codePartitionTransformUnsupported,
 			fmt.Errorf("unsupported time transform %q for colType %q", unit, colType))
 	}
 

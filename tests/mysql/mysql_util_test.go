@@ -150,7 +150,7 @@ var seedColumns = []seedColumn{
 	{name: "col_bit", datatype: "BIT(8)", value: "b'10101010'"},
 	{name: "col_point", datatype: "POINT", value: "ST_GeomFromText('POINT(1 2)')"},
 	{name: "col_time", datatype: "TIME(6)", value: `'12:34:56.123456'`},
-	// fractional second precisions besides 6: none, and 3 (the binlog holds 0, 2 or 3 fraction bytes)
+	// fractional second precisions besides 6: 0 and 3 (the binlog holds 0, 2 and 3 fraction bytes for precision 0, 3 and 6)
 	{name: "col_datetime_fsp0", datatype: "DATETIME", value: `'2023-01-01 12:00:01'`},
 	{name: "col_datetime_fsp3", datatype: "DATETIME(3)", value: `'2023-01-01 12:00:00.573'`},
 	{name: "col_timestamp_fsp0", datatype: "TIMESTAMP NULL", value: `'2023-01-01 12:00:01'`},
