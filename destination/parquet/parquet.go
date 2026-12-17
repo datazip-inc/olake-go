@@ -820,7 +820,6 @@ func init() {
 			}, nil, nil
 		}
 
-		// TODO: parquetConfig stays set when unmarshal or Validate fails, so the next call returns a writer on that config without an error.
 		parquetConfig = &Config{}
 		err := utils.Unmarshal(config, parquetConfig)
 		if err != nil {

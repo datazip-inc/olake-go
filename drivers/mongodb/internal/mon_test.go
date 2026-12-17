@@ -5,7 +5,9 @@ import (
 	"encoding/json"
 	"maps"
 	"math"
+	"net"
 	"slices"
+	"strconv"
 	"testing"
 	"time"
 
@@ -15,8 +17,10 @@ import (
 	"go.mongodb.org/mongo-driver/mongo"
 
 	"github.com/datazip-inc/olake/constants"
+	"github.com/datazip-inc/olake/drivers/mongodb/internal/mongodbtest"
 	"github.com/datazip-inc/olake/types"
 	"github.com/datazip-inc/olake/utils"
+	"github.com/datazip-inc/olake/utils/testutils/sshtest"
 	"github.com/datazip-inc/olake/utils/testutils/testhandler"
 )
 
@@ -52,7 +56,7 @@ func TestMongoGetStreamNames(t *testing.T) {
 	}
 	for _, tc := range testCases {
 		t.Run(tc.name, func(t *testing.T) {
-			config := testConfig(testhandler.New(t))
+			config := testConfig(testhandler.New(t), mongodbtest.Source)
 			m := &Mongo{config: config}
 			require.NoError(t, m.Setup(t.Context()))
 			t.Cleanup(func() { _ = m.Close(context.Background()) })
@@ -277,11 +281,29 @@ func TestMongoSetup(t *testing.T) {
 			wantChecks: []string{"change_streams", "oplog_retention"},
 		},
 		{
+			name: "a cdc config whose user may not open a change stream fails",
+			editConfig: func(config *Config) {
+				require.NoError(t, mongodbtest.AddUser(t.Context(), config.Database))
+				config.AuthDB, config.Username = config.Database, config.Database
+				config.UpdateMethod = map[string]any{"type": constants.UpdateMethodCDC}
+			},
+			wantErr: "change_streams",
+		},
+		{
 			name: "a config without hosts fails",
 			editConfig: func(config *Config) {
 				config.Hosts = nil
 			},
 			wantErr: "failed to validate config",
+		},
+		{
+			name: "an SSH bastion tunnels the connection",
+			editConfig: func(config *Config) {
+				config.SSHConfig = sshtest.Bastion(t)
+				config.Hosts = []string{net.JoinHostPort(sshtest.PrivateHost, strconv.Itoa(mongodbtest.Source.Service().Port))}
+			},
+			wantCDC:    true,
+			wantChecks: []string{"change_streams", "oplog_retention"},
 		},
 		{
 			// Nothing listens on port 1.
@@ -316,7 +338,7 @@ func TestMongoSetup(t *testing.T) {
 	}
 	for _, tc := range testCases {
 		t.Run(tc.name, func(t *testing.T) {
-			m := &Mongo{config: testConfig(testhandler.New(t))}
+			m := &Mongo{config: testConfig(testhandler.New(t), mongodbtest.Source)}
 			if tc.editConfig != nil {
 				tc.editConfig(m.config)
 			}

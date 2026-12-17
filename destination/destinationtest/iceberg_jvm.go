@@ -2,6 +2,10 @@ package destinationtest
 
 import (
 	"context"
+	"testing"
+
+	"google.golang.org/grpc"
+	"google.golang.org/grpc/credentials/insecure"
 
 	"github.com/datazip-inc/olake/utils/testutils/testhandler"
 )
@@ -26,4 +30,20 @@ var IcebergJVM testhandler.DestinationKind = jdbcKind("iceberg-jvm", icebergJVMS
 // IcebergJVMAddr is the host address of the shared writer's gRPC services.
 func IcebergJVMAddr() string {
 	return icebergJVMService.Addr()
+}
+
+// IcebergJVMConn connects a test to the shared writer's gRPC services, with the client options the product's server
+// start uses. Get the JVM ready first with testhandler's Destination(IcebergJVM), which also gives the test a namespace.
+func IcebergJVMConn(t testing.TB) *grpc.ClientConn {
+	t.Helper()
+	conn, err := grpc.NewClient(IcebergJVMAddr(),
+		grpc.WithTransportCredentials(insecure.NewCredentials()),
+		grpc.WithDefaultCallOptions(grpc.WaitForReady(true)),
+		// WaitForReady alone waits forever for a JVM that died, so every call gets a minute.
+		grpc.WithDefaultServiceConfig(`{"methodConfig": [{"name": [{}], "timeout": "60s"}]}`))
+	if err != nil {
+		t.Fatalf("destinationtest: %s", err)
+	}
+	t.Cleanup(func() { _ = conn.Close() })
+	return conn
 }

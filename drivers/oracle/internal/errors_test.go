@@ -8,31 +8,34 @@ import (
 	"github.com/datazip-inc/olake/utils/errs"
 	"github.com/sijms/go-ora/v2/network"
 	"github.com/stretchr/testify/assert"
+	"github.com/stretchr/testify/require"
 )
 
 func TestClassify(t *testing.T) {
 	testCases := []struct {
 		name string
-		err  error
-		want errs.Failure
+		// statement fails on the server with the error classified; without one, err is.
+		statement string
+		err       error
+		want      errs.Failure
 	}{
 		{
-			name: "a mapped Oracle error number names its category",
-			err:  fmt.Errorf("failed to ping database: %w", &network.OracleError{ErrCode: 1017}),
+			name:      "a mapped Oracle error number names its category",
+			statement: "SELECT * FROM MISSING",
 			want: errs.Failure{
-				Category:     errs.AuthFailed,
+				Category:     errs.ObjectNotFound,
 				ClassifiedBy: errs.ClassifiedByVendor,
-				Code:         "1017",
+				Code:         "942",
 				Component:    "oracle",
 			},
 		},
 		{
-			name: "an unmapped Oracle error number keeps its code, unclassified",
-			err:  fmt.Errorf("failed to scan record: %w", &network.OracleError{ErrCode: 99999}),
+			name:      "an unmapped Oracle error number keeps its code, unclassified",
+			statement: "BEGIN RAISE_APPLICATION_ERROR(-20001, 'olake test failure'); END;",
 			want: errs.Failure{
 				Category:     errs.Unclassified,
 				ClassifiedBy: errs.ClassifiedByDefault,
-				Code:         "99999",
+				Code:         "20001",
 				Component:    "oracle",
 			},
 		},
@@ -58,7 +61,15 @@ func TestClassify(t *testing.T) {
 
 	for _, tc := range testCases {
 		t.Run(tc.name, func(t *testing.T) {
-			assert.Equal(t, tc.want, errs.From(errs.Classify(tc.err)))
+			err := tc.err
+			if tc.statement != "" {
+				driver, _ := testOracleTable(t, nil, "ORDERS")
+				_, cause := driver.client.ExecContext(t.Context(), tc.statement)
+				require.Error(t, cause)
+				err = fmt.Errorf("failed to retrieve chunks: %w", cause)
+			}
+
+			assert.Equal(t, tc.want, errs.From(errs.Classify(err)))
 		})
 	}
 }

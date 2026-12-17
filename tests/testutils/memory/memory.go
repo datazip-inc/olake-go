@@ -44,6 +44,8 @@ var testSizesMB = map[string]int{
 // TestHandler is one memory case: syncs of the table the driver has seeded, each in a container capped
 // at a hardcoded limit.
 type TestHandler struct {
+	// TestConfig holds the tables in Tables: each one's CursorField is the cursor an
+	// incremental case syncs on (the other sync modes leave it unset).
 	*testutils.TestConfig
 	SyncMode               string
 	UseArrowWriter         bool
@@ -73,15 +75,17 @@ func (th *TestHandler) TestMemory(t *testing.T) {
 		t.Fatal(testutils.RenderOlakeFailure(code, err, out))
 	}
 	require.NoError(t, th.IsolateDestinationDB(), "failed to isolate the destination database in the catalog")
-	testutils.DropIcebergTable(t, th.GetTableName(), th.DestinationDB)
+	testutils.DropIcebergTables(t, th.TableNames(), th.DestinationDB)
 	if !testutils.KeepTestData() {
-		defer testutils.DropIcebergTable(t, th.GetTableName(), th.DestinationDB)
+		defer testutils.DropIcebergTables(t, th.TableNames(), th.DestinationDB)
 	}
 	err = th.Catalog().Edit(func(doc map[string]any) error {
-		entry := testutils.SelectedStreamEntry(doc, th.Namespace, th.GetTableName())
-		entry["sync_mode"] = th.SyncMode
-		if th.SyncMode == "incremental" {
-			entry["cursor_field"] = th.CursorField
+		for key, spec := range th.Tables {
+			entry := testutils.SelectedStreamEntry(doc, th.Namespace, th.TableName(key))
+			entry["sync_mode"] = th.SyncMode
+			if th.SyncMode == "incremental" {
+				entry["cursor_field"] = spec.CursorField
+			}
 		}
 		return nil
 	})

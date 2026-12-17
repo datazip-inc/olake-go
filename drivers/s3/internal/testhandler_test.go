@@ -29,6 +29,12 @@ func sourceFolder(t *testing.T, format FileFormat, objects map[string][]byte) (*
 		PathPrefix: writer["s3_path"].(string) + "/" + dest.Database,
 		FileFormat: format,
 	}
+	return config, upload(t, config, objects)
+}
+
+// upload puts objects into the folder config reads, and returns each one's last-modified time.
+func upload(t *testing.T, config *Config, objects map[string][]byte) map[string]string {
+	t.Helper()
 	client, err := s3client.NewS3Client(t.Context(), s3client.Config{
 		Region:          config.Region,
 		AccessKeyID:     config.AccessKeyID,
@@ -49,5 +55,5 @@ func sourceFolder(t *testing.T, format FileFormat, objects map[string][]byte) (*
 		require.NoError(t, err)
 		lastModified[objectKey] = head.LastModified.UTC().Format("2006-01-02T15:04:05Z")
 	}
-	return config, lastModified
+	return lastModified
 }

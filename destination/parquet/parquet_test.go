@@ -13,15 +13,11 @@ import (
 	"testing"
 	"time"
 
-	awsv2 "github.com/aws/aws-sdk-go-v2/aws"
-	s3v2 "github.com/aws/aws-sdk-go-v2/service/s3"
 	"github.com/datazip-inc/olake/constants"
 	"github.com/datazip-inc/olake/destination"
 	"github.com/datazip-inc/olake/destination/destinationtest"
-	"github.com/datazip-inc/olake/pkg/objstorage/s3client"
+	"github.com/datazip-inc/olake/destination/parquet/azure"
 	"github.com/datazip-inc/olake/types"
-	"github.com/datazip-inc/olake/utils"
-	"github.com/datazip-inc/olake/utils/testutils/testhandler"
 	"github.com/datazip-inc/olake/utils/typeutils"
 	pqgo "github.com/parquet-go/parquet-go"
 	"github.com/stretchr/testify/require"
@@ -484,7 +480,9 @@ func TestWrite(t *testing.T) {
 		t.Run(tc.name, func(t *testing.T) {
 			dir := t.TempDir()
 			if tc.node == nil {
-				writePartitions(t, dir, tc.partitionRegex, tc.extra, tc.blockedPath, tc.bucket, tc.wantPartitions, tc.wantErr)
+				for _, normalized := range []bool{true, false} {
+					writePartitions(t, t.TempDir(), normalized, tc.partitionRegex, tc.extra, tc.blockedPath, tc.bucket, tc.wantPartitions, tc.wantErr)
+				}
 				return
 			}
 			var maxBytes int64
@@ -571,22 +569,22 @@ func TestWrite(t *testing.T) {
 	}
 }
 
-// writePartitions writes one record per extra entry through a writer laid out by partitionRegex, and checks the
-// folders below the table holding the files, or the failure.
-func writePartitions(t *testing.T, dir, partitionRegex string, extra []map[string]any, blockedPath, bucket bool, wantPartitions []string, wantErr string) {
+// writePartitions writes one insert per extra entry through a writer laid out by partitionRegex, and checks the
+// folders below the table holding the files and the op type in them, or the failure.
+func writePartitions(t *testing.T, dir string, normalized bool, partitionRegex string, extra []map[string]any, blockedPath, bucket bool, wantPartitions []string, wantErr string) {
 	t.Helper()
-	config, database := &Config{Path: dir}, "public"
+	config := &Config{}
 	if bucket {
-		config, database = minioConfig(t)
-		config.Path = dir
+		config = s3Config(destinationtest.NewS3Bucket(t))
 	}
+	config.Path = dir
 	if blockedPath {
 		blocker := filepath.Join(dir, "blocker")
 		require.NoError(t, os.WriteFile(blocker, nil, 0o600))
 		config.Path = filepath.Join(blocker, "out")
 	}
-	stream := newStream(true, partitionRegex, map[string]types.DataType{"id": types.Int64, "name": types.String, "created_at": types.Timestamp})
-	stream.StreamMetadata.DestinationDatabase = database
+	stream := newStream(normalized, partitionRegex, map[string]types.DataType{"id": types.Int64, "name": types.String, "created_at": types.Timestamp})
+	stream.StreamMetadata.DestinationDatabase = "public"
 	p := &Parquet{config: config}
 	_, _, err := p.Setup(t.Context(), stream, nil, &destination.Options{ThreadID: "test"})
 	require.NoError(t, err)
@@ -608,12 +606,17 @@ func writePartitions(t *testing.T, dir, partitionRegex string, extra []map[strin
 	}
 	require.NoError(t, err)
 	require.NoError(t, p.Close(t.Context(), nil))
-	table := filepath.Join(dir, database, "users")
+	table := filepath.Join(dir, "public", "users")
 	var partitions []string
 	for _, file := range parquetFiles(t, table) {
 		partition, err := filepath.Rel(table, filepath.Dir(file))
 		require.NoError(t, err)
 		partitions = append(partitions, filepath.ToSlash(partition))
+		rows, err := pqgo.ReadFile[any](file)
+		require.NoError(t, err)
+		for _, row := range rows {
+			require.Equal(t, "c", row.(map[string]any)[constants.OpType], "an insert reads as c")
+		}
 	}
 	require.ElementsMatch(t, wantPartitions, partitions)
 }
@@ -799,77 +802,36 @@ func TestParquetGetPartitionedFilePath(t *testing.T) {
 	}
 }
 
-// minioConfig is a writer config for the MinIO bucket and the database that isolates the test in it.
-func minioConfig(t *testing.T) (*Config, string) {
-	t.Helper()
-	dest := testhandler.New(t).Destination(destinationtest.ParquetMinIO)
-	config := &Config{}
-	require.NoError(t, utils.Unmarshal(dest.Config.WriterConfig, config))
-	return config, dest.Database
+// s3Config is a writer config for a MinIO bucket.
+func s3Config(bucket *destinationtest.Bucket) *Config {
+	return &Config{Bucket: bucket.Name, Region: "us-east-1", AccessKey: bucket.User, SecretKey: bucket.Key, S3Endpoint: bucket.Endpoint}
 }
 
-// bucketTables names the tables that hold objects in a database's folder of the bucket.
-func bucketTables(t *testing.T, config *Config, database string) []string {
-	t.Helper()
-	client, err := s3client.NewS3Client(t.Context(), s3client.Config{
-		Region:          config.Region,
-		AccessKeyID:     config.AccessKey,
-		SecretAccessKey: config.SecretKey,
-		Endpoint:        config.S3Endpoint,
-	})
-	require.NoError(t, err)
-	folder := config.Prefix + "/" + database + "/"
+// azureConfig is a writer config for an Azurite container.
+func azureConfig(container *destinationtest.Bucket) *Config {
+	return &Config{
+		StorageType:             storageTypeAzure,
+		AzureAuthType:           azure.AuthSharedKey,
+		AzureStorageAccountName: container.User,
+		AzureStorageAccountKey:  container.Key,
+		AzureContainerName:      container.Name,
+		AzureEndpoint:           container.Endpoint,
+	}
+}
+
+// tablesOf names the tables that files belong to, by their paths below the folder or bucket that holds the databases.
+func tablesOf(paths []string) []string {
 	tables := map[string]bool{}
-	pages := s3v2.NewListObjectsV2Paginator(client, &s3v2.ListObjectsV2Input{Bucket: awsv2.String(config.Bucket), Prefix: awsv2.String(folder)})
-	for pages.HasMorePages() {
-		page, err := pages.NextPage(t.Context())
-		require.NoError(t, err)
-		for _, object := range page.Contents {
-			table, _, _ := strings.Cut(strings.TrimPrefix(awsv2.ToString(object.Key), folder), "/")
-			tables[table] = true
-		}
+	for _, path := range paths {
+		tables[strings.Split(filepath.ToSlash(path), "/")[1]] = true
 	}
 	return slices.Sorted(maps.Keys(tables))
 }
 
-// putBucketObjects puts objects, keyed below folder, in the MinIO bucket of config.
-func putBucketObjects(t *testing.T, config *Config, folder string, objects map[string]string) {
-	t.Helper()
-	client, err := s3client.NewS3Client(t.Context(), s3client.Config{
-		Region:          config.Region,
-		AccessKeyID:     config.AccessKey,
-		SecretAccessKey: config.SecretKey,
-		Endpoint:        config.S3Endpoint,
-	})
-	require.NoError(t, err)
-	for key, body := range objects {
-		_, err := client.PutObject(t.Context(), &s3v2.PutObjectInput{
-			Bucket: awsv2.String(config.Bucket),
-			Key:    awsv2.String(config.Prefix + "/" + folder + "/" + key),
-			Body:   strings.NewReader(body),
-		})
-		require.NoError(t, err)
-	}
-}
-
-// localTables names the tables that hold Parquet files in a database's folder.
-func localTables(t *testing.T, dir, database string) []string {
-	t.Helper()
-	folder := filepath.Join(dir, database)
-	tables := map[string]bool{}
-	for _, file := range parquetFiles(t, folder) {
-		relative, err := filepath.Rel(folder, file)
-		require.NoError(t, err)
-		table, _, _ := strings.Cut(filepath.ToSlash(relative), "/")
-		tables[table] = true
-	}
-	return slices.Sorted(maps.Keys(tables))
-}
-
-// tableStream is a normalized stream that writes to table in database.
-func tableStream(database, table string) *types.ConfiguredStream {
+// tableStream is a normalized stream that writes to table in the public database.
+func tableStream(table string) *types.ConfiguredStream {
 	stream := newStream(true, "", map[string]types.DataType{"id": types.Int64, "name": types.String})
-	stream.StreamMetadata.DestinationDatabase = database
+	stream.StreamMetadata.DestinationDatabase = "public"
 	stream.StreamMetadata.DestinationTable = table
 	return stream
 }
@@ -1024,16 +986,19 @@ func TestParquetSetup(t *testing.T) {
 	}
 	for _, tc := range testCases {
 		t.Run(tc.name, func(t *testing.T) {
-			config, database := &Config{Path: t.TempDir()}, "public"
+			config := &Config{Path: t.TempDir()}
 			if tc.bucket {
-				config, database = minioConfig(t)
+				bucket := destinationtest.NewS3Bucket(t)
+				config = s3Config(bucket)
+				for key, body := range tc.planted {
+					bucket.Put("public/users/"+key, []byte(body))
+				}
 			}
-			stream := tableStream(database, "users")
+			stream := tableStream("users")
 			stream.StreamMetadata.Normalization = &tc.normalization
 			for _, writer := range tc.before {
 				writer.commit(t, config, stream)
 			}
-			putBucketObjects(t, config, database+"/users", tc.planted)
 			if tc.configure != nil {
 				tc.configure(config)
 			}
@@ -1108,22 +1073,25 @@ func TestParquetDropStreams(t *testing.T) {
 	}
 	for _, tc := range testCases {
 		t.Run(tc.name, func(t *testing.T) {
-			config, database := &Config{Path: t.TempDir()}, "public"
+			dir := t.TempDir()
+			config := &Config{Path: dir}
+			var bucket *destinationtest.Bucket
 			if tc.bucket {
-				config, database = minioConfig(t)
+				bucket = destinationtest.NewS3Bucket(t)
+				config = s3Config(bucket)
 			}
 			for _, table := range tc.written {
-				committedWriter{options: &destination.Options{ThreadID: table, Backfill: true}}.commit(t, config, tableStream(database, table))
+				committedWriter{options: &destination.Options{ThreadID: table, Backfill: true}}.commit(t, config, tableStream(table))
 			}
 			streams := make([]types.StreamInterface, 0, len(tc.dropped))
 			for _, table := range tc.dropped {
-				streams = append(streams, tableStream(database, table))
+				streams = append(streams, tableStream(table))
 			}
 			if tc.configure != nil {
 				tc.configure(config)
 			}
 			if tc.readOnly {
-				folder := filepath.Join(config.Path, database)
+				folder := filepath.Join(dir, "public")
 				require.NoError(t, os.Chmod(folder, 0o500))
 				// TempDir's cleanup cannot remove what a folder it may not write to holds.
 				t.Cleanup(func() { require.NoError(t, os.Chmod(folder, 0o700)) })
@@ -1136,10 +1104,16 @@ func TestParquetDropStreams(t *testing.T) {
 			}
 			require.NoError(t, err)
 			if tc.bucket {
-				require.Equal(t, tc.want, bucketTables(t, config, database))
+				require.Equal(t, tc.want, tablesOf(bucket.Keys("")))
 				return
 			}
-			require.Equal(t, tc.want, localTables(t, config.Path, database))
+			var files []string
+			for _, file := range parquetFiles(t, dir) {
+				relative, err := filepath.Rel(dir, file)
+				require.NoError(t, err)
+				files = append(files, relative)
+			}
+			require.Equal(t, tc.want, tablesOf(files))
 		})
 	}
 }
@@ -1186,16 +1160,19 @@ func TestParquetCheck(t *testing.T) {
 		{
 			name: "writes a test object to the bucket",
 			config: func(t *testing.T, _ string) *Config {
-				config, database := minioConfig(t)
-				// The test object lands in the test's own folder, which the handler removes.
-				config.Prefix += "/" + database
-				return config
+				return s3Config(destinationtest.NewS3Bucket(t))
+			},
+		},
+		{
+			name: "writes a test object to the Azure container",
+			config: func(t *testing.T, _ string) *Config {
+				return azureConfig(destinationtest.NewAzureContainer(t))
 			},
 		},
 		{
 			name: "a bucket the keys cannot write to fails",
 			config: func(t *testing.T, _ string) *Config {
-				config, _ := minioConfig(t)
+				config := s3Config(destinationtest.NewS3Bucket(t))
 				config.SecretKey = "wrong"
 				return config
 			},
@@ -1312,6 +1289,8 @@ func TestParquetClose(t *testing.T) {
 		// readOnly bars removing the table's files before the close.
 		readOnly bool
 		canceled bool
+		// wantFiles is how many files a local close leaves in the table.
+		wantFiles int
 		// wantState is the state the next writer on the table reads back.
 		wantState *types.MetadataState
 		wantErr   string
@@ -1364,19 +1343,32 @@ func TestParquetClose(t *testing.T) {
 			wantErr:           "failed to unmarshal parquet 2pc metadata",
 		},
 		{
-			name:     "a canceled local close goes on when it cannot discard a file",
+			name:      "a local close keeps the files it wrote",
+			records:   1,
+			wantFiles: 1,
+		},
+		{
+			name:     "a canceled local close discards the files it wrote",
 			records:  1,
-			readOnly: true,
 			canceled: true,
+		},
+		{
+			name:      "a canceled local close goes on when it cannot discard a file",
+			records:   1,
+			readOnly:  true,
+			canceled:  true,
+			wantFiles: 1,
 		},
 	}
 	for _, tc := range testCases {
 		t.Run(tc.name, func(t *testing.T) {
-			config, database := &Config{Path: t.TempDir()}, "public"
+			config := &Config{Path: t.TempDir()}
+			var bucket *destinationtest.Bucket
 			if tc.bucket {
-				config, database = minioConfig(t)
+				bucket = destinationtest.NewS3Bucket(t)
+				config = s3Config(bucket)
 			}
-			stream := tableStream(database, "users")
+			stream := tableStream("users")
 			p := &Parquet{config: config}
 			_, _, err := p.Setup(t.Context(), stream, nil, &destination.Options{ThreadID: "writer", Backfill: tc.backfill})
 			require.NoError(t, err)
@@ -1384,10 +1376,10 @@ func TestParquetClose(t *testing.T) {
 				writeBatch(t, p, recs(tc.records, nil))
 			}
 			if tc.corruptCheckpoint {
-				putBucketObjects(t, config, database+"/users", map[string]string{"metadata.json": "{"})
+				bucket.Put("public/users/metadata.json", []byte("{"))
 			}
 			if tc.readOnly {
-				table := filepath.Join(config.Path, database, "users")
+				table := filepath.Join(config.Path, "public", "users")
 				require.NoError(t, os.Chmod(table, 0o500))
 				// TempDir's cleanup cannot remove what a folder it may not write to holds.
 				t.Cleanup(func() { require.NoError(t, os.Chmod(table, 0o700)) })
@@ -1405,6 +1397,7 @@ func TestParquetClose(t *testing.T) {
 			}
 			require.NoError(t, err)
 			if !tc.bucket {
+				require.Len(t, parquetFiles(t, config.Path), tc.wantFiles)
 				return
 			}
 			_, state, err := (&Parquet{config: config}).Setup(t.Context(), stream, nil, &destination.Options{ThreadID: "reader"})

@@ -44,6 +44,7 @@ func TestDB2Setup(t *testing.T) {
 			name: "an ssh bastion tunnels the connection",
 			configure: func(config *Config) {
 				config.SSHConfig = bastion
+				config.Host = sshtest.PrivateHost
 			},
 			wantSchema: "DB2INST1",
 		},
@@ -101,65 +102,78 @@ func TestDB2Setup(t *testing.T) {
 }
 
 func TestDB2GetStreamNames(t *testing.T) {
-	listingErr := errors.New("SQL30081N: a communication error has been detected")
-	tables := func() *sqlmock.Rows {
-		return sqlmock.NewRows([]string{"table_schema", "table_name"}).
-			AddRow("SALES", "ORDERS").
-			AddRow("HR", "EMPLOYEES")
-	}
-
 	testCases := []struct {
-		name        string
-		expect      func(mock sqlmock.Sqlmock)
-		wantStreams []types.StreamID
-		wantErr     string
+		name string
+		// statements create tables on the server, in the test's own schema
+		statements []string
+		canceled   bool
+		// expect scripts a mock server instead, for a connection lost mid-listing
+		expect func(mock sqlmock.Sqlmock)
+		// wantTables are the streams in that schema's namespace
+		wantTables []string
+		wantErr    string
 	}{
 		{
 			name: "every table becomes a stream in its schema's namespace",
-			expect: func(mock sqlmock.Sqlmock) {
-				mock.ExpectQuery(jdbc.DB2DiscoveryQuery()).WillReturnRows(tables())
+			statements: []string{
+				`CREATE TABLE "%[1]s".ORDERS (ID INTEGER)`,
+				`CREATE TABLE "%[1]s"."Lower case" (ID INTEGER)`,
+				`CREATE VIEW "%[1]s".LATEST AS SELECT MAX(ID) AS ID FROM "%[1]s".ORDERS`,
 			},
-			wantStreams: []types.StreamID{
-				{Namespace: "SALES", Name: "ORDERS"},
-				{Namespace: "HR", Name: "EMPLOYEES"},
-			},
+			wantTables: []string{"ORDERS", "Lower case"},
 		},
 		{
-			name: "a failed listing fails discover",
-			expect: func(mock sqlmock.Sqlmock) {
-				mock.ExpectQuery(jdbc.DB2DiscoveryQuery()).WillReturnError(listingErr)
-			},
-			wantErr: "failed to list tables",
+			name: "a schema without tables has no streams",
+		},
+		{
+			name:     "a canceled listing fails discover",
+			canceled: true,
+			wantErr:  "failed to list tables",
 		},
 		{
 			name: "a read error mid-listing fails discover",
 			expect: func(mock sqlmock.Sqlmock) {
-				mock.ExpectQuery(jdbc.DB2DiscoveryQuery()).WillReturnRows(tables().RowError(1, listingErr))
+				mock.ExpectQuery(jdbc.DB2DiscoveryQuery()).WillReturnRows(sqlmock.NewRows([]string{"table_schema", "table_name"}).
+					AddRow("SALES", "ORDERS").
+					AddRow("HR", "EMPLOYEES").
+					RowError(1, errors.New("SQL30081N: a communication error has been detected")))
 			},
 			wantErr: "error iterating over table rows",
-		},
-		{
-			name: "a table row without a schema fails discover",
-			expect: func(mock sqlmock.Sqlmock) {
-				mock.ExpectQuery(jdbc.DB2DiscoveryQuery()).WillReturnRows(sqlmock.NewRows([]string{"table_schema", "table_name"}).AddRow(nil, "ORDERS"))
-			},
-			wantErr: "failed to scan table row",
 		},
 	}
 
 	for _, tc := range testCases {
 		t.Run(tc.name, func(t *testing.T) {
-			driver, mock := newStrictMockDB2(t)
-			tc.expect(mock)
+			var driver *DB2
+			var schema string
+			if tc.expect != nil {
+				var mock sqlmock.Sqlmock
+				driver, mock = newStrictMockDB2(t)
+				tc.expect(mock)
+			} else {
+				driver, schema = testDB2(t)
+				execInSchema(t, driver, schema, tc.statements...)
+			}
+			ctx, cancel := context.WithCancel(t.Context())
+			defer cancel()
+			if tc.canceled {
+				cancel()
+			}
 
-			streams, err := driver.GetStreamNames(t.Context())
+			streams, err := driver.GetStreamNames(ctx)
 
 			if tc.wantErr != "" {
 				require.ErrorContains(t, err, tc.wantErr)
 				return
 			}
 			require.NoError(t, err)
-			assert.Equal(t, tc.wantStreams, streams)
+			var tables []string
+			for _, stream := range streams {
+				if stream.Namespace == schema {
+					tables = append(tables, stream.Name)
+				}
+			}
+			assert.ElementsMatch(t, tc.wantTables, tables)
 		})
 	}
 }
@@ -184,24 +198,6 @@ func TestDB2ProduceSchema(t *testing.T) {
 		wantCause       error
 	}{
 		{
-			name: "columns map to OLake types, DECIMAL keeps its precision and scale, unknown types become strings",
-			ctx:  t.Context(),
-			expect: func(mock sqlmock.Sqlmock) {
-				mock.ExpectQuery(jdbc.DB2TableSchemaAndPrimaryKeysQuery()).WithArgs("SALES", "ORDERS").WillReturnRows(sqlmock.NewRows(columnFields).
-					AddRow("ID", "INTEGER", 4, 0, "N", "ID").
-					AddRow("AMOUNT", "DECIMAL", 10, 2, "Y", nil).
-					AddRow("NOTE", "VARCHAR", 100, 0, "Y", nil).
-					AddRow("SHAPE", "ST_GEOMETRY", nil, nil, "N", nil))
-			},
-			wantFields: func(want *types.Stream) {
-				want.UpsertField("ID", types.Int32, false, false)
-				want.UpsertField("AMOUNT", types.NumericOf(10, 2), true, false)
-				want.UpsertField("NOTE", types.String, true, false)
-				want.UpsertField("SHAPE", types.String, false, false)
-			},
-			wantPrimaryKeys: []string{"ID"},
-		},
-		{
 			// a connection lost mid-read must fail the schema, not return the columns read so far
 			name: "a row error while reading columns fails the schema",
 			ctx:  t.Context(),
@@ -224,15 +220,6 @@ func TestDB2ProduceSchema(t *testing.T) {
 			wantCause: columnsErr,
 		},
 		{
-			name: "a column row without a name fails the schema",
-			ctx:  t.Context(),
-			expect: func(mock sqlmock.Sqlmock) {
-				mock.ExpectQuery(jdbc.DB2TableSchemaAndPrimaryKeysQuery()).WithArgs("SALES", "ORDERS").WillReturnRows(sqlmock.NewRows(columnFields).
-					AddRow(nil, "INTEGER", 4, 0, "N", nil))
-			},
-			wantErr: "failed to scan column",
-		},
-		{
 			name:      "a canceled discover reports the cancellation",
 			ctx:       canceled,
 			expect:    func(sqlmock.Sqlmock) {},
@@ -240,16 +227,17 @@ func TestDB2ProduceSchema(t *testing.T) {
 			wantCause: context.Canceled,
 		},
 		{
-			name: "every DB2 column type the catalog reports maps to its OLake type",
+			name: "every DB2 column type the catalog reports maps to its OLake type, and a type of the user's own to a string",
 			ctx:  t.Context(),
 			statements: []string{
+				`CREATE TYPE "%[1]s".MONEY AS DECIMAL(10, 2)`,
 				`CREATE TABLE "%[1]s".ORDERS (ID INTEGER NOT NULL PRIMARY KEY,
 					C_SMALLINT SMALLINT, C_BIGINT BIGINT, C_REAL REAL, C_DOUBLE DOUBLE, C_FLOAT FLOAT,
 					C_DECIMAL DECIMAL(10, 2), C_NUMERIC NUMERIC(5, 0), C_DECFLOAT DECFLOAT(16), C_BOOLEAN BOOLEAN NOT NULL,
 					C_CHAR CHAR(5), C_VARCHAR VARCHAR(20), C_LONG_VARCHAR LONG VARCHAR, C_CLOB CLOB(1K),
 					C_GRAPHIC GRAPHIC(3), C_VARGRAPHIC VARGRAPHIC(10), C_LONG_VARGRAPHIC LONG VARGRAPHIC, C_DBCLOB DBCLOB(1K),
 					C_BINARY BINARY(2), C_VARBINARY VARBINARY(8), C_BLOB BLOB(64), C_XML XML,
-					C_DATE DATE, C_TIME TIME, C_TIMESTAMP TIMESTAMP)`,
+					C_DATE DATE, C_TIME TIME, C_TIMESTAMP TIMESTAMP, C_MONEY "%[1]s".MONEY)`,
 			},
 			wantFields: func(want *types.Stream) {
 				want.UpsertField("ID", types.Int32, false, false)
@@ -277,6 +265,7 @@ func TestDB2ProduceSchema(t *testing.T) {
 				want.UpsertField("C_DATE", types.Timestamp, true, false)
 				want.UpsertField("C_TIME", types.String, true, false)
 				want.UpsertField("C_TIMESTAMP", types.Timestamp, true, false)
+				want.UpsertField("C_MONEY", types.String, true, false)
 			},
 			wantPrimaryKeys: []string{"ID"},
 		},

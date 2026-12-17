@@ -2,116 +2,79 @@ package arrowwriter
 
 import (
 	"bytes"
+	"cmp"
 	"context"
-	"errors"
-	"fmt"
 	"maps"
+	"math/big"
 	"slices"
-	"strconv"
-	"strings"
 	"testing"
 	"time"
 
-	"github.com/apache/arrow-go/v18/arrow/memory"
 	"github.com/apache/arrow-go/v18/parquet/file"
-	"github.com/apache/arrow-go/v18/parquet/pqarrow"
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 
 	"github.com/datazip-inc/olake/constants"
 	"github.com/datazip-inc/olake/destination"
+	"github.com/datazip-inc/olake/destination/destinationtest"
 	"github.com/datazip-inc/olake/destination/iceberg/internal"
 	"github.com/datazip-inc/olake/destination/iceberg/proto"
 	"github.com/datazip-inc/olake/types"
 )
 
-// committedFile is a file an earlier sync committed, holding row 0.
-const committedFile = "s3://b/t/data/committed.parquet"
+// row and change make the rows and records of a users table.
+var row, change = destinationtest.IcebergRow, destinationtest.IcebergChange
 
-// committedIndex is the index as the last sync committed it.
-type committedIndex struct{ types.StreamIndex }
+// deleteModes are the modes the JVM takes for each update type.
+var deleteModes = map[types.UpdateType]proto.IcebergPayload_DeleteMode{
+	types.UpdateTypeEquality:       proto.IcebergPayload_DELETE_MODE_EQUALITY,
+	types.UpdateTypePosition:       proto.IcebergPayload_DELETE_MODE_POSITION,
+	types.UpdateTypeDeletionVector: proto.IcebergPayload_DELETE_MODE_DELETION_VECTOR,
+}
 
-func (committedIndex) Lookup(id string) (types.RowLocation, bool, error) {
-	if id == "0" {
-		return types.RowLocation{FilePath: committedFile}, true, nil
+// usersStream is a users stream of updateType.
+func usersStream(updateType types.UpdateType, dedupKeys []string) *types.ConfiguredStream {
+	streamUpdateType := string(updateType)
+	return &types.ConfiguredStream{
+		Stream:         types.NewStream("users", "public", nil),
+		StreamMetadata: types.StreamMetadata{UpdateType: &streamUpdateType, DedupKeys: dedupKeys},
 	}
-	return types.RowLocation{}, false, nil
-}
-func (committedIndex) LastCommittedSnapshot() (int64, error)         { return 0, nil }
-func (committedIndex) Commit(*types.StreamIndexThread, *int64) error { return nil }
-
-// uploadServer stands in for the Java server: it hands out file paths and keeps the files uploaded.
-type uploadServer struct {
-	paths    int
-	uploaded map[string][]byte
 }
 
-func (s *uploadServer) SendClientRequest(_ context.Context, req any) (any, error) {
-	payload := req.(*proto.ArrowPayload)
-	switch payload.GetType() {
-	case proto.ArrowPayload_JSONSCHEMA:
-		return &proto.ArrowIngestResponse{IcebergSchemas: map[string]string{
-			fileTypeData:             `{"fields":[{"id":1,"name":"_olake_id"},{"id":2,"name":"_op_type"},{"id":3,"name":"_olake_timestamp"},{"id":4,"name":"payload"}]}`,
-			fileTypeEqualityDelete:   `{"fields":[{"id":1,"name":"_olake_id"}]}`,
-			fileTypePositionalDelete: `{"fields":[]}`,
-		}}, nil
-	case proto.ArrowPayload_FILEPATH:
-		s.paths++
-		return &proto.ArrowIngestResponse{Result: fmt.Sprintf("s3://b/t/data/f%d.parquet", s.paths)}, nil
-	case proto.ArrowPayload_UPLOAD_FILE:
-		up := payload.GetMetadata().GetFileUpload()
-		s.uploaded[up.GetFilePath()] = append([]byte(nil), up.GetFileData()...)
-		return &proto.ArrowIngestResponse{}, nil
-	case proto.ArrowPayload_REGISTER_AND_COMMIT:
-		return &proto.ArrowIngestResponse{}, nil
+// openWriter opens a writer and its JVM session for the thread of options. As in a sync, a backfill thread appends and
+// any other upserts.
+func openWriter(t *testing.T, table *destinationtest.IcebergTable, stream *types.ConfiguredStream, partitionInfo []internal.PartitionInfo, options *destination.Options) *ArrowWriter {
+	t.Helper()
+	session := &proto.IcebergPayload_Metadata{ThreadId: options.ThreadID, Upsert: !options.Backfill, DeleteMode: deleteModes[stream.GetUpdateType()]}
+	for _, partition := range partitionInfo {
+		session.PartitionFields = append(session.PartitionFields, &proto.IcebergPayload_PartitionField{Field: partition.SchemaField, Transform: partition.Transform})
 	}
-	return nil, fmt.Errorf("unexpected %v", payload.GetType())
+	table.OpenSession(t, session)
+	w, err := New(t.Context(), options, partitionInfo, table.Schema, stream, table, !options.Backfill, types.NewStreamIndexThread(options.TableIndex))
+	require.NoError(t, err)
+	return w
 }
 
-// newTestWriter returns a writer on a fake server, and its index thread (nil in eq or append mode).
-func newTestWriter(t *testing.T, updateType types.UpdateType, upsertMode bool, partitionInfo []internal.PartitionInfo) (*ArrowWriter, *uploadServer, *types.StreamIndexThread) {
+// newTestWriter returns a writer on a table whose row 0 an earlier sync committed, and its index thread (nil in eq or append mode).
+func newTestWriter(t *testing.T, updateType types.UpdateType, upsertMode bool, partitionInfo []internal.PartitionInfo) (*ArrowWriter, *destinationtest.IcebergTable, *types.StreamIndexThread) {
 	t.Helper()
 
-	server := &uploadServer{uploaded: map[string][]byte{}}
-	streamUpdateType := string(updateType)
-	stream := &types.ConfiguredStream{Stream: &types.Stream{Name: "t", Namespace: "n"}, StreamMetadata: types.StreamMetadata{UpdateType: &streamUpdateType}}
+	table := destinationtest.NewIcebergTable(t, map[string]string{"payload": "string"})
+	stream := usersStream(updateType, nil)
 	var tableIndex types.StreamIndex
 	if upsertMode && updateType.NeedsTableIndex(types.Iceberg) {
-		tableIndex = committedIndex{}
+		tableIndex = &destinationtest.MemoryIndex{}
 	}
-	index := types.NewStreamIndexThread(tableIndex)
-	schema := map[string]string{"_olake_id": "string", "_op_type": "string", "_olake_timestamp": "timestamptz", "payload": "string"}
-	w, err := New(context.Background(), &destination.Options{ThreadID: "th", TableIndex: tableIndex}, partitionInfo, schema, stream, server, upsertMode, index)
-	require.NoError(t, err)
-	return w, server, index
+	earlier := openWriter(t, table, stream, partitionInfo, &destination.Options{ThreadID: table.Namespace + "_backfill", Backfill: true, TableIndex: tableIndex})
+	require.NoError(t, earlier.Write(t.Context(), []types.RawRecord{testRecord("0", "r", "committed")}))
+	require.NoError(t, earlier.Close(t.Context(), nil))
+	w := openWriter(t, table, stream, partitionInfo, &destination.Options{ThreadID: table.Namespace, Backfill: !upsertMode, TableIndex: tableIndex})
+	return w, table, w.indexThread
 }
 
 func testRecord(id, op, payload string) types.RawRecord {
 	return types.RawRecord{Data: map[string]any{"payload": payload}, OlakeColumns: map[string]any{
 		constants.OlakeID: id, constants.OpType: op, constants.OlakeTimestamp: time.Now().UTC()}}
-}
-
-// parquetRows reads the named columns of an uploaded parquet file as text, one slice per row.
-func parquetRows(t *testing.T, data []byte, columns ...string) [][]string {
-	t.Helper()
-
-	table, err := pqarrow.ReadTable(context.Background(), bytes.NewReader(data), nil, pqarrow.ArrowReadProperties{}, memory.DefaultAllocator)
-	require.NoError(t, err)
-	defer table.Release()
-
-	rows := make([][]string, table.NumRows())
-	for _, name := range columns {
-		indices := table.Schema().FieldIndices(name)
-		require.Len(t, indices, 1, "column %s", name)
-		row := 0
-		for _, chunk := range table.Column(indices[0]).Data().Chunks() {
-			for idx := range chunk.Len() {
-				rows[row] = append(rows[row], chunk.ValueStr(idx))
-				row++
-			}
-		}
-	}
-	return rows
 }
 
 // assertPageIndex checks every column chunk of an uploaded parquet file has the page index Java
@@ -157,8 +120,9 @@ func TestEnsureReadableKeepsPositions(t *testing.T) {
 
 	for _, tc := range testCases {
 		t.Run(tc.name, func(t *testing.T) {
-			ctx := context.Background()
-			w, server, index := newTestWriter(t, types.UpdateTypePosition, true, nil)
+			t.Parallel()
+			ctx := t.Context()
+			w, table, index := newTestWriter(t, types.UpdateTypePosition, true, nil)
 			require.NoError(t, w.Write(ctx, []types.RawRecord{testRecord("1", "c", "a"), testRecord("2", "c", "b"), testRecord("3", "c", "c")}))
 			read, found, err := index.Lookup(tc.read)
 			require.NoError(t, err)
@@ -168,39 +132,23 @@ func TestEnsureReadableKeepsPositions(t *testing.T) {
 
 			require.NoError(t, w.Close(ctx, nil))
 
-			var dataFiles, deleteFiles []string
-			for _, files := range w.createdFiles {
-				for _, data := range files.DataFiles {
-					dataFiles = append(dataFiles, data.FilePath)
-				}
-				for _, deletes := range files.PosDeleteFiles {
-					deleteFiles = append(deleteFiles, deletes.FilePath)
-				}
-			}
-			assert.Len(t, dataFiles, tc.wantFiles)
-			stored := map[types.RowLocation][]string{} // each data file row's _olake_id and payload
-			for _, path := range dataFiles {
-				assertPageIndex(t, server.uploaded[path])
-				for position, row := range parquetRows(t, server.uploaded[path], constants.OlakeID, "payload") {
-					stored[types.RowLocation{FilePath: path, Position: int64(position)}] = row
-				}
+			files := table.Files(t)
+			assert.Len(t, files.Data, 1+tc.wantFiles, "the committed file and this sync's")
+			for _, data := range files.Data {
+				assertPageIndex(t, data)
 			}
 			for id, payload := range map[string]string{"1": "a2", "2": "b2", "3": "c", "4": "d"} {
 				location, found, err := index.Lookup(id)
 				require.NoError(t, err)
 				require.True(t, found, "row %s is indexed", id)
 				assert.Equal(t, tc.wantPositions[id], location.Position, "position of row %s", id)
-				assert.Equal(t, []string{id, payload}, stored[location], "row %s at its location", id)
+				assert.Equal(t, []any{id, payload}, []any{files.Rows[location][constants.OlakeID], files.Rows[location]["payload"]}, "row %s at its location", id)
 			}
-			var deleted [][]string
-			for _, path := range deleteFiles {
-				for _, row := range parquetRows(t, server.uploaded[path], "file_path", "pos") {
-					position, err := strconv.ParseInt(row[1], 10, 64)
-					require.NoError(t, err)
-					deleted = append(deleted, stored[types.RowLocation{FilePath: row[0], Position: position}])
-				}
+			var deleted [][]any
+			for _, location := range files.DeletedRows {
+				deleted = append(deleted, []any{files.Rows[location][constants.OlakeID], files.Rows[location]["payload"]})
 			}
-			assert.ElementsMatch(t, [][]string{{"1", "a"}, {"2", "b"}}, deleted, "the versions rows 1 and 2 replaced")
+			assert.ElementsMatch(t, [][]any{{"1", "a"}, {"2", "b"}}, deleted, "the versions rows 1 and 2 replaced")
 		})
 	}
 }
@@ -238,8 +186,9 @@ func TestEnsureReadableUploadsNamedOpenFiles(t *testing.T) {
 
 	for _, tc := range testCases {
 		t.Run(tc.name, func(t *testing.T) {
-			ctx := context.Background()
-			w, server, index := newTestWriter(t, types.UpdateTypePosition, true, []internal.PartitionInfo{{Field: "payload", SchemaField: "payload", Transform: "identity"}})
+			t.Parallel()
+			ctx := t.Context()
+			w, table, index := newTestWriter(t, types.UpdateTypePosition, true, []internal.PartitionInfo{{Field: "payload", SchemaField: "payload", Transform: "identity"}})
 			require.NoError(t, w.Write(ctx, []types.RawRecord{testRecord("1", "c", "a"), testRecord("2", "c", "b")}))
 			filesOf := func(ids []string) []string {
 				var paths []string
@@ -257,7 +206,7 @@ func TestEnsureReadableUploadsNamedOpenFiles(t *testing.T) {
 
 			require.NoError(t, w.EnsureReadable(ctx, filesOf(tc.read)))
 
-			assert.ElementsMatch(t, filesOf(tc.wantUploaded), slices.Collect(maps.Keys(server.uploaded)))
+			assert.ElementsMatch(t, filesOf(append(tc.wantUploaded, "0")), table.StoredData(t), "row 0's committed file and the uploaded ones")
 		})
 	}
 }
@@ -265,14 +214,12 @@ func TestEnsureReadableUploadsNamedOpenFiles(t *testing.T) {
 // In eq mode a row's first change in a sync gets an equality delete ("c" gets none), and a repeat deletes the previous row by position.
 func TestExtractEqModeDeletes(t *testing.T) {
 	type change struct{ op, id string }
-	const dataFile = "s3://b/t/data/f1.parquet" // the first path the uploadServer hands out
-
 	testCases := []struct {
 		name              string
 		upsertMode        bool
 		ops               []change
 		equalityDeletes   []string
-		positionalDeletes []PositionalDelete
+		positionalDeletes []int64 // positions in the sync's only data file
 	}{
 		{
 			name:       "steady-state inserts write no deletes",
@@ -283,19 +230,19 @@ func TestExtractEqModeDeletes(t *testing.T) {
 			name:              "repeated insert of same id in same sync deletes the earlier insert by position",
 			upsertMode:        true,
 			ops:               []change{{"c", "1"}, {"c", "1"}},
-			positionalDeletes: []PositionalDelete{{FilePath: dataFile, Position: 0}},
+			positionalDeletes: []int64{0},
 		},
 		{
 			name:              "insert then update in same sync deletes the insert by position",
 			upsertMode:        true,
 			ops:               []change{{"c", "1"}, {"u", "1"}},
-			positionalDeletes: []PositionalDelete{{FilePath: dataFile, Position: 0}},
+			positionalDeletes: []int64{0},
 		},
 		{
 			name:              "insert then delete in same sync deletes the insert by position",
 			upsertMode:        true,
 			ops:               []change{{"c", "1"}, {"d", "1"}},
-			positionalDeletes: []PositionalDelete{{FilePath: dataFile, Position: 0}},
+			positionalDeletes: []int64{0},
 		},
 		{
 			name:            "overlap-window insert writes equality delete",
@@ -308,7 +255,7 @@ func TestExtractEqModeDeletes(t *testing.T) {
 			upsertMode:        true,
 			ops:               []change{{"i", "1"}, {"u", "1"}},
 			equalityDeletes:   []string{"1"},
-			positionalDeletes: []PositionalDelete{{FilePath: dataFile, Position: 0}},
+			positionalDeletes: []int64{0},
 		},
 		{
 			name:            "update and delete write equality deletes",
@@ -321,27 +268,20 @@ func TestExtractEqModeDeletes(t *testing.T) {
 			upsertMode:        true,
 			ops:               []change{{"d", "1"}, {"c", "1"}},
 			equalityDeletes:   []string{"1"},
-			positionalDeletes: []PositionalDelete{{FilePath: dataFile, Position: 0}},
+			positionalDeletes: []int64{0},
 		},
 		{
-			name:            "repeated updates keep only the latest by position",
-			upsertMode:      true,
-			ops:             []change{{"u", "1"}, {"u", "1"}, {"u", "1"}},
-			equalityDeletes: []string{"1"},
-			positionalDeletes: []PositionalDelete{
-				{FilePath: dataFile, Position: 0},
-				{FilePath: dataFile, Position: 1},
-			},
+			name:              "repeated updates keep only the latest by position",
+			upsertMode:        true,
+			ops:               []change{{"u", "1"}, {"u", "1"}, {"u", "1"}},
+			equalityDeletes:   []string{"1"},
+			positionalDeletes: []int64{0, 1},
 		},
 		{
-			name:       "interleaved changes to inserted ids delete each previous occurrence",
-			upsertMode: true,
-			ops:        []change{{"c", "1"}, {"c", "2"}, {"u", "1"}, {"d", "2"}, {"u", "1"}},
-			positionalDeletes: []PositionalDelete{
-				{FilePath: dataFile, Position: 0},
-				{FilePath: dataFile, Position: 1},
-				{FilePath: dataFile, Position: 2},
-			},
+			name:              "interleaved changes to inserted ids delete each previous occurrence",
+			upsertMode:        true,
+			ops:               []change{{"c", "1"}, {"c", "2"}, {"u", "1"}, {"d", "2"}, {"u", "1"}},
+			positionalDeletes: []int64{0, 1, 2},
 		},
 		{
 			name:       "snapshot rows are not tracked",
@@ -356,19 +296,27 @@ func TestExtractEqModeDeletes(t *testing.T) {
 
 	for _, tc := range testCases {
 		t.Run(tc.name, func(t *testing.T) {
-			w, _, _ := newTestWriter(t, types.UpdateTypeEquality, tc.upsertMode, nil)
+			t.Parallel()
+			w, table, _ := newTestWriter(t, types.UpdateTypeEquality, tc.upsertMode, nil)
 			records := make([]types.RawRecord, 0, len(tc.ops))
 			for _, c := range tc.ops {
 				records = append(records, testRecord(c.id, c.op, ""))
 			}
 
-			require.NoError(t, w.extract(context.Background(), records))
+			require.NoError(t, w.Write(t.Context(), records))
+			require.NoError(t, w.Close(t.Context(), nil))
 
-			writer := w.writers[""] // unpartitioned, so extract uses the writer under key ""
-			assert.ElementsMatch(t, tc.equalityDeletes, writer.equalityDeletes)
-			assert.ElementsMatch(t, tc.positionalDeletes, writer.positionalDeletes)
-			for _, rec := range records {
-				assert.NotEqual(t, "i", rec.OlakeColumns[constants.OpType], "op type i must be normalised to c")
+			files := table.Files(t)
+			assert.ElementsMatch(t, tc.equalityDeletes, files.DeletedIDs)
+			var positionalDeletes []int64
+			for _, deleted := range files.DeletedRows {
+				positionalDeletes = append(positionalDeletes, deleted.Position)
+				assert.Contains(t, files.Rows, deleted)
+				assert.NotEqual(t, "committed", files.Rows[deleted]["payload"], "a positional delete must not reach the committed file")
+			}
+			assert.Equal(t, tc.positionalDeletes, positionalDeletes)
+			for _, stored := range files.Rows {
+				assert.NotEqual(t, "i", stored[constants.OpType], "op type i must be normalised to c")
 			}
 		})
 	}
@@ -376,204 +324,83 @@ func TestExtractEqModeDeletes(t *testing.T) {
 
 // A duplicate arriving after the data file rolled points its positional delete at the earlier file and row.
 func TestExtractDuplicateAcrossDataFiles(t *testing.T) {
-	ctx := context.Background()
-	w, _, _ := newTestWriter(t, types.UpdateTypeEquality, true, nil)
-	writer, err := w.getOrCreateWriter(ctx, "", nil)
-	require.NoError(t, err)
-	writer.dataWriter.currentRowCount = 5 // rows earlier batches wrote to the file
-	firstFile := writer.dataWriter.filePath
+	// Every batch fills its files. No other test runs meanwhile: only subtests are parallel, and each test waits for its own.
+	dataFileSize, deleteFileSize := targetDataFileSize, targetDeleteFileSize
+	targetDataFileSize, targetDeleteFileSize = 1, 1
+	t.Cleanup(func() { targetDataFileSize, targetDeleteFileSize = dataFileSize, deleteFileSize })
+	ctx := t.Context()
+	w, table, _ := newTestWriter(t, types.UpdateTypeEquality, true, nil)
 
-	require.NoError(t, w.extract(ctx, []types.RawRecord{testRecord("1", "c", "a")}))
+	require.NoError(t, w.Write(ctx, []types.RawRecord{testRecord("2", "c", "x"), testRecord("1", "c", "a")}))
+	require.NoError(t, w.Write(ctx, []types.RawRecord{testRecord("1", "u", "b")}))
+	require.NoError(t, w.Close(ctx, nil))
 
-	// clear the batch as Write does, and drop the data file so the next extract opens a new one
-	writer.data = writer.data[:0]
-	writer.dataWriter = nil
-
-	require.NoError(t, w.extract(ctx, []types.RawRecord{testRecord("1", "u", "b")}))
-	assert.NotEqual(t, firstFile, writer.dataWriter.filePath)
-	assert.Empty(t, writer.equalityDeletes)
-	assert.Equal(t, []PositionalDelete{{FilePath: firstFile, Position: 5}}, writer.positionalDeletes)
-	assert.Equal(t, PositionalDelete{FilePath: writer.dataWriter.filePath, Position: 0}, writer.olakeIDPosition["1"])
+	files := table.Files(t)
+	assert.Len(t, files.Data, 3, "the committed file and one per batch")
+	assert.Empty(t, files.DeletedIDs)
+	require.Len(t, files.DeletedRows, 1)
+	assert.Equal(t, int64(1), files.DeletedRows[0].Position)
+	assert.Equal(t, row("1", "c", map[string]any{"payload": "a"}), files.Rows[files.DeletedRows[0]])
+	assert.ElementsMatch(t, []map[string]any{
+		row("0", "r", map[string]any{"payload": "committed"}),
+		row("2", "c", map[string]any{"payload": "x"}),
+		row("1", "u", map[string]any{"payload": "b"}),
+	}, files.Live)
 }
 
-// fileServer stands in for the Java server: it hands out file paths, keeps what the writer sends it,
-// commits at snapshot 7, and fails every request whose type is in failing.
-type fileServer struct {
-	// columns are the table's columns, numbered in order in the data file schema.
-	columns []string
-	// schemas replace the file schemas the server sends, by file type.
-	schemas  map[string]string
-	failing  map[proto.ArrowPayload_PayloadType]bool
-	paths    int
-	uploaded map[string][]byte
-	vectors  []*proto.ArrowPayload_DeletionVectorBatch_Entry
-	commit   *proto.ArrowPayload_Metadata
-}
+// brokenSchemas is a server whose file schemas a writer cannot use, which the writer JVM never sends.
+type brokenSchemas map[string]string
 
-func (s *fileServer) SendClientRequest(_ context.Context, req any) (any, error) {
-	payload := req.(*proto.ArrowPayload)
-	if s.failing[payload.GetType()] {
-		return nil, fmt.Errorf("server failed %v", payload.GetType())
-	}
-	switch payload.GetType() {
-	case proto.ArrowPayload_JSONSCHEMA:
-		fields := make([]string, 0, len(s.columns))
-		for idx, column := range s.columns {
-			fields = append(fields, fmt.Sprintf(`{"id":%d,"name":%q}`, idx+1, column))
-		}
-		schemas := map[string]string{
-			fileTypeData:             `{"fields":[` + strings.Join(fields, ",") + `]}`,
-			fileTypeEqualityDelete:   `{"fields":[{"id":1,"name":"_olake_id"}]}`,
-			fileTypePositionalDelete: `{"fields":[]}`,
-		}
-		maps.Copy(schemas, s.schemas)
-		return &proto.ArrowIngestResponse{IcebergSchemas: schemas}, nil
-	case proto.ArrowPayload_FILEPATH:
-		s.paths++
-		return &proto.ArrowIngestResponse{Result: fmt.Sprintf("s3://b/t/data/f%d.parquet", s.paths)}, nil
-	case proto.ArrowPayload_UPLOAD_FILE:
-		if s.uploaded == nil {
-			s.uploaded = map[string][]byte{}
-		}
-		upload := payload.GetMetadata().GetFileUpload()
-		s.uploaded[upload.GetFilePath()] = append([]byte(nil), upload.GetFileData()...)
-		return &proto.ArrowIngestResponse{}, nil
-	case proto.ArrowPayload_DELETION_VECTORS:
-		s.vectors = append(s.vectors, payload.GetMetadata().GetDeletionVectors().GetEntries()...)
-		return &proto.ArrowIngestResponse{}, nil
-	case proto.ArrowPayload_REGISTER_AND_COMMIT:
-		s.commit = payload.GetMetadata()
-		snapshot := int64(7)
-		return &proto.ArrowIngestResponse{SnapshotId: &snapshot}, nil
-	}
-	return nil, fmt.Errorf("unexpected %v", payload.GetType())
-}
-
-// committedRows reads the named columns of every committed file of fileType, in commit order.
-func (s *fileServer) committedRows(t *testing.T, fileType string, columns ...string) [][]string {
-	t.Helper()
-	var rows [][]string
-	for _, file := range s.commit.GetFileMetadata() {
-		if file.GetFileType() == fileType {
-			rows = append(rows, parquetRows(t, s.uploaded[file.GetFilePath()], columns...)...)
-		}
-	}
-	return rows
-}
-
-var errIndexUnavailable = errors.New("stream index unavailable")
-
-// recordingIndex is the index as the last sync committed it; it keeps the rows and snapshot a
-// commit applies, and fails the method named in failing.
-type recordingIndex struct {
-	committedIndex
-	failing  string
-	applied  map[string]types.RowLocation
-	snapshot int64
-}
-
-func (r *recordingIndex) Lookup(id string) (types.RowLocation, bool, error) {
-	if r.failing == "Lookup" {
-		return types.RowLocation{}, false, errIndexUnavailable
-	}
-	return r.committedIndex.Lookup(id)
-}
-
-func (r *recordingIndex) LastCommittedSnapshot() (int64, error) {
-	if r.failing == "LastCommittedSnapshot" {
-		return 0, errIndexUnavailable
-	}
-	return r.snapshot, nil
-}
-
-func (r *recordingIndex) Commit(batch *types.StreamIndexThread, snapshotID *int64) error {
-	if r.failing == "Commit" {
-		return errIndexUnavailable
-	}
-	r.snapshot = *snapshotID
-	r.applied = map[string]types.RowLocation{}
-	return batch.Range(func(key string, loc types.RowLocation) error {
-		r.applied[key] = loc
-		return nil
-	})
-}
-
-// arrowColumns are the columns of the tables the writer tests write: the olake columns and payload.
-var arrowColumns = map[string]string{"_olake_id": "string", "_op_type": "string", "_olake_timestamp": "timestamptz", "payload": "string"}
-
-// syncedRecord is the record of row id with op and data, synced at a fixed time.
-func syncedRecord(id, op string, data map[string]any) types.RawRecord {
-	return types.RawRecord{Data: data, OlakeColumns: map[string]any{
-		constants.OlakeID: id, constants.OpType: op, constants.OlakeTimestamp: time.Date(2024, 3, 5, 7, 8, 9, 0, time.UTC)}}
-}
-
-// openWriter opens a writer on server for the stream t.n of updateType, with index as its stream index when set.
-func openWriter(t *testing.T, server *fileServer, updateType types.UpdateType, upsert bool, dedupKeys []string, columns map[string]string, partitionInfo []internal.PartitionInfo, index *recordingIndex) (*ArrowWriter, error) {
-	t.Helper()
-	schema := maps.Clone(arrowColumns)
-	maps.Copy(schema, columns)
-	server.columns = slices.Sorted(maps.Keys(schema))
-	streamUpdateType := string(updateType)
-	stream := &types.ConfiguredStream{
-		Stream:         &types.Stream{Name: "t", Namespace: "n"},
-		StreamMetadata: types.StreamMetadata{UpdateType: &streamUpdateType, DedupKeys: dedupKeys},
-	}
-	var tableIndex types.StreamIndex
-	if index != nil {
-		tableIndex = index
-	}
-	return New(t.Context(), &destination.Options{ThreadID: "th", TableIndex: tableIndex}, partitionInfo, schema, stream, server, upsert, types.NewStreamIndexThread(tableIndex))
-}
-
-// failingRequests is the set of request types a fileServer fails.
-func failingRequests(payloadTypes ...proto.ArrowPayload_PayloadType) map[proto.ArrowPayload_PayloadType]bool {
-	failing := map[proto.ArrowPayload_PayloadType]bool{}
-	for _, payloadType := range payloadTypes {
-		failing[payloadType] = true
-	}
-	return failing
+func (b brokenSchemas) SendClientRequest(context.Context, any) (any, error) {
+	return &proto.ArrowIngestResponse{IcebergSchemas: b}, nil
 }
 
 func TestNew(t *testing.T) {
 	testCases := []struct {
-		name    string
-		upsert  bool
-		schemas map[string]string
-		failing []proto.ArrowPayload_PayloadType
-		wantErr string
+		name string
+		// server answers in place of the writer JVM when set.
+		server internal.ServerClient
+		// noSession leaves out the JVM session a sync opens before the writer.
+		noSession bool
+		wantErr   string
 	}{
 		{
-			name:   "opens an upsert writer on the server's file schemas",
-			upsert: true,
+			name: "opens a writer on the thread's session",
 		},
 		{
-			name:    "a server that cannot send the file schemas fails",
-			failing: []proto.ArrowPayload_PayloadType{proto.ArrowPayload_JSONSCHEMA},
-			wantErr: "failed to initialize",
+			name:      "a thread without a session fails",
+			noSession: true,
+			wantErr:   "failed to initialize",
 		},
 		{
 			name:    "a data file schema that is no JSON fails",
-			schemas: map[string]string{fileTypeData: "{"},
+			server:  brokenSchemas{fileTypeData: "{"},
 			wantErr: "failed to parse data schema field IDs",
 		},
 		{
 			name:    "an equality delete schema that is no JSON fails",
-			upsert:  true,
-			schemas: map[string]string{fileTypeEqualityDelete: "{"},
+			server:  brokenSchemas{fileTypeData: "{}", fileTypeEqualityDelete: "{"},
 			wantErr: "failed to parse delete schema field IDs",
 		},
 		{
 			name:    "an equality delete schema without the olake id fails",
-			upsert:  true,
-			schemas: map[string]string{fileTypeEqualityDelete: `{"fields":[]}`},
+			server:  brokenSchemas{fileTypeData: "{}", fileTypeEqualityDelete: "{}"},
 			wantErr: "_olake_id field not found in delete schema",
 		},
 	}
 	for _, tc := range testCases {
 		t.Run(tc.name, func(t *testing.T) {
-			server := &fileServer{schemas: tc.schemas, failing: failingRequests(tc.failing...)}
+			t.Parallel()
+			table := destinationtest.NewIcebergTable(t, nil)
+			if !tc.noSession {
+				table.OpenSession(t, &proto.IcebergPayload_Metadata{ThreadId: table.Namespace, Upsert: true, DeleteMode: proto.IcebergPayload_DELETE_MODE_EQUALITY})
+			}
+			server := tc.server
+			if server == nil {
+				server = table
+			}
 
-			_, err := openWriter(t, server, types.UpdateTypeEquality, tc.upsert, nil, nil, nil, nil)
+			_, err := New(t.Context(), &destination.Options{ThreadID: table.Namespace}, nil, table.Schema, usersStream(types.UpdateTypeEquality, nil), server, true, nil)
 			if tc.wantErr != "" {
 				require.ErrorContains(t, err, tc.wantErr)
 				return
@@ -583,230 +410,341 @@ func TestNew(t *testing.T) {
 	}
 }
 
-// partitionValue is the Go value a committed partition value carries; nil when it is unset.
-func partitionValue(value *proto.ArrowPayload_FileMetadata_PartitionValue) any {
-	switch v := value.GetValue().(type) {
-	case *proto.ArrowPayload_FileMetadata_PartitionValue_IntValue:
-		return v.IntValue
-	case *proto.ArrowPayload_FileMetadata_PartitionValue_LongValue:
-		return v.LongValue
-	case *proto.ArrowPayload_FileMetadata_PartitionValue_FloatValue:
-		return v.FloatValue
-	case *proto.ArrowPayload_FileMetadata_PartitionValue_DoubleValue:
-		return v.DoubleValue
-	case *proto.ArrowPayload_FileMetadata_PartitionValue_StringValue:
-		return v.StringValue
-	case *proto.ArrowPayload_FileMetadata_PartitionValue_BoolValue:
-		return v.BoolValue
-	case *proto.ArrowPayload_FileMetadata_PartitionValue_BytesValue:
-		return v.BytesValue
-	case *proto.ArrowPayload_FileMetadata_PartitionValue_DecimalValue:
-		return v.DecimalValue
-	default:
-		return nil
-	}
-}
-
 func TestArrowWriterWrite(t *testing.T) {
-	typedColumns := map[string]string{
-		"flag":    "boolean",
-		"small":   "int",
-		"big":     "long",
-		"ratio":   "float",
-		"share":   "double",
-		"label":   "string",
-		"blob":    "binary",
-		"price":   "decimal(10, 2)",
-		"missing": "long",
-	}
-	identity := func(columns ...string) []internal.PartitionInfo {
+	by := func(transform string, columns ...string) []internal.PartitionInfo {
 		partitions := make([]internal.PartitionInfo, 0, len(columns))
 		for _, column := range columns {
-			partitions = append(partitions, internal.PartitionInfo{Field: column, SchemaField: column, Transform: "identity"})
+			partitions = append(partitions, internal.PartitionInfo{Field: column, SchemaField: column, Transform: transform})
 		}
 		return partitions
 	}
+	price, _ := new(big.Rat).SetString("-1234567890123456789012345678.0123456789")
+	payload := func(value string) map[string]any { return map[string]any{"payload": value} }
+	payloadColumn := map[string]string{"payload": "string"}
+	// Each upsert case changes the same committed rows, out of their order and row 1 twice in one batch. The writer edits
+	// its records, so each case makes its own.
+	committed := func() []types.RawRecord {
+		return []types.RawRecord{change("1", "r", payload("a")), change("2", "r", payload("b")), change("3", "r", payload("c"))}
+	}
+	changes := func() []types.RawRecord {
+		return []types.RawRecord{change("3", "i", payload("c2")), change("1", "u", payload("a2")), change("2", "d", payload("b")), change("4", "c", payload("d")), change("1", "u", payload("a3"))}
+	}
+	newest := []map[string]any{row("1", "u", payload("a3")), row("2", "d", payload("b")), row("3", "c", payload("c2")), row("4", "c", payload("d"))}
 	testCases := []struct {
-		name          string
-		updateType    types.UpdateType
-		upsert        bool
-		dedupKeys     []string
-		index         *recordingIndex
+		name string
+		// columns are the table's columns besides the olake ones.
 		columns       map[string]string
+		updateType    types.UpdateType
+		dedupKeys     []string
 		partitionInfo []internal.PartitionInfo
+		// unpartitioned opens the table without the partitions the writer is given.
+		unpartitioned bool
+		// failingIndex names the stream index method that fails.
+		failingIndex string
+		// committed are the records a backfill committed before the batch.
+		committed []types.RawRecord
+		// backfill writes the batch as a backfill does, which appends.
+		backfill bool
+		// sessionClosed ends the thread's JVM session before the batch.
+		sessionClosed bool
 		records       []types.RawRecord
-		failing       []proto.ArrowPayload_PayloadType
-		// wantData are the id and op of each committed data row; wantEqDeletes the ids equality deleted.
-		wantData      [][]string
-		wantEqDeletes [][]string
-		// wantPosDeletes are the file and position of each positional delete.
-		wantPosDeletes [][]string
-		wantVectors    map[string][]int64
-		// wantPartition are the values the data file is partitioned by.
-		wantPartition []any
-		wantIndexed   map[string]types.RowLocation
+		// want are the table's live rows once the batch is committed.
+		want []map[string]any
+		// wantPartition are the values the data file is partitioned by, and wantFolder the start of the folder they name.
+		wantPartition map[string]any
+		wantFolder    string
 		wantErr       string
 	}{
 		{
-			name:       "an equality upsert deletes the committed version of each changed row by its id",
+			// Not partitioned by digest: Iceberg's Java library stores a fixed partition value in a form only it can read.
+			name:       "stores the value of every column type, partitioned by each of them and the sync day",
 			updateType: types.UpdateTypeEquality,
-			upsert:     true,
-			records: []types.RawRecord{
-				testRecord("1", "u", "a"),
-				testRecord("2", "d", "b"),
-				testRecord("3", "c", "c"),
+			columns: map[string]string{
+				"flag":                   "boolean",
+				"small":                  "int",
+				"big":                    "long",
+				"ratio":                  "float",
+				"share":                  "double",
+				"price":                  "decimal(38, 10)",
+				"seen":                   "timestamptz",
+				"label":                  "string",
+				"blob":                   "binary",
+				"digest":                 "fixed[4]",
+				"missing":                "long",
+				constants.OlakeTimestamp: "timestamptz",
 			},
-			wantData:      [][]string{{"1", "u"}, {"2", "d"}, {"3", "c"}},
-			wantEqDeletes: [][]string{{"1"}, {"2"}},
-		},
-		{
-			name:       "an equality upsert deletes an earlier row of the thread by its position",
-			updateType: types.UpdateTypeEquality,
-			upsert:     true,
+			partitionInfo: append(by("identity", "flag", "small", "big", "ratio", "share", "price", "seen", "label", "blob", "missing"),
+				by("day", constants.OlakeTimestamp)...),
 			records: []types.RawRecord{
-				testRecord("1", "u", "a"),
-				testRecord("1", "u", "b"),
-			},
-			wantData:       [][]string{{"1", "u"}, {"1", "u"}},
-			wantEqDeletes:  [][]string{{"1"}},
-			wantPosDeletes: [][]string{{"s3://b/t/data/f1.parquet", "0"}},
-		},
-		{
-			name:       "a positional upsert deletes each earlier version of a row by its position, in file order",
-			updateType: types.UpdateTypePosition,
-			upsert:     true,
-			index:      &recordingIndex{},
-			records: []types.RawRecord{
-				testRecord("0", "u", "a"),
-				testRecord("0", "u", "b"),
-			},
-			wantData:       [][]string{{"0", "u"}, {"0", "u"}},
-			wantPosDeletes: [][]string{{committedFile, "0"}, {"s3://b/t/data/f1.parquet", "0"}},
-			wantIndexed:    map[string]types.RowLocation{"0": {FilePath: "s3://b/t/data/f1.parquet", Position: 1}},
-		},
-		{
-			name:        "a positional upsert stores an update of a row the index lacks as an insert when the stream dedups",
-			updateType:  types.UpdateTypePosition,
-			upsert:      true,
-			dedupKeys:   []string{"id"},
-			index:       &recordingIndex{},
-			records:     []types.RawRecord{testRecord("5", "u", "a")},
-			wantData:    [][]string{{"5", "c"}},
-			wantIndexed: map[string]types.RowLocation{"5": {FilePath: "s3://b/t/data/f1.parquet", Position: 0}},
-		},
-		{
-			name:        "a deletion vector upsert sends the indexed version's position to the server",
-			updateType:  types.UpdateTypeDeletionVector,
-			upsert:      true,
-			index:       &recordingIndex{},
-			records:     []types.RawRecord{testRecord("0", "u", "a")},
-			wantData:    [][]string{{"0", "u"}},
-			wantVectors: map[string][]int64{committedFile: {0}},
-			wantIndexed: map[string]types.RowLocation{"0": {FilePath: "s3://b/t/data/f1.parquet", Position: 0}},
-		},
-		{
-			name:       "an append writes every record and deletes none",
-			updateType: types.UpdateTypeEquality,
-			records: []types.RawRecord{
-				testRecord("1", "c", "a"),
-				testRecord("1", "u", "b"),
-			},
-			wantData: [][]string{{"1", "c"}, {"1", "u"}},
-		},
-		{
-			name:          "partitions a data file by the value of each column type and the sync day",
-			updateType:    types.UpdateTypeEquality,
-			columns:       typedColumns,
-			partitionInfo: append(identity("flag", "small", "big", "ratio", "share", "label", "blob", "price", "missing"), internal.PartitionInfo{Field: constants.OlakeTimestamp, SchemaField: constants.OlakeTimestamp, Transform: "day"}),
-			records: []types.RawRecord{
-				syncedRecord("1", "c", map[string]any{
-					"payload": "a",
-					"flag":    true,
-					"small":   int32(7),
-					"big":     int64(42),
-					"ratio":   float32(1.5),
-					"share":   2.5,
-					"label":   "abc",
-					"blob":    []byte{1, 2},
-					"price":   "12.34",
+				change("1", "c", map[string]any{
+					"flag":   true,
+					"small":  int32(7),
+					"big":    int64(42),
+					"ratio":  float32(1.5),
+					"share":  2.5,
+					"price":  decimalValue(t, types.DecimalOf(38, 10), price.FloatString(10)),
+					"seen":   time.Date(2024, 1, 2, 3, 4, 5, 123456000, time.UTC),
+					"label":  "abc",
+					"blob":   []byte{0xff, 0x00, 0x80},
+					"digest": []byte{0xff, 0x00, 0x80, 0x41},
 				}),
 			},
-			wantData:      [][]string{{"1", "c"}},
-			wantPartition: []any{true, int32(7), int64(42), float32(1.5), 2.5, "abc", []byte{1, 2}, "12.34", nil, int32(19787)},
+			want: []map[string]any{
+				row("1", "c", map[string]any{
+					"flag":                   true,
+					"small":                  7.0,
+					"big":                    42.0,
+					"ratio":                  1.5,
+					"share":                  2.5,
+					"price":                  price.FloatString(10),
+					"seen":                   "2024-01-02 03:04:05.123456Z",
+					"label":                  "abc",
+					"blob":                   "/wCA",
+					"digest":                 "/wCAQQ==",
+					"missing":                nil,
+					constants.OlakeTimestamp: "2024-03-05 07:08:09Z",
+				}),
+			},
+			wantPartition: map[string]any{
+				"flag":                 true,
+				"small":                int32(7),
+				"big":                  int64(42),
+				"ratio":                float32(1.5),
+				"share":                2.5,
+				"price":                price,
+				"seen":                 time.Date(2024, 1, 2, 3, 4, 5, 123456000, time.UTC),
+				"label":                "abc",
+				"blob":                 []byte{0xff, 0x00, 0x80},
+				"missing":              nil,
+				"_olake_timestamp_day": time.Date(2024, 3, 5, 0, 0, 0, 0, time.UTC),
+			},
+			wantFolder: "flag=true/small=7/big=42/ratio=1.5/share=2.5/",
+		},
+		{
+			// The expected partition is the one Iceberg's Java library gives this row when the legacy writer stores it.
+			name:       "partitions by the bucket, truncated value and time unit that Iceberg's Java library computes",
+			updateType: types.UpdateTypeEquality,
+			columns: map[string]string{
+				"small":  "int",
+				"big":    "long",
+				"price":  "decimal(9, 2)",
+				"label":  "string",
+				"blob":   "binary",
+				"digest": "fixed[4]",
+				"born":   "timestamptz",
+				"joined": "timestamptz",
+				"seen":   "timestamptz",
+			},
+			partitionInfo: slices.Concat(
+				by("bucket[16]", "small", "big", "price", "label", "blob", "digest", "born"),
+				by("truncate[10]", "small", "big", "price"),
+				by("truncate[2]", "label", "blob"),
+				by("year", "born"),
+				by("month", "joined"),
+				by("hour", "seen"),
+			),
+			records: []types.RawRecord{
+				change("1", "c", map[string]any{
+					"small":  int32(-7),
+					"big":    int64(-7),
+					"price":  decimalValue(t, types.DecimalOf(9, 2), "-14.25"),
+					"label":  "日本語",
+					"blob":   []byte{0xff, 0x00, 0x80},
+					"digest": []byte{0xff, 0x00, 0x80, 0x41},
+					"born":   time.Date(1960, 2, 29, 1, 30, 0, 123456000, time.UTC),
+					"joined": time.Date(1969, 11, 30, 23, 59, 59, 999999000, time.UTC),
+					"seen":   time.Date(2024, 1, 2, 3, 59, 59, 999999000, time.UTC),
+				}),
+			},
+			want: []map[string]any{
+				row("1", "c", map[string]any{
+					"small":  -7.0,
+					"big":    -7.0,
+					"price":  "-14.25",
+					"label":  "日本語",
+					"blob":   "/wCA",
+					"digest": "/wCAQQ==",
+					"born":   "1960-02-29 01:30:00.123456Z",
+					"joined": "1969-11-30 23:59:59.999999Z",
+					"seen":   "2024-01-02 03:59:59.999999Z",
+				}),
+			},
+			wantPartition: map[string]any{
+				"small_bucket":  int32(5),
+				"big_bucket":    int32(5),
+				"price_bucket":  int32(14),
+				"label_bucket":  int32(7),
+				"blob_bucket":   int32(5),
+				"digest_bucket": int32(7),
+				"born_bucket":   int32(13),
+				"small_trunc":   int32(-10),
+				"big_trunc":     int64(-10),
+				"price_trunc":   big.NewRat(-143, 10),
+				"label_trunc":   "日本",
+				"blob_trunc":    []byte{0xff, 0x00},
+				"born_year":     int32(-10),
+				"joined_month":  int32(-2),
+				"seen_hour":     int32(473379),
+			},
+			wantFolder: "small_bucket=5/big_bucket=5/price_bucket=14/label_bucket=7/blob_bucket=5/digest_bucket=7/born_bucket=13/" +
+				"small_trunc=-10/big_trunc=-10/price_trunc=-14.30/label_trunc=%E6%97%A5%E6%9C%AC/blob_trunc=%2FwA%3D/" +
+				"born_year=1960/joined_month=1969-11/seen_hour=2024-01-02-03/",
+		},
+		{
+			name:       "an equality upsert leaves only the newest version of each changed row",
+			updateType: types.UpdateTypeEquality,
+			columns:    payloadColumn,
+			committed:  committed(),
+			records:    changes(),
+			want:       newest,
+		},
+		{
+			name:       "a positional upsert leaves only the newest version of each changed row, indexed where it is stored",
+			updateType: types.UpdateTypePosition,
+			columns:    payloadColumn,
+			committed:  committed(),
+			records:    changes(),
+			want:       newest,
+		},
+		{
+			name:       "a deletion vector upsert leaves only the newest version of each changed row, indexed where it is stored",
+			updateType: types.UpdateTypeDeletionVector,
+			columns:    payloadColumn,
+			committed:  committed(),
+			records:    changes(),
+			want:       newest,
+		},
+		{
+			name:          "an upsert of a partitioned table deletes the version another partition holds by its position",
+			updateType:    types.UpdateTypePosition,
+			columns:       payloadColumn,
+			partitionInfo: by("identity", "payload"),
+			committed:     committed(),
+			records:       changes(),
+			want:          newest,
+		},
+		{
+			name:          "deletion vectors of a partitioned table delete the version another partition holds",
+			updateType:    types.UpdateTypeDeletionVector,
+			columns:       payloadColumn,
+			partitionInfo: by("identity", "payload"),
+			committed:     committed(),
+			records:       changes(),
+			want:          newest,
+		},
+		{
+			name:       "a dedup stream stores a new row's first update as an insert and its next one as an update",
+			updateType: types.UpdateTypePosition,
+			dedupKeys:  []string{"id"},
+			records:    []types.RawRecord{change("1", "u", nil), change("2", "u", nil), change("2", "u", nil)},
+			want:       []map[string]any{row("1", "c", nil), row("2", "u", nil)},
+		},
+		{
+			name:       "a stream without dedup keys keeps a new row's update an update",
+			updateType: types.UpdateTypePosition,
+			records:    []types.RawRecord{change("1", "u", nil)},
+			want:       []map[string]any{row("1", "u", nil)},
+		},
+		{
+			name:       "a backfill appends every record",
+			updateType: types.UpdateTypeEquality,
+			backfill:   true,
+			records:    []types.RawRecord{change("1", "r", nil), change("1", "r", nil)},
+			want:       []map[string]any{row("1", "r", nil), row("1", "r", nil)},
+		},
+		{
+			name:         "a backfill indexes its rows without looking them up",
+			updateType:   types.UpdateTypePosition,
+			backfill:     true,
+			failingIndex: "Lookup",
+			records:      []types.RawRecord{change("1", "r", nil), change("2", "r", nil)},
+			want:         []map[string]any{row("1", "r", nil), row("2", "r", nil)},
 		},
 		{
 			name:          "a partition column the table lacks fails",
 			updateType:    types.UpdateTypeEquality,
-			partitionInfo: identity("region"),
-			records:       []types.RawRecord{testRecord("1", "c", "a")},
+			partitionInfo: by("identity", "region"),
+			unpartitioned: true,
+			records:       []types.RawRecord{change("1", "c", nil)},
 			wantErr:       "not in schema",
 		},
 		{
 			name:          "a partition value its transform cannot read fails",
 			updateType:    types.UpdateTypeEquality,
 			columns:       map[string]string{"small": "int"},
-			partitionInfo: identity("small"),
-			records:       []types.RawRecord{syncedRecord("1", "c", map[string]any{"small": "seven"})},
+			partitionInfo: by("identity", "small"),
+			records:       []types.RawRecord{change("1", "c", map[string]any{"small": "seven"})},
 			wantErr:       "failed to get transformed value",
 		},
 		{
 			name:       "a value its column's type cannot hold fails",
 			updateType: types.UpdateTypeEquality,
 			columns:    map[string]string{"small": "int"},
-			records:    []types.RawRecord{syncedRecord("1", "c", map[string]any{"small": "seven"})},
+			records:    []types.RawRecord{change("1", "c", map[string]any{"small": "seven"})},
 			wantErr:    "failed to create arrow record",
 		},
 		{
-			name:       "a server that hands out no file path fails",
-			updateType: types.UpdateTypeEquality,
-			records:    []types.RawRecord{testRecord("1", "c", "a")},
-			failing:    []proto.ArrowPayload_PayloadType{proto.ArrowPayload_FILEPATH},
-			wantErr:    "failed to allocate file path",
+			name:          "a JVM that hands out no file path fails",
+			updateType:    types.UpdateTypeEquality,
+			sessionClosed: true,
+			records:       []types.RawRecord{change("1", "c", nil)},
+			wantErr:       "failed to allocate file path",
 		},
 		{
-			name:       "a stream index that cannot look a row up fails",
-			updateType: types.UpdateTypePosition,
-			upsert:     true,
-			index:      &recordingIndex{failing: "Lookup"},
-			records:    []types.RawRecord{testRecord("0", "u", "a")},
-			wantErr:    "failed to look up row",
+			name:         "a stream index that cannot look a row up fails",
+			updateType:   types.UpdateTypePosition,
+			failingIndex: "Lookup",
+			records:      []types.RawRecord{change("1", "u", nil)},
+			wantErr:      "failed to look up row",
 		},
 	}
 	for _, tc := range testCases {
 		t.Run(tc.name, func(t *testing.T) {
-			server := &fileServer{failing: failingRequests(tc.failing...)}
-			w, err := openWriter(t, server, tc.updateType, tc.upsert, tc.dedupKeys, tc.columns, tc.partitionInfo, tc.index)
-			require.NoError(t, err)
+			// The cases share one writer JVM, each in a namespace of its own.
+			t.Parallel()
+			table := destinationtest.NewIcebergTable(t, tc.columns)
+			stream := usersStream(tc.updateType, tc.dedupKeys)
+			index := &destinationtest.MemoryIndex{}
+			var tableIndex types.StreamIndex
+			if tc.updateType.NeedsTableIndex(types.Iceberg) {
+				tableIndex = index
+			}
+			partitionInfo := tc.partitionInfo
+			if tc.unpartitioned {
+				partitionInfo = nil
+			}
+			backfill := openWriter(t, table, stream, partitionInfo, &destination.Options{ThreadID: table.Namespace + "_backfill", Backfill: true, TableIndex: tableIndex})
+			require.NoError(t, backfill.Write(t.Context(), tc.committed))
+			require.NoError(t, backfill.Close(t.Context(), nil))
+			w := openWriter(t, table, stream, partitionInfo, &destination.Options{ThreadID: table.Namespace, Backfill: tc.backfill, TableIndex: tableIndex})
+			w.partitionInfo = tc.partitionInfo
+			index.Failing = tc.failingIndex
+			if tc.sessionClosed {
+				table.CloseSession(t, table.Namespace)
+			}
 
-			err = w.Write(t.Context(), tc.records)
+			err := w.Write(t.Context(), tc.records)
 			if tc.wantErr != "" {
 				require.ErrorContains(t, err, tc.wantErr)
 				return
 			}
 			require.NoError(t, err)
 			require.NoError(t, w.Close(t.Context(), nil))
-			require.Equal(t, tc.wantData, server.committedRows(t, fileTypeData, constants.OlakeID, constants.OpType))
-			require.Equal(t, tc.wantEqDeletes, server.committedRows(t, fileTypeEqualityDelete, constants.OlakeID))
-			require.Equal(t, tc.wantPosDeletes, server.committedRows(t, fileTypePositionalDelete, "file_path", "pos"))
-			var vectors map[string][]int64
-			for _, entry := range server.vectors {
-				if vectors == nil {
-					vectors = map[string][]int64{}
-				}
-				vectors[entry.GetDataFilePath()] = append(vectors[entry.GetDataFilePath()], entry.GetPositions()...)
+			files := table.Files(t)
+			require.ElementsMatch(t, tc.want, files.Live)
+			if tc.updateType == types.UpdateTypePosition && tc.partitionInfo == nil {
+				require.True(t, slices.IsSortedFunc(files.DeletedRows, func(a, b types.RowLocation) int {
+					return cmp.Or(cmp.Compare(a.FilePath, b.FilePath), cmp.Compare(a.Position, b.Position))
+				}), "a positional delete file is sorted by file and position: %v", files.DeletedRows)
 			}
-			require.Equal(t, tc.wantVectors, vectors)
-			if tc.wantPartition != nil {
-				var partition []any
-				for _, file := range server.commit.GetFileMetadata() {
-					for _, value := range file.GetPartitionValues() {
-						partition = append(partition, partitionValue(value))
-					}
-				}
-				require.Equal(t, tc.wantPartition, partition)
+			if tableIndex != nil {
+				require.Equal(t, files.Locations, index.Rows)
 			}
-			if tc.index != nil {
-				require.Equal(t, tc.wantIndexed, tc.index.applied)
+			for path, partition := range files.Partitions {
+				if tc.wantPartition != nil {
+					require.Equal(t, tc.wantPartition, partition)
+					require.Contains(t, path, "/users/data/"+tc.wantFolder)
+				}
 			}
 		})
 	}
@@ -816,112 +754,142 @@ func TestArrowWriterClose(t *testing.T) {
 	testCases := []struct {
 		name       string
 		updateType types.UpdateType
-		upsert     bool
-		index      *recordingIndex
-		records    []types.RawRecord
+		// session is the update type the JVM session has when it is not the writer's.
+		session types.UpdateType
+		// record is what the writer holds when it closes.
+		record types.RawRecord
+		// other are the changes another writer commits meanwhile.
+		other []types.RawRecord
+		// sessionClosed ends the thread's JVM session before the close.
+		sessionClosed bool
+		// failingIndex names the stream index method that fails.
+		failingIndex string
 		// state is the sync's state the close commits with the files.
-		state   any
-		failing []proto.ArrowPayload_PayloadType
-		// wantFiles are the types of the committed files, in commit order.
-		wantFiles   []string
-		wantPayload string
+		state any
+		// want are the table's live rows, and wantState the sync's state it holds, once the writer is closed.
+		want      []map[string]any
+		wantState string
+		// wantIndexed is whether the close moves the stream index to the record; otherwise it stays as it was.
+		wantIndexed bool
 		wantErr     string
 	}{
 		{
-			name:       "commits the equality delete, data and positional delete files in that order",
+			name:        "commits the batch and moves the stream index to its rows",
+			updateType:  types.UpdateTypePosition,
+			record:      change("1", "u", nil),
+			want:        []map[string]any{row("1", "u", nil)},
+			wantIndexed: true,
+		},
+		{
+			name:       "commits the sync's state with the files",
 			updateType: types.UpdateTypeEquality,
-			upsert:     true,
-			records: []types.RawRecord{
-				testRecord("1", "u", "a"),
-				testRecord("1", "u", "b"),
-			},
-			wantFiles: []string{fileTypeEqualityDelete, fileTypeData, fileTypePositionalDelete},
+			record:     change("1", "u", nil),
+			state:      map[string]any{"lsn": "0/16"},
+			want:       []map[string]any{row("1", "u", nil)},
+			wantState:  `"lsn":"0/16"`,
 		},
 		{
-			name:        "commits the sync's state with the files",
-			updateType:  types.UpdateTypeEquality,
-			records:     []types.RawRecord{testRecord("1", "c", "a")},
-			state:       map[string]any{"lsn": "0/16"},
-			wantFiles:   []string{fileTypeData},
-			wantPayload: `{"lsn":"0/16"}`,
-		},
-		{
-			name:       "a server that cannot take an equality delete file fails",
-			updateType: types.UpdateTypeEquality,
-			upsert:     true,
-			records:    []types.RawRecord{testRecord("1", "u", "a")},
-			failing:    []proto.ArrowPayload_PayloadType{proto.ArrowPayload_UPLOAD_FILE},
-			wantErr:    "failed to close arrow writers",
-		},
-		{
-			name:       "a server that cannot take a positional delete file fails",
+			name:       "a commit on top of another writer's leaves the stream index for the next sync to catch up",
 			updateType: types.UpdateTypePosition,
-			upsert:     true,
-			index:      &recordingIndex{},
-			records:    []types.RawRecord{testRecord("0", "u", "a")},
-			failing:    []proto.ArrowPayload_PayloadType{proto.ArrowPayload_UPLOAD_FILE},
-			wantErr:    "failed to close arrow writers",
+			record:     change("1", "u", nil),
+			other:      []types.RawRecord{change("2", "c", nil)},
+			want:       []map[string]any{row("1", "u", nil), row("2", "c", nil)},
 		},
 		{
-			name:       "a server that cannot take a data file fails",
-			updateType: types.UpdateTypeEquality,
-			records:    []types.RawRecord{testRecord("1", "c", "a")},
-			failing:    []proto.ArrowPayload_PayloadType{proto.ArrowPayload_UPLOAD_FILE},
-			wantErr:    "failed to close arrow writers",
-		},
-		{
-			name:       "a server that cannot take the deletion vectors fails",
-			updateType: types.UpdateTypeDeletionVector,
-			upsert:     true,
-			index:      &recordingIndex{},
-			records:    []types.RawRecord{testRecord("0", "u", "a")},
-			failing:    []proto.ArrowPayload_PayloadType{proto.ArrowPayload_DELETION_VECTORS},
-			wantErr:    "failed to send deletion vector rows",
-		},
-		{
-			name:       "a server that cannot commit fails",
-			updateType: types.UpdateTypeEquality,
-			records:    []types.RawRecord{testRecord("1", "c", "a")},
-			failing:    []proto.ArrowPayload_PayloadType{proto.ArrowPayload_REGISTER_AND_COMMIT},
+			name:       "a row another writer changed since the stream index's snapshot fails the commit",
+			updateType: types.UpdateTypePosition,
+			record:     change("1", "u", nil),
+			other:      []types.RawRecord{change("1", "d", nil)},
 			wantErr:    "failed to commit arrow files",
 		},
 		{
-			name:       "a stream index that cannot report its checkpoint fails",
-			updateType: types.UpdateTypePosition,
-			upsert:     true,
-			index:      &recordingIndex{failing: "LastCommittedSnapshot"},
-			records:    []types.RawRecord{testRecord("4", "c", "a")},
-			wantErr:    "failed to get last committed snapshot ID",
+			name:          "an equality delete file the JVM refuses fails",
+			updateType:    types.UpdateTypeEquality,
+			record:        change("1", "u", nil),
+			sessionClosed: true,
+			wantErr:       "failed to upload equalityDelete file",
 		},
 		{
-			name:       "a stream index that cannot take the thread's rows fails",
-			updateType: types.UpdateTypePosition,
-			upsert:     true,
-			index:      &recordingIndex{failing: "Commit"},
-			records:    []types.RawRecord{testRecord("4", "c", "a")},
-			wantErr:    "failed to apply stream index",
+			name:          "a positional delete file the JVM refuses fails",
+			updateType:    types.UpdateTypePosition,
+			record:        change("1", "u", nil),
+			sessionClosed: true,
+			wantErr:       "failed to upload positionalDelete file",
+		},
+		{
+			name:          "a data file the JVM refuses fails",
+			updateType:    types.UpdateTypeEquality,
+			record:        change("2", "c", nil),
+			sessionClosed: true,
+			wantErr:       "failed to upload data file",
+		},
+		{
+			name:       "deletion vectors the JVM refuses fail",
+			updateType: types.UpdateTypeDeletionVector,
+			session:    types.UpdateTypePosition,
+			record:     change("1", "u", nil),
+			wantErr:    "failed to send deletion vector rows",
+		},
+		{
+			name:         "a stream index that cannot report its checkpoint fails",
+			updateType:   types.UpdateTypePosition,
+			record:       change("1", "u", nil),
+			failingIndex: "LastCommittedSnapshot",
+			wantErr:      "failed to get last committed snapshot ID",
+		},
+		{
+			name:         "a stream index that cannot take the thread's rows fails",
+			updateType:   types.UpdateTypePosition,
+			record:       change("1", "u", nil),
+			failingIndex: "Commit",
+			wantErr:      "failed to apply stream index",
 		},
 	}
 	for _, tc := range testCases {
 		t.Run(tc.name, func(t *testing.T) {
-			server := &fileServer{}
-			w, err := openWriter(t, server, tc.updateType, tc.upsert, nil, nil, nil, tc.index)
-			require.NoError(t, err)
-			require.NoError(t, w.Write(t.Context(), tc.records))
-			server.failing = failingRequests(tc.failing...)
+			t.Parallel()
+			table := destinationtest.NewIcebergTable(t, nil)
+			stream := usersStream(cmp.Or(tc.session, tc.updateType), nil)
+			index := &destinationtest.MemoryIndex{}
+			// write opens a writer, has it write records and leaves them uncommitted.
+			write := func(thread string, backfill bool, index *destinationtest.MemoryIndex, records ...types.RawRecord) *ArrowWriter {
+				var tableIndex types.StreamIndex
+				if tc.updateType.NeedsTableIndex(types.Iceberg) {
+					tableIndex = index
+				}
+				w := openWriter(t, table, stream, nil, &destination.Options{ThreadID: table.Namespace + thread, Backfill: backfill, TableIndex: tableIndex})
+				w.deleteMode = tc.updateType
+				require.NoError(t, w.Write(t.Context(), records))
+				return w
+			}
+			require.NoError(t, write("_backfill", true, index, change("1", "r", nil)).Close(t.Context(), nil))
+			before := maps.Clone(index.Rows)
+			w := write("_cdc", false, index, tc.record)
+			if tc.other != nil {
+				otherIndex := &destinationtest.MemoryIndex{Rows: maps.Clone(index.Rows), SnapshotID: index.SnapshotID}
+				require.NoError(t, write("_other", false, otherIndex, tc.other...).Close(t.Context(), nil))
+			}
+			if tc.sessionClosed {
+				table.CloseSession(t, table.Namespace+"_cdc")
+			}
+			index.Failing = tc.failingIndex
 
-			err = w.Close(t.Context(), tc.state)
+			err := w.Close(t.Context(), tc.state)
 			if tc.wantErr != "" {
 				require.ErrorContains(t, err, tc.wantErr)
+				require.Equal(t, before, index.Rows)
 				return
 			}
 			require.NoError(t, err)
-			var files []string
-			for _, file := range server.commit.GetFileMetadata() {
-				files = append(files, file.GetFileType())
+			files := table.Files(t)
+			require.ElementsMatch(t, tc.want, files.Live)
+			if tc.wantIndexed {
+				require.Equal(t, files.Locations, index.Rows)
+			} else {
+				require.Equal(t, before, index.Rows)
 			}
-			require.Equal(t, tc.wantFiles, files)
-			require.Equal(t, tc.wantPayload, server.commit.GetPayload())
+			next := table.OpenSession(t, &proto.IcebergPayload_Metadata{ThreadId: table.Namespace + "_next", DeleteMode: deleteModes[tc.updateType]})
+			require.Contains(t, next.GetOlake_2PcState(), tc.wantState)
 		})
 	}
 }
@@ -929,58 +897,65 @@ func TestArrowWriterClose(t *testing.T) {
 func TestArrowWriterEvolveSchema(t *testing.T) {
 	testCases := []struct {
 		name string
-		// failing are the requests the server fails once the first batch is written.
-		failing []proto.ArrowPayload_PayloadType
-		// wantEmails are the id and email of the rows in data files that hold the new column.
-		wantEmails [][]string
-		wantErr    string
+		// columns and evolved are the table's columns before and after the evolution, besides the olake ones.
+		columns map[string]string
+		evolved map[string]string
+		// before and after are the records written on either side of the evolution.
+		before []types.RawRecord
+		after  []types.RawRecord
+		// sessionClosed ends the thread's JVM session before the evolution.
+		sessionClosed bool
+		want          []map[string]any
+		wantErr       string
 	}{
 		{
-			name:       "writes the records after an evolution to a new file with the new column",
-			wantEmails: [][]string{{"2", "b@example.com"}},
+			name:    "a new column is filled from the next batch on",
+			evolved: map[string]string{"email": "string"},
+			before:  []types.RawRecord{change("1", "c", nil)},
+			after:   []types.RawRecord{change("2", "c", map[string]any{"email": "b@example.com"})},
+			want:    []map[string]any{row("1", "c", nil), row("2", "c", map[string]any{"email": "b@example.com"})},
 		},
 		{
-			name:    "a server that cannot take the open files fails",
-			failing: []proto.ArrowPayload_PayloadType{proto.ArrowPayload_UPLOAD_FILE},
-			wantErr: "failed to flush writers during schema evolution",
+			name:    "a widened column takes a value only its new type holds",
+			columns: map[string]string{"visits": "int"},
+			evolved: map[string]string{"visits": "long"},
+			before:  []types.RawRecord{change("1", "c", map[string]any{"visits": int32(7)})},
+			after:   []types.RawRecord{change("2", "c", map[string]any{"visits": int64(1) << 40})},
+			want:    []map[string]any{row("1", "c", map[string]any{"visits": 7.0}), row("2", "c", map[string]any{"visits": float64(1 << 40)})},
 		},
 		{
-			name:    "a server that cannot send the evolved file schemas fails",
-			failing: []proto.ArrowPayload_PayloadType{proto.ArrowPayload_JSONSCHEMA},
-			wantErr: "failed to reinitialize with evolved schema",
+			name:          "a JVM that refuses the open files fails",
+			before:        []types.RawRecord{change("1", "c", nil)},
+			sessionClosed: true,
+			wantErr:       "failed to flush writers during schema evolution",
+		},
+		{
+			name:          "a JVM that refuses the evolved file schemas fails",
+			sessionClosed: true,
+			wantErr:       "failed to reinitialize with evolved schema",
 		},
 	}
 	for _, tc := range testCases {
 		t.Run(tc.name, func(t *testing.T) {
-			server := &fileServer{}
-			w, err := openWriter(t, server, types.UpdateTypeEquality, false, nil, nil, nil, nil)
-			require.NoError(t, err)
-			require.NoError(t, w.Write(t.Context(), []types.RawRecord{testRecord("1", "c", "a")}))
-			server.failing = failingRequests(tc.failing...)
-			evolved := maps.Clone(arrowColumns)
-			evolved["email"] = "string"
-			server.columns = slices.Sorted(maps.Keys(evolved))
+			t.Parallel()
+			table := destinationtest.NewIcebergTable(t, tc.columns)
+			w := openWriter(t, table, usersStream(types.UpdateTypeEquality, nil), nil, &destination.Options{ThreadID: table.Namespace})
+			require.NoError(t, w.Write(t.Context(), tc.before))
+			evolved := destinationtest.IcebergSchema(tc.evolved)
+			table.EvolveSchema(t, table.Namespace, evolved)
+			if tc.sessionClosed {
+				table.CloseSession(t, table.Namespace)
+			}
 
-			err = w.EvolveSchema(t.Context(), evolved)
+			err := w.EvolveSchema(t.Context(), evolved)
 			if tc.wantErr != "" {
 				require.ErrorContains(t, err, tc.wantErr)
 				return
 			}
 			require.NoError(t, err)
-			require.NoError(t, w.Write(t.Context(), []types.RawRecord{syncedRecord("2", "c", map[string]any{"payload": "b", "email": "b@example.com"})}))
+			require.NoError(t, w.Write(t.Context(), tc.after))
 			require.NoError(t, w.Close(t.Context(), nil))
-			var emails [][]string
-			for _, file := range server.commit.GetFileMetadata() {
-				data := server.uploaded[file.GetFilePath()]
-				reader, err := pqarrow.ReadTable(t.Context(), bytes.NewReader(data), nil, pqarrow.ArrowReadProperties{}, memory.DefaultAllocator)
-				require.NoError(t, err)
-				hasEmail := len(reader.Schema().FieldIndices("email")) == 1
-				reader.Release()
-				if hasEmail {
-					emails = append(emails, parquetRows(t, data, constants.OlakeID, "email")...)
-				}
-			}
-			require.Equal(t, tc.wantEmails, emails)
+			require.ElementsMatch(t, tc.want, table.Files(t).Live)
 		})
 	}
 }

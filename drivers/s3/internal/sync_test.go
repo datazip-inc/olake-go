@@ -736,65 +736,94 @@ func TestS3GetOrSplitChunks(t *testing.T) {
 	destination.RegisteredWriters[chunkTestDestination] = func(any) (destination.Writer, func(context.Context), error) {
 		return checkOnlyWriter{}, nil, nil
 	}
-	t.Cleanup(func() { delete(destination.RegisteredWriters, chunkTestDestination) })
 	target := constants.EffectiveParquetSize
+	t.Cleanup(func() {
+		delete(destination.RegisteredWriters, chunkTestDestination)
+		constants.EffectiveParquetSize = target
+	})
+	constants.EffectiveParquetSize = 10
 	testCases := []struct {
 		name string
-		// files are the stream's files as discovery found them.
-		files []FileObject
-		want  []types.Chunk
+		// files are the files of the bucket, listed by their key.
+		files map[string][]byte
+		// want is the files of each chunk.
+		want [][]string
+		// wantIDs are the rows of all the chunks together.
+		wantIDs []any
 	}{
 		{
-			name: "groups a stream's small files into one chunk",
-			files: []FileObject{
-				{FileKey: "users/a.csv", Size: 1024},
-				{FileKey: "users/b.csv", Size: 2048},
+			name: "groups files that fill the target size into one chunk",
+			files: map[string][]byte{
+				"users/a.csv": []byte("id\n1\n"),
+				"users/b.csv": []byte("id\n2\n"),
 			},
-			want: []types.Chunk{
-				{Min: []string{"users/a.csv", "users/b.csv"}, Max: int64(3072)},
-			},
+			want:    [][]string{{"users/a.csv", "users/b.csv"}},
+			wantIDs: []any{float64(1), float64(2)},
 		},
 		{
-			name: "starts a new chunk before the files pass the chunk target size",
-			files: []FileObject{
-				{FileKey: "users/a.csv", Size: target / 2},
-				{FileKey: "users/b.csv", Size: target/2 + 1},
+			name: "starts a new chunk before the files pass the target size",
+			files: map[string][]byte{
+				"users/a.csv": []byte("id\n1\n"),
+				"users/b.csv": []byte("id\n22\n"),
 			},
-			want: []types.Chunk{
-				{Min: []string{"users/a.csv"}, Max: target / 2},
-				{Min: []string{"users/b.csv"}, Max: target/2 + 1},
-			},
+			want:    [][]string{{"users/a.csv"}, {"users/b.csv"}},
+			wantIDs: []any{float64(1), float64(22)},
 		},
 		{
-			name: "gives a file of the chunk target size a chunk of its own",
-			files: []FileObject{
-				{FileKey: "users/a.csv", Size: 10},
-				{FileKey: "users/big.csv", Size: target},
-				{FileKey: "users/b.csv", Size: 20},
+			name: "gives a file of the target size a chunk of its own",
+			files: map[string][]byte{
+				"users/a.csv": []byte("id\n1\n"),
+				"users/b.csv": []byte("id\n2\n3\n44\n"),
+				"users/c.csv": []byte("id\n5\n"),
 			},
-			want: []types.Chunk{
-				{Min: []string{"users/a.csv"}, Max: int64(10)},
-				{Min: []string{"users/big.csv"}, Max: target},
-				{Min: []string{"users/b.csv"}, Max: int64(20)},
-			},
+			want:    [][]string{{"users/a.csv"}, {"users/b.csv"}, {"users/c.csv"}},
+			wantIDs: []any{float64(1), float64(2), float64(3), float64(44), float64(5)},
 		},
 		{
-			name:  "a stream without files has no chunks",
-			files: nil,
-			want:  []types.Chunk{},
+			name: "a stream without files has no chunks",
+			files: map[string][]byte{
+				"orders/a.csv": []byte("id\n1\n"),
+			},
 		},
 	}
 	for _, tc := range testCases {
 		t.Run(tc.name, func(t *testing.T) {
 			pool, err := destination.NewWriterPool(t.Context(), &types.WriterConfig{Type: chunkTestDestination}, nil, 1)
 			require.NoError(t, err)
-			s := &S3{discoveredFiles: map[string][]FileObject{"users": tc.files}}
-
-			chunks, err := s.GetOrSplitChunks(t.Context(), pool, types.NewStream("users", "s3", nil).Wrap(0))
+			config, _ := sourceFolder(t, FormatCSV, tc.files)
+			s := &S3{config: config}
+			require.NoError(t, s.Setup(t.Context()))
+			_, err = s.GetStreamNames(t.Context())
 			require.NoError(t, err)
-			require.ElementsMatch(t, tc.want, chunks.Array())
+			stream := types.NewStream("users", "s3", nil)
+			stream.UpsertField("id", types.Float64, true, false)
+			configured := stream.Wrap(0)
+
+			chunks, err := s.GetOrSplitChunks(t.Context(), pool, configured)
+			require.NoError(t, err)
+			want := make([]types.Chunk, 0, len(tc.want))
+			files := 0
+			for _, names := range tc.want {
+				var keys []string
+				var size int64
+				for _, name := range names {
+					keys = append(keys, config.PathPrefix+"/"+name)
+					size += int64(len(tc.files[name]))
+				}
+				files += len(names)
+				want = append(want, types.Chunk{Min: keys, Max: size})
+			}
+			require.ElementsMatch(t, want, chunks.Array())
 			// The pool counts files, not rows: an S3 stream's row count is unknown until its files are read.
-			require.Equal(t, int64(len(tc.files)), pool.GetStats().TotalRecordsToSync.Load())
+			require.Equal(t, int64(files), pool.GetStats().TotalRecordsToSync.Load())
+			var ids []any
+			for _, chunk := range chunks.Array() {
+				require.NoError(t, s.ChunkIterator(t.Context(), configured, chunk, func(_ context.Context, record map[string]any, _ int64) error {
+					ids = append(ids, record["id"])
+					return nil
+				}))
+			}
+			require.ElementsMatch(t, tc.wantIDs, ids)
 		})
 	}
 }
@@ -819,6 +848,8 @@ func TestS3StreamIncrementalChanges(t *testing.T) {
 		cursorField string
 		// cursor is the cursor state holds, given the files' last-modified times; unset, state holds none.
 		cursor func(lastModified []string) any
+		// later are files that come after the driver saved its own cursor, as at the end of a backfill.
+		later map[string][]byte
 		// wrap hands the driver something other than the catalog's configured stream.
 		wrap     func(stream *types.ConfiguredStream) types.StreamInterface
 		canceled bool
@@ -841,6 +872,15 @@ func TestS3StreamIncrementalChanges(t *testing.T) {
 			cursorField: lastModifiedField,
 			cursor: func(lastModified []string) any {
 				return slices.Max(lastModified)
+			},
+		},
+		{
+			name:        "reads only the files that came after the cursor the driver saved",
+			objects:     users,
+			cursorField: lastModifiedField,
+			later:       map[string][]byte{"users/0.csv": []byte("id,name\n3,carol\n")},
+			want: []map[string]any{
+				{"id": float64(3), "name": "carol"},
 			},
 		},
 		{
@@ -912,6 +952,16 @@ func TestS3StreamIncrementalChanges(t *testing.T) {
 			configured := stream.Wrap(0)
 			configured.StreamMetadata.CursorField = tc.cursorField
 			state := &types.State{RWMutex: &sync.RWMutex{}, Type: types.StreamType}
+			if tc.later != nil {
+				saved, _, err := s.FetchMaxCursorValues(t.Context(), configured)
+				require.NoError(t, err)
+				state.SetCursor(configured, lastModifiedField, saved)
+				// The cursor holds whole seconds.
+				time.Sleep(1100 * time.Millisecond)
+				maps.Copy(lastModified, upload(t, config, tc.later))
+				_, err = s.GetStreamNames(t.Context())
+				require.NoError(t, err)
+			}
 			times := slices.Collect(maps.Values(lastModified))
 			if tc.cursor != nil {
 				state.SetCursor(configured, lastModifiedField, tc.cursor(times))

@@ -64,6 +64,11 @@ func streamUsers(t *testing.T, db *sqlx.DB, connection *url.URL, slotName string
 	return replicator
 }
 
+// pastTheWAL is a target the server's wal never reaches, so the stream keeps waiting.
+func pastTheWAL(slot ReplicationSlot) pglogrepl.LSN {
+	return slot.LSN + 1<<32
+}
+
 func TestReplicatorStreamChanges(t *testing.T) {
 	// toastedUser keeps bio out of line, so an update that leaves bio alone sends it as unchanged TOAST.
 	toastedUser := []string{
@@ -85,8 +90,13 @@ func TestReplicatorStreamChanges(t *testing.T) {
 		recoveryLSN     func(slot ReplicationSlot) pglogrepl.LSN
 		initialWaitTime time.Duration
 		callbackErr     error
-		want            []abstract.CDCChange
-		wantErr         string
+		// onChange is a statement to run as a change arrives, and canceled ends the sync there.
+		onChange string
+		canceled bool
+		// cancelAfter ends the sync once that long has passed.
+		cancelAfter time.Duration
+		want        []abstract.CDCChange
+		wantErr     string
 	}{
 		{
 			name:       "streams an insert",
@@ -200,10 +210,53 @@ func TestReplicatorStreamChanges(t *testing.T) {
 			recoveryLSN: func(slot ReplicationSlot) pglogrepl.LSN { return slot.LSN },
 		},
 		{
+			name: "reads a transaction its target falls into up to the commit, and nothing after it",
+			statements: []string{
+				`INSERT INTO users VALUES (1, 'alice'), (2, 'bob'), (3, 'carol')`,
+				`INSERT INTO users VALUES (4, 'dave')`,
+			},
+			recoveryLSN: func(slot ReplicationSlot) pglogrepl.LSN { return slot.LSN + 1 },
+			want: []abstract.CDCChange{
+				{Kind: "insert", Data: map[string]any{"id": "1", "name": "alice"}, Bytes: 9},
+				{Kind: "insert", Data: map[string]any{"id": "2", "name": "bob"}, Bytes: 7},
+				{Kind: "insert", Data: map[string]any{"id": "3", "name": "carol"}, Bytes: 9},
+			},
+		},
+		{
 			name:            "fails non-retryable when the wal never reaches the target within the initial wait time",
-			recoveryLSN:     func(slot ReplicationSlot) pglogrepl.LSN { return slot.LSN + 1<<32 },
+			recoveryLSN:     pastTheWAL,
 			initialWaitTime: time.Second,
 			wantErr:         constants.ErrNonRetryable.Error(),
+		},
+		{
+			name: "keeps the connection open while it waits by answering the server",
+			seed: []string{
+				`DO $$ BEGIN EXECUTE format('ALTER DATABASE %I SET wal_sender_timeout = 1000', current_database()); END $$`,
+			},
+			recoveryLSN:     pastTheWAL,
+			initialWaitTime: 3 * time.Second,
+			wantErr:         constants.ErrNonRetryable.Error(),
+		},
+		{
+			name:        "fails when the server ends the connection",
+			statements:  []string{`INSERT INTO users VALUES (1, 'alice')`},
+			recoveryLSN: pastTheWAL,
+			onChange:    `SELECT pg_terminate_backend(active_pid) FROM pg_replication_slots WHERE slot_name = current_database()`,
+			wantErr:     "terminating connection due to administrator command",
+		},
+		{
+			name:        "stops without an error when the sync is canceled at a change",
+			statements:  []string{`INSERT INTO users VALUES (1, 'alice')`},
+			recoveryLSN: pastTheWAL,
+			canceled:    true,
+			want: []abstract.CDCChange{
+				{Kind: "insert", Data: map[string]any{"id": "1", "name": "alice"}, Bytes: 9},
+			},
+		},
+		{
+			name:        "stops without an error when the sync is canceled while it waits for a change",
+			recoveryLSN: pastTheWAL,
+			cancelAfter: 500 * time.Millisecond,
 		},
 		{
 			name:    "fails to start on a slot that does not exist",
@@ -269,14 +322,26 @@ func TestReplicatorStreamChanges(t *testing.T) {
 			require.NoError(t, err)
 			t.Cleanup(func() { Cleanup(context.Background(), replicator.Socket()) })
 
+			ctx, cancel := context.WithCancel(t.Context())
+			defer cancel()
+			if tc.cancelAfter > 0 {
+				time.AfterFunc(tc.cancelAfter, cancel)
+			}
 			var got []abstract.CDCChange
-			err = replicator.StreamChanges(t.Context(), db, func(_ context.Context, change abstract.CDCChange) error {
+			err = replicator.StreamChanges(ctx, db, func(_ context.Context, change abstract.CDCChange) error {
 				got = append(got, abstract.CDCChange{
 					Kind:               change.Kind,
 					Data:               change.Data,
 					Bytes:              change.Bytes,
 					UnavailableColumns: change.UnavailableColumns,
 				})
+				if tc.onChange != "" {
+					_, err := db.ExecContext(t.Context(), tc.onChange)
+					require.NoError(t, err)
+				}
+				if tc.canceled {
+					cancel()
+				}
 				return tc.callbackErr
 			})
 			if tc.wantErr != "" {

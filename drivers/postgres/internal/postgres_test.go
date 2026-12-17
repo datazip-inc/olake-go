@@ -12,6 +12,7 @@ import (
 	"github.com/datazip-inc/olake/drivers/postgres/internal/waljs"
 	"github.com/datazip-inc/olake/types"
 	"github.com/datazip-inc/olake/utils"
+	"github.com/datazip-inc/olake/utils/testutils/sshtest"
 	"github.com/datazip-inc/olake/utils/testutils/testhandler"
 )
 
@@ -250,6 +251,21 @@ func TestPostgresSetup(t *testing.T) {
 		{
 			name:      "connects for standard replication without cdc",
 			configure: func(*Config) {},
+		},
+		{
+			name: "an ssh bastion tunnels the connection",
+			configure: func(config *Config) {
+				config.SSHConfig = sshtest.Bastion(t)
+				config.Host = sshtest.PrivateIP
+			},
+		},
+		{
+			// Nothing listens on port 1, so the bastion refuses the connection.
+			name: "fails when the ssh bastion refuses the connection",
+			configure: func(config *Config) {
+				config.SSHConfig = &utils.SSHConfig{Host: testhandler.Host, Port: 1, Username: "olake", Password: "olake"}
+			},
+			wantErr: "failed to setup SSH connection",
 		},
 		{
 			name: "a cdc wait below the minimum falls back to the default",

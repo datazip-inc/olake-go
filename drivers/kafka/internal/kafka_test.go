@@ -10,9 +10,11 @@ import (
 	"time"
 
 	"github.com/stretchr/testify/require"
+	"github.com/twmb/franz-go/pkg/kadm"
 	"github.com/twmb/franz-go/pkg/kgo"
 
 	"github.com/datazip-inc/olake/drivers/kafka/internal/kafkatest"
+	kafkapkg "github.com/datazip-inc/olake/pkg/kafka"
 	"github.com/datazip-inc/olake/types"
 	"github.com/datazip-inc/olake/utils"
 	"github.com/datazip-inc/olake/utils/testutils"
@@ -165,7 +167,9 @@ func TestKafkaSetup(t *testing.T) {
 		name         string
 		protocol     ProtocolConfig
 		topicPattern string
-		wantErr      string
+		// registryURL, when set, formats the address of the schema registry into the endpoint to use.
+		registryURL string
+		wantErr     string
 	}{
 		{
 			name:         "connects to a plaintext broker with a topic pattern",
@@ -177,6 +181,23 @@ func TestKafkaSetup(t *testing.T) {
 			protocol:     ProtocolConfig{SecurityProtocol: "PLAINTEXT"},
 			topicPattern: "(",
 			wantErr:      "failed to compile topic_pattern regex",
+		},
+		{
+			name:        "connects to a schema registry",
+			protocol:    ProtocolConfig{SecurityProtocol: "PLAINTEXT"},
+			registryURL: "http://%s",
+		},
+		{
+			name:        "fails on a schema registry path that has no registry",
+			protocol:    ProtocolConfig{SecurityProtocol: "PLAINTEXT"},
+			registryURL: "http://%s/missing",
+			wantErr:     "schema registry returned unexpected status: 404",
+		},
+		{
+			name:        "fails on a schema registry that speaks no tls",
+			protocol:    ProtocolConfig{SecurityProtocol: "PLAINTEXT"},
+			registryURL: "https://%s",
+			wantErr:     "failed to connect to schema registry",
 		},
 		{
 			name:     "fails on an unsupported security protocol",
@@ -267,9 +288,14 @@ func TestKafkaSetup(t *testing.T) {
 	}
 	for _, tc := range testCases {
 		t.Run(tc.name, func(t *testing.T) {
-			config := testConfig(testhandler.New(t))
+			h := testhandler.New(t)
+			config := testConfig(h)
 			config.Protocol = tc.protocol
 			config.TopicPattern = tc.topicPattern
+			if tc.registryURL != "" {
+				h.Database(kafkatest.SchemaRegistry)
+				config.SchemaRegistry = &kafkapkg.SchemaRegistryClient{Endpoint: fmt.Sprintf(tc.registryURL, kafkatest.SchemaRegistry.Service().Addr())}
+			}
 			k := &Kafka{config: config}
 			t.Cleanup(func() { _ = k.Close() })
 			// A broker that refuses the login fails the ping long before this.
@@ -447,7 +473,9 @@ func TestKafkaMaxConnections(t *testing.T) {
 		name string
 		// readers creates the CDC readers first, one per partition of the test's topic.
 		readers bool
-		want    int
+		// readToEnd lets the consumer group commit the topic's only message before that.
+		readToEnd bool
+		want      int
 	}{
 		{
 			name: "before cdc starts, opens as many connections as max_threads allows",
@@ -457,6 +485,12 @@ func TestKafkaMaxConnections(t *testing.T) {
 			name:    "once cdc starts, opens one connection per reader",
 			readers: true,
 			want:    1,
+		},
+		{
+			name:      "opens none for a topic the consumer group has read to its end",
+			readers:   true,
+			readToEnd: true,
+			want:      0,
 		},
 	}
 	for _, tc := range testCases {
@@ -470,6 +504,11 @@ func TestKafkaMaxConnections(t *testing.T) {
 				t.Cleanup(func() { _ = k.Close() })
 				topic := h.Database(kafkatest.Source)
 				require.NoError(t, k.client.ProduceSync(t.Context(), &kgo.Record{Topic: topic, Value: []byte(`{"id":1}`)}).FirstErr())
+				if tc.readToEnd {
+					end := kadm.Offsets{}
+					end.AddOffset(topic, 0, 1, -1)
+					require.NoError(t, k.adminClient.CommitAllOffsets(t.Context(), config.ConsumerGroupID, end))
+				}
 				k.SetupState(&types.State{RWMutex: &sync.RWMutex{}, Type: types.GlobalType})
 				require.NoError(t, k.PreCDC(t.Context(), []types.StreamInterface{types.NewStream(topic, "topics", nil).Wrap(0)}))
 			}

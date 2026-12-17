@@ -20,10 +20,22 @@ func testConfig(h *testhandler.Handler) *Config {
 	}
 }
 
+// useReader switches config to a login that may only read this test's database.
+func useReader(t *testing.T, config *Config) {
+	t.Helper()
+	require.NoError(t, mssqltest.AddReader(t.Context(), config.Database))
+	config.Username = config.Database
+}
+
 // standardSource runs statements in this test's own database and connects to it for standard replication.
 func standardSource(t *testing.T, statements ...string) *MSSQL {
 	t.Helper()
-	config := testConfig(testhandler.New(t))
+	return connectStandard(t, testConfig(testhandler.New(t)), statements...)
+}
+
+// connectStandard is standardSource for a config of the caller's, whose login the statements do not run as.
+func connectStandard(t *testing.T, config *Config, statements ...string) *MSSQL {
+	t.Helper()
 	for _, statement := range statements {
 		require.NoError(t, mssqltest.Exec(t.Context(), config.Database, statement))
 	}

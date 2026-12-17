@@ -10,6 +10,8 @@ import (
 
 	"github.com/datazip-inc/olake/drivers/mssql/internal/mssqltest"
 	"github.com/datazip-inc/olake/types"
+	"github.com/datazip-inc/olake/utils"
+	"github.com/datazip-inc/olake/utils/testutils/sshtest"
 	"github.com/datazip-inc/olake/utils/testutils/testhandler"
 )
 
@@ -225,13 +227,17 @@ func TestMSSQLGetStreamNames(t *testing.T) {
 func TestMSSQLSetup(t *testing.T) {
 	// unreachablePort has no server behind it, so a connection to it is refused at once.
 	const unreachablePort = 1
+	// KNOWN BUG: the server's own certificate can have a negative serial number, which Go refuses by default.
+	t.Setenv("GODEBUG", "x509negativeserial=1")
 	testCases := []struct {
 		name string
 		// configure changes the config that reaches this test's own database.
 		configure        func(config *Config)
 		wantCDCSupported bool
 		wantPrimary      bool
-		wantErr          string
+		// wantEncrypted is whether the server sees an encrypted connection.
+		wantEncrypted bool
+		wantErr       string
 	}{
 		{
 			name: "connects for standard replication without cdc",
@@ -247,6 +253,32 @@ func TestMSSQLSetup(t *testing.T) {
 				config.PrimaryConfig = &PrimaryConfig{Host: config.Host, Port: config.Port, Username: config.Username, Password: config.Password}
 			},
 			wantPrimary: true,
+		},
+		{
+			name: "an ssh bastion tunnels the connections to the server and its primary",
+			configure: func(config *Config) {
+				config.UpdateMethod = map[string]any{"type": "Standalone"}
+				config.SSHConfig = sshtest.Bastion(t)
+				config.Host = sshtest.PrivateHost
+				config.ManageCaptureInstances = true
+				config.PrimaryConfig = &PrimaryConfig{Host: config.Host, Port: config.Port, Username: config.Username, Password: config.Password}
+			},
+			wantPrimary: true,
+		},
+		{
+			name: "ssl encrypts the connection",
+			configure: func(config *Config) {
+				config.UpdateMethod = map[string]any{"type": "Standalone"}
+				config.SSLConfiguration = &utils.SSLConfig{Mode: utils.SSLModeRequire}
+			},
+			wantEncrypted: true,
+		},
+		{
+			name: "fails when the ssh bastion refuses the connection",
+			configure: func(config *Config) {
+				config.SSHConfig = &utils.SSHConfig{Host: testhandler.Host, Port: unreachablePort, Username: "olake", Password: "olake"}
+			},
+			wantErr: "failed to setup SSH connection",
 		},
 		{
 			name: "selecting cdc on a database without it fails",
@@ -292,7 +324,9 @@ func TestMSSQLSetup(t *testing.T) {
 			}
 			require.NoError(t, err)
 			require.Equal(t, tc.wantCDCSupported, m.CDCSupported())
-			require.NoError(t, m.client.PingContext(t.Context()))
+			var encrypted bool
+			require.NoError(t, m.client.QueryRowContext(t.Context(), "SELECT encrypt_option FROM sys.dm_exec_connections WHERE session_id = @@SPID").Scan(&encrypted))
+			require.Equal(t, tc.wantEncrypted, encrypted)
 			if tc.wantPrimary {
 				require.NoError(t, m.primaryClient.PingContext(t.Context()))
 			} else {

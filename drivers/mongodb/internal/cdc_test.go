@@ -9,6 +9,7 @@ import (
 	"time"
 
 	"github.com/datazip-inc/olake/drivers/abstract"
+	"github.com/datazip-inc/olake/drivers/mongodb/internal/mongodbtest"
 	"github.com/datazip-inc/olake/types"
 	"github.com/datazip-inc/olake/utils/testutils"
 	"github.com/datazip-inc/olake/utils/testutils/testhandler"
@@ -524,6 +525,18 @@ func TestResumeTokenOfOneStreamDoesNotReachAnother(t *testing.T) {
 	}
 }
 
+// longIDEvent writes a document whose _id makes the server refuse to resume from its event's _data alone, and returns that _data.
+func longIDEvent(t *testing.T, collection *mongo.Collection) string {
+	t.Helper()
+	events, err := collection.Watch(t.Context(), mongo.Pipeline{})
+	require.NoError(t, err)
+	defer events.Close(context.Background())
+	_, err = collection.InsertOne(t.Context(), bson.D{{Key: "_id", Value: int64(1) << 40}})
+	require.NoError(t, err)
+	require.True(t, events.Next(t.Context()), events.Err())
+	return events.Current.Lookup("_id", cdcCursorField).StringValue()
+}
+
 func TestMongoStreamChanges(t *testing.T) {
 	testutils.UseStateFile(t)
 	alice := bson.D{{Key: "_id", Value: int32(1)}, {Key: "name", Value: "alice"}}
@@ -532,9 +545,10 @@ func TestMongoStreamChanges(t *testing.T) {
 		name string
 		// preImages keeps each document as it was before a change, for the change stream to send.
 		preImages bool
-		write     func(ctx context.Context, users *mongo.Collection) error
-		// editState changes the state PreCDC saved before the stream starts.
-		editState   func(state *types.State, stream *types.ConfiguredStream)
+		// before changes the state PreCDC saved, and returns the position the destination kept.
+		before      func(t *testing.T, m *Mongo, stream *types.ConfiguredStream, users *mongo.Collection) any
+		write       func(ctx context.Context, users *mongo.Collection) error
+		canceled    bool
 		callbackErr error
 		want        []abstract.CDCChange
 		wantErr     string
@@ -617,24 +631,90 @@ func TestMongoStreamChanges(t *testing.T) {
 		},
 		{
 			name: "a stream without a saved resume token fails",
-			editState: func(state *types.State, stream *types.ConfiguredStream) {
-				state.SetCursor(stream, cdcCursorField, nil)
+			before: func(_ *testing.T, m *Mongo, stream *types.ConfiguredStream, _ *mongo.Collection) any {
+				m.state.SetCursor(stream, cdcCursorField, nil)
+				return nil
 			},
 			wantErr: "resume token not found for stream",
 		},
 		{
 			name: "a resume token the server cannot read fails",
-			editState: func(state *types.State, stream *types.ConfiguredStream) {
-				state.SetCursor(stream, cdcCursorField, "not a token")
+			before: func(_ *testing.T, m *Mongo, stream *types.ConfiguredStream, _ *mongo.Collection) any {
+				m.state.SetCursor(stream, cdcCursorField, "not a token")
+				return nil
 			},
 			wantErr: "failed to open change stream",
+		},
+		{
+			name: "a state that keeps only the _data of its token, as older versions do, resumes after that event",
+			before: func(t *testing.T, m *Mongo, stream *types.ConfiguredStream, users *mongo.Collection) any {
+				m.state.SetCursor(stream, cdcCursorField, longIDEvent(t, users))
+				m.state.SetCursor(stream, cdcResumeTokenField, nil)
+				return nil
+			},
+			write: func(ctx context.Context, users *mongo.Collection) error {
+				_, err := users.InsertOne(ctx, alice)
+				return err
+			},
+			want: []abstract.CDCChange{
+				{Kind: "insert", Data: map[string]any{"_id": int32(1), "name": "alice"}},
+			},
+		},
+		{
+			name: "a whole token that an older version left behind when it moved _data is not used",
+			before: func(t *testing.T, m *Mongo, stream *types.ConfiguredStream, users *mongo.Collection) any {
+				m.state.SetCursor(stream, cdcCursorField, longIDEvent(t, users))
+				return nil
+			},
+			write: func(ctx context.Context, users *mongo.Collection) error {
+				_, err := users.InsertOne(ctx, alice)
+				return err
+			},
+			want: []abstract.CDCChange{
+				{Kind: "insert", Data: map[string]any{"_id": int32(1), "name": "alice"}},
+			},
+		},
+		{
+			name: "a state that keeps only the _data of a token between events resumes from it",
+			before: func(_ *testing.T, m *Mongo, stream *types.ConfiguredStream, _ *mongo.Collection) any {
+				m.state.SetCursor(stream, cdcResumeTokenField, nil)
+				return nil
+			},
+			write: func(ctx context.Context, users *mongo.Collection) error {
+				_, err := users.InsertOne(ctx, alice)
+				return err
+			},
+			want: []abstract.CDCChange{
+				{Kind: "insert", Data: map[string]any{"_id": int32(1), "name": "alice"}},
+			},
+		},
+		{
+			name: "changes the destination committed before their state was lost are not sent again",
+			before: func(t *testing.T, m *Mongo, _ *types.ConfiguredStream, users *mongo.Collection) any {
+				_, err := users.InsertOne(t.Context(), alice)
+				require.NoError(t, err)
+				committed, err := m.StreamChanges(t.Context(), 0, nil, func(context.Context, abstract.CDCChange) error { return nil })
+				require.NoError(t, err)
+				return committed
+			},
+		},
+		{
+			name: "a destination that keeps only the _data of its token, as older versions do, is not sent those changes again",
+			before: func(t *testing.T, _ *Mongo, _ *types.ConfiguredStream, users *mongo.Collection) any {
+				return longIDEvent(t, users)
+			},
+		},
+		{
+			name:     "a canceled sync fails",
+			canceled: true,
+			wantErr:  context.Canceled.Error(),
 		},
 	}
 	for _, tc := range testCases {
 		t.Run(tc.name, func(t *testing.T) {
 			// Every case writes the same document to the same collection, so a change leaking between databases shows in got.
 			t.Parallel()
-			config := testConfig(testhandler.New(t))
+			config := testConfig(testhandler.New(t), mongodbtest.Source)
 			m := &Mongo{config: config}
 			require.NoError(t, m.Setup(t.Context()))
 			t.Cleanup(func() { _ = m.Close(context.Background()) })
@@ -646,18 +726,26 @@ func TestMongoStreamChanges(t *testing.T) {
 			m.SetupState(&types.State{RWMutex: &sync.RWMutex{}, Type: types.StreamType})
 			stream := types.NewStream("users", config.Database, nil).Wrap(0)
 			require.NoError(t, m.PreCDC(t.Context(), []types.StreamInterface{stream}))
-			if tc.editState != nil {
-				tc.editState(m.state, stream)
+			users := m.client.Database(config.Database).Collection("users")
+			committed := map[string]any{}
+			if tc.before != nil {
+				committed[stream.ID()] = tc.before(t, m, stream, users)
 			}
 			if tc.write != nil {
-				require.NoError(t, tc.write(t.Context(), m.client.Database(config.Database).Collection("users")))
+				require.NoError(t, tc.write(t.Context(), users))
+			}
+			ctx, cancel := context.WithCancel(t.Context())
+			defer cancel()
+			if tc.canceled {
+				cancel()
 			}
 
 			var got []abstract.CDCChange
-			_, err := m.StreamChanges(t.Context(), 0, nil, func(_ context.Context, change abstract.CDCChange) error {
+			collect := func(_ context.Context, change abstract.CDCChange) error {
 				got = append(got, abstract.CDCChange{Kind: change.Kind, Data: change.Data})
 				return tc.callbackErr
-			})
+			}
+			_, err := m.StreamChanges(ctx, 0, committed, collect)
 			if tc.wantErr != "" {
 				require.ErrorContains(t, err, tc.wantErr)
 				return
@@ -665,6 +753,14 @@ func TestMongoStreamChanges(t *testing.T) {
 			require.NoError(t, err)
 			require.NoError(t, m.PostCDC(t.Context(), 0))
 			require.Equal(t, tc.want, got)
+
+			// The position it saved is one the server resumes from, with nothing lost or sent twice.
+			_, err = users.InsertOne(t.Context(), bson.D{{Key: "_id", Value: int32(2)}})
+			require.NoError(t, err)
+			got = nil
+			_, err = m.StreamChanges(t.Context(), 0, nil, collect)
+			require.NoError(t, err)
+			require.Equal(t, []abstract.CDCChange{{Kind: "insert", Data: map[string]any{"_id": int32(2)}}}, got)
 		})
 	}
 }

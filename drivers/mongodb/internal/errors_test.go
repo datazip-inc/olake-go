@@ -12,6 +12,7 @@ import (
 	mongodriver "go.mongodb.org/mongo-driver/x/mongo/driver"
 	"go.mongodb.org/mongo-driver/x/mongo/driver/topology"
 
+	"github.com/datazip-inc/olake/drivers/mongodb/internal/mongodbtest"
 	"github.com/datazip-inc/olake/utils/errs"
 	"github.com/datazip-inc/olake/utils/testutils/testhandler"
 )
@@ -139,7 +140,7 @@ func TestClassify(t *testing.T) {
 			cause := tc.cause
 			switch {
 			case tc.editConfig != nil:
-				m := &Mongo{config: testConfig(testhandler.New(t))}
+				m := &Mongo{config: testConfig(testhandler.New(t), mongodbtest.Source)}
 				tc.editConfig(m.config)
 				cause = m.Setup(t.Context())
 				require.Error(t, cause)

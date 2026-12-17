@@ -1,4 +1,4 @@
-# Iceberg catalogs (JDBC, REST, Hive, Glue) with the MinIO warehouse they write to, apart from the stack beside this folder.
+# Iceberg catalogs (JDBC, REST, Hive, Glue) with the MinIO warehouse they write to, and Azurite, apart from the stack beside this folder.
 # utils/testutils/testutils.mk starts them for the unit tests; host ports avoid that stack and 50051.
 name: olake-catalog
 
@@ -12,6 +12,14 @@ services:
     command: ["server", "/data"]
     ports:
       - "127.0.0.1:19000:9000"
+
+  # Azure Blob Storage for the Parquet writer, with the flags the stack beside this folder runs it with.
+  azurite:
+    image: mcr.microsoft.com/azure-storage/azurite:3.37.0
+    container_name: olake-catalog-azurite
+    command: ["azurite-blob", "--blobHost", "0.0.0.0", "--blobPort", "11000", "--loose", "--skipApiVersionCheck"]
+    ports:
+      - "127.0.0.1:11001:11000"
 
   iceberg-rest:
     image: apache/iceberg-rest-fixture:1.10.1
@@ -83,7 +91,7 @@ services:
       - -XX:+ExitOnOutOfMemoryError
       - -jar
       - /opt/olake-iceberg-java-writer.jar
-      - '{"port":"50051","catalog-name":"olake_iceberg","catalog-impl":"org.apache.iceberg.jdbc.JdbcCatalog","uri":"jdbc:postgresql://postgres:5432/olake_testhandler_catalog","jdbc.user":"olake","jdbc.password":"olake-testhandler","warehouse":"s3a://warehouse/iceberg_jdbc","table-prefix":"","write.format.default":"parquet","arrow-writer-enabled":"false","io-impl":"org.apache.iceberg.io.ResolvingFileIO","s3.client-factory-impl":"io.olake.iceberg.OlakeS3ClientFactory","s3.endpoint":"http://minio:9000","s3.path-style-access":"true","s3.ssl-enabled":"false","s3.access-key-id":"olake","s3.secret-access-key":"olake-testhandler","s3.region":"us-east-1"}'
+      - '{"port":"50051","catalog-name":"olake_iceberg","catalog-impl":"org.apache.iceberg.jdbc.JdbcCatalog","uri":"jdbc:postgresql://postgres:5432/olake_testhandler_catalog","jdbc.user":"olake","jdbc.password":"olake-testhandler","warehouse":"s3a://warehouse/iceberg_jdbc","table-prefix":"","write.format.default":"parquet","arrow-writer-enabled":"true","io-impl":"org.apache.iceberg.io.ResolvingFileIO","s3.client-factory-impl":"io.olake.iceberg.OlakeS3ClientFactory","s3.endpoint":"http://minio:9000","s3.path-style-access":"true","s3.ssl-enabled":"false","s3.access-key-id":"olake","s3.secret-access-key":"olake-testhandler","s3.region":"us-east-1"}'
     depends_on:
       - minio
       - postgres

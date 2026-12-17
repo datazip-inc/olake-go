@@ -2,288 +2,213 @@ package driver
 
 import (
 	"context"
-	"database/sql/driver"
 	"errors"
-	"fmt"
-	"sync"
 	"testing"
 	"time"
 
-	"github.com/DATA-DOG/go-sqlmock"
-	"github.com/datazip-inc/olake/constants"
-	"github.com/datazip-inc/olake/pkg/jdbc"
-	"github.com/datazip-inc/olake/types"
-	"github.com/jmoiron/sqlx"
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 )
 
-// oracleOrdersState is a state holding the given saved cursors for SALES.ORDERS.
-func oracleOrdersState(cursors map[string]any) *types.State {
-	state := &types.State{Type: types.StreamType, RWMutex: &sync.RWMutex{}}
-	if len(cursors) > 0 {
-		streamState := &types.StreamState{Stream: "ORDERS", Namespace: "SALES"}
-		for field, value := range cursors {
-			streamState.State.Store(field, value)
-		}
-		state.Streams = []*types.StreamState{streamState}
-	}
-	return state
-}
-
-// oracleCursorTypeClient answers the column type lookup jdbc's builders make for an Oracle cursor,
-// so a test can build the SQL the driver should send.
-func oracleCursorTypeClient(t *testing.T, dataType string) *sqlx.DB {
-	t.Helper()
-	db, mock, err := sqlmock.New()
-	require.NoError(t, err)
-	t.Cleanup(func() { _ = db.Close() })
-	mock.ExpectQuery(".*").WillReturnRows(sqlmock.NewRows([]string{"data_type"}).AddRow(dataType))
-	return sqlx.NewDb(db, "sqlmock")
-}
-
-// oracleSQLMockArgs turns the arguments a jdbc builder returns into what sqlmock expects.
-func oracleSQLMockArgs(args []any) []driver.Value {
-	values := make([]driver.Value, 0, len(args))
-	for _, arg := range args {
-		values = append(values, arg)
-	}
-	return values
-}
-
-// oracleOrdersCursorStream is SALES.ORDERS synced incrementally on the given cursor columns.
-func oracleOrdersCursorStream(cursorType types.DataType, cursorField string, cursorColumns ...string) *types.ConfiguredStream {
-	stream := types.NewStream("ORDERS", "SALES", nil)
-	stream.UpsertField("ID", types.Int64, false, false)
-	for _, column := range cursorColumns {
-		stream.UpsertField(column, cursorType, true, false)
-	}
-	stream.SyncMode = types.INCREMENTAL
-	stream.CursorField = cursorField
-	return stream.Wrap(0)
-}
-
 func TestOracleStreamIncrementalChanges(t *testing.T) {
-	stream := oracleOrdersCursorStream(types.Int64, "UPDATED", "UPDATED")
-	savedCursor := map[string]any{"UPDATED": int64(10)}
-	typeLookup := jdbc.OracleColumnDataTypeQuery("SALES", "ORDERS", "UPDATED")
-	readErr := errors.New("ORA-03113: end-of-file on communication channel")
-	incrementalQuery := func(t *testing.T) (string, []any) {
-		query, args, err := jdbc.BuildIncrementalQuery(t.Context(), jdbc.DriverOptions{
-			Driver: constants.Oracle,
-			Stream: stream,
-			State:  oracleOrdersState(savedCursor),
-			Client: oracleCursorTypeClient(t, "NUMBER"),
-		})
-		require.NoError(t, err)
-		return query, args
+	orders := []string{
+		`CREATE TABLE ORDERS (ID NUMBER(9) PRIMARY KEY, UPDATED NUMBER(10), CREATED TIMESTAMP)`,
+		`INSERT INTO ORDERS VALUES (1, 10, TIMESTAMP '2024-01-02 03:04:05.000006'), (2, 20, TIMESTAMP '2024-01-02 03:04:05.000007'), (3, NULL, TIMESTAMP '2024-01-02 03:04:06')`,
 	}
-	changedRows := func() *sqlmock.Rows {
-		return sqlmock.NewRowsWithColumnDefinition(
-			sqlmock.NewColumn("ID").OfType("NUMBER", int64(0)).WithPrecisionAndScale(10, 0),
-			sqlmock.NewColumn("UPDATED").OfType("NUMBER", int64(0)).WithPrecisionAndScale(18, 0),
-		).AddRow(int64(1), int64(11)).AddRow(int64(2), int64(12))
-	}
+	first := map[string]any{"ID": int32(1), "UPDATED": int64(10), "CREATED": time.Date(2024, 1, 2, 3, 4, 5, 6000, time.UTC)}
+	second := map[string]any{"ID": int32(2), "UPDATED": int64(20), "CREATED": time.Date(2024, 1, 2, 3, 4, 5, 7000, time.UTC)}
+	third := map[string]any{"ID": int32(3), "UPDATED": nil, "CREATED": time.Date(2024, 1, 2, 3, 4, 6, 0, time.UTC)}
 
 	testCases := []struct {
 		name        string
-		expect      func(t *testing.T, mock sqlmock.Sqlmock)
-		failProcess bool
+		statements  []string
+		cursorField string
+		// saved are the cursors the last sync saved
+		saved map[string]any
+		// failWrite has the destination refuse each record
+		failWrite   bool
 		wantRecords []map[string]any
-		wantErr     string
+		// wantRead is how many records arrive before a failure
+		wantRead int
+		wantErr  string
 	}{
 		{
-			name: "rows past the saved cursor are read",
-			expect: func(t *testing.T, mock sqlmock.Sqlmock) {
-				query, args := incrementalQuery(t)
-				mock.ExpectQuery(typeLookup).WillReturnRows(sqlmock.NewRows([]string{"data_type"}).AddRow("NUMBER"))
-				mock.ExpectQuery(query).WithArgs(oracleSQLMockArgs(args)...).WillReturnRows(changedRows())
-			},
-			wantRecords: []map[string]any{
-				{"ID": int64(1), "UPDATED": int64(11)},
-				{"ID": int64(2), "UPDATED": int64(12)},
-			},
+			name:        "reads the rows past the saved cursor",
+			statements:  orders,
+			cursorField: "UPDATED",
+			saved:       map[string]any{"UPDATED": int64(5)},
+			wantRecords: []map[string]any{first, second},
 		},
 		{
-			name: "a failed cursor type lookup fails before any read",
-			expect: func(_ *testing.T, mock sqlmock.Sqlmock) {
-				mock.ExpectQuery(typeLookup).WillReturnError(readErr)
-			},
-			wantErr: "failed to build incremental condition",
+			name:        "a row at the saved cursor is not read again, to the microsecond",
+			statements:  orders,
+			cursorField: "CREATED",
+			saved:       map[string]any{"CREATED": "2024-01-02T03:04:05.000006Z"},
+			wantRecords: []map[string]any{second, third},
 		},
 		{
-			name: "a failed query fails the read",
-			expect: func(t *testing.T, mock sqlmock.Sqlmock) {
-				query, args := incrementalQuery(t)
-				mock.ExpectQuery(typeLookup).WillReturnRows(sqlmock.NewRows([]string{"data_type"}).AddRow("NUMBER"))
-				mock.ExpectQuery(query).WithArgs(oracleSQLMockArgs(args)...).WillReturnError(readErr)
-			},
-			wantErr: "failed to execute incremental query",
+			name:        "a row without the first cursor is read when it is past the second",
+			statements:  orders,
+			cursorField: "UPDATED:CREATED",
+			saved:       map[string]any{"UPDATED": int64(10), "CREATED": "2024-01-02T03:04:05Z"},
+			wantRecords: []map[string]any{second, third},
 		},
 		{
-			name: "a failed write stops the read at that record",
-			expect: func(t *testing.T, mock sqlmock.Sqlmock) {
-				query, args := incrementalQuery(t)
-				mock.ExpectQuery(typeLookup).WillReturnRows(sqlmock.NewRows([]string{"data_type"}).AddRow("NUMBER"))
-				mock.ExpectQuery(query).WithArgs(oracleSQLMockArgs(args)...).WillReturnRows(changedRows())
-			},
-			failProcess: true,
-			wantRecords: []map[string]any{
-				{"ID": int64(1), "UPDATED": int64(11)},
-			},
-			wantErr: "process error",
+			name:        "a failed write stops the read at that record",
+			statements:  orders,
+			cursorField: "UPDATED",
+			saved:       map[string]any{"UPDATED": int64(5)},
+			failWrite:   true,
+			wantRead:    1,
+			wantErr:     "process error",
 		},
 		{
-			name: "a read error mid-stream fails the read",
-			expect: func(t *testing.T, mock sqlmock.Sqlmock) {
-				query, args := incrementalQuery(t)
-				mock.ExpectQuery(typeLookup).WillReturnRows(sqlmock.NewRows([]string{"data_type"}).AddRow("NUMBER"))
-				mock.ExpectQuery(query).WithArgs(oracleSQLMockArgs(args)...).WillReturnRows(changedRows().RowError(1, readErr))
-			},
-			wantRecords: []map[string]any{
-				{"ID": int64(1), "UPDATED": int64(11)},
-			},
-			wantErr: readErr.Error(),
+			name:        "a cursor column the table does not have fails the read",
+			statements:  orders,
+			cursorField: "GONE",
+			saved:       map[string]any{"GONE": int64(5)},
+			wantErr:     "failed to build incremental condition",
 		},
 		{
-			name: "a value its column's type cannot hold fails the read",
-			expect: func(t *testing.T, mock sqlmock.Sqlmock) {
-				query, args := incrementalQuery(t)
-				mock.ExpectQuery(typeLookup).WillReturnRows(sqlmock.NewRows([]string{"data_type"}).AddRow("NUMBER"))
-				mock.ExpectQuery(query).WithArgs(oracleSQLMockArgs(args)...).WillReturnRows(sqlmock.NewRowsWithColumnDefinition(
-					sqlmock.NewColumn("ID").OfType("NUMBER", int64(0)).WithPrecisionAndScale(10, 0),
-					sqlmock.NewColumn("UPDATED").OfType("NUMBER", int64(0)).WithPrecisionAndScale(18, 0),
-				).AddRow(int64(1), "not a number"))
+			name: "a cursor the server cannot compute fails the query",
+			statements: []string{
+				`CREATE TABLE ORDERS (ID NUMBER(9) PRIMARY KEY, SHARE_OF NUMBER GENERATED ALWAYS AS (1/(ID-1)) VIRTUAL)`,
+				`INSERT INTO ORDERS (ID) VALUES (1)`,
 			},
-			wantErr: "failed to scan record",
+			cursorField: "SHARE_OF",
+			saved:       map[string]any{"SHARE_OF": float64(0)},
+			wantErr:     "failed to execute incremental query",
+		},
+		{
+			name: "a row the server cannot compute fails the read after the rows before it",
+			statements: []string{
+				`CREATE TABLE ORDERS (ID NUMBER(9) PRIMARY KEY, SHARE_OF NUMBER GENERATED ALWAYS AS (1/(ID-30)) VIRTUAL)`,
+				`INSERT INTO ORDERS (ID) SELECT LEVEL FROM dual CONNECT BY LEVEL <= 30`,
+			},
+			cursorField: "ID",
+			saved:       map[string]any{"ID": int32(0)},
+			// go-ora fetches 25 rows at a time
+			wantRead: 25,
+			wantErr:  "ORA-01476",
+		},
+		{
+			name: "a whole number past 64 bits fails the read",
+			statements: []string{
+				`CREATE TABLE ORDERS (ID NUMBER(9) PRIMARY KEY, TOTAL INTEGER)`,
+				`INSERT INTO ORDERS VALUES (1, 100000000000000000000)`,
+			},
+			cursorField: "ID",
+			saved:       map[string]any{"ID": int32(0)},
+			wantErr:     "failed to scan record",
 		},
 	}
 
 	for _, tc := range testCases {
 		t.Run(tc.name, func(t *testing.T) {
-			driver, mock := newStrictMockOracle(t)
-			driver.state = oracleOrdersState(savedCursor)
-			tc.expect(t, mock)
+			t.Parallel()
+			driver, stream := testOracleTable(t, tc.statements, "ORDERS")
+			syncIncrementally(driver, stream, tc.cursorField, tc.saved)
 
 			var records []map[string]any
 			err := driver.StreamIncrementalChanges(t.Context(), stream, func(_ context.Context, record map[string]any, _ int64) error {
 				records = append(records, record)
-				if tc.failProcess {
+				if tc.failWrite {
 					return errors.New("writer closed")
 				}
 				return nil
 			})
 
-			assert.Equal(t, tc.wantRecords, records)
 			if tc.wantErr != "" {
 				require.ErrorContains(t, err, tc.wantErr)
+				assert.Len(t, records, tc.wantRead)
 				return
 			}
 			require.NoError(t, err)
+			assert.ElementsMatch(t, tc.wantRecords, records)
 		})
 	}
 }
 
 func TestOracleFetchMaxCursorValues(t *testing.T) {
-	ist := time.FixedZone("IST", 5*60*60+30*60)
-	// go-ora reads a max without the column's converter, so it carries the session's zone
-	readMax := time.Date(2024, 1, 2, 3, 4, 5, 6000, ist)
-	wallClockUTC := time.Date(2024, 1, 2, 3, 4, 5, 6000, time.UTC)
-	table := jdbc.QuoteTable("SALES", "ORDERS", constants.Oracle)
-	maxOf := func(columns ...string) string {
-		quoted := make([]any, 0, len(columns))
-		for _, column := range columns {
-			quoted = append(quoted, jdbc.QuoteIdentifier(column, constants.Oracle))
-		}
-		if len(columns) == 1 {
-			return fmt.Sprintf("SELECT MAX(%s) FROM %s", append(quoted, table)...)
-		}
-		return fmt.Sprintf("SELECT MAX(%s), MAX(%s) FROM %s", append(quoted, table)...)
+	orders := []string{
+		`CREATE TABLE ORDERS (ID NUMBER(9), UPDATED TIMESTAMP, CREATED DATE, SEEN TIMESTAMP WITH TIME ZONE, SEEN_LOCAL TIMESTAMP WITH LOCAL TIME ZONE)`,
+		`INSERT INTO ORDERS VALUES (1, TIMESTAMP '2024-01-01 00:00:00', DATE '2024-01-01', TIMESTAMP '2024-01-01 00:00:00 +00:00', TIMESTAMP '2024-01-01 00:00:00 +00:00')`,
+		`INSERT INTO ORDERS VALUES (2, TIMESTAMP '2024-01-02 03:04:05.000006', TO_DATE('2024-01-02 03:04:05', 'YYYY-MM-DD HH24:MI:SS'),
+			TIMESTAMP '2024-01-02 03:04:05.000006 +02:00', TIMESTAMP '2024-01-02 03:04:05.000006 +02:00')`,
 	}
-	typeOf := func(mock sqlmock.Sqlmock, column, dataType string) {
-		mock.ExpectQuery(jdbc.OracleColumnDataTypeQuery("SALES", "ORDERS", column)).WillReturnRows(sqlmock.NewRows([]string{"data_type"}).AddRow(dataType))
-	}
-	lookupErr := errors.New("ORA-00942: table or view does not exist")
 
 	testCases := []struct {
-		name          string
-		stream        *types.ConfiguredStream
-		expect        func(mock sqlmock.Sqlmock)
+		name        string
+		statements  []string
+		cursorField string
+		// source is the table to read, ORDERS by default
+		source        string
 		wantPrimary   any
 		wantSecondary any
 		wantErr       string
 	}{
 		{
-			name:   "a TIMESTAMP max keeps its wall clock, as UTC",
-			stream: oracleOrdersCursorStream(types.TimestampMicro, "UPDATED", "UPDATED"),
-			expect: func(mock sqlmock.Sqlmock) {
-				mock.ExpectQuery(maxOf("UPDATED")).WillReturnRows(sqlmock.NewRows([]string{"max"}).AddRow(readMax))
-				typeOf(mock, "UPDATED", "TIMESTAMP(6)")
-			},
-			wantPrimary: wallClockUTC,
+			name:        "a TIMESTAMP keeps its wall clock, as UTC",
+			statements:  orders,
+			cursorField: "UPDATED",
+			wantPrimary: time.Date(2024, 1, 2, 3, 4, 5, 6000, time.UTC),
 		},
 		{
-			name:   "a TIMESTAMP WITH TIME ZONE max becomes the same instant in UTC",
-			stream: oracleOrdersCursorStream(types.TimestampMicro, "UPDATED", "UPDATED"),
-			expect: func(mock sqlmock.Sqlmock) {
-				mock.ExpectQuery(maxOf("UPDATED")).WillReturnRows(sqlmock.NewRows([]string{"max"}).AddRow(readMax))
-				typeOf(mock, "UPDATED", "TIMESTAMP(6) WITH TIME ZONE")
-			},
-			wantPrimary: readMax.UTC(),
+			name:        "a TIMESTAMP WITH TIME ZONE becomes the same instant in UTC",
+			statements:  orders,
+			cursorField: "SEEN",
+			wantPrimary: time.Date(2024, 1, 2, 1, 4, 5, 6000, time.UTC),
 		},
 		{
-			name:   "a TIMESTAMP WITH LOCAL TIME ZONE max becomes the same instant in UTC",
-			stream: oracleOrdersCursorStream(types.TimestampMicro, "UPDATED", "UPDATED"),
-			expect: func(mock sqlmock.Sqlmock) {
-				mock.ExpectQuery(maxOf("UPDATED")).WillReturnRows(sqlmock.NewRows([]string{"max"}).AddRow(readMax))
-				typeOf(mock, "UPDATED", "TIMESTAMP(6) WITH LOCAL TIME ZONE")
-			},
-			wantPrimary: readMax.UTC(),
+			name:        "a TIMESTAMP WITH LOCAL TIME ZONE becomes the same instant in UTC",
+			statements:  orders,
+			cursorField: "SEEN_LOCAL",
+			wantPrimary: time.Date(2024, 1, 2, 1, 4, 5, 6000, time.UTC),
 		},
 		{
-			name:   "both cursors of a DATE pair keep their wall clock",
-			stream: oracleOrdersCursorStream(types.TimestampMicro, "UPDATED:CREATED", "UPDATED", "CREATED"),
-			expect: func(mock sqlmock.Sqlmock) {
-				mock.ExpectQuery(maxOf("UPDATED", "CREATED")).WillReturnRows(sqlmock.NewRows([]string{"max_updated", "max_created"}).AddRow(readMax, readMax))
-				typeOf(mock, "UPDATED", "DATE")
-				typeOf(mock, "CREATED", "DATE")
-			},
-			wantPrimary:   wallClockUTC,
-			wantSecondary: wallClockUTC,
+			name:          "both cursors of a pair keep their wall clock",
+			statements:    orders,
+			cursorField:   "CREATED:UPDATED",
+			wantPrimary:   time.Date(2024, 1, 2, 3, 4, 5, 0, time.UTC),
+			wantSecondary: time.Date(2024, 1, 2, 3, 4, 5, 6000, time.UTC),
 		},
 		{
-			name:   "a numeric max needs no type lookup",
-			stream: oracleOrdersCursorStream(types.Int64, "UPDATED", "UPDATED"),
-			expect: func(mock sqlmock.Sqlmock) {
-				mock.ExpectQuery(maxOf("UPDATED")).WillReturnRows(sqlmock.NewRows([]string{"max"}).AddRow(int64(42)))
-			},
-			wantPrimary: int64(42),
+			name:        "a NUMBER stays the text go-ora reads",
+			statements:  orders,
+			cursorField: "ID",
+			wantPrimary: "2",
 		},
 		{
-			name:   "a failed type lookup keeps the max as read",
-			stream: oracleOrdersCursorStream(types.TimestampMicro, "UPDATED", "UPDATED"),
-			expect: func(mock sqlmock.Sqlmock) {
-				mock.ExpectQuery(maxOf("UPDATED")).WillReturnRows(sqlmock.NewRows([]string{"max"}).AddRow(readMax))
-				mock.ExpectQuery(jdbc.OracleColumnDataTypeQuery("SALES", "ORDERS", "UPDATED")).WillReturnError(lookupErr)
-			},
-			wantPrimary: readMax,
+			name:        "an empty table has no cursor value",
+			statements:  orders[:1],
+			cursorField: "UPDATED",
 		},
 		{
-			name:   "a failed max query fails",
-			stream: oracleOrdersCursorStream(types.Int64, "UPDATED", "UPDATED"),
-			expect: func(mock sqlmock.Sqlmock) {
-				mock.ExpectQuery(maxOf("UPDATED")).WillReturnError(lookupErr)
-			},
-			wantErr: lookupErr.Error(),
+			name:        "a synonym has no column types to look up, so its maximum stays as read",
+			statements:  append(orders, `CREATE SYNONYM ORDERS_SYNONYM FOR ORDERS`),
+			source:      "ORDERS_SYNONYM",
+			cursorField: "UPDATED",
+			wantPrimary: time.Date(2024, 1, 2, 3, 4, 5, 6000, serverLocation),
+		},
+		{
+			name:        "a table that is gone fails",
+			statements:  orders,
+			source:      "GONE",
+			cursorField: "UPDATED",
+			wantErr:     "ORA-00942",
 		},
 	}
 
 	for _, tc := range testCases {
 		t.Run(tc.name, func(t *testing.T) {
-			driver, mock := newStrictMockOracle(t)
-			tc.expect(mock)
+			t.Parallel()
+			driver, stream := testOracleTable(t, tc.statements, "ORDERS")
+			syncIncrementally(driver, stream, tc.cursorField, nil)
+			if tc.source != "" {
+				stream.Stream.Name = tc.source
+			}
 
-			primary, secondary, err := driver.FetchMaxCursorValues(t.Context(), tc.stream)
+			primary, secondary, err := driver.FetchMaxCursorValues(t.Context(), stream)
 
 			if tc.wantErr != "" {
 				require.ErrorContains(t, err, tc.wantErr)

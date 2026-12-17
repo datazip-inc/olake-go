@@ -28,7 +28,7 @@ func TestRegisterSchema(t *testing.T) {
 		{
 			name:    "fails on a schema the registry rejects",
 			schema:  `{"type":"record","name":"user","fields":[{"name":"id","type":"no_such_type"}]}`,
-			wantErr: "schema registry answered POST",
+			wantErr: "Invalid schema",
 		},
 		{
 			name:     "fails when the registry cannot be reached",

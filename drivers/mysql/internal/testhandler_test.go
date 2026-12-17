@@ -32,3 +32,21 @@ func standardSource(t *testing.T, statements ...string) *MySQL {
 	}
 	return m
 }
+
+// useUser makes config connect as a user with only these rights, whom cleanup drops with the test's database.
+func useUser(t *testing.T, config *Config, grants ...string) {
+	t.Helper()
+	require.NoError(t, mysqltest.AddUser(t.Context(), config.Database, grants...))
+	config.Username = config.Database
+}
+
+// connectAs connects a second source to config's database, as a user with only these rights.
+func connectAs(t *testing.T, config *Config, grants ...string) *MySQL {
+	t.Helper()
+	limited := *config
+	useUser(t, &limited, grants...)
+	m := &MySQL{config: &limited}
+	require.NoError(t, m.Setup(t.Context()))
+	t.Cleanup(func() { _ = m.Close() })
+	return m
+}

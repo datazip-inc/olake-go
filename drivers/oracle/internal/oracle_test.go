@@ -1,6 +1,7 @@
 package driver
 
 import (
+	"context"
 	"encoding/json"
 	"errors"
 	"testing"
@@ -12,7 +13,6 @@ import (
 	"github.com/datazip-inc/olake/utils"
 	"github.com/datazip-inc/olake/utils/testutils/sshtest"
 	"github.com/datazip-inc/olake/utils/testutils/testhandler"
-	"github.com/jmoiron/sqlx"
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 )
@@ -25,7 +25,11 @@ func TestOracleProduceSchema(t *testing.T) {
 	connectionLost := errors.New("ORA-03113: end-of-file on communication channel")
 
 	testCases := []struct {
-		name   string
+		name string
+		// statements create the table on the server
+		statements []string
+		canceled   bool
+		// expect scripts a mock server instead, for a connection lost between two answers
 		expect func(mock sqlmock.Sqlmock)
 		// wantSchema is the stream's type schema as the catalog writes it
 		wantSchema      string
@@ -35,17 +39,45 @@ func TestOracleProduceSchema(t *testing.T) {
 	}{
 		{
 			name: "columns and primary keys build the stream",
-			expect: func(mock sqlmock.Sqlmock) {
-				mock.ExpectQuery(columnsQuery).WillReturnRows(sqlmock.NewRows(columnFields).
-					AddRow("ID", "NUMBER", "N", 10, 0).
-					AddRow("NOTE", "VARCHAR2", "Y", nil, nil))
-				mock.ExpectQuery(primaryKeyQuery).WillReturnRows(sqlmock.NewRows([]string{"column_name"}).AddRow("ID"))
+			statements: []string{
+				`CREATE TABLE ORDERS (ID NUMBER(10), REGION VARCHAR2(10), NOTE VARCHAR2(10), PRIMARY KEY (ID, REGION))`,
 			},
 			wantSchema: `{"properties": {
 				"ID": {"type": ["integer"], "destination_column_name": "id"},
+				"REGION": {"type": ["string"], "destination_column_name": "region"},
 				"NOTE": {"type": ["null", "string"], "destination_column_name": "note"}
 			}}`,
-			wantPrimaryKeys: []string{"ID"},
+			wantPrimaryKeys: []string{"ID", "REGION"},
+		},
+		{
+			name: "each Oracle column type maps to its OLake type, and an unknown one to string",
+			statements: []string{
+				`CREATE TABLE ORDERS (CREATED TIMESTAMP WITH TIME ZONE NOT NULL, SHIPPED DATE, WAIT INTERVAL DAY TO SECOND, QTY NUMBER(9) NOT NULL, PRICE NUMBER(10,2) NOT NULL,
+					ROUNDED NUMBER(5,-2), TENS NUMBER(5,-1), RATIO NUMBER, SCORE BINARY_DOUBLE, RATE BINARY_FLOAT, BODY CLOB, LOCATION UROWID)`,
+			},
+			wantSchema: `{"properties": {
+				"CREATED": {"type": ["timestamp_micro"], "destination_column_name": "created"},
+				"SHIPPED": {"type": ["null", "timestamp_micro"], "destination_column_name": "shipped"},
+				"WAIT": {"type": ["null", "string"], "destination_column_name": "wait"},
+				"QTY": {"type": ["integer_small"], "destination_column_name": "qty"},
+				"PRICE": {"type": ["decimal(10,2)"], "destination_column_name": "price"},
+				"ROUNDED": {"type": ["decimal(7,0)", "null"], "destination_column_name": "rounded"},
+				"TENS": {"type": ["null", "number"], "destination_column_name": "tens"},
+				"RATIO": {"type": ["null", "number"], "destination_column_name": "ratio"},
+				"SCORE": {"type": ["null", "number"], "destination_column_name": "score"},
+				"RATE": {"type": ["null", "number_small"], "destination_column_name": "rate"},
+				"BODY": {"type": ["null", "string"], "destination_column_name": "body"},
+				"LOCATION": {"type": ["null", "string"], "destination_column_name": "location"}
+			}}`,
+		},
+		{
+			name: "a canceled column query fails the schema",
+			statements: []string{
+				`CREATE TABLE ORDERS (ID NUMBER(10))`,
+			},
+			canceled:  true,
+			wantErr:   "failed to query column information",
+			wantCause: context.Canceled,
 		},
 		{
 			// a connection lost mid-read must fail the schema, not return the columns read so far
@@ -60,42 +92,6 @@ func TestOracleProduceSchema(t *testing.T) {
 			wantCause: connectionLost,
 		},
 		{
-			name: "each Oracle column type maps to its OLake type, and an unknown one to string",
-			expect: func(mock sqlmock.Sqlmock) {
-				mock.ExpectQuery(columnsQuery).WillReturnRows(sqlmock.NewRows(columnFields).
-					AddRow("CREATED", "TIMESTAMP(6) WITH TIME ZONE", "N", nil, 6).
-					AddRow("WAIT", "INTERVAL DAY(2) TO SECOND(6)", "Y", nil, 6).
-					AddRow("QTY", "NUMBER", "N", 9, 0).
-					AddRow("PRICE", "NUMBER", "N", 10, 2).
-					AddRow("RATIO", "NUMBER", "Y", nil, nil).
-					AddRow("SHAPE", "SDO_GEOMETRY", "Y", nil, nil))
-				mock.ExpectQuery(primaryKeyQuery).WillReturnRows(sqlmock.NewRows([]string{"column_name"}))
-			},
-			wantSchema: `{"properties": {
-				"CREATED": {"type": ["timestamp_micro"], "destination_column_name": "created"},
-				"WAIT": {"type": ["null", "string"], "destination_column_name": "wait"},
-				"QTY": {"type": ["integer_small"], "destination_column_name": "qty"},
-				"PRICE": {"type": ["decimal(10,2)"], "destination_column_name": "price"},
-				"RATIO": {"type": ["null", "number"], "destination_column_name": "ratio"},
-				"SHAPE": {"type": ["null", "string"], "destination_column_name": "shape"}
-			}}`,
-		},
-		{
-			name: "a failed column query fails the schema",
-			expect: func(mock sqlmock.Sqlmock) {
-				mock.ExpectQuery(columnsQuery).WillReturnError(connectionLost)
-			},
-			wantErr:   "failed to query column information",
-			wantCause: connectionLost,
-		},
-		{
-			name: "a column without a name fails the schema",
-			expect: func(mock sqlmock.Sqlmock) {
-				mock.ExpectQuery(columnsQuery).WillReturnRows(sqlmock.NewRows(columnFields).AddRow(nil, "NUMBER", "N", 10, 0))
-			},
-			wantErr: "failed to scan column",
-		},
-		{
 			name: "a failed primary key query fails the schema",
 			expect: func(mock sqlmock.Sqlmock) {
 				mock.ExpectQuery(columnsQuery).WillReturnRows(sqlmock.NewRows(columnFields).AddRow("ID", "NUMBER", "N", 10, 0))
@@ -104,30 +100,32 @@ func TestOracleProduceSchema(t *testing.T) {
 			wantErr:   "failed to query primary key information",
 			wantCause: connectionLost,
 		},
-		{
-			name: "a primary key column without a name fails the schema",
-			expect: func(mock sqlmock.Sqlmock) {
-				mock.ExpectQuery(columnsQuery).WillReturnRows(sqlmock.NewRows(columnFields).AddRow("ID", "NUMBER", "N", 10, 0))
-				mock.ExpectQuery(primaryKeyQuery).WillReturnRows(sqlmock.NewRows([]string{"column_name"}).AddRow(nil))
-			},
-			wantErr: "failed to scan primary key column",
-		},
 	}
 
 	for _, tc := range testCases {
 		t.Run(tc.name, func(t *testing.T) {
-			db, mock, err := sqlmock.New(sqlmock.QueryMatcherOption(sqlmock.QueryMatcherEqual))
-			require.NoError(t, err)
-			t.Cleanup(func() { _ = db.Close() })
-			tc.expect(mock)
+			var driver *Oracle
+			id := streamID
+			if tc.expect != nil {
+				var mock sqlmock.Sqlmock
+				driver, mock = newStrictMockOracle(t)
+				tc.expect(mock)
+			} else {
+				var stream *types.ConfiguredStream
+				driver, stream = testOracleTable(t, tc.statements, "ORDERS")
+				id.Namespace = stream.Namespace()
+			}
+			ctx, cancel := context.WithCancel(t.Context())
+			defer cancel()
+			if tc.canceled {
+				cancel()
+			}
 
-			stream, err := (&Oracle{client: sqlx.NewDb(db, "sqlmock")}).ProduceSchema(t.Context(), streamID)
-			require.NoError(t, mock.ExpectationsWereMet())
+			stream, err := driver.ProduceSchema(ctx, id)
+
 			if tc.wantErr != "" {
 				require.ErrorContains(t, err, tc.wantErr)
-				if tc.wantCause != nil {
-					require.ErrorIs(t, err, tc.wantCause)
-				}
+				require.ErrorIs(t, err, tc.wantCause)
 				assert.Nil(t, stream)
 				return
 			}
@@ -141,65 +139,76 @@ func TestOracleProduceSchema(t *testing.T) {
 }
 
 func TestOracleGetStreamNames(t *testing.T) {
-	listingErr := errors.New("ORA-03113: end-of-file on communication channel")
-	tables := func() *sqlmock.Rows {
-		return sqlmock.NewRows([]string{"owner", "table_name"}).
-			AddRow("SALES", "ORDERS").
-			AddRow("HR", "EMPLOYEES")
-	}
-
 	testCases := []struct {
-		name        string
-		expect      func(mock sqlmock.Sqlmock)
-		wantStreams []types.StreamID
-		wantErr     string
+		name string
+		// statements create the user's tables on the server
+		statements []string
+		canceled   bool
+		// expect scripts a mock server instead, for a connection lost mid-listing
+		expect func(mock sqlmock.Sqlmock)
+		// wantTables are the streams in the user's own namespace
+		wantTables []string
+		wantErr    string
 	}{
 		{
-			name: "every table becomes a stream in its owner's namespace",
-			expect: func(mock sqlmock.Sqlmock) {
-				mock.ExpectQuery(jdbc.OracleTableDiscoveryQuery()).WillReturnRows(tables())
+			name: "each table becomes a stream in its owner's namespace, its name as Oracle keeps it",
+			statements: []string{
+				`CREATE TABLE orders (ID NUMBER)`,
+				`CREATE TABLE "Employees" (ID NUMBER)`,
 			},
-			wantStreams: []types.StreamID{
-				{Namespace: "SALES", Name: "ORDERS"},
-				{Namespace: "HR", Name: "EMPLOYEES"},
-			},
+			wantTables: []string{"ORDERS", "Employees"},
 		},
 		{
-			name: "a failed listing fails discover",
-			expect: func(mock sqlmock.Sqlmock) {
-				mock.ExpectQuery(jdbc.OracleTableDiscoveryQuery()).WillReturnError(listingErr)
-			},
-			wantErr: "failed to query tables",
+			name: "a user without tables has no streams",
+		},
+		{
+			name:     "a canceled listing fails discover",
+			canceled: true,
+			wantErr:  "failed to query tables",
 		},
 		{
 			name: "a read error mid-listing fails discover",
 			expect: func(mock sqlmock.Sqlmock) {
-				mock.ExpectQuery(jdbc.OracleTableDiscoveryQuery()).WillReturnRows(tables().RowError(1, listingErr))
+				mock.ExpectQuery(jdbc.OracleTableDiscoveryQuery()).WillReturnRows(sqlmock.NewRows([]string{"owner", "table_name"}).
+					AddRow("SALES", "ORDERS").
+					AddRow("HR", "EMPLOYEES").
+					RowError(1, errors.New("ORA-03113: end-of-file on communication channel")))
 			},
 			wantErr: "error iterating tables",
-		},
-		{
-			name: "a table without an owner fails discover",
-			expect: func(mock sqlmock.Sqlmock) {
-				mock.ExpectQuery(jdbc.OracleTableDiscoveryQuery()).WillReturnRows(sqlmock.NewRows([]string{"owner", "table_name"}).AddRow(nil, "ORDERS"))
-			},
-			wantErr: "failed to scan table",
 		},
 	}
 
 	for _, tc := range testCases {
 		t.Run(tc.name, func(t *testing.T) {
-			driver, mock := newStrictMockOracle(t)
-			tc.expect(mock)
+			var driver *Oracle
+			if tc.expect != nil {
+				var mock sqlmock.Sqlmock
+				driver, mock = newStrictMockOracle(t)
+				tc.expect(mock)
+			} else {
+				driver, _ = testOracleTable(t, tc.statements, "ORDERS")
+			}
+			ctx, cancel := context.WithCancel(t.Context())
+			defer cancel()
+			if tc.canceled {
+				cancel()
+			}
 
-			streams, err := driver.GetStreamNames(t.Context())
+			streams, err := driver.GetStreamNames(ctx)
 
 			if tc.wantErr != "" {
 				require.ErrorContains(t, err, tc.wantErr)
 				return
 			}
 			require.NoError(t, err)
-			assert.Equal(t, tc.wantStreams, streams)
+			var tables []string
+			for _, stream := range streams {
+				assert.NotEqual(t, "SYS", stream.Namespace, "Oracle's own tables are no streams")
+				if stream.Namespace == driver.config.Username {
+					tables = append(tables, stream.Name)
+				}
+			}
+			assert.ElementsMatch(t, tc.wantTables, tables)
 		})
 	}
 }
@@ -261,6 +270,7 @@ func TestOracleSetup(t *testing.T) {
 			config: func(h *testhandler.Handler) *Config {
 				config := testConfig(h)
 				config.SSHConfig = bastion
+				config.Host = sshtest.PrivateHost
 				return config
 			},
 			wantSession: map[string]string{

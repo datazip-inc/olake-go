@@ -7,46 +7,48 @@ import (
 )
 
 func TestSizeFromEnv(t *testing.T) {
-	const env = "OLAKE_SIZE_FROM_ENV_TEST"
-	const defaultBytes = int64(512)
-
+	const sizeEnv = "OLAKE_TEST_SIZE_MB"
+	const defaultBytes = int64(64) * 1024 * 1024
 	testCases := []struct {
-		name  string
-		value string
-		want  int64
+		name string
+		env  string
+		want int64
 	}{
 		{
-			name:  "an unset variable gives the default",
-			value: "",
-			want:  defaultBytes,
+			name: "unset keeps the default",
+			env:  "",
+			want: defaultBytes,
 		},
 		{
-			name:  "a size in MB comes back in bytes",
-			value: "64",
-			want:  64 * 1024 * 1024,
+			name: "whole MB",
+			env:  "1",
+			want: 1024 * 1024,
 		},
 		{
-			name:  "a size that is not a whole number gives the default",
-			value: "1.5",
-			want:  defaultBytes,
+			name: "zero keeps the default",
+			env:  "0",
+			want: defaultBytes,
 		},
 		{
-			name:  "a zero size gives the default",
-			value: "0",
-			want:  defaultBytes,
+			name: "negative keeps the default",
+			env:  "-5",
+			want: defaultBytes,
 		},
 		{
-			name:  "a negative size gives the default",
-			value: "-64",
-			want:  defaultBytes,
+			name: "unit suffix keeps the default",
+			env:  "1MB",
+			want: defaultBytes,
+		},
+		{
+			name: "a fraction of a MB keeps the default",
+			env:  "1.5",
+			want: defaultBytes,
 		},
 	}
-
 	for _, tc := range testCases {
 		t.Run(tc.name, func(t *testing.T) {
-			t.Setenv(env, tc.value)
-
-			assert.Equal(t, tc.want, SizeFromEnv(env, defaultBytes))
+			t.Setenv(sizeEnv, tc.env)
+			assert.Equal(t, tc.want, SizeFromEnv(sizeEnv, defaultBytes))
 		})
 	}
 }
