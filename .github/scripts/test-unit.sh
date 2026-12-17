@@ -66,7 +66,8 @@ BEGIN { while (("git ls-files -oi --exclude-standard \"*.go\"" | getline f) > 0)
 	if (r[4] + 0 > 2) add(f SUBSEP el, "," r[4] "," h)
 }
 END {
-	# lines the Codecov uploader leaves out of Go reports: blank, comment, a lone brace, "func {", a bare /* or */
+	# exactly the lines Codecov leaves out of Go reports (codecov/codecov-cli services/upload/upload_collector.py):
+	# blank, comment, a lone brace, "func {", a bare /* or */
 	for (f in file) {
 		n = 0
 		while ((getline s < f) > 0) {
@@ -88,6 +89,7 @@ END {
 	}
 	print "| Package | Coverage | Lines |"
 	print "|---|---|---|"
+	# int(), because Codecov rounds down
 	for (g in tot) printf "| `%s` | %.2f%% | %d/%d |\n", g, int(10000 * cov[g] / tot[g]) / 100, cov[g], tot[g] | "sort"
 	close("sort")
 	if (all > 0) printf "| **Overall** | **%.2f%%** | **%d/%d** |\n", int(10000 * allcov / all) / 100, allcov, all
