@@ -3,6 +3,7 @@ package utils
 import (
 	"runtime"
 	"testing"
+	"unsafe"
 
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
@@ -68,12 +69,40 @@ func TestSizeOf(t *testing.T) {
 		assert.Greater(t, SizeOf(map[string]int64{"a": 1, "b": 2}), SizeOf(map[string]int64{"a": 1}))
 	})
 
+	t.Run("the same slice is only counted once", func(t *testing.T) {
+		values := []int64{1, 2, 3}
+		shared := struct{ a, b []int64 }{values, values}
+		distinct := struct{ a, b []int64 }{values, []int64{1, 2, 3}}
+		assert.Less(t, SizeOf(shared), SizeOf(distinct))
+	})
+
+	t.Run("the same map is only counted once", func(t *testing.T) {
+		values := map[string]int64{"a": 1}
+		shared := struct{ a, b map[string]int64 }{values, values}
+		distinct := struct{ a, b map[string]int64 }{values, map[string]int64{"a": 1}}
+		assert.Less(t, SizeOf(shared), SizeOf(distinct))
+	})
+
+	t.Run("unsupported value inside a container reports -1", func(t *testing.T) {
+		assert.Equal(t, -1, SizeOf([2]unsafe.Pointer{}))
+		assert.Equal(t, -1, SizeOf([]unsafe.Pointer{nil, nil}))
+		assert.Equal(t, -1, SizeOf(struct{ a, b unsafe.Pointer }{}))
+		assert.Equal(t, -1, SizeOf(struct{ p *unsafe.Pointer }{p: new(unsafe.Pointer)}))
+		assert.Equal(t, -1, SizeOf(map[string]unsafe.Pointer{"a": nil}))
+		assert.Equal(t, -1, SizeOf(map[unsafe.Pointer]int64{nil: 1}))
+	})
+
 	t.Run("unsupported value reports -1", func(t *testing.T) {
 		require.Equal(t, -1, SizeOf(nil))
 	})
 }
 
 func TestDetermineSystemMemoryGB(t *testing.T) {
+	t.Run("missing memory probe reports -1", func(t *testing.T) {
+		t.Setenv("PATH", t.TempDir())
+		assert.Equal(t, int64(-1), DetermineSystemMemoryGB())
+	})
+
 	got := DetermineSystemMemoryGB()
 	if runtime.GOOS == "linux" || runtime.GOOS == "darwin" {
 		assert.Greater(t, got, int64(0), "expected the host to report its memory")

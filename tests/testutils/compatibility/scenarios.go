@@ -150,7 +150,7 @@ func prepareSourceTable(
 	selections := make([]testutils.StreamSelection, 0, len(tableKeys))
 	for _, key := range tableKeys {
 		settings := cfg.Tables[key].StreamSettings
-		selections = append(selections, testutils.StreamSelection{Name: cfg.TableName(key), StreamSettings: testutils.StreamSettings{PartitionRegex: settings.PartitionRegex, ExcludedColumns: policies.seedExcluded}})
+		selections = append(selections, testutils.StreamSelection{Name: cfg.TableName(key), PartitionRegex: settings.DestinationPartitionRegex(group.destination), StreamSettings: testutils.StreamSettings{ExcludedColumns: policies.seedExcluded}})
 	}
 	require.NoError(t, testutils.UpdateSelectedStreams(cfg, cfg.Namespace, selections), "failed to select the compatibility streams")
 	if v.kind == syncModeIncremental {

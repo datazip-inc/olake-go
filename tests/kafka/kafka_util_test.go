@@ -3,6 +3,7 @@ package kafka
 import (
 	"bytes"
 	"context"
+	"crypto/md5" //nolint:gosec // G501: md5 mirrors how OLake builds _olake_id, not a security use
 	"encoding/binary"
 	"encoding/json"
 	"errors"
@@ -16,6 +17,7 @@ import (
 
 	"github.com/apache/arrow-go/v18/arrow"
 	"github.com/datazip-inc/olake/tests/testutils"
+	"github.com/datazip-inc/olake/tests/testutils/integration"
 	"github.com/datazip-inc/olake/tests/testutils/require"
 	"github.com/linkedin/goavro/v2"
 	"github.com/twmb/franz-go/pkg/kadm"
@@ -216,6 +218,15 @@ var (
 	}
 )
 
+// kafkaExecuteQuery is the standard ExecuteQuery of a message format: ExecuteQueryAvro for "avro",
+// ExecuteQueryJSON otherwise.
+func kafkaExecuteQuery(dataFormat string) testutils.ExecuteQueryFn {
+	if dataFormat == "avro" {
+		return ExecuteQueryAvro
+	}
+	return ExecuteQueryJSON
+}
+
 // ExecuteQueryJSON runs operation on the JSON topics. A source-wide operation (the cases below) runs
 // once; any other operation is a topic operation and runs on every table in conf.Tables, in key
 // order, through ExecuteTableQueryJSON.
@@ -270,8 +281,11 @@ func ExecuteTableQueryJSON(ctx context.Context, t *testing.T, conf *testutils.Te
 	case "drop":
 		deleteKafkaTopic(ctx, t, client, topic)
 
-	case "add":
+	case "add", "insert":
 		addJSONMessages(ctx, t, client, topic, jsonValue)
+
+	case "post_recovery":
+		// the 2PC suite's sync after recovery reads what is already on the topic
 
 	case "update":
 		writeMessagesWithRetry(ctx, t, client, &kgo.Record{Key: jsonKey, Value: jsonUpdatedValue})
@@ -343,6 +357,18 @@ func ExecuteTableQueryJSON(ctx context.Context, t *testing.T, conf *testutils.Te
 			Partition: 0,
 		})
 		t.Logf("Added 1 message to topic '%s' on partition %d", topic, 0)
+
+	// The partition and normalization off suites' operations (kafka_partition_test.go and
+	// kafka_normalization_off_test.go, topicQuery), with the format's own messages.
+	case integration.PartitionAddOp, integration.PartitionUpdateOp, kafkaPartitionUpsertUpdateOp:
+		kafkaPartitionFormatOf(t, conf.DataFormat).topicQuery(ctx, t, conf, tableKey, operation)
+
+	case kafkaNormalizationOffAddOp, kafkaNormalizationOffUpdateOp:
+		kafkaNormalizationOffFormatOf(t, conf.DataFormat).topicQuery(ctx, t, conf, tableKey, operation)
+
+	// The filter suite's seed (kafka_filter_test.go, topicQuery), with the format's own messages.
+	case kafkaFilterAddOp:
+		findKafkaFilterFormat(t, conf.DataFormat).topicQuery(ctx, t, conf, tableKey)
 
 	default:
 		t.Fatalf("unsupported operation: %s", operation)
@@ -547,6 +573,18 @@ func ExecuteTableQueryAvro(ctx context.Context, t *testing.T, conf *testutils.Te
 	case "upsert_tombstone":
 		writeMessagesWithRetry(ctx, t, client, &kgo.Record{Key: avroKey, Value: nil})
 		t.Logf("Deleted 1 message from topic '%s'", topic)
+
+	// The partition and normalization off suites' operations (kafka_partition_test.go and
+	// kafka_normalization_off_test.go, topicQuery), with the format's own messages.
+	case integration.PartitionAddOp, integration.PartitionUpdateOp, kafkaPartitionUpsertUpdateOp:
+		kafkaPartitionFormatOf(t, conf.DataFormat).topicQuery(ctx, t, conf, tableKey, operation)
+
+	case kafkaNormalizationOffAddOp, kafkaNormalizationOffUpdateOp:
+		kafkaNormalizationOffFormatOf(t, conf.DataFormat).topicQuery(ctx, t, conf, tableKey, operation)
+
+	// The filter suite's seed (kafka_filter_test.go, topicQuery), with the format's own messages.
+	case kafkaFilterAddOp:
+		findKafkaFilterFormat(t, conf.DataFormat).topicQuery(ctx, t, conf, tableKey)
 
 	default:
 		t.Fatalf("unsupported operation: %s", operation)
@@ -775,6 +813,75 @@ func ensureTopicDeletion(ctx context.Context, t *testing.T, client *kgo.Client, 
 }
 
 // JSON data format resources
+// kafkaJSONRowKey is the column the JSON sync and 2PC rows are keyed by. Every message body is the same, so only
+// where a message sits tells the rows apart, and an append row's _olake_id is exactly that (see kafkaOlakeID).
+const kafkaJSONRowKey = "_olake_id"
+
+// kafkaOlakeID is the _olake_id of the append row of the message at offset on partition. The stream's primary key is
+// _kafka_offset and _kafka_partition (drivers/kafka/internal/kafka.go, and the catalog template), and an id over more
+// than one key is the md5 of each value followed by "|", in key-name order (utils.GetKeysHash).
+func kafkaOlakeID(partition, offset int) string {
+	//nolint:gosec // G401: md5 mirrors how OLake builds _olake_id, not a security use
+	return fmt.Sprintf("%x", md5.Sum([]byte(fmt.Sprintf("%d|%d|", offset, partition))))
+}
+
+// kafkaMessageKeys lists the _olake_ids of the messages at the given offset on each of the partitions first..last.
+func kafkaMessageKeys(first, last int, offset int) []any {
+	keys := make([]any, 0, last-first+1)
+	for partition := first; partition <= last; partition++ {
+		keys = append(keys, kafkaOlakeID(partition, offset))
+	}
+	return keys
+}
+
+// setKafkaJSONExpectedRows sets the rows each step of the JSON sync suites writes, keyed by the _olake_id of each
+// message's partition and offset.
+// "add" writes one message at offset 0 of each partition 0..4, then a message the filter drops at partition 0 offset
+// 1. "update" writes partition 0 offset 2; the verify reads only its row, the one with col_included.
+func setKafkaJSONExpectedRows(spec *testutils.TableSpec) {
+	spec.RowKey = kafkaJSONRowKey
+	spec.ExpectedRowsByOperation = map[testutils.Operation]testutils.ExpectedRows{
+		"add":    testutils.RowsOf(ExpectedKafkaJSONData, kafkaMessageKeys(0, partitionCount-1, 0)),
+		"update": testutils.RowsOf(ExpectedKafkaUpdatedJSONData, []any{kafkaOlakeID(0, 2)}),
+	}
+}
+
+// setKafka2PCExpectedRows sets the rows each step of the 2PC suite writes (tests/testutils/integration/2pc.go), keyed
+// by the _olake_id of each message's partition and offset. The first read is the "add" of setKafkaJSONExpectedRows. "insert" sends the messages of
+// "add" again (partition 0 offset 2, partitions 1..4 offset 1, the dropped one at partition 0 offset 3), then "insert_2pc" writes
+// partition 0 offset 4 and partition 5 offset 0 after rolling partition 0 back. Only partitions 0 and 5 then have
+// unread messages, so each gets its own reader; the reader of partition 0 commits the destination's offset and skips
+// (drivers/kafka/internal/cdc.go), so the recovery sync writes only partition 5 offset 0, and the sync after it only
+// partition 0 offset 4. TestKafka2PCRecoveryReadsOnlyNewPartition (drivers/kafka/internal) and
+// TestBalanceAssignsActivePartitionsRoundRobin (pkg/kafka) pin this. The 2PC suite runs no update.
+func setKafka2PCExpectedRows(spec *testutils.TableSpec) {
+	spec.RowKey = kafkaJSONRowKey
+	spec.ExpectedRowsByOperation = map[testutils.Operation]testutils.ExpectedRows{
+		"add": testutils.RowsOf(ExpectedKafkaJSONData, kafkaMessageKeys(0, partitionCount-1, 0)),
+		"insert": testutils.RowsOf(ExpectedKafkaJSONData,
+			append([]any{kafkaOlakeID(0, 2)}, kafkaMessageKeys(1, partitionCount-1, 1)...)),
+		"insert_2pc":    testutils.RowsOf(ExpectedKafkaJSONData, []any{kafkaOlakeID(partitionCount, 0)}),
+		"post_recovery": testutils.RowsOf(ExpectedKafkaJSONData, []any{kafkaOlakeID(0, 4)}),
+	}
+}
+
+// kafkaSingleRowKey is the column the rows of a suite that writes one row per verify are keyed by: Avro, whose
+// round-robin partitioner leaves partition and offset unknown, and upsert, which keeps one row per Kafka key. Every
+// message the filter keeps carries the same string_value, so each verify must find exactly one row.
+const kafkaSingleRowKey = "string_value"
+
+// setKafkaSingleRowKey keys the table's rows by kafkaSingleRowKey: the sync after each operation of rowByOp writes its
+// one row. Used by the suites that write one row per verify: the Avro sync suite (kafkaAvroSyncConfig), and the JSON
+// and Avro upsert suites (kafkaJSONUpsertConfig, kafkaAvroUpsertConfig).
+func setKafkaSingleRowKey(spec *testutils.TableSpec, rowByOp map[testutils.Operation]map[string]interface{}) {
+	spec.RowKey = kafkaSingleRowKey
+	spec.ExpectedRowsByOperation = make(map[testutils.Operation]testutils.ExpectedRows, len(rowByOp))
+	for operation, row := range rowByOp {
+		spec.ExpectedRowsByOperation[operation] = testutils.RowsOf(row, []any{row[kafkaSingleRowKey]})
+	}
+}
+
+// ExpectedKafkaJSONData is the base row: what every JSON message the filter keeps holds.
 var ExpectedKafkaJSONData = map[string]interface{}{
 	"int_value":             int64(100),
 	"float_value":           float64(99.99),
@@ -909,7 +1016,7 @@ var ExpectedKafkaAvroData = map[string]interface{}{
 	"string_value":    "test_string",
 	"int_value":       int32(100),
 	"float_value":     float32(64.6464),
-	// an avro decimal lands as a double, so its 18 digits round
+	// the avro decimal is expected as a rounded double
 	"decimal_value":            float64(12345678901234.5678),
 	"int32_edge":               int32(-2147483648),
 	"int64_edge":               int64(-9223372036854775808),

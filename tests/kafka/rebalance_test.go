@@ -24,9 +24,9 @@ func testRebalance(t *testing.T, cfg *integration.TestHandler) {
 		if err := cfg.IsolateDestinationDB(); err != nil {
 			t.Fatalf("failed to isolate the destination database in the catalog: %s", err)
 		}
-		// SelectAllTables calls testutils.UpdateSelectedStreams with every table's settings (partition
+		// SelectTablesWith calls testutils.UpdateSelectedStreams with every table's settings (Iceberg partition
 		// regex, filter config, excluded columns) as the harness resolves them.
-		if err := cfg.SelectAllTables(); err != nil {
+		if err := cfg.SelectTablesWith(cfg.TableSpecs(), false, "iceberg"); err != nil {
 			t.Fatalf("failed to enable normalization and partition regex in the catalog: %s", err)
 		}
 		t.Logf("Enabled normalization and added partition regex in %s", cfg.Catalog())

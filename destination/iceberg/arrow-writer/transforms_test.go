@@ -558,6 +558,161 @@ func TestTransformValue(t *testing.T) {
 			value:     int32(1),
 			wantErr:   true,
 		},
+		{
+			name:      "a transform argument beyond an int is rejected",
+			transform: "bucket[99999999999999999999]",
+			colType:   "int",
+			value:     int32(1),
+			wantErr:   true,
+		},
+		{
+			name:      "identity rejects a boolean it cannot read",
+			transform: "identity",
+			colType:   "boolean",
+			value:     struct{}{},
+			wantErr:   true,
+		},
+		{
+			name:      "identity rejects an int it cannot read",
+			transform: "identity",
+			colType:   "int",
+			value:     struct{}{},
+			wantErr:   true,
+		},
+		{
+			name:      "identity rejects a long it cannot read",
+			transform: "identity",
+			colType:   "long",
+			value:     struct{}{},
+			wantErr:   true,
+		},
+		{
+			name:      "identity rejects a float it cannot read",
+			transform: "identity",
+			colType:   "float",
+			value:     struct{}{},
+			wantErr:   true,
+		},
+		{
+			name:      "identity rejects a double it cannot read",
+			transform: "identity",
+			colType:   "double",
+			value:     struct{}{},
+			wantErr:   true,
+		},
+		{
+			name:      "identity rejects a timestamp it cannot read",
+			transform: "identity",
+			colType:   "timestamptz",
+			value:     struct{}{},
+			wantErr:   true,
+		},
+		{
+			name:      "identity rejects a byte pointer that holds no bytes",
+			transform: "identity",
+			colType:   "binary",
+			value:     (*[]byte)(nil),
+			wantErr:   true,
+		},
+		{
+			name:      "a time transform rejects a timestamp it cannot read",
+			transform: "day",
+			colType:   "timestamptz",
+			value:     struct{}{},
+			wantErr:   true,
+		},
+		{
+			name:      "a time transform of the zero time is null",
+			transform: "day",
+			colType:   "timestamptz",
+			value:     time.Time{},
+			path:      NULL,
+			typed:     nil,
+		},
+		{
+			name:      "bucket rejects an int it cannot read",
+			transform: "bucket[4]",
+			colType:   "int",
+			value:     struct{}{},
+			wantErr:   true,
+		},
+		{
+			name:      "bucket rejects a long it cannot read",
+			transform: "bucket[4]",
+			colType:   "long",
+			value:     struct{}{},
+			wantErr:   true,
+		},
+		{
+			name:      "bucket rejects a timestamp it cannot read",
+			transform: "bucket[4]",
+			colType:   "timestamptz",
+			value:     struct{}{},
+			wantErr:   true,
+		},
+		{
+			name:      "bucket rejects a string column's value that is no string",
+			transform: "bucket[4]",
+			colType:   "string",
+			value:     int32(1),
+			wantErr:   true,
+		},
+		{
+			name:      "bucket rejects a decimal it cannot read",
+			transform: "bucket[4]",
+			colType:   "decimal(10, 2)",
+			value:     struct{}{},
+			wantErr:   true,
+		},
+		{
+			name:      "bucket rejects a byte pointer that holds no bytes",
+			transform: "bucket[4]",
+			colType:   "binary",
+			value:     (*[]byte)(nil),
+			wantErr:   true,
+		},
+		{
+			name:      "truncate rejects an int it cannot read",
+			transform: "truncate[4]",
+			colType:   "int",
+			value:     struct{}{},
+			wantErr:   true,
+		},
+		{
+			name:      "truncate rejects an int width beyond int32",
+			transform: "truncate[3000000000]",
+			colType:   "int",
+			value:     int32(1),
+			wantErr:   true,
+		},
+		{
+			name:      "truncate rejects a long it cannot read",
+			transform: "truncate[4]",
+			colType:   "long",
+			value:     struct{}{},
+			wantErr:   true,
+		},
+		{
+			name:      "truncate rejects a string column's value that is no string",
+			transform: "truncate[4]",
+			colType:   "string",
+			value:     int32(1),
+			wantErr:   true,
+		},
+		{
+			name:      "truncate rejects a decimal it cannot read",
+			transform: "truncate[4]",
+			colType:   "decimal(10, 2)",
+			value:     struct{}{},
+			wantErr:   true,
+		},
+		{
+			name:      "truncate rejects a byte pointer that holds no bytes",
+			transform: "truncate[4]",
+			colType:   "binary",
+			value:     (*[]byte)(nil),
+			wantErr:   true,
+		},
 	}
 
 	for _, tc := range testCases {
@@ -570,6 +725,40 @@ func TestTransformValue(t *testing.T) {
 			require.NoError(t, err)
 			require.Equal(t, tc.path, path)
 			require.Equal(t, tc.typed, typed)
+		})
+	}
+}
+
+func TestConstructColPath(t *testing.T) {
+	testCases := []struct {
+		name      string
+		transform string
+		want      string
+	}{
+		{
+			name:      "identity names the column",
+			transform: "identity",
+			want:      "created+at=a%2Fb",
+		},
+		{
+			name:      "bucket suffixes the column with bucket",
+			transform: "bucket[16]",
+			want:      "created+at_bucket=a%2Fb",
+		},
+		{
+			name:      "truncate suffixes the column with trunc",
+			transform: "truncate[3]",
+			want:      "created+at_trunc=a%2Fb",
+		},
+		{
+			name:      "a time transform suffixes the column with its unit",
+			transform: "day",
+			want:      "created+at_day=a%2Fb",
+		},
+	}
+	for _, tc := range testCases {
+		t.Run(tc.name, func(t *testing.T) {
+			require.Equal(t, tc.want, ConstructColPath("a/b", "created at", tc.transform))
 		})
 	}
 }

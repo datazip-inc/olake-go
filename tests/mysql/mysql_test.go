@@ -27,9 +27,10 @@ func mysqlTestConfig(t *testing.T, opts ...testutils.TestConfigOption) *testutil
 // excluded column and filter. It builds a new value on every call, so a suite can change its own copy.
 func mysqlStreamSettings() testutils.StreamSettings {
 	return testutils.StreamSettings{
-		CursorField:     "id_cursor:id_smallint",
-		PartitionRegex:  "/{id,identity}",
-		ExcludedColumns: []string{"excludedColumn"},
+		CursorField:           "id_cursor:id_smallint",
+		IcebergPartitionRegex: "/{id,identity}",
+		ParquetPartitionRegex: "/{id,null_id,}",
+		ExcludedColumns:       []string{"excludedColumn"},
 		FilterConfig: `{
                     "logical_operator": "And",
                     "conditions": [
@@ -73,18 +74,28 @@ func TestMySQLDiscover(t *testing.T) {
 // mysqlSyncConfig adds to mysqlBaseConfig what the sync suites verify: the rows before and after the
 // update sync, and their destination types.
 func mysqlSyncConfig(t *testing.T, opts ...testutils.TestConfigOption) *integration.TestHandler {
-	cfg := mysqlBaseConfig(t, opts...)
-	cfg.Tables[mysqlDefaultTableKey].ExpectedData = ExpectedMySQLData
-	cfg.Tables[mysqlDefaultTableKey].DestinationDataTypeSchema = MySQLToDestinationSchema
+	cfg := mysqlRowsConfig(t, setMySQLExpectedRows, opts...)
 	cfg.Tables[mysqlDefaultTableKey].CursorField = "id_cursor_binary:id_smallint"
-	cfg.Tables[mysqlDefaultTableKey].ExpectedUpdatedData = ExpectedUpdatedData()
+	return cfg
+}
+
+// mysqlRowsConfig adds to mysqlBaseConfig the expected rows setRows sets and the destination types the sync
+// suites verify. The binary and decimal suites use it with their default cursor; each case names its rows.
+func mysqlRowsConfig(t *testing.T, setRows func(*testutils.TableSpec), opts ...testutils.TestConfigOption) *integration.TestHandler {
+	cfg := mysqlBaseConfig(t, opts...)
+	setRows(cfg.Tables[mysqlDefaultTableKey])
+	cfg.Tables[mysqlDefaultTableKey].DestinationDataTypeSchema = MySQLToDestinationSchema
 	cfg.Tables[mysqlDefaultTableKey].UpdatedDestinationDataTypeSchema = EvolvedMySQLToDestinationSchema
 	return cfg
 }
 
 func TestMySQLSync(t *testing.T) {
 	t.Parallel()
-	mysqlSyncConfig(t).TestSync(t)
+	cfg := mysqlSyncConfig(t)
+	cfg.TestSync(t, []integration.SyncRun{
+		{Mode: "cdc", SeedOp: "add", Iceberg: cfg.CDCSteps(), Parquet: cfg.CDCSteps()},
+		{Mode: "incremental", SeedOp: "add", Iceberg: cfg.IncrementalSteps(), Parquet: cfg.IncrementalSteps()},
+	})
 }
 
 // TestMySQLBinarySync keys, partitions and filters on binary columns. The filter cases use the binary cursor so
@@ -94,20 +105,23 @@ func TestMySQLBinarySync(t *testing.T) {
 	testCases := []struct {
 		name      string
 		configure func(cfg *integration.TestHandler)
+		setRows   func(*testutils.TableSpec)
 	}{
 		{
 			// a binary primary key and partition column
-			name: "partition",
+			name:    "partition",
+			setRows: setMySQLBinaryKeyExpectedRows,
 			configure: func(cfg *integration.TestHandler) {
 				cfg.Tables[mysqlDefaultTableKey].PrimaryKey = "id_cursor_binary"
-				cfg.Tables[mysqlDefaultTableKey].PartitionRegex = "/{data_fixed_binary,identity}"
-				cfg.Tables[mysqlDefaultTableKey].ExpectedUpdatedData["_olake_id"] = binaryCursorOlakeID(1)
+				cfg.Tables[mysqlDefaultTableKey].IcebergPartitionRegex = "/{data_fixed_binary,identity}"
+				cfg.Tables[mysqlDefaultTableKey].ParquetPartitionRegex = "/{data_fixed_binary,null_data_fixed_binary,}"
 			},
 		},
 		{
 			// keeps only the filtered rows (X'00' padded to BINARY(16)) and the updated row the update phase
 			// asserts, whose X'FFFE' is not valid UTF-8
-			name: "filter_inclusive",
+			name:    "filter_inclusive",
+			setRows: setMySQLFilteredExpectedRows,
 			configure: func(cfg *integration.TestHandler) {
 				cfg.Tables[mysqlDefaultTableKey].CursorField = "id_cursor_binary:id_smallint"
 				cfg.Tables[mysqlDefaultTableKey].FilterConfig = `{
@@ -125,12 +139,12 @@ func TestMySQLBinarySync(t *testing.T) {
                         }
                     ]
                 }`
-				cfg.Tables[mysqlDefaultTableKey].ExpectedData = ExpectedFilteredData
 			},
 		},
 		{
 			// drops the filtered rows; they come through if "!=" breaks or the unpadded X'00' matches
-			name: "filter_exclusive",
+			name:    "filter_exclusive",
+			setRows: setMySQLExpectedRows,
 			configure: func(cfg *integration.TestHandler) {
 				cfg.Tables[mysqlDefaultTableKey].CursorField = "id_cursor_binary:id_smallint"
 				cfg.Tables[mysqlDefaultTableKey].FilterConfig = `{
@@ -154,13 +168,12 @@ func TestMySQLBinarySync(t *testing.T) {
 	for _, tc := range testCases {
 		t.Run(tc.name, func(t *testing.T) {
 			t.Parallel()
-			cfg := mysqlBaseConfig(t)
-			cfg.Tables[mysqlDefaultTableKey].ExpectedData = ExpectedMySQLData
-			cfg.Tables[mysqlDefaultTableKey].DestinationDataTypeSchema = MySQLToDestinationSchema
-			cfg.Tables[mysqlDefaultTableKey].ExpectedUpdatedData = ExpectedUpdatedData()
-			cfg.Tables[mysqlDefaultTableKey].UpdatedDestinationDataTypeSchema = EvolvedMySQLToDestinationSchema
+			cfg := mysqlRowsConfig(t, tc.setRows)
 			tc.configure(cfg)
-			cfg.TestCommonSync(t)
+			cfg.TestCommonSync(t, []integration.SyncRun{
+				{Mode: "cdc", SeedOp: "add", Iceberg: cfg.CDCSteps(), Parquet: cfg.CDCSteps()},
+				{Mode: "incremental", SeedOp: "add", Iceberg: cfg.IncrementalSteps(), Parquet: cfg.IncrementalSteps()},
+			})
 			if !testutils.KeepTestData() {
 				cfg.ExecuteQuery(t.Context(), t, cfg.TestConfig, "drop")
 			}
@@ -175,17 +188,21 @@ func TestMySQLDecimalSync(t *testing.T) {
 	testCases := []struct {
 		name      string
 		configure func(cfg *integration.TestHandler)
+		setRows   func(*testutils.TableSpec)
 	}{
 		{
-			name: "partition",
+			name:    "partition",
+			setRows: setMySQLExpectedRows,
 			configure: func(cfg *integration.TestHandler) {
-				cfg.Tables[mysqlDefaultTableKey].PartitionRegex = "/{price_decimal,identity}"
+				cfg.Tables[mysqlDefaultTableKey].IcebergPartitionRegex = "/{price_decimal,identity}"
+				cfg.Tables[mysqlDefaultTableKey].ParquetPartitionRegex = "/{price_decimal,null_price_decimal,}"
 			},
 		},
 		{
 			// keeps only the filtered rows (998 and 999) and the updated row the update phase asserts; each
 			// bound sits a ten-thousandth from a kept value
-			name: "filter_inclusive",
+			name:    "filter_inclusive",
+			setRows: setMySQLFilteredExpectedRows,
 			configure: func(cfg *integration.TestHandler) {
 				cfg.Tables[mysqlDefaultTableKey].CursorField = "id_cursor_decimal:id_smallint"
 				cfg.Tables[mysqlDefaultTableKey].FilterConfig = `{
@@ -203,13 +220,13 @@ func TestMySQLDecimalSync(t *testing.T) {
                         }
                     ]
                 }`
-				cfg.Tables[mysqlDefaultTableKey].ExpectedData = ExpectedFilteredData
 			},
 		},
 		{
 			// drops the filtered rows; the 18 digit updated row drops out too if its filter value rounds
 			// through a double
-			name: "filter_exclusive",
+			name:    "filter_exclusive",
+			setRows: setMySQLExpectedRows,
 			configure: func(cfg *integration.TestHandler) {
 				cfg.Tables[mysqlDefaultTableKey].CursorField = "id_cursor_decimal:id_smallint"
 				cfg.Tables[mysqlDefaultTableKey].FilterConfig = `{
@@ -233,13 +250,12 @@ func TestMySQLDecimalSync(t *testing.T) {
 	for _, tc := range testCases {
 		t.Run(tc.name, func(t *testing.T) {
 			t.Parallel()
-			cfg := mysqlBaseConfig(t)
-			cfg.Tables[mysqlDefaultTableKey].ExpectedData = ExpectedMySQLData
-			cfg.Tables[mysqlDefaultTableKey].DestinationDataTypeSchema = MySQLToDestinationSchema
-			cfg.Tables[mysqlDefaultTableKey].ExpectedUpdatedData = ExpectedUpdatedData()
-			cfg.Tables[mysqlDefaultTableKey].UpdatedDestinationDataTypeSchema = EvolvedMySQLToDestinationSchema
+			cfg := mysqlRowsConfig(t, tc.setRows)
 			tc.configure(cfg)
-			cfg.TestCommonSync(t)
+			cfg.TestCommonSync(t, []integration.SyncRun{
+				{Mode: "cdc", SeedOp: "add", Iceberg: cfg.CDCSteps(), Parquet: cfg.CDCSteps()},
+				{Mode: "incremental", SeedOp: "add", Iceberg: cfg.IncrementalSteps(), Parquet: cfg.IncrementalSteps()},
+			})
 			if !testutils.KeepTestData() {
 				cfg.ExecuteQuery(t.Context(), t, cfg.TestConfig, "drop")
 			}
@@ -250,9 +266,12 @@ func TestMySQLDecimalSync(t *testing.T) {
 func TestMySQL2PC(t *testing.T) {
 	t.Parallel()
 	cfg := mysqlBaseConfig(t)
-	cfg.Tables[mysqlDefaultTableKey].ExpectedData = ExpectedMySQLData
+	setMySQL2PCExpectedRows(cfg.Tables[mysqlDefaultTableKey])
 	cfg.Tables[mysqlDefaultTableKey].DestinationDataTypeSchema = MySQLToDestinationSchema
-	cfg.Test2PCIntegration(t)
+	cfg.Test2PCIntegration(t, []integration.SyncRun{
+		{Mode: "cdc", SeedOp: "add", Iceberg: cfg.TwoPCCDCSteps()},
+		{Mode: "incremental", SeedOp: "add", Iceberg: cfg.TwoPCIncrementalSteps(), KeepIcebergTables: true},
+	})
 }
 
 // TestMySQL2PCMultiTable runs one CDC sync over several tables, so every run ends in several
@@ -306,4 +325,16 @@ func TestMySQLCompatibility(t *testing.T) {
 		return cfg
 	}
 	testHandler.RunBackwardCompatibility(t)
+}
+
+// TestMySQLClearDestination runs clear-destination on three streams whose destination tables the suite writes
+// itself, on Iceberg and on Parquet, and checks the destination and the state after it clears one stream and after it
+// clears all three (integration.TestClearDestination). MySQL keeps a global state, the binlog position (MySQLGlobalState), with the IDs of the streams it holds.
+func TestMySQLClearDestination(t *testing.T) {
+	t.Parallel()
+	conf := mysqlTestConfig(t)
+	tables := integration.ClearDestinationTables()
+	cfg := integration.NewHandler(t, conf, tables)
+	globalState := map[string]any{"server_id": 1000, "state": map[string]any{"position": map[string]any{"Name": "mysql-bin.000003", "Pos": 4}}}
+	cfg.TestClearDestination(t, globalState)
 }

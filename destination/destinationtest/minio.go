@@ -45,8 +45,13 @@ func minioClient(ctx context.Context, s *testhandler.Service) (*s3.Client, error
 
 // listObjects returns the keys of every object under a key prefix of the shared bucket.
 func listObjects(ctx context.Context, client *s3.Client, prefix string) ([]string, error) {
+	return listBucket(ctx, client, bucket, prefix+"/")
+}
+
+// listBucket returns the keys of every object of a bucket that start with prefix.
+func listBucket(ctx context.Context, client *s3.Client, name, prefix string) ([]string, error) {
 	var keys []string
-	pages := s3.NewListObjectsV2Paginator(client, &s3.ListObjectsV2Input{Bucket: aws.String(bucket), Prefix: aws.String(prefix + "/")})
+	pages := s3.NewListObjectsV2Paginator(client, &s3.ListObjectsV2Input{Bucket: aws.String(name), Prefix: aws.String(prefix)})
 	for pages.HasMorePages() {
 		page, err := pages.NextPage(ctx)
 		if err != nil {

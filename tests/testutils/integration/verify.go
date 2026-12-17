@@ -4,7 +4,6 @@ import (
 	"context"
 	"fmt"
 	"math"
-	"regexp"
 	"strconv"
 	"strings"
 	"testing"
@@ -20,25 +19,100 @@ import (
 )
 
 // requireExpectations fails a verification that has nothing to assert.
-func requireExpectations(t *testing.T, datatypeSchema, defaultCDCColumnsSchema map[string]string, schema map[string]interface{}, opSymbol, driver string, isCDC bool) {
+func requireExpectations(t *testing.T, datatypeSchema, defaultCDCColumnsSchema map[string]string, schema testutils.ExpectedRows, opSymbol, driver string, isCDC bool) {
 	t.Helper()
 	require.NotEmpty(t, datatypeSchema, "the %s suite passed no destination datatype schema; set DestinationDataTypeSchema, or UpdatedDestinationDataTypeSchema for a sync whose schema evolved", driver)
 	if opSymbol != "d" {
-		require.NotEmpty(t, schema, "the %s suite passed no expected row data for op %q; set ExpectedData, or ExpectedUpdatedData for a sync whose schema evolved", driver, opSymbol)
+		require.NotEmpty(t, schema, "the %s suite passed no expected rows for op %q; set the table's ExpectedRowsByOperation entry for the operation this sync step ran", driver, opSymbol)
 	}
 	if isCDC {
 		require.NotEmpty(t, defaultCDCColumnsSchema, "the %s suite passed no CDC columns schema; set DefaultCDCColumnsSchema", driver)
 	}
 }
 
-// TODO: Refactor parsing logic into a reusable utility functions
-// verifyIcebergSync verifies that data was correctly synchronized to Iceberg
-func VerifyIcebergSync(t *testing.T, tableName, icebergDB string, datatypeSchema, typeMapping map[string]string, defaultCDCColumnsSchema map[string]string, schema map[string]interface{}, opSymbol, partitionRegex, driver string, isCDC bool, excludedColumns []string) {
+// verifyIcebergTableSkipped fails unless Iceberg has no table tableName in icebergDB, as it is when the sync skipped
+// its stream (testutils.TableSpec.ExpectSkipped). A scenario drops its Iceberg tables only before its first step, so
+// a table any step wrote fails every later step's check. The Iceberg writer creates icebergDB on its first write, so
+// when no stream wrote anything the namespace does not exist: that is the absence the check wants. Other Spark errors
+// are retried like VerifyIcebergSync's (transient catalog failures), and fail the check only when they persist.
+func verifyIcebergTableSkipped(ctx context.Context, t *testing.T, spark sql.SparkSession, icebergDB, tableName string) {
 	t.Helper()
-	requireExpectations(t, datatypeSchema, defaultCDCColumnsSchema, schema, opSymbol, driver, isCDC)
+	query := fmt.Sprintf("SHOW TABLES IN %s.%s LIKE '%s'", testutils.IcebergCatalog, icebergDB, tableName)
+	t.Logf("Executing query: %s", query)
+	const maxRetries = 20
+	var err error
+	for attempt := 1; attempt <= maxRetries; attempt++ {
+		var frame sql.DataFrame
+		frame, err = spark.Sql(ctx, query)
+		var tables []types.Row
+		if err == nil {
+			tables, err = frame.Collect(ctx)
+		}
+		if err == nil {
+			require.Empty(t, tables, "the sync must skip the stream of %s, but Iceberg has the table", tableName)
+			return
+		}
+		// Spark's error for a namespace that does not exist
+		// (org.apache.iceberg.exceptions.NoSuchNamespaceException, "Namespace does not exist: <name>")
+		message := err.Error()
+		if strings.Contains(message, "NoSuchNamespaceException") || strings.Contains(message, "Namespace does not exist") || strings.Contains(message, "SCHEMA_NOT_FOUND") {
+			t.Logf("Verified the stream of %s was skipped: namespace %s does not exist", tableName, icebergDB)
+			return
+		}
+		if attempt < maxRetries {
+			t.Logf("Attempt %d/%d: failed to list the Iceberg tables of %s, retrying in 5s: %v", attempt, maxRetries, icebergDB, err)
+			time.Sleep(5 * time.Second)
+		}
+	}
+	require.NoError(t, err, "failed to list the Iceberg tables of %s after %d attempts", icebergDB, maxRetries)
+}
+
+// verifyParquetTableSkipped fails unless Parquet has no data file of tableName in parquetDB, as it is when the sync
+// skipped its stream (testutils.TableSpec.ExpectSkipped): testutils.CreateParquetView then returns its PATH_NOT_FOUND
+// error, the same one the delete check of VerifyParquetSync accepts. A scenario deletes the Parquet data files before
+// every step, so each step's check covers that step's sync. Any other error is retried like VerifyParquetSync's
+// (transient MinIO or Spark failures), and fails the check only when it persists.
+func verifyParquetTableSkipped(ctx context.Context, t *testing.T, spark sql.SparkSession, parquetDB, tableName string) {
+	t.Helper()
+	const maxRetries = 3
+	var err error
+	for attempt := 1; attempt <= maxRetries; attempt++ {
+		viewName := fmt.Sprintf("`%s_view_%d`", tableName, time.Now().UnixNano())
+		err = testutils.CreateParquetView(ctx, t, spark, viewName, parquetDB, tableName)
+		require.NotNil(t, err, "the sync must skip the stream of %s, but Parquet has its data files", tableName)
+		if strings.Contains(err.Error(), "PATH_NOT_FOUND") {
+			return
+		}
+		if attempt < maxRetries {
+			t.Logf("Attempt %d/%d: failed to list the Parquet files of %s, retrying in 2s: %v", attempt, maxRetries, tableName, err)
+			time.Sleep(2 * time.Second)
+		}
+	}
+	require.NoError(t, err, "failed to list the Parquet files of %s after %d attempts", tableName, maxRetries)
+}
+
+// TODO: Refactor parsing logic into a reusable utility functions
+// verifyIcebergSync verifies that data was correctly synchronized to Iceberg.
+//
+// settings are the stream's settings the table was synced with: its Iceberg partition regex, its excluded columns and
+// its normalization. With normalization off, the table holds the olake columns, its partition columns and
+// each source row as JSON in "data": the rows are matched by the key read from that JSON, the values of the columns
+// the table does keep are compared, no other source column may be a column, and the partition checks stay the same.
+//
+// expectSkipped says the sync skipped the table's stream (testutils.TableSpec.ExpectSkipped): the only check is then
+// that Iceberg has no such table.
+func VerifyIcebergSync(t *testing.T, tableName, icebergDB string, datatypeSchema, typeMapping map[string]string, defaultCDCColumnsSchema map[string]string, rows RowExpectation, opSymbol, driver string, isCDC, expectSkipped bool, settings testutils.StreamSettings) {
+	t.Helper()
 	ctx := t.Context()
 	spark, err := testutils.SparkSession(ctx, t)
 	require.NoError(t, err, "Failed to connect to Spark Connect server")
+	// a table whose stream the sync skips has nothing to verify but that it is not in the destination
+	if expectSkipped {
+		verifyIcebergTableSkipped(ctx, t, spark, icebergDB, tableName)
+		return
+	}
+	partitionRegex, excludedColumns, normalized := settings.IcebergPartitionRegex, settings.ExcludedColumns, settings.NormalizationEnabled()
+	requireExpectations(t, datatypeSchema, defaultCDCColumnsSchema, rows.Expected, opSymbol, driver, isCDC)
 
 	fullTableName := fmt.Sprintf("%s.%s.%s", testutils.IcebergCatalog, icebergDB, tableName)
 	// The shared session caches table snapshots, so refresh to see the rows the sync just committed.
@@ -51,7 +125,7 @@ func VerifyIcebergSync(t *testing.T, tableName, icebergDB string, datatypeSchema
 	// Kafka append keeps _op_type 'c'. Upsert writes c (first insert, Iceberg rewrite), u, or d.
 	// col_included appears only on evolved/update rows.
 	if driver == string(constants.Kafka) {
-		if _, ok := schema["col_included"]; ok {
+		if rows.Expected.HasColumn("col_included") {
 			selectQuery += " AND col_included IS NOT NULL"
 		}
 	}
@@ -108,17 +182,38 @@ func VerifyIcebergSync(t *testing.T, tableName, icebergDB string, datatypeSchema
 			require.NotEmpty(t, deletedID, "Delete verification failed: _olake_id should not be empty")
 		}
 		t.Logf("Delete verification passed: found %d row(s) for _op_type = 'd'", len(selectRows))
+		// the rows left in the table still sit in the partitions of their values
+		if partitionRegex != "" {
+			_, describeRows := testutils.DescribeSchema(ctx, t, spark, fullTableName)
+			if fields := extractPartitionFieldsFromRows(describeRows); len(fields) > 0 {
+				verifyIcebergPartitionValues(ctx, t, spark, fullTableName, fields)
+			}
+		}
 		return
 	}
 	require.NotEmpty(t, selectRows, "No rows returned for _op_type = '%s'", opSymbol)
 
+	destRows := make([]map[string]interface{}, len(selectRows))
 	for rowIdx, row := range selectRows {
-		icebergMap := make(map[string]interface{}, len(schema)+1)
+		destRows[rowIdx] = make(map[string]interface{}, len(row.FieldNames()))
 		for _, col := range row.FieldNames() {
-			icebergMap[col] = row.Value(col)
+			destRows[rowIdx][col] = row.Value(col)
 		}
-		for key, expected := range schema {
+	}
+	// every row the sync wrote for this op type is expected, once, and every expected row is there
+	var expectedRows []map[string]any
+	if normalized {
+		expectedRows = rows.match(t, destRows, "Iceberg")
+	} else {
+		expectedRows = rows.matchNonNormalizedRows(t, destRows, "Iceberg")
+	}
+	for rowIdx, icebergMap := range destRows {
+		for key, expected := range expectedRows[rowIdx] {
 			icebergValue, ok := icebergMap[key]
+			if !normalized && !ok {
+				// not a column: the value is in the row's "data" JSON, in JSON's types, not the destination's
+				continue
+			}
 			require.Truef(t, ok, "Row %d: missing column %q in Iceberg result", rowIdx, key)
 			if isNaN(expected) && isNaN(icebergValue) {
 				continue
@@ -160,7 +255,21 @@ func VerifyIcebergSync(t *testing.T, tableName, icebergDB string, datatypeSchema
 	}
 
 	require.NotEmpty(t, typeMapping, "the %s suite declares no type mapping; set Test.TypeMapping", driver)
+	// with normalization off only the partition columns are columns; the loop below checks the type of those alone
+	partitionColumns := map[string]bool{}
+	if !normalized {
+		if partitionRegex != "" {
+			for _, field := range parseExpectedPartitionFields(t, partitionRegex) {
+				partitionColumns[testutils.Reformat(field.Column)] = true
+			}
+		}
+		require.Empty(t, rawSchemaFailures(icebergSchema, datatypeSchema, partitionColumns),
+			"%s was synced with normalization off, so its columns are the olake columns, its partition columns and %q", fullTableName, rawDataColumn)
+	}
 	for col, dbType := range datatypeSchema {
+		if !normalized && !partitionColumns[col] {
+			continue
+		}
 		iceType, found := icebergSchema[col]
 		require.True(t, found, "Column %s not found in Iceberg schema", col)
 
@@ -170,7 +279,9 @@ func VerifyIcebergSync(t *testing.T, tableName, icebergDB string, datatypeSchema
 			"Data type mismatch for column %s: expected %s, got %s", col, expectedIceType, iceType)
 	}
 	t.Logf("Verified datatypes in Iceberg after sync")
-	verifyIcebergBinaryTypes(ctx, t, spark, fullTableName, datatypeSchema, typeMapping)
+	if normalized {
+		verifyIcebergBinaryTypes(ctx, t, spark, fullTableName, datatypeSchema, typeMapping)
+	}
 	// Verify datatypes for CDC/default columns as well
 	if isCDC {
 		for col, expectedIceType := range defaultCDCColumnsSchema {
@@ -190,10 +301,19 @@ func VerifyIcebergSync(t *testing.T, tableName, icebergDB string, datatypeSchema
 	}
 	// The table's partition spec must be the regex's: same fields, in order, each with its transform
 	expected := parseExpectedPartitionFields(t, partitionRegex)
+	// the writer names each field after the destination column (destination/iceberg/iceberg.go, parsePartitionRegex:
+	// SchemaField is the resolved name), while the regex names the source column, which with normalization off must
+	// be spelled as the source spells it (an Oracle column in capitals)
+	if !settings.UseSourceColumnNames {
+		for i := range expected {
+			expected[i].Column = testutils.Reformat(expected[i].Column)
+		}
+	}
 	actual := extractPartitionFieldsFromRows(describeRows)
 	require.NotEmpty(t, actual, "Partition fields not found in Iceberg metadata")
 	require.Equal(t, expected, actual, "Partition spec does not match the regex '%s'", partitionRegex)
 	t.Logf("Verified partition spec: %v", actual)
+	verifyIcebergPartitionValues(ctx, t, spark, fullTableName, actual)
 }
 
 // VerifyIcebergTablesNoDuplicates runs VerifyIcebergNoDuplicates on each named table of icebergDB.
@@ -256,14 +376,30 @@ func VerifyIcebergNoDuplicates(ctx context.Context, t *testing.T, tableName, ice
 		opSymbol, distinct, expectedRowCountByOpType)
 }
 
-// VerifyParquetSync verifies that data was correctly synchronized to Parquet files in MinIO
-func VerifyParquetSync(t *testing.T, tableName, parquetDB string, datatypeSchema, typeMapping map[string]string, defaultCDCColumnsSchema map[string]string, schema map[string]interface{}, opSymbol, driver string, isCDC bool, excludedColumns []string) {
+// VerifyParquetSync verifies that data was correctly synchronized to Parquet files in MinIO. settings are the stream's
+// settings the table was synced with: its excluded columns, its normalization, and its Parquet partition regex ("" for
+// an unpartitioned table), whose folders the data files must lie in.
+//
+// With normalization off, the files hold the olake columns and each source row as JSON
+// in "data": the rows are matched by the key read from that JSON, and no source column may be a column.
+//
+// expectSkipped says the sync skipped the table's stream (testutils.TableSpec.ExpectSkipped): the only check is then
+// that Parquet has no data file of the table.
+func VerifyParquetSync(t *testing.T, tableName, parquetDB string, datatypeSchema, typeMapping map[string]string, defaultCDCColumnsSchema map[string]string, rowExpectation RowExpectation, opSymbol, driver string, isCDC, expectSkipped bool, settings testutils.StreamSettings) {
 	t.Helper()
-	requireExpectations(t, datatypeSchema, defaultCDCColumnsSchema, schema, opSymbol, driver, isCDC)
 	ctx := t.Context()
-
 	spark, err := testutils.SparkSession(ctx, t)
 	require.NoError(t, err, "Failed to connect to Spark Connect server")
+	// a table whose stream the sync skips has nothing to verify but that it is not in the destination
+	if expectSkipped {
+		verifyParquetTableSkipped(ctx, t, spark, parquetDB, tableName)
+		return
+	}
+	partitionRegex, excludedColumns, normalized := settings.ParquetPartitionRegex, settings.ExcludedColumns, settings.NormalizationEnabled()
+	requireExpectations(t, datatypeSchema, defaultCDCColumnsSchema, rowExpectation.Expected, opSymbol, driver, isCDC)
+
+	// The layout first: it reads the files themselves, so it also holds for a sync whose rows the checks below skip.
+	testutils.VerifyParquetPartitions(ctx, t, parquetDB, tableName, partitionRegex, 0)
 
 	viewName := fmt.Sprintf("`%s_view_%d`", tableName, time.Now().UnixNano())
 
@@ -293,7 +429,7 @@ func VerifyParquetSync(t *testing.T, tableName, parquetDB string, datatypeSchema
 	// Kafka append keeps _op_type 'c'. Upsert writes c (first insert, Iceberg rewrite), u, or d.
 	// col_included appears only on evolved/update rows.
 	if driver == string(constants.Kafka) {
-		if _, ok := schema["col_included"]; ok {
+		if rowExpectation.Expected.HasColumn("col_included") {
 			selectQuery += " AND `col_included` IS NOT NULL"
 		}
 	}
@@ -318,13 +454,27 @@ func VerifyParquetSync(t *testing.T, tableName, parquetDB string, datatypeSchema
 	// For non-delete operations, require at least one row
 	require.NotEmpty(t, rows, "No rows returned for _op_type = '%s'", opSymbol)
 
+	destRows := make([]map[string]interface{}, len(rows))
 	for rowIdx, row := range rows {
-		parquetMap := make(map[string]interface{}, len(schema)+1)
+		destRows[rowIdx] = make(map[string]interface{}, len(row.FieldNames()))
 		for _, col := range row.FieldNames() {
-			parquetMap[col] = row.Value(col)
+			destRows[rowIdx][col] = row.Value(col)
 		}
-		for key, expected := range schema {
+	}
+	// every row the sync wrote for this op type is expected, once, and every expected row is there
+	var expectedRows []map[string]any
+	if normalized {
+		expectedRows = rowExpectation.match(t, destRows, "Parquet")
+	} else {
+		expectedRows = rowExpectation.matchNonNormalizedRows(t, destRows, "Parquet")
+	}
+	for rowIdx, parquetMap := range destRows {
+		for key, expected := range expectedRows[rowIdx] {
 			val, ok := parquetMap[key]
+			if !normalized && !ok {
+				// not a column: the value is in the row's "data" JSON, in JSON's types, not the destination's
+				continue
+			}
 			require.Truef(t, ok, "Row %d: missing column %q in Parquet result", rowIdx, key)
 			if isNaN(expected) && isNaN(val) {
 				continue
@@ -367,7 +517,14 @@ func VerifyParquetSync(t *testing.T, tableName, parquetDB string, datatypeSchema
 	}
 
 	require.NotEmpty(t, typeMapping, "the %s suite declares no type mapping; set Test.TypeMapping", driver)
+	if !normalized {
+		require.Empty(t, rawSchemaFailures(parquetSchema, datatypeSchema, nil),
+			"%s/%s was synced with normalization off, so its columns are the olake columns and %q", parquetDB, tableName, rawDataColumn)
+	}
 	for col, dbType := range datatypeSchema {
+		if !normalized {
+			continue
+		}
 		pqType, found := parquetSchema[col]
 		require.True(t, found, "Column %s not found in Parquet schema", col)
 
@@ -377,7 +534,9 @@ func VerifyParquetSync(t *testing.T, tableName, parquetDB string, datatypeSchema
 			"Data type mismatch for column %s: expected %s, got %s", col, expectedType, pqType)
 	}
 	t.Logf("Verified datatypes in Parquet after sync")
-	verifyParquetBinaryTypes(ctx, t, parquetDB, tableName, datatypeSchema, typeMapping)
+	if normalized {
+		verifyParquetBinaryTypes(ctx, t, parquetDB, tableName, datatypeSchema, typeMapping)
+	}
 	// Verify datatypes for CDC/default columns as well
 	if isCDC {
 		for col, expectedPqType := range defaultCDCColumnsSchema {
@@ -388,90 +547,6 @@ func VerifyParquetSync(t *testing.T, tableName, parquetDB string, datatypeSchema
 		}
 	}
 	t.Logf("Verified datatypes for CDC columns in Parquet after sync")
-}
-
-// partitionField is one field of a partition spec: the source column and its transform, spelled the way
-// a partition regex spells it (identity, year, month, day, hour, bucket[N], truncate[N]).
-type partitionField struct {
-	Column    string
-	Transform string
-}
-
-var partitionRegexEntry = regexp.MustCompile(`\{([^,]+),\s*([^}]+)\}`)
-
-// parseExpectedPartitionFields reads the fields of a partition regex such as "/{id,identity}/{ts,day}".
-func parseExpectedPartitionFields(t *testing.T, partitionRegex string) []partitionField {
-	t.Helper()
-	var fields []partitionField
-	for _, match := range partitionRegexEntry.FindAllStringSubmatch(partitionRegex, -1) {
-		fields = append(fields, partitionField{
-			Column:    strings.TrimSpace(strings.Trim(match[1], `'"`)),
-			Transform: strings.TrimSpace(strings.Trim(match[2], `'"`)),
-		})
-	}
-	require.NotEmpty(t, fields, "no {column, transform} entry in partition regex '%s'", partitionRegex)
-	return fields
-}
-
-// extractPartitionFieldsFromRows reads the partition spec from DESCRIBE TABLE rows. Spark lists a table
-// partitioned only by identity under "# Partition Information" as "column type" rows, and any other
-// table under "# Partitioning" as "Part N | transform(column)" rows.
-func extractPartitionFieldsFromRows(rows []types.Row) []partitionField {
-	var fields []partitionField
-	section := ""
-	for _, row := range rows {
-		// Convert []any -> []string
-		vals := row.Values()
-		cells := make([]string, len(vals))
-		for i, v := range vals {
-			if v != nil {
-				cells[i] = strings.TrimSpace(fmt.Sprint(v))
-			}
-		}
-		if len(cells) == 0 || strings.Join(cells, "") == "" {
-			continue
-		}
-		switch {
-		case strings.HasPrefix(cells[0], "# Partition Information"):
-			section = "information"
-		case strings.HasPrefix(cells[0], "# Partitioning"):
-			section = "partitioning"
-		case strings.HasPrefix(cells[0], "#"):
-			if section == "information" && cells[0] == "# col_name" {
-				continue
-			}
-			section = ""
-		case section == "information":
-			fields = append(fields, partitionField{Column: cells[0], Transform: "identity"})
-		case section == "partitioning" && len(cells) > 1 && strings.HasPrefix(cells[0], "Part "):
-			fields = append(fields, parseSparkPartitionField(cells[1]))
-		}
-	}
-	return fields
-}
-
-// sparkTransformNames maps the transform names DESCRIBE prints to the regex's.
-var sparkTransformNames = map[string]string{"years": "year", "months": "month", "days": "day", "hours": "hour"}
-
-// parseSparkPartitionField reads one partition entry as DESCRIBE prints it: a bare column for identity,
-// or transform(column), bucket(N, column) and truncate(N, column).
-func parseSparkPartitionField(entry string) partitionField {
-	entry = strings.TrimSpace(entry)
-	open := strings.Index(entry, "(")
-	if open < 0 || !strings.HasSuffix(entry, ")") {
-		return partitionField{Column: entry, Transform: "identity"}
-	}
-	name := entry[:open]
-	args := strings.Split(entry[open+1:len(entry)-1], ",")
-	column := strings.TrimSpace(args[len(args)-1])
-	switch name {
-	case "bucket", "truncate":
-		return partitionField{Column: column, Transform: name + "[" + strings.TrimSpace(args[0]) + "]"}
-	}
-	if short, ok := sparkTransformNames[name]; ok {
-		name = short
-	}
-	return partitionField{Column: column, Transform: name}
 }
 
 func normalizeToTime(v interface{}) (time.Time, bool) {

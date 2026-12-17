@@ -14,7 +14,9 @@ import (
 	"github.com/datazip-inc/olake/drivers/abstract"
 	"github.com/datazip-inc/olake/drivers/mysql/internal/binlog"
 	"github.com/datazip-inc/olake/types"
+	"github.com/datazip-inc/olake/utils"
 	"github.com/datazip-inc/olake/utils/testutils"
+	"github.com/datazip-inc/olake/utils/testutils/sshtest"
 	"github.com/datazip-inc/olake/utils/testutils/testhandler"
 	"github.com/go-mysql-org/go-mysql/mysql"
 	"github.com/stretchr/testify/require"
@@ -22,14 +24,118 @@ import (
 
 func TestMySQL_StreamChanges(t *testing.T) {
 	testutils.UseStateFile(t)
+	const columnTypes = `CREATE TABLE column_types (id int PRIMARY KEY, tiny tinyint, utiny tinyint unsigned, usmall smallint unsigned,
+		umedium mediumint unsigned, uint int unsigned, ubig bigint unsigned, flag bit(1), flags bit(8),
+		price decimal(10,2) unsigned, exact decimal(38,10), ratio float, score double, code char(5), name varchar(10),
+		latin varchar(10) CHARACTER SET latin1, wide varchar(10) CHARACTER SET utf16, little varchar(10) CHARACTER SET utf16le, note text,
+		padded binary(4), bytes varbinary(4), data blob, level enum('low','high'), tags set('a','b','c'),
+		accent enum('é','x') CHARACTER SET latin1, born date, alarm time(3), made year, stamp timestamp(6) NULL, created datetime(6), spot point)`
+	resumable := MySQLGlobalState{
+		ServerID: 1001,
+		State:    binlog.Binlog{Position: mysql.Position{Name: "mysql-bin.000001", Pos: 200}},
+	}
 	testCases := []struct {
 		name string
 		// metadataPos is the offset an unrelated server's checkpoint claims in our binlog file, which can be
 		// ahead of or behind ours; StreamChanges must reject it before opening a connection.
 		metadataPos uint32
 		statements  []string
-		want        []abstract.CDCChange
+		// secured connects through an ssh bastion, as a user the server turns away without TLS.
+		secured bool
+		// committed are the tables whose destination had every change of statements when the sync before this one
+		// died without saving its source state; later are the changes made since.
+		committed []string
+		later     []string
+		// saved edits the source state the sync before this one left.
+		saved func(state *MySQLGlobalState)
+		// write takes each change in place of the destination, and can end the sync.
+		write func(cancel context.CancelFunc) error
+		want  []abstract.CDCChange
+		// backfilled is a table whose rows the sync must deliver just as the backfill reads them, in place of want.
+		backfilled string
+		// wantNext is what the sync after this one reads: no change twice, and none left out.
+		wantNext []abstract.CDCChange
+		// global is the saved source state of a case that fails before reading the binlog, with its metadata and config.
+		global   *types.GlobalState
+		metadata map[string]any
+		config   *Config
+		wantErr  string
+		// wantSyncErr is the error of a sync that did reach the server, or of saving its state.
+		wantSyncErr string
 	}{
+		{
+			name:    "a missing source state fails",
+			wantErr: "invalid global state; state is missing",
+		},
+		{
+			name: "a source state that does not decode fails",
+			global: &types.GlobalState{
+				State: "not a state",
+			},
+			wantErr: "failed to unmarshal global state",
+		},
+		{
+			name: "a source state without a server id fails",
+			global: &types.GlobalState{
+				State: MySQLGlobalState{},
+			},
+			wantErr: "invalid global state; server_id is missing",
+		},
+		{
+			name: "metadata that is not text fails",
+			global: &types.GlobalState{
+				State: resumable,
+			},
+			metadata: map[string]any{
+				"orders": 42,
+			},
+			wantErr: "failed to typecast raw metadata state of type[int] to string",
+		},
+		{
+			name: "metadata that does not decode fails",
+			global: &types.GlobalState{
+				State: resumable,
+			},
+			metadata: map[string]any{
+				"orders": "{",
+			},
+			wantErr: "failed to unmarshal metadata state",
+		},
+		{
+			name: "a port outside the TCP range fails before the binlog is read",
+			global: &types.GlobalState{
+				State: resumable,
+			},
+			config: &Config{
+				Port: 70000,
+			},
+			wantErr: "invalid mysql port: 70000",
+		},
+		{
+			// The port is checked after the metadata, so failing on it shows the stream without metadata was passed over.
+			name: "a stream without saved metadata goes on to read the binlog",
+			global: &types.GlobalState{
+				State: resumable,
+			},
+			metadata: map[string]any{
+				"orders": nil,
+			},
+			config: &Config{
+				Port: 70000,
+			},
+			wantErr: "invalid mysql port: 70000",
+		},
+		{
+			name: "a TLS config that cannot be built fails before the binlog is read",
+			global: &types.GlobalState{
+				State: resumable,
+			},
+			config: &Config{
+				Port:             3306,
+				SSLConfiguration: &utils.SSLConfig{Mode: utils.SSLModeVerifyCA},
+			},
+			wantErr: "failed to build TLS config for binlog",
+		},
 		{
 			name:        "metadata behind",
 			metadataPos: 100,
@@ -71,9 +177,142 @@ func TestMySQL_StreamChanges(t *testing.T) {
 				{Kind: "delete", Data: map[string]any{"id": int32(1), "name": "alice"}},
 			},
 		},
+		{
+			name: "streams over TLS through an ssh bastion",
+			statements: []string{
+				"INSERT INTO users VALUES (1, 'alice')",
+			},
+			secured: true,
+			want: []abstract.CDCChange{
+				{Kind: "insert", Data: map[string]any{"id": int32(1), "name": "alice"}},
+			},
+		},
+		{
+			name: "streams each row of one statement",
+			statements: []string{
+				"INSERT INTO users VALUES (1, 'alice'), (2, NULL)",
+			},
+			want: []abstract.CDCChange{
+				{Kind: "insert", Data: map[string]any{"id": int32(1), "name": "alice"}},
+				{Kind: "insert", Data: map[string]any{"id": int32(2), "name": nil}},
+			},
+		},
+		{
+			name: "every column type reads the same as in the backfill",
+			statements: []string{
+				`INSERT INTO column_types VALUES (1, -7, 200, 65000, 16777215, 4294967295, 18446744073709551615, b'1', b'10101010',
+					12345.60, 1234567890.0123456789, 1.5, 0.1, 'ab ', 'héllo', 'héllo', 'héllo', 'héllo', '',
+					0x0102, 0x0102, 0xff00, 'high', 'a,c', 'é', '2024-01-02', '-12:34:56.789', 2024,
+					'2024-01-02 03:04:05.123456', '2024-01-02 03:04:05.123456', ST_GeomFromText('POINT(1 2)'))`,
+				`INSERT INTO column_types (id) VALUES (2)`,
+			},
+			backfilled: "column_types",
+		},
+		{
+			name: "a column added between two rows arrives with the second",
+			statements: []string{
+				"INSERT INTO users VALUES (1, 'alice')",
+				"ALTER TABLE users ADD COLUMN age int",
+				"INSERT INTO users VALUES (2, 'bob', 30)",
+			},
+			want: []abstract.CDCChange{
+				{Kind: "insert", Data: map[string]any{"id": int32(1), "name": "alice"}},
+				{Kind: "insert", Data: map[string]any{"id": int32(2), "name": "bob", "age": int32(30)}},
+			},
+		},
+		{
+			name: "recovery reads only the table left behind, up to where the other one committed",
+			statements: []string{
+				"INSERT INTO users VALUES (1, 'alice')",
+				"INSERT INTO orders VALUES (10, 1)",
+			},
+			committed: []string{"users"},
+			later: []string{
+				"INSERT INTO users VALUES (2, 'bob')",
+				"INSERT INTO orders VALUES (20, 2)",
+			},
+			want: []abstract.CDCChange{
+				{Kind: "insert", Data: map[string]any{"id": int32(10), "user_id": int32(1)}},
+			},
+			wantNext: []abstract.CDCChange{
+				{Kind: "insert", Data: map[string]any{"id": int32(2), "name": "bob"}},
+				{Kind: "insert", Data: map[string]any{"id": int32(20), "user_id": int32(2)}},
+			},
+		},
+		{
+			name: "recovery reads nothing once every table committed",
+			statements: []string{
+				"INSERT INTO users VALUES (1, 'alice')",
+				"INSERT INTO orders VALUES (10, 1)",
+			},
+			committed: []string{"users", "orders"},
+			later: []string{
+				"INSERT INTO users VALUES (2, 'bob')",
+			},
+			wantNext: []abstract.CDCChange{
+				{Kind: "insert", Data: map[string]any{"id": int32(2), "name": "bob"}},
+			},
+		},
+		{
+			name: "a change the destination refuses fails the sync, and the next one starts over",
+			statements: []string{
+				"INSERT INTO users VALUES (1, 'alice')",
+				"INSERT INTO users VALUES (2, 'bob')",
+			},
+			write: func(context.CancelFunc) error { return errors.New("destination refused the row") },
+			want: []abstract.CDCChange{
+				{Kind: "insert", Data: map[string]any{"id": int32(1), "name": "alice"}},
+			},
+			wantNext: []abstract.CDCChange{
+				{Kind: "insert", Data: map[string]any{"id": int32(1), "name": "alice"}},
+				{Kind: "insert", Data: map[string]any{"id": int32(2), "name": "bob"}},
+			},
+			wantSyncErr: "destination refused the row",
+		},
+		{
+			name: "a sync canceled partway keeps its saved position, and the next one starts over",
+			statements: []string{
+				"INSERT INTO users VALUES (1, 'alice')",
+				"INSERT INTO users VALUES (2, 'bob')",
+			},
+			write: func(cancel context.CancelFunc) error {
+				cancel()
+				return nil
+			},
+			want: []abstract.CDCChange{
+				{Kind: "insert", Data: map[string]any{"id": int32(1), "name": "alice"}},
+			},
+			wantNext: []abstract.CDCChange{
+				{Kind: "insert", Data: map[string]any{"id": int32(1), "name": "alice"}},
+				{Kind: "insert", Data: map[string]any{"id": int32(2), "name": "bob"}},
+			},
+			wantSyncErr: "context canceled",
+		},
+		{
+			name: "a position saved on another server fails before the binlog is read",
+			statements: []string{
+				"INSERT INTO users VALUES (1, 'alice')",
+			},
+			saved:       func(state *MySQLGlobalState) { state.State.ServerUUID = "another-server" },
+			wantSyncErr: `MySQL server UUID changed from "another-server"`,
+		},
+		{
+			name: "a position in a binlog file the server purged fails",
+			statements: []string{
+				"INSERT INTO users VALUES (1, 'alice')",
+			},
+			saved:       func(state *MySQLGlobalState) { state.State.Position.Name = "mysql-bin.000000" },
+			wantSyncErr: "Could not find first log file name in binary log index file",
+		},
 	}
 	for _, tc := range testCases {
 		t.Run(tc.name, func(t *testing.T) {
+			if tc.wantErr != "" {
+				m := &MySQL{config: tc.config, state: &types.State{RWMutex: &sync.RWMutex{}, Global: tc.global}}
+				_, err := m.StreamChanges(context.Background(), 0, tc.metadata, nil)
+				require.ErrorContains(t, err, tc.wantErr)
+				return
+			}
 			if tc.metadataPos != 0 {
 				state := MySQLGlobalState{
 					ServerID: 1001,
@@ -97,26 +336,86 @@ func TestMySQL_StreamChanges(t *testing.T) {
 			t.Parallel()
 			config := testConfig(testhandler.New(t))
 			config.UpdateMethod = map[string]any{"initial_wait_time": 120}
+			if tc.secured {
+				useUser(t, config, "ALL ON `"+config.Database+"`.*", "REPLICATION CLIENT, REPLICATION SLAVE ON *.*")
+				standardSource(t, "ALTER USER `"+config.Username+"` REQUIRE SSL")
+				config.SSLConfiguration = &utils.SSLConfig{Mode: utils.SSLModeRequire}
+				config.SSHConfig = sshtest.Bastion(t)
+				config.Host = sshtest.PrivateHost
+			}
 			m := &MySQL{config: config}
 			require.NoError(t, m.Setup(t.Context()))
 			t.Cleanup(func() { _ = m.Close() })
-			_, err := m.client.ExecContext(t.Context(), "CREATE TABLE users (id int PRIMARY KEY, name text)")
-			require.NoError(t, err)
+			run := func(statements ...string) {
+				for _, statement := range statements {
+					_, err := m.client.ExecContext(t.Context(), statement)
+					require.NoError(t, err)
+				}
+			}
+			run("CREATE TABLE users (id int PRIMARY KEY, name text)", "CREATE TABLE orders (id int PRIMARY KEY, user_id int)", columnTypes)
 			m.SetupState(&types.State{RWMutex: &sync.RWMutex{}, Type: types.GlobalType})
-			require.NoError(t, m.PreCDC(t.Context(), []types.StreamInterface{types.NewStream("users", config.Database, nil).Wrap(0)}))
-			for _, statement := range tc.statements {
-				_, err := m.client.ExecContext(t.Context(), statement)
+			require.NoError(t, m.PreCDC(t.Context(), []types.StreamInterface{
+				types.NewStream("users", config.Database, nil).Wrap(0),
+				types.NewStream("orders", config.Database, nil).Wrap(0),
+				types.NewStream("column_types", config.Database, nil).Wrap(0),
+			}))
+			saved := m.state.GetGlobal().State.(MySQLGlobalState)
+			if tc.saved != nil {
+				tc.saved(&saved)
+				m.state.SetGlobal(saved)
+			}
+			run(tc.statements...)
+			reached, err := binlog.GetCurrentBinlogState(t.Context(), m.client)
+			require.NoError(t, err)
+			committed, err := json.Marshal(reached)
+			require.NoError(t, err)
+			metadata := map[string]any{}
+			for _, table := range tc.committed {
+				metadata[config.Database+"."+table] = string(committed)
+			}
+			run(tc.later...)
+			want := tc.want
+			if tc.backfilled != "" {
+				stream, err := m.ProduceSchema(t.Context(), types.StreamID{Namespace: config.Database, Name: tc.backfilled})
 				require.NoError(t, err)
+				require.NoError(t, m.ChunkIterator(t.Context(), stream.Wrap(0), types.Chunk{Min: "0", Max: nil}, func(_ context.Context, record map[string]any, _ int64) error {
+					want = append(want, abstract.CDCChange{Kind: "insert", Data: record})
+					return nil
+				}))
+				require.NotEmpty(t, want)
+			}
+			// readChanges syncs the way the abstract driver does, canceling a failed sync before PostCDC so it saves nothing.
+			readChanges := func(metadata map[string]any, write func(context.CancelFunc) error) ([]abstract.CDCChange, error) {
+				ctx, cancel := context.WithCancel(t.Context())
+				defer cancel()
+				var got []abstract.CDCChange
+				_, err := m.StreamChanges(ctx, 0, metadata, func(_ context.Context, change abstract.CDCChange) error {
+					got = append(got, abstract.CDCChange{Kind: change.Kind, Data: change.Data})
+					if write != nil {
+						return write(cancel)
+					}
+					return nil
+				})
+				if err != nil {
+					cancel()
+				}
+				return got, errors.Join(err, m.PostCDC(ctx, 0))
 			}
 
-			var got []abstract.CDCChange
-			_, err = m.StreamChanges(t.Context(), 0, nil, func(_ context.Context, change abstract.CDCChange) error {
-				got = append(got, abstract.CDCChange{Kind: change.Kind, Data: change.Data})
-				return nil
-			})
+			got, err := readChanges(metadata, tc.write)
+			require.Equal(t, want, got)
+			if tc.wantSyncErr != "" {
+				require.ErrorContains(t, err, tc.wantSyncErr)
+				require.Equal(t, saved, m.state.GetGlobal().State, "a failed sync moves no position")
+			} else {
+				require.NoError(t, err)
+			}
+			if tc.saved != nil {
+				return // the next sync fails on the same position
+			}
+			got, err = readChanges(nil, nil)
 			require.NoError(t, err)
-			require.NoError(t, m.PostCDC(t.Context(), 0))
-			require.Equal(t, tc.want, got)
+			require.Equal(t, tc.wantNext, got, "the next sync")
 		})
 	}
 }
