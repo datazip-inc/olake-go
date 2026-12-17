@@ -130,24 +130,23 @@ func TestMongodbMemory(t *testing.T) {
 		memory.TestHandler
 	}{
 		"legacy_normal_cdc": {"memory_seed", memory.TestHandler{SyncMode: "cdc",
-			BackfillMemoryLimitMiB: 1800, BackfillGoMiB: 450, ChangesMemoryLimitMiB: 1500, ChangesGoMiB: 450}},
+			BackfillMemoryLimitMiB: 2000, BackfillGoMiB: 450, ChangesMemoryLimitMiB: 1500, ChangesGoMiB: 450}},
 		"legacy_normal_incremental": {"memory_seed", memory.TestHandler{SyncMode: "incremental",
-			BackfillMemoryLimitMiB: 2200, BackfillGoMiB: 450, ChangesMemoryLimitMiB: 1400, ChangesGoMiB: 450}},
+			BackfillMemoryLimitMiB: 2000, BackfillGoMiB: 450, ChangesMemoryLimitMiB: 1400, ChangesGoMiB: 450}},
 		"arrow_normal_cdc": {"memory_seed", memory.TestHandler{SyncMode: "cdc", UseArrowWriter: true,
-			BackfillMemoryLimitMiB: 2700, BackfillGoMiB: 1350, ChangesMemoryLimitMiB: 1600, ChangesGoMiB: 800}},
+			BackfillMemoryLimitMiB: 2700, BackfillGoMiB: 1400, ChangesMemoryLimitMiB: 1600, ChangesGoMiB: 800}},
 		"arrow_normal_incremental": {"memory_seed", memory.TestHandler{SyncMode: "incremental", UseArrowWriter: true,
-			BackfillMemoryLimitMiB: 2600, BackfillGoMiB: 1350, ChangesMemoryLimitMiB: 1600, ChangesGoMiB: 700}},
+			BackfillMemoryLimitMiB: 2500, BackfillGoMiB: 1400, ChangesMemoryLimitMiB: 1400, ChangesGoMiB: 700}},
 		"legacy_nested_full_refresh": {"memory_nested_seed", memory.TestHandler{SyncMode: "full_refresh",
 			BackfillMemoryLimitMiB: 2400, BackfillGoMiB: 650}},
 		"arrow_nested_full_refresh": {"memory_nested_seed", memory.TestHandler{SyncMode: "full_refresh", UseArrowWriter: true,
-			BackfillMemoryLimitMiB: 3600, BackfillGoMiB: 2200}},
+			BackfillMemoryLimitMiB: 3700, BackfillGoMiB: 2200}},
 		// A 128 MiB batch fills at about 800 large or 9 bigdocs documents, so the legacy large and bigdocs Go peaks depend on
-		// whether both threads hold a full batch at once: legacy_large's moved from 1004 to 1606 MiB, more than the default band
-		// allows.
+		// whether both threads hold a full batch at once, and swing more than DefaultGoBand allows.
 		"legacy_large_full_refresh": {"memory_large_seed", memory.TestHandler{SyncMode: "full_refresh", GoBand: 0.30,
-			BackfillMemoryLimitMiB: 4000, BackfillGoMiB: 1400}},
+			BackfillMemoryLimitMiB: 3700, BackfillGoMiB: 1400}},
 		"legacy_bigdocs_full_refresh": {"memory_bigdocs_seed", memory.TestHandler{SyncMode: "full_refresh", GoBand: 0.30,
-			BackfillMemoryLimitMiB: 4700, BackfillGoMiB: 1350}},
+			BackfillMemoryLimitMiB: 4500, BackfillGoMiB: 1350}},
 		"arrow_large_full_refresh": {"memory_large_seed", memory.TestHandler{SyncMode: "full_refresh", UseArrowWriter: true,
 			BackfillMemoryLimitMiB: 3900, BackfillGoMiB: 2550}},
 	}

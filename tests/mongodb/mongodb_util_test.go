@@ -37,7 +37,7 @@ const (
 	// grows with it, so their ChangesMemoryLimitMiB holds for this count only.
 	memoryUpdateDocs = 600_000
 	// memoryNestedDocs, memoryLargeDocs and memoryBigDocs documents of their shape make 0.55 to 0.62 GB each. More
-	// bigdocs let the Java writer grow its heap to its 75% of the limit, which beside Go's 1.5 GiB needs over 7 GiB.
+	// bigdocs would let the Java heap grow towards its 75% of the limit, leaving too little for the Go process.
 	memoryNestedDocs = 250_000
 	memoryLargeDocs  = 3_500
 	memoryBigDocs    = 40
@@ -317,8 +317,7 @@ func memoryText(n int) string {
 	return hex.EncodeToString(raw)[:n]
 }
 
-// normalMemoryDoc is an orders-style document of 15 fields and about 250 bytes of values: the postgres memory_seed
-// row as a document, its JSON column a nested document.
+// normalMemoryDoc is an orders-style document of up to 15 fields and about 230 bytes of values, one of them a nested document.
 func normalMemoryDoc(id int) bson.D {
 	doc := bson.D{
 		{Key: "_id", Value: int64(id)},
