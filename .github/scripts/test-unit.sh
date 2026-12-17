@@ -53,6 +53,7 @@ function add(k, t) {
 /^mode:/ || NF < 3 { next }
 {
 	i = index($1, ":"); f = substr($1, 1, i - 1)
+	sub("^github.com/datazip-inc/olake/", "", f)
 	# generated protobuf is left out here, as codecov.yml ignores it
 	if (f ~ /\.pb\.go$/) next
 	split(substr($1, i + 1), r, /[.,]/)
@@ -65,18 +66,18 @@ function add(k, t) {
 END {
 	# lines the Codecov uploader leaves out of Go reports: blank, comment, a lone brace, "func {", a bare /* or */
 	for (f in file) {
-		src = f; sub("^github.com/datazip-inc/olake/", "", src); n = 0
-		while ((getline s < src) > 0) {
+		n = 0
+		while ((getline s < f) > 0) {
 			n++
 			if (s ~ /^[[:space:]]*(\/\/.*)?$/ || s ~ /^[[:space:]]*([{}]|func[[:space:]]*[{])[[:space:]]*(\/\/.*)?$/ || s ~ /^[[:space:]]*(\/\*|\*\/)[[:space:]]*$/) skip[f, n] = 1
 		}
-		close(src)
+		close(f)
+		if (n == 0) print "cannot read " f ", so the table also counts its blank, comment and brace lines" > "/dev/stderr"
 	}
 	for (k in piece) {
 		if (k in skip) continue
-		split(k, a, SUBSEP); f = a[1]
-		sub("github.com/datazip-inc/olake/", "", f)
-		n = split(f, p, "/")
+		split(k, a, SUBSEP)
+		n = split(a[1], p, "/")
 		if (n == 1) g = "(root)"
 		else if ((p[1] == "drivers" || p[1] == "destination") && n >= 3) g = p[1] "/" p[2]
 		else g = p[1]
