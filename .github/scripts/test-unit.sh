@@ -50,12 +50,14 @@ function add(k, t) {
 	if (k in piece) piece[k] = piece[k] ";" t
 	else piece[k] = t
 }
+# git-ignored files never reach Codecov; a local run can still compile one
+BEGIN { while (("git ls-files -oi --exclude-standard \"*.go\"" | getline f) > 0) ignored[f] = 1 }
 /^mode:/ || NF < 3 { next }
 {
 	i = index($1, ":"); f = substr($1, 1, i - 1)
 	sub("^github.com/datazip-inc/olake/", "", f)
 	# generated protobuf is left out here, as codecov.yml ignores it
-	if (f ~ /\.pb\.go$/) next
+	if (f ~ /\.pb\.go$/ || f in ignored) next
 	split(substr($1, i + 1), r, /[.,]/)
 	sl = r[1] + 0; el = r[3] + 0; h = ($3 > 0); file[f] = 1
 	if (sl == el) { add(f SUBSEP sl, r[2] "," r[4] "," h); next }
