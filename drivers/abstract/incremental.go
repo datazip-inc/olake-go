@@ -235,8 +235,8 @@ func (a *AbstractDriver) FormatCursorValue(cursorValue any) any {
 		return v.UTC().Format(constants.DefaultStateTimestampFormat)
 	case typeutils.Date:
 		return v.Format(constants.StateDateFormat)
-	case typeutils.TimestampNTZ:
-		return v.Format(constants.StateTimestampNTZFormat)
+	case typeutils.DateTime:
+		return v.Format(constants.StateDateTimeFormat)
 	case primitive.ObjectID:
 		return v.Hex()
 	case typeutils.Decimal:

@@ -266,7 +266,7 @@ func (p *Property) applyStateVersionChecks() {
 			types[i] = String
 		case d.ValueType() == BigDecimal && !utils.IsDecimalSupported():
 			types[i] = Float64
-		case (d == Date || d == TimestampNTZ) && !utils.IsFixedTimeSupported():
+		case (d == Date || d == DateTime) && !utils.IsFixedTimeSupported():
 			types[i] = Timestamp
 		}
 	}
@@ -290,7 +290,7 @@ type typeNode struct {
 }
 
 // Binary sits above String as every value can be carried as raw bytes; FixedBinary widens only to
-// Binary, never to text. Date and TimestampNTZ sit below Timestamp, so a wall-clock value meeting a
+// Binary, never to text. Date and DateTime sit below Timestamp, so a wall-clock value meeting a
 // timestamptz column is written as timestamptz, which is how state below version 10 writes it.
 var typecastTree = &typeNode{
 	t: Binary,
@@ -320,7 +320,7 @@ var typecastTree = &typeNode{
 					left: &typeNode{
 						t: Timestamp,
 						left: &typeNode{
-							t: TimestampNTZ,
+							t: DateTime,
 							left: &typeNode{
 								t: Date,
 							},

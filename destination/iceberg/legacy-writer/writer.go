@@ -309,7 +309,7 @@ func toProtoFieldValue(iceType string, val any) (*proto.IcebergPayload_IceRecord
 			Value: &proto.IcebergPayload_IceRecord_FieldValue_DoubleValue{DoubleValue: v},
 		}, nil
 
-	// a timestamp (without zone) column takes only Date and TimestampNTZ values, which hold their wall
+	// a timestamp (without zone) column takes only Date and DateTime values, which hold their wall
 	// clock as UTC, so UnixMicro gives what either column stores
 	case "timestamptz", "timestamp":
 		t, err := typeutils.ReformatDate(val, true)

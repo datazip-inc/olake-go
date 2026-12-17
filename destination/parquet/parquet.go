@@ -270,8 +270,8 @@ func (p *Parquet) checkFixedWidths(data map[string]any) error {
 
 // encodeValues replaces each value parquet-go cannot write as is with what its column stores. A date
 // becomes its days from 1970 (parquet-go counts a time.Time's days through time.Sub, which saturates
-// outside 1677-2262), and a wall-clock timestamp the time.Time it embeds, as parquet-go writes only that
-// type to a timestamp column. A decimal becomes its unscaled integer: an int32 up to 9 digits, an int64
+// outside 1677-2262), and a DateTime becomes the time.Time it embeds, as parquet-go writes only
+// that type to a timestamp column. A decimal becomes its unscaled integer: an int32 up to 9 digits, an int64
 // up to 18, else its fixed width of big-endian two's complement bytes.
 func (p *Parquet) encodeValues(data map[string]any) error {
 	for column, value := range data {
@@ -279,7 +279,7 @@ func (p *Parquet) encodeValues(data map[string]any) error {
 		case typeutils.Date:
 			data[column] = v.EpochDays()
 			continue
-		case typeutils.TimestampNTZ:
+		case typeutils.DateTime:
 			data[column] = v.Time
 			continue
 		case typeutils.Decimal:

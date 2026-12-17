@@ -52,8 +52,13 @@ func TestAbstractDriverFormatCursorValue(t *testing.T) {
 		},
 		{
 			name:   "a wall-clock cursor keeps its micros and no zone",
-			cursor: typeutils.NewTimestampNTZ(time.Date(2024, 3, 10, 2, 30, 0, 123456000, time.UTC)),
+			cursor: typeutils.NewDateTime(time.Date(2024, 3, 10, 2, 30, 0, 123456000, time.UTC)),
 			want:   "2024-03-10T02:30:00.123456",
+		},
+		{
+			name:   "a wall-clock cursor drops trailing zeros of its fraction",
+			cursor: typeutils.NewDateTime(time.Date(2024, 3, 10, 2, 30, 0, 500000000, time.UTC)),
+			want:   "2024-03-10T02:30:00.5",
 		},
 		{
 			name:   "a float cursor stays a number",
@@ -127,13 +132,29 @@ func TestDateCursorRoundTrip(t *testing.T) {
 		},
 		{
 			name:     "a wall clock before 1970 keeps its micros",
-			dataType: types.TimestampNTZ,
-			value:    typeutils.NewTimestampNTZ(time.Date(1969, 12, 31, 23, 59, 59, 999999000, time.UTC)),
+			dataType: types.DateTime,
+			value:    typeutils.NewDateTime(time.Date(1969, 12, 31, 23, 59, 59, 999999000, time.UTC)),
 		},
 		{
 			name:     "a wall clock in a DST gap of other zones",
-			dataType: types.TimestampNTZ,
-			value:    typeutils.NewTimestampNTZ(time.Date(2024, 3, 10, 2, 30, 0, 0, time.UTC)),
+			dataType: types.DateTime,
+			value:    typeutils.NewDateTime(time.Date(2024, 3, 10, 2, 30, 0, 0, time.UTC)),
+		},
+		{
+			// state drops trailing zeros: these write .123, .5 and .12345, fewer digits than six
+			name:     "a wall clock with millis, as DATETIME(3) holds",
+			dataType: types.DateTime,
+			value:    typeutils.NewDateTime(time.Date(2024, 3, 10, 2, 30, 0, 123000000, time.UTC)),
+		},
+		{
+			name:     "a wall clock with half a second",
+			dataType: types.DateTime,
+			value:    typeutils.NewDateTime(time.Date(2024, 3, 10, 2, 30, 0, 500000000, time.UTC)),
+		},
+		{
+			name:     "a wall clock with five fraction digits, as DATETIME(5) holds",
+			dataType: types.DateTime,
+			value:    typeutils.NewDateTime(time.Date(2024, 3, 10, 2, 30, 0, 123450000, time.UTC)),
 		},
 		{
 			name:     "a timestamp is its UTC instant",

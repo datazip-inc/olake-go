@@ -145,7 +145,7 @@ func TestAppendValueToBuilder(t *testing.T) {
 			builder: func(mem memory.Allocator) array.Builder {
 				return array.NewTimestampBuilder(mem, &arrow.TimestampType{Unit: arrow.Microsecond})
 			},
-			value: typeutils.NewTimestampNTZ(sample.In(time.FixedZone("IST", 19800))),
+			value: typeutils.NewDateTime(sample.In(time.FixedZone("IST", 19800))),
 			want:  arrow.Timestamp(sample.Add(5*time.Hour + 30*time.Minute).UnixMicro()),
 		},
 		{

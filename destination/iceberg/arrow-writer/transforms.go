@@ -95,8 +95,8 @@ func unitsFrom1970(v time.Time, colType string, unit time.Duration) int32 {
 	return int32(v.Truncate(unit).Unix() / int64(unit/time.Second)) // #nosec G115 -- days and hours of years 1..9999 fit int32
 }
 
-// partitionTime reads a partition value as a time in UTC. A date or timestamp (no zone) column holds Date
-// and TimestampNTZ values, already midnight or wall clock in UTC.
+// partitionTime reads a partition value as a time in UTC. A date or timestamp (without zone) column holds Date
+// and DateTime values, already midnight or wall clock in UTC.
 func partitionTime(val any) (time.Time, error) {
 	t, err := typeutils.ReformatDate(val, true)
 	return t.UTC(), err

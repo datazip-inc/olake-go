@@ -151,13 +151,13 @@ func TestToProtoFieldValue(t *testing.T) {
 		{
 			name:    "a timestamp without zone is its wall clock as micros",
 			iceType: "timestamp",
-			value:   typeutils.NewTimestampNTZ(time.Date(2024, 1, 2, 3, 4, 5, 0, time.FixedZone("IST", 19800))),
+			value:   typeutils.NewDateTime(time.Date(2024, 1, 2, 3, 4, 5, 0, time.FixedZone("IST", 19800))),
 			want:    &proto.IcebergPayload_IceRecord_FieldValue_LongValue{LongValue: sample.UnixMicro()},
 		},
 		{
 			name:    "a wall clock into a timestamptz column is read as UTC",
 			iceType: "timestamptz",
-			value:   typeutils.NewTimestampNTZ(sample),
+			value:   typeutils.NewDateTime(sample),
 			want:    &proto.IcebergPayload_IceRecord_FieldValue_LongValue{LongValue: sample.UnixMicro()},
 		},
 		{

@@ -62,7 +62,7 @@ func Compare(a, b any) int {
 		return compareTime(aVal, b)
 	case Date:
 		return compareTime(aVal.Time, b)
-	case TimestampNTZ:
+	case DateTime:
 		return compareTime(aVal.Time, b)
 	case bool:
 		bBool := b.(bool)
@@ -112,7 +112,7 @@ func Compare(a, b any) int {
 	}
 }
 
-// compareTime compares a with b, where b is a time.Time, a Date or a TimestampNTZ: a wall-clock value
+// compareTime compares a with b, where b is a time.Time, a Date or a DateTime: a wall-clock value
 // meets an instant as the wall clock read as UTC. Any other b compares by its string form.
 func compareTime(a time.Time, b any) int {
 	var bTime time.Time
@@ -121,7 +121,7 @@ func compareTime(a time.Time, b any) int {
 		bTime = bVal
 	case Date:
 		bTime = bVal.Time
-	case TimestampNTZ:
+	case DateTime:
 		bTime = bVal.Time
 	default:
 		return strings.Compare(fmt.Sprintf("%v", a), fmt.Sprintf("%v", b))

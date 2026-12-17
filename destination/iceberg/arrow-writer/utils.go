@@ -352,7 +352,7 @@ func appendValueToBuilder(builder array.Builder, val interface{}) error {
 			return err
 		}
 	case *array.TimestampBuilder:
-		// timestamptz takes instants; timestamp (no zone) only Date and TimestampNTZ, which hold their wall
+		// timestamptz takes instants; timestamp (no zone) only Date and DateTime, which hold their wall
 		// clock as UTC, so UnixMicro fits both
 		if timeVal, err := typeutils.ReformatDate(val, true); err == nil {
 			ts := arrow.Timestamp(timeVal.UnixMicro())

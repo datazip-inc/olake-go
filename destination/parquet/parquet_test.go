@@ -621,11 +621,11 @@ func writePartitions(t *testing.T, dir string, normalized bool, partitionRegex s
 	require.ElementsMatch(t, wantPartitions, partitions)
 }
 
-// TestWriteDateAndTimestampNTZ reads back the parquet column type and the value stored: a date's days from
+// TestWriteDateAndDateTime reads back the parquet column type and the value stored: a date's days from
 // 1970 and a wall-clock timestamp's micros without zone, whatever zone the value was read in.
-func TestWriteDateAndTimestampNTZ(t *testing.T) {
+func TestWriteDateAndDateTime(t *testing.T) {
 	ist := time.FixedZone("IST", 19800)
-	ntz := pqgo.TimestampAdjusted(pqgo.Microsecond, false)
+	dateTime := pqgo.TimestampAdjusted(pqgo.Microsecond, false)
 	testCases := []struct {
 		name     string
 		dataType types.DataType
@@ -664,30 +664,30 @@ func TestWriteDateAndTimestampNTZ(t *testing.T) {
 		},
 		{
 			name:     "a timestamp without zone is its wall clock as micros",
-			dataType: types.TimestampNTZ,
-			value:    typeutils.NewTimestampNTZ(time.Date(2024, 3, 10, 2, 30, 0, 123456000, time.UTC)),
-			node:     ntz,
+			dataType: types.DateTime,
+			value:    typeutils.NewDateTime(time.Date(2024, 3, 10, 2, 30, 0, 123456000, time.UTC)),
+			node:     dateTime,
 			want:     "1710037800123456",
 		},
 		{
 			name:     "a timestamp without zone read in another zone keeps its wall clock",
-			dataType: types.TimestampNTZ,
-			value:    typeutils.NewTimestampNTZ(time.Date(1969, 12, 31, 23, 59, 59, 0, ist)),
-			node:     ntz,
+			dataType: types.DateTime,
+			value:    typeutils.NewDateTime(time.Date(1969, 12, 31, 23, 59, 59, 0, ist)),
+			node:     dateTime,
 			want:     "-1000000",
 		},
 		{
 			name:     "the earliest mysql datetime",
-			dataType: types.TimestampNTZ,
-			value:    typeutils.NewTimestampNTZ(time.Date(1000, 1, 1, 0, 0, 0, 0, time.UTC)),
-			node:     ntz,
+			dataType: types.DateTime,
+			value:    typeutils.NewDateTime(time.Date(1000, 1, 1, 0, 0, 0, 0, time.UTC)),
+			node:     dateTime,
 			want:     "-30610224000000000",
 		},
 		{
 			name:     "the latest mysql datetime",
-			dataType: types.TimestampNTZ,
-			value:    typeutils.NewTimestampNTZ(time.Date(9999, 12, 31, 23, 59, 59, 999999000, time.UTC)),
-			node:     ntz,
+			dataType: types.DateTime,
+			value:    typeutils.NewDateTime(time.Date(9999, 12, 31, 23, 59, 59, 999999000, time.UTC)),
+			node:     dateTime,
 			want:     "253402300799999999",
 		},
 		{

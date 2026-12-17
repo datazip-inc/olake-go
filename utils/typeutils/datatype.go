@@ -46,8 +46,8 @@ func TypeFromValue(v interface{}) types.DataType {
 		return detectTimestampPrecision(val)
 	case Date:
 		return types.Date
-	case TimestampNTZ:
-		return types.TimestampNTZ
+	case DateTime:
+		return types.DateTime
 	case Decimal:
 		return val.Type()
 	case []any:

@@ -17,7 +17,7 @@ func mysqlTypeToDataTypes() map[string]types.DataType {
 		binaryTypeMapping = types.String
 	}
 	dateTypeMapping := types.Date
-	datetimeTypeMapping := types.TimestampNTZ
+	datetimeTypeMapping := types.DateTime
 	if !utils.IsFixedTimeSupported() {
 		dateTypeMapping, datetimeTypeMapping = types.Timestamp, types.Timestamp
 	}

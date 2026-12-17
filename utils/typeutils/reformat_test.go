@@ -150,7 +150,7 @@ func TestReformatValue(t *testing.T) {
 			expectedErr: nil,
 		},
 
-		// ===== Date and TimestampNTZ keep the wall clock they show =====
+		// ===== Date and DateTime keep the wall clock they show =====
 		{
 			name:     "date from mysql text",
 			dataType: types.Date,
@@ -170,22 +170,22 @@ func TestReformatValue(t *testing.T) {
 			expected: Date{time.Date(1000, 1, 1, 0, 0, 0, 0, time.UTC)},
 		},
 		{
-			name:     "timestamp_ntz keeps micros",
-			dataType: types.TimestampNTZ,
+			name:     "datetime keeps micros",
+			dataType: types.DateTime,
 			value:    []uint8("9999-12-31 23:59:59.999999"),
-			expected: TimestampNTZ{time.Date(9999, 12, 31, 23, 59, 59, 999999000, time.UTC)},
+			expected: DateTime{time.Date(9999, 12, 31, 23, 59, 59, 999999000, time.UTC)},
 		},
 		{
-			name:     "timestamp_ntz keeps the wall clock of a zoned time",
-			dataType: types.TimestampNTZ,
+			name:     "datetime keeps the wall clock of a zoned time",
+			dataType: types.DateTime,
 			value:    time.Date(2024, 11, 3, 1, 30, 0, 0, time.FixedZone("EDT", -4*3600)),
-			expected: TimestampNTZ{time.Date(2024, 11, 3, 1, 30, 0, 0, time.UTC)},
+			expected: DateTime{time.Date(2024, 11, 3, 1, 30, 0, 0, time.UTC)},
 		},
 		{
-			name:     "timestamp_ntz read again is unchanged",
-			dataType: types.TimestampNTZ,
-			value:    TimestampNTZ{time.Date(2024, 1, 2, 3, 4, 5, 6000, time.UTC)},
-			expected: TimestampNTZ{time.Date(2024, 1, 2, 3, 4, 5, 6000, time.UTC)},
+			name:     "datetime read again is unchanged",
+			dataType: types.DateTime,
+			value:    DateTime{time.Date(2024, 1, 2, 3, 4, 5, 6000, time.UTC)},
+			expected: DateTime{time.Date(2024, 1, 2, 3, 4, 5, 6000, time.UTC)},
 		},
 		{
 			name:     "a date read as a timestamp is midnight UTC",
@@ -688,7 +688,7 @@ func TestParseFilterValue(t *testing.T) {
 		expected    any
 		expectedErr error
 	}{
-		// ===== Date and TimestampNTZ strict parsing =====
+		// ===== Date and DateTime strict parsing =====
 		{
 			name:     "date filter",
 			dataType: types.Date,
@@ -696,16 +696,16 @@ func TestParseFilterValue(t *testing.T) {
 			expected: Date{time.Date(2023, 1, 1, 0, 0, 0, 0, time.UTC)},
 		},
 		{
-			name:     "timestamp_ntz filter ignores a Z",
-			dataType: types.TimestampNTZ,
+			name:     "datetime filter ignores a Z",
+			dataType: types.DateTime,
 			value:    "2023-01-01T10:00:00Z",
-			expected: TimestampNTZ{time.Date(2023, 1, 1, 10, 0, 0, 0, time.UTC)},
+			expected: DateTime{time.Date(2023, 1, 1, 10, 0, 0, 0, time.UTC)},
 		},
 		{
-			name:     "timestamp_ntz filter keeps the wall clock of an offset",
-			dataType: types.TimestampNTZ,
+			name:     "datetime filter keeps the wall clock of an offset",
+			dataType: types.DateTime,
 			value:    "2023-01-01T10:00:00+05:30",
-			expected: TimestampNTZ{time.Date(2023, 1, 1, 10, 0, 0, 0, time.UTC)},
+			expected: DateTime{time.Date(2023, 1, 1, 10, 0, 0, 0, time.UTC)},
 		},
 		{
 			name:        "date filter invalid",
@@ -715,8 +715,8 @@ func TestParseFilterValue(t *testing.T) {
 			expectedErr: fmt.Errorf("string does not start with date pattern (YYYY-MM-DD)"),
 		},
 		{
-			name:        "timestamp_ntz filter with a month out of range",
-			dataType:    types.TimestampNTZ,
+			name:        "datetime filter with a month out of range",
+			dataType:    types.DateTime,
 			value:       "2024-13-45",
 			expected:    nil,
 			expectedErr: fmt.Errorf("failed to parse datetime from available formats: parsing time \"2024-13-45\": month out of range"),
@@ -3178,14 +3178,14 @@ func TestReformatTimeValue(t *testing.T) {
 	}
 }
 
-// TestDateAndTimestampNTZ checks the wall clock each keeps, the days a date stores and the text each writes.
-func TestDateAndTimestampNTZ(t *testing.T) {
+// TestDateAndDateTime checks the wall clock each keeps, the days a date stores and the text each writes.
+func TestDateAndDateTime(t *testing.T) {
 	ist := time.FixedZone("IST", 19800)
 	shown := time.Date(2024, 3, 10, 2, 30, 0, 123456000, ist) // 2024-03-09 21:00 UTC
 
 	testCases := []struct {
 		name  string
-		value any // a Date or a TimestampNTZ
+		value any // a Date or a DateTime
 		// wantTime is the time.Time it holds, which older state holds in its place
 		wantTime time.Time
 		wantJSON string
@@ -3215,13 +3215,13 @@ func TestDateAndTimestampNTZ(t *testing.T) {
 		},
 		{
 			name:     "a wall clock keeps its clock, not the UTC one",
-			value:    NewTimestampNTZ(shown),
+			value:    NewDateTime(shown),
 			wantTime: time.Date(2024, 3, 10, 2, 30, 0, 123456000, time.UTC),
 			wantJSON: `"2024-03-10T02:30:00.123456"`,
 		},
 		{
 			name:     "a wall clock without a fraction writes none",
-			value:    NewTimestampNTZ(time.Date(2024, 3, 10, 2, 30, 0, 0, time.UTC)),
+			value:    NewDateTime(time.Date(2024, 3, 10, 2, 30, 0, 0, time.UTC)),
 			wantTime: time.Date(2024, 3, 10, 2, 30, 0, 0, time.UTC),
 			wantJSON: `"2024-03-10T02:30:00"`,
 		},
@@ -3233,7 +3233,7 @@ func TestDateAndTimestampNTZ(t *testing.T) {
 			case Date:
 				assert.Equal(t, tc.wantTime, v.Time)
 				assert.Equal(t, tc.wantDays, v.EpochDays())
-			case TimestampNTZ:
+			case DateTime:
 				assert.Equal(t, tc.wantTime, v.Time)
 			}
 

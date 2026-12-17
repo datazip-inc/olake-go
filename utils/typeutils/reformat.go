@@ -77,7 +77,7 @@ func ReformatValue(dataType types.DataType, v any) (any, error) {
 		return ReformatInt32(v)
 	case types.Timestamp, types.TimestampMilli, types.TimestampMicro, types.TimestampNano:
 		return ReformatDate(v, true)
-	case types.Date, types.TimestampNTZ:
+	case types.Date, types.DateTime:
 		return reformatWallClock(dataType.ValueType(), v, true)
 	case types.String:
 		return reformatString(v), nil
@@ -113,7 +113,7 @@ func ParseFilterValue(dataType types.DataType, v any) (any, error) {
 	switch dataType.ValueType() {
 	case types.Timestamp, types.TimestampMilli, types.TimestampMicro, types.TimestampNano:
 		return ReformatDate(v, false)
-	case types.Date, types.TimestampNTZ:
+	case types.Date, types.DateTime:
 		return reformatWallClock(dataType.ValueType(), v, false)
 	case types.BigDecimal:
 		return ReformatValue(types.BigDecimal, v)
@@ -129,7 +129,7 @@ func ParseFilterValue(dataType types.DataType, v any) (any, error) {
 	}
 }
 
-// reformatWallClock reads v as a Date or a TimestampNTZ, keeping the wall clock it shows.
+// reformatWallClock reads v as a Date or a DateTime, keeping the wall clock it shows.
 // isTimestampInDB is as for ReformatDate.
 func reformatWallClock(dataType types.DataType, v any, isTimestampInDB bool) (any, error) {
 	t, err := ReformatDate(v, isTimestampInDB)
@@ -139,7 +139,7 @@ func reformatWallClock(dataType types.DataType, v any, isTimestampInDB bool) (an
 	if dataType == types.Date {
 		return NewDate(t), nil
 	}
-	return NewTimestampNTZ(t), nil
+	return NewDateTime(t), nil
 }
 
 // reformatString renders any value as the text a string column holds.
@@ -235,7 +235,7 @@ func ReformatDate(v interface{}, isTimestampInDB bool) (time.Time, error) {
 			return v, nil
 		case Date:
 			return v.Time, nil
-		case TimestampNTZ:
+		case DateTime:
 			return v.Time, nil
 		case *time.Time:
 			switch {

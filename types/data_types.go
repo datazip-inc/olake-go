@@ -26,7 +26,7 @@ const (
 	TimestampMicro DataType = "timestamp_micro" // storing datetime up to 6 precisions
 	TimestampNano  DataType = "timestamp_nano"  // storing datetime up to 9 precisions
 	Date           DataType = "date"            // calendar day, no time of day or zone
-	TimestampNTZ   DataType = "timestamp_ntz"   // wall-clock date and time, no zone
+	DateTime       DataType = "timestamp_ntz"   // wall-clock date and time, no zone
 	Binary         DataType = "binary"
 	FixedBinary    DataType = "fixed_binary(%d)"
 	BigDecimal     DataType = "big_decimal"
@@ -53,7 +53,7 @@ var (
 //                     /                /
 //           0 (Bool) /                / 8 (Timestamp)
 //                                    /
-//                                   / 7 (TimestampNTZ)
+//                                   / 7 (DateTime)
 //                                  /
 //                                 / 6 (Date)
 //
@@ -66,7 +66,7 @@ var TypeWeights = map[DataType]int{
 	Float32:        4,
 	String:         5,
 	Date:           6,
-	TimestampNTZ:   7,
+	DateTime:       7,
 	Timestamp:      8,
 	TimestampMilli: 9,
 	TimestampMicro: 10,
@@ -137,7 +137,7 @@ var destinationTypes = destinationTypesMap{
 	TimestampMicro: {"timestamptz", timestampNode},
 	TimestampNano:  {"timestamptz", timestampNode},
 	Date:           {"date", plainNode(parquet.Date)},
-	TimestampNTZ:   {"timestamp", timestampNTZNode},
+	DateTime:       {"timestamp", dateTimeNode},
 	Object:         {"string", plainNode(parquet.String)}, // nested structures are serialized as strings
 	Array:          {"string", plainNode(parquet.String)},
 	Binary:         {"binary", leafNode(parquet.ByteArrayType)},
@@ -175,7 +175,7 @@ var icebergToDataType = icebergToDataTypeMap{
 	"double":          Float64,
 	"timestamptz":     TimestampMicro,
 	"date":            Date,
-	"timestamp":       TimestampNTZ, // no zone: OLake's Timestamp is iceberg's timestamptz
+	"timestamp":       DateTime, // no zone: OLake's Timestamp is iceberg's timestamptz
 	"string":          String,
 	"binary":          Binary,
 	"fixed[%d]":       FixedBinary,

@@ -170,14 +170,14 @@ func TestGetCommonAncestorType(t *testing.T) {
 			expected: Binary,
 		},
 		{
-			name:     "date and wall-clock timestamp meet at the wall-clock timestamp",
+			name:     "date and datetime meet at datetime",
 			t1:       Date,
-			t2:       TimestampNTZ,
-			expected: TimestampNTZ,
+			t2:       DateTime,
+			expected: DateTime,
 		},
 		{
-			name:     "wall-clock timestamp and timestamptz meet at timestamptz",
-			t1:       TimestampNTZ,
+			name:     "datetime and timestamptz meet at timestamptz",
+			t1:       DateTime,
 			t2:       TimestampMicro,
 			expected: TimestampMicro,
 		},
@@ -526,7 +526,7 @@ func TestTypeSchemaJSONRoundTrip(t *testing.T) {
 	schema.AddTypes("Hashes", false, FixedBinaryOf(16), FixedBinaryOf(32))
 	schema.AddTypes("Amount", false, DecimalOf(18, 4), Null)
 	schema.AddTypes("Born", false, Date, Null)
-	schema.AddTypes("Seen", false, TimestampNTZ)
+	schema.AddTypes("Seen", false, DateTime)
 
 	data, err := json.Marshal(schema)
 	require.NoError(t, err)
@@ -583,7 +583,7 @@ func TestTypeSchemaJSONRoundTrip(t *testing.T) {
 	_, prop = preDecimal.GetProperty("Amount")
 	require.True(t, prop.Nullable())
 
-	for column, expected := range map[string]DataType{"Born": Date, "Seen": TimestampNTZ} {
+	for column, expected := range map[string]DataType{"Born": Date, "Seen": DateTime} {
 		found, prop := restored.GetProperty(column)
 		require.True(t, found, column)
 		require.Equal(t, expected, prop.DataType(), column)

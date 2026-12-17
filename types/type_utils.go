@@ -30,7 +30,7 @@ func plainNode(construct func() parquet.Node) pqNodeConstructor {
 
 func timestampNode(...any) parquet.Node { return parquet.Timestamp(parquet.Microsecond) }
 
-func timestampNTZNode(...any) parquet.Node {
+func dateTimeNode(...any) parquet.Node {
 	return parquet.TimestampAdjusted(parquet.Microsecond, false)
 }
 

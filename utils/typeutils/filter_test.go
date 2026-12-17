@@ -491,8 +491,8 @@ func TestFilterRecords_AllIcebergTypes(t *testing.T) {
 
 	t.Run("timestamp without zone", func(t *testing.T) {
 		records := []types.RawRecord{
-			makeRecord(map[string]any{"seen": NewTimestampNTZ(time.Date(2024, 3, 10, 9, 59, 59, 0, time.UTC))}),
-			makeRecord(map[string]any{"seen": NewTimestampNTZ(time.Date(2024, 3, 10, 10, 0, 0, 0, time.UTC))}),
+			makeRecord(map[string]any{"seen": NewDateTime(time.Date(2024, 3, 10, 9, 59, 59, 0, time.UTC))}),
+			makeRecord(map[string]any{"seen": NewDateTime(time.Date(2024, 3, 10, 10, 0, 0, 0, time.UTC))}),
 		}
 		filter := types.FilterConfig{
 			LogicalOperator: "AND",

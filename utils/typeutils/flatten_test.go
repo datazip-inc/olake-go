@@ -61,9 +61,9 @@ func TestFlatten(t *testing.T) {
 		},
 		// a date and a wall-clock timestamp keep their types too
 		{
-			name:        "date and timestamp_ntz values",
-			input:       types.Record{"born": NewDate(time.Date(2024, 3, 10, 0, 0, 0, 0, time.UTC)), "seen": NewTimestampNTZ(time.Date(2024, 3, 10, 2, 30, 0, 0, time.UTC))},
-			expected:    types.Record{"born": NewDate(time.Date(2024, 3, 10, 0, 0, 0, 0, time.UTC)), "seen": NewTimestampNTZ(time.Date(2024, 3, 10, 2, 30, 0, 0, time.UTC))},
+			name:        "date and datetime values",
+			input:       types.Record{"born": NewDate(time.Date(2024, 3, 10, 0, 0, 0, 0, time.UTC)), "seen": NewDateTime(time.Date(2024, 3, 10, 2, 30, 0, 0, time.UTC))},
+			expected:    types.Record{"born": NewDate(time.Date(2024, 3, 10, 0, 0, 0, 0, time.UTC)), "seen": NewDateTime(time.Date(2024, 3, 10, 2, 30, 0, 0, time.UTC))},
 			expectError: false,
 		},
 		// basic values like string, int, bool, float, time, etc.
