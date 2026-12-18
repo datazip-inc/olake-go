@@ -37,9 +37,10 @@ func (th *TestHandler) validate(t *testing.T) {
 	// A benchmark with nothing to read still reports a rate, and it is the rate of doing nothing.
 	require.Falsef(t, len(th.BackfillStreams) == 0 && len(th.CDCStreams) == 0,
 		"performance.TestHandler declares neither BackfillStreams nor CDCStreams")
-	// TODO: assert BackfillStreams and CDCStreams are disjoint. GetBackfillStreamsFromCDC derives
-	// one from the other by trimming "_cdc", so a CDC stream without that suffix passes through
-	// unchanged and is counted on both sides of the ratio.
+	for _, stream := range th.CDCStreams {
+		require.NotContainsf(t, th.BackfillStreams, stream,
+			"performance.TestHandler stream %q appears in both BackfillStreams and CDCStreams", stream)
+	}
 }
 
 // GetBackfillStreamsFromCDC derives the backfill stream names from the CDC ones,
