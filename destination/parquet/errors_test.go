@@ -4,18 +4,42 @@ import (
 	"errors"
 	"io/fs"
 	"net"
+	"net/http"
 	"os"
 	"path/filepath"
 	"syscall"
 	"testing"
 
-	"github.com/aws/aws-sdk-go/aws/awserr"
+	"github.com/aws/smithy-go"
+	smithyhttp "github.com/aws/smithy-go/transport/http"
 	"github.com/stretchr/testify/require"
 
 	"github.com/datazip-inc/olake/destination"
 	"github.com/datazip-inc/olake/destination/destinationtest"
 	"github.com/datazip-inc/olake/utils/errs"
 )
+
+// apiError is a smithy service error that can wrap a cause, the v2 shape of what awserr.Error
+// carried on OrigErr.
+type apiError struct {
+	code string
+	err  error
+}
+
+func (e *apiError) Error() string {
+	if e.err == nil {
+		return e.code
+	}
+	return e.code + ": " + e.err.Error()
+}
+
+func (e *apiError) ErrorCode() string { return e.code }
+
+func (e *apiError) ErrorMessage() string { return e.code }
+
+func (e *apiError) ErrorFault() smithy.ErrorFault { return smithy.FaultUnknown }
+
+func (e *apiError) Unwrap() error { return e.err }
 
 func TestClassify(t *testing.T) {
 	wrongSecret := s3Config(destinationtest.NewS3Bucket(t))
@@ -33,7 +57,14 @@ func TestClassify(t *testing.T) {
 		return &fs.PathError{Op: "write", Path: "/data/users/part.parquet", Err: errno}
 	}
 	statusAnswer := func(code string, status int) error {
-		return awserr.NewRequestFailure(awserr.New(code, "answer", nil), status, "request-id")
+		var cause error
+		if code != "" {
+			cause = &apiError{code: code}
+		}
+		return &smithyhttp.ResponseError{
+			Response: &smithyhttp.Response{Response: &http.Response{StatusCode: status}},
+			Err:      cause,
+		}
 	}
 	vendor := func(category errs.Category, code string) errs.Failure {
 		return errs.Failure{Category: category, ClassifiedBy: errs.ClassifiedByVendor, Code: code, Component: "parquet"}
@@ -55,7 +86,7 @@ func TestClassify(t *testing.T) {
 		},
 		{
 			name: "a code S3 names maps to its category",
-			err:  awserr.New("NoSuchBucket", "answer", nil),
+			err:  &apiError{code: "NoSuchBucket"},
 			want: vendor(errs.ObjectNotFound, "NoSuchBucket"),
 		},
 		{
@@ -90,17 +121,20 @@ func TestClassify(t *testing.T) {
 		},
 		{
 			name: "an unknown code whose cause is an S3 error takes that error's answer",
-			err:  awserr.New("RequestError", "send request failed", awserr.New("ExpiredToken", "answer", nil)),
+			err:  &apiError{code: "RequestError", err: &apiError{code: "ExpiredToken"}},
 			want: vendor(errs.AuthFailed, "ExpiredToken"),
 		},
 		{
 			name: "an unknown code whose cause the shared rules know takes their answer",
-			err:  awserr.New("RequestError", "send request failed", refused),
+			err:  &apiError{code: "RequestError", err: refused},
 			want: shared,
 		},
 		{
 			name: "an unknown code with a status and a cause that say nothing stays unclassified, naming the code",
-			err:  awserr.NewRequestFailure(awserr.New("NewCode", "answer", unknown), 400, "request-id"),
+			err: &smithyhttp.ResponseError{
+				Response: &smithyhttp.Response{Response: &http.Response{StatusCode: http.StatusBadRequest}},
+				Err:      &apiError{code: "NewCode", err: unknown},
+			},
 			want: errs.Failure{
 				Category:     errs.Unclassified,
 				ClassifiedBy: errs.ClassifiedByDefault,

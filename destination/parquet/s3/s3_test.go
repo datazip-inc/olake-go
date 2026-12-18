@@ -8,10 +8,11 @@ import (
 	"path/filepath"
 	"testing"
 
-	"github.com/aws/aws-sdk-go/aws"
-	"github.com/aws/aws-sdk-go/aws/awserr"
-	awss3 "github.com/aws/aws-sdk-go/service/s3"
-	"github.com/aws/aws-sdk-go/service/s3/s3manager"
+	"github.com/aws/aws-sdk-go-v2/aws"
+	"github.com/aws/aws-sdk-go-v2/feature/s3/manager"
+	awss3 "github.com/aws/aws-sdk-go-v2/service/s3"
+	"github.com/aws/smithy-go"
+	smithyhttp "github.com/aws/smithy-go/transport/http"
 	"github.com/stretchr/testify/require"
 
 	"github.com/datazip-inc/olake/destination/destinationtest"
@@ -63,9 +64,9 @@ func TestS3IsNotFound(t *testing.T) {
 	store := &Store{}
 	require.False(t, store.IsNotFound(nil))
 	require.False(t, store.IsNotFound(errors.New("other")))
-	require.True(t, store.IsNotFound(awserr.New(awss3.ErrCodeNoSuchKey, "missing", nil)))
-	require.True(t, store.IsNotFound(awserr.New("NotFound", "missing", nil)))
-	require.False(t, store.IsNotFound(awserr.New("AccessDenied", "denied", nil)))
+	require.True(t, store.IsNotFound(&smithy.GenericAPIError{Code: "NoSuchKey", Message: "missing"}))
+	require.True(t, store.IsNotFound(&smithy.GenericAPIError{Code: "NotFound", Message: "missing"}))
+	require.False(t, store.IsNotFound(&smithy.GenericAPIError{Code: "AccessDenied", Message: "denied"}))
 }
 
 func TestNewS3Store(t *testing.T) {
@@ -86,10 +87,10 @@ func TestNewS3Store(t *testing.T) {
 			S3Endpoint: "https://storage.googleapis.com",
 		})
 		require.NoError(t, err)
-		client, ok := store.client.(*awss3.S3)
+		client, ok := store.client.(*awss3.Client)
 		require.True(t, ok)
-		require.Equal(t, "https://storage.googleapis.com", aws.StringValue(client.Config.Endpoint))
-		require.True(t, aws.BoolValue(client.Config.S3ForcePathStyle))
+		require.Equal(t, "https://storage.googleapis.com", aws.ToString(client.Options().BaseEndpoint))
+		require.True(t, client.Options().UsePathStyle)
 		require.True(t, store.gcs)
 	})
 }
@@ -150,7 +151,7 @@ func TestStoreUploadFile(t *testing.T) {
 		},
 		{
 			name: "stores a file that takes more than one part",
-			size: 2*s3manager.DefaultUploadPartSize + 10,
+			size: 2*manager.DefaultUploadPartSize + 10,
 		},
 		{
 			name:    "a bucket that refuses the file fails",
@@ -206,14 +207,14 @@ func TestStoreGet(t *testing.T) {
 		{
 			name:         "a missing object is not found",
 			key:          "table/finish.json",
-			wantErr:      awss3.ErrCodeNoSuchKey,
+			wantErr:      "NoSuchKey",
 			wantNotFound: true,
 		},
 		{
 			name:        "a missing bucket is no missing object",
 			key:         "table/metadata.json",
 			otherBucket: true,
-			wantErr:     awss3.ErrCodeNoSuchBucket,
+			wantErr:     "NoSuchBucket",
 		},
 	}
 	for _, tc := range testCases {
@@ -309,7 +310,7 @@ func TestStoreCopy(t *testing.T) {
 			name:    "a missing object fails",
 			source:  "table/_olake_2pc/data.parquet",
 			missing: true,
-			wantErr: awss3.ErrCodeNoSuchKey,
+			wantErr: "NoSuchKey",
 		},
 	}
 	for _, tc := range testCases {
@@ -461,7 +462,10 @@ func TestStoreDeletePrefix(t *testing.T) {
 
 func TestStoreIsRateLimitError(t *testing.T) {
 	refused := func(status int) error {
-		return awserr.NewRequestFailure(awserr.New("Refused", "refused", nil), status, "request-id")
+		return &smithyhttp.ResponseError{
+			Response: &smithyhttp.Response{Response: &http.Response{StatusCode: status}},
+			Err:      errors.New("refused"),
+		}
 	}
 	testCases := []struct {
 		name string
