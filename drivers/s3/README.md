@@ -24,7 +24,7 @@ Production-ready S3 source connector for Olake that ingests data directly from A
 | `endpoint` | string | AWS S3 | Override S3 endpoint (MinIO/LocalStack) |
 | `max_threads` | integer | 10 | Concurrent file download/parsing workers |
 | `retry_count` | integer | 3 | Retries for transient failures |
-| `compression` | string | — | Override auto-detected compression (`gzip` or `none`)
+| `compression` | string | `none` | Use `gzip` to include gzip-compressed CSV, JSON, or XML files alongside plain files. ZIP archives are unsupported. |
 
 **Authentication note**: Omitting credentials lets the driver fall back to the AWS default credential chain (environment variables, IAM roles, instance profiles, etc.). If you provide one static credential, include the other as well.
 

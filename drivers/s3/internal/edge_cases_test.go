@@ -78,7 +78,7 @@ func TestCompressionTypeValidation(t *testing.T) {
 	}{
 		{"none compression", CompressionNone, true, CompressionNone},
 		{"gzip compression", CompressionGzip, true, CompressionGzip},
-		{"zip compression", CompressionZip, true, CompressionZip},
+		{"unsupported zip compression", "zip", false, ""},
 		{"invalid compression", "brotli", false, ""},
 		{"empty compression defaults to none", "", true, CompressionNone},
 	}
