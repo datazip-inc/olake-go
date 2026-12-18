@@ -482,6 +482,7 @@ func GetStreamsDelta(oldStreams, newStreams *Catalog, destinationType Destinatio
 			// if new stream in selected_streams
 			if !oldMetadataExists || !oldStreamExists {
 				// addition of new streams
+				logger.Infof("Catalog difference includes new stream %s", streamID)
 				diffStreams.Streams = append(diffStreams.Streams, newStream)
 				diffStreams.SelectedStreams[namespace] = append(
 					diffStreams.SelectedStreams[namespace],
@@ -490,76 +491,60 @@ func GetStreamsDelta(oldStreams, newStreams *Catalog, destinationType Destinatio
 				continue
 			}
 
-			// Stream exists in both catalogs - check for differences
-			// normalization difference
-			// partition regex difference
-			// filter difference
-			// append mode change
-			// destination database change
-			// cursor field change , Format: "primary_cursor:secondary_cursor"
-			// sync mode change
-			// destination table change
-
-			// NOTE: delete mode changes keep the table, except dv -> other and pos -> dv (see dvDelta)
-			// TODO: log the differences for user reference
+			oldConfigured := &ConfiguredStream{Stream: oldStream.Stream, StreamMetadata: oldMetadata}
+			newConfigured := &ConfiguredStream{Stream: newStream.Stream, StreamMetadata: newMetadata}
+			oldSyncMode, newSyncMode := oldConfigured.GetSyncMode(), newConfigured.GetSyncMode()
+			oldCursorField := resolveConfigurableField(oldMetadata.CursorField, oldStream.Stream.CursorField)
+			newCursorField := resolveConfigurableField(newMetadata.CursorField, newStream.Stream.CursorField)
 			oldDestinationDatabase := resolveConfigurableField(oldMetadata.DestinationDatabase, oldStream.Stream.DestinationDatabase)
 			oldDestinationTable := resolveConfigurableField(oldMetadata.DestinationTable, oldStream.Stream.DestinationTable)
-			isDifferent := func() bool {
-				oldConfigured := &ConfiguredStream{Stream: oldStream.Stream, StreamMetadata: oldMetadata}
-				newConfigured := &ConfiguredStream{Stream: newStream.Stream, StreamMetadata: newMetadata}
+			newDestinationDatabase := resolveConfigurableField(newMetadata.DestinationDatabase, newStream.Stream.DestinationDatabase)
+			newDestinationTable := resolveConfigurableField(newMetadata.DestinationTable, newStream.Stream.DestinationTable)
 
-				// leaving dv: v3 forbids the Parquet positional deletes eq/pos write; pos -> dv: not supported yet (only eq -> dv is migrated)
-				oldUpdateType, newUpdateType := oldConfigured.GetUpdateType(), newConfigured.GetUpdateType()
-				dvDelta := (oldUpdateType == UpdateTypeDeletionVector && newUpdateType != UpdateTypeDeletionVector) ||
-					(oldUpdateType == UpdateTypePosition && newUpdateType == UpdateTypeDeletionVector)
+			// Leaving dv requires rebuilding the table because v3 forbids the Parquet positional
+			// deletes eq and pos write. Only eq -> dv can be migrated in place.
+			oldUpdateType, newUpdateType := oldConfigured.GetUpdateType(), newConfigured.GetUpdateType()
+			dvDelta := (oldUpdateType == UpdateTypeDeletionVector && newUpdateType != UpdateTypeDeletionVector) ||
+				(oldUpdateType == UpdateTypePosition && newUpdateType == UpdateTypeDeletionVector)
 
-				oldSyncMode, newSyncMode := oldConfigured.GetSyncMode(), newConfigured.GetSyncMode()
-				oldCursorField := resolveConfigurableField(oldMetadata.CursorField, oldStream.Stream.CursorField)
-				newCursorField := resolveConfigurableField(newMetadata.CursorField, newStream.Stream.CursorField)
-				newDestinationDatabase := resolveConfigurableField(newMetadata.DestinationDatabase, newStream.Stream.DestinationDatabase)
-				newDestinationTable := resolveConfigurableField(newMetadata.DestinationTable, newStream.Stream.DestinationTable)
-
-				// check cursor field if SyncMode is incremental
-				cursorDelta := newSyncMode == INCREMENTAL && oldCursorField != newCursorField
-
-				// append_mode, dedup_keys and update_type only shape upsert writes
-				upsertDelta := upsertSupported &&
-					((oldConfigured.AppendModeEnabled() != newConfigured.AppendModeEnabled()) ||
-						!reflect.DeepEqual(oldMetadata.DedupKeys, newMetadata.DedupKeys) ||
-						dvDelta)
-
-				return (oldConfigured.NormalizationEnabled() != newConfigured.NormalizationEnabled()) ||
-					(oldMetadata.PartitionRegex != newMetadata.PartitionRegex) ||
-					(oldMetadata.Filter != newMetadata.Filter) ||
-					(oldMetadata.UseSourceColumnNames != newMetadata.UseSourceColumnNames) ||
-					!reflect.DeepEqual(oldMetadata.FilterConfig, newMetadata.FilterConfig) ||
-					(oldSyncMode != newSyncMode) ||
-					(oldDestinationDatabase != newDestinationDatabase) ||
-					(oldDestinationTable != newDestinationTable) ||
-					cursorDelta ||
-					upsertDelta
-			}()
-
-			// if any difference, add stream to diff streams
-			if isDifferent {
-				// copy of the new stream to modify it for the difference
-				newStreamCopy := *newStream.Stream
-				deltaStream := &ConfiguredStream{
-					Stream: &newStreamCopy,
-				}
-
-				// keep the user's existing destination mapping in the diff output even when discover produced new values
-				deltaStream.Stream.DestinationDatabase = oldDestinationDatabase
-				deltaStream.Stream.DestinationTable = oldDestinationTable
-				newMetadata.DestinationDatabase = oldDestinationDatabase
-				newMetadata.DestinationTable = oldDestinationTable
-
-				diffStreams.Streams = append(diffStreams.Streams, deltaStream)
-				diffStreams.SelectedStreams[namespace] = append(
-					diffStreams.SelectedStreams[namespace],
-					newMetadata,
-				)
+			changes := []struct {
+				field   string
+				changed bool
+			}{
+				{"normalization", oldConfigured.NormalizationEnabled() != newConfigured.NormalizationEnabled()},
+				{"partition_regex", oldMetadata.PartitionRegex != newMetadata.PartitionRegex},
+				{"filter", oldMetadata.Filter != newMetadata.Filter},
+				{"use_source_column_names", oldMetadata.UseSourceColumnNames != newMetadata.UseSourceColumnNames},
+				{"filter_config", !reflect.DeepEqual(oldMetadata.FilterConfig, newMetadata.FilterConfig)},
+				{"sync_mode", oldSyncMode != newSyncMode},
+				{"destination_database", oldDestinationDatabase != newDestinationDatabase},
+				{"destination_table", oldDestinationTable != newDestinationTable},
+				{"cursor_field", newSyncMode == INCREMENTAL && oldCursorField != newCursorField},
+				{"append_mode", upsertSupported && oldConfigured.AppendModeEnabled() != newConfigured.AppendModeEnabled()},
+				{"dedup_keys", upsertSupported && !reflect.DeepEqual(oldMetadata.DedupKeys, newMetadata.DedupKeys)},
+				{"update_type", upsertSupported && dvDelta},
 			}
+			var changedFields []string
+			for _, change := range changes {
+				if change.changed {
+					changedFields = append(changedFields, change.field)
+				}
+			}
+			if len(changedFields) == 0 {
+				continue
+			}
+			logger.Infof("Catalog difference for stream %s includes changes to %s", streamID, strings.Join(changedFields, ", "))
+
+			// Copy the new stream and keep the existing destination mapping in the diff.
+			newStreamCopy := *newStream.Stream
+			deltaStream := &ConfiguredStream{Stream: &newStreamCopy}
+			deltaStream.Stream.DestinationDatabase = oldDestinationDatabase
+			deltaStream.Stream.DestinationTable = oldDestinationTable
+			newMetadata.DestinationDatabase = oldDestinationDatabase
+			newMetadata.DestinationTable = oldDestinationTable
+
+			diffStreams.Streams = append(diffStreams.Streams, deltaStream)
+			diffStreams.SelectedStreams[namespace] = append(diffStreams.SelectedStreams[namespace], newMetadata)
 		}
 	}
 
