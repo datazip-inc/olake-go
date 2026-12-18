@@ -123,7 +123,8 @@
                                                 "client_key": {
                                                     "type": "string",
                                                     "title": "Client Key",
-                                                    "description": "Client private key content (PEM format) for mutual TLS authentication"
+                                                    "description": "Client private key content (PEM format) for mutual TLS authentication",
+                                                    "format": "password"
                                                 }
                                             },
                                             "required": [
@@ -202,7 +203,8 @@
                                                 "client_key": {
                                                     "type": "string",
                                                     "title": "Client Key",
-                                                    "description": "Client private key content (PEM format) for mutual TLS authentication"
+                                                    "description": "Client private key content (PEM format) for mutual TLS authentication",
+                                                    "format": "password"
                                                 }
                                             },
                                             "required": [
@@ -349,7 +351,8 @@
                         "private_key": {
                             "type": "string",
                             "title": "SSH Private Key",
-                            "description": "SSH private key to authenticate with the SSH server"
+                            "description": "SSH private key to authenticate with the SSH server",
+                            "format": "password"
                         },
                         "passphrase": {
                             "type": "string",
