@@ -182,6 +182,10 @@ func toArrowType(icebergType string) arrow.DataType {
 		return arrow.PrimitiveTypes.Float64
 	case "timestamptz":
 		return arrow.FixedWidthTypes.Timestamp_us
+	case "timestamp":
+		return &arrow.TimestampType{Unit: arrow.Microsecond}
+	case "date":
+		return arrow.FixedWidthTypes.Date32
 	case "binary":
 		return arrow.BinaryTypes.Binary
 	default:
@@ -348,12 +352,20 @@ func appendValueToBuilder(builder array.Builder, val interface{}) error {
 			return err
 		}
 	case *array.TimestampBuilder:
+		// timestamptz takes instants; timestamp without zone only Date and DateTime, which hold their wall
+		// clock as UTC, so UnixMicro fits both
 		if timeVal, err := typeutils.ReformatDate(val, true); err == nil {
 			ts := arrow.Timestamp(timeVal.UnixMicro())
 			builder.Append(ts)
 		} else {
 			return err
 		}
+	case *array.Date32Builder:
+		timeVal, err := typeutils.ReformatDate(val, true)
+		if err != nil {
+			return err
+		}
+		builder.Append(arrow.Date32(typeutils.NewDate(timeVal).EpochDays()))
 	case *array.BinaryBuilder:
 		b, err := typeutils.ReformatBytes(val)
 		if err != nil {
@@ -465,6 +477,10 @@ func arrowFieldsToParquet(field arrow.Field) (schema.Node, error) {
 			return nil, fmt.Errorf("fixed binary column %s is %d bytes wide, which parquet cannot store", field.Name, width)
 		}
 		typeLength = int32(width)
+
+	case arrow.DATE32:
+		pqType = parquet.Types.Int32
+		logicalType = schema.DateLogicalType{}
 
 	case arrow.TIMESTAMP:
 		pqType = parquet.Types.Int64

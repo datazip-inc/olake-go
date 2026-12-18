@@ -2,6 +2,7 @@ package memory
 
 import (
 	"context"
+	"encoding/json"
 	"fmt"
 	"math"
 	"os/exec"
@@ -44,6 +45,8 @@ var testSizesMB = map[string]int{
 // TestHandler is one memory case: syncs of the table the driver has seeded, each in a container capped
 // at a hardcoded limit.
 type TestHandler struct {
+	// TestConfig holds the tables in Tables: each one's CursorField is the cursor an
+	// incremental case syncs on (the other sync modes leave it unset).
 	*testutils.TestConfig
 	SyncMode               string
 	UseArrowWriter         bool
@@ -73,19 +76,30 @@ func (th *TestHandler) TestMemory(t *testing.T) {
 		t.Fatal(testutils.RenderOlakeFailure(code, err, out))
 	}
 	require.NoError(t, th.IsolateDestinationDB(), "failed to isolate the destination database in the catalog")
-	testutils.DropIcebergTable(t, th.GetTableName(), th.DestinationDB)
+	testutils.DropIcebergTables(t, th.TableNames(), th.DestinationDB)
 	if !testutils.KeepTestData() {
-		defer testutils.DropIcebergTable(t, th.GetTableName(), th.DestinationDB)
+		defer testutils.DropIcebergTables(t, th.TableNames(), th.DestinationDB)
 	}
+	// Selects this case's streams only, always with normalization on, the UpdateSelectedStreams default (discover
+	// leaves it off for MongoDB): the limits are measured with the writers flattening every record.
+	selections := make([]testutils.StreamSelection, 0, len(th.Tables))
+	for _, name := range th.TableNames() {
+		selections = append(selections, testutils.StreamSelection{Name: name})
+	}
+	err = testutils.UpdateSelectedStreams(th.TestConfig, th.Namespace, selections)
+	require.NoError(t, err, "failed to select the streams in the catalog")
 	err = th.Catalog().Edit(func(doc map[string]any) error {
-		entry := testutils.SelectedStreamEntry(doc, th.Namespace, th.GetTableName())
-		entry["sync_mode"] = th.SyncMode
-		if th.SyncMode == "incremental" {
-			entry["cursor_field"] = th.CursorField
+		for key, spec := range th.Tables {
+			entry := testutils.SelectedStreamEntry(doc, th.Namespace, th.TableName(key))
+			entry["sync_mode"] = th.SyncMode
+			if th.SyncMode == "incremental" {
+				entry["cursor_field"] = spec.CursorField
+			}
 		}
 		return nil
 	})
 	require.NoErrorf(t, err, "failed to set sync_mode %s", th.SyncMode)
+	th.logCatalog(t)
 
 	if !t.Run("Backfill", func(t *testing.T) { th.runCappedSync(ctx, t, false, th.BackfillMemoryLimitMiB, th.BackfillGoMiB) }) {
 		return
@@ -96,6 +110,22 @@ func (th *TestHandler) TestMemory(t *testing.T) {
 
 	th.ExecuteQuery(ctx, t, th.TestConfig, testutils.Ternary(th.Toast, "memory_toast_update", "memory_update").(string))
 	t.Run("Changes", func(t *testing.T) { th.runCappedSync(ctx, t, true, th.ChangesMemoryLimitMiB, th.ChangesGoMiB) })
+}
+
+// logCatalog logs the catalog the case's syncs run with: selected_streams indented to read its settings, and each
+// synced stream with its long schema on one line.
+func (th *TestHandler) logCatalog(t *testing.T) {
+	t.Helper()
+	catalog, err := th.Catalog().Read()
+	require.NoErrorf(t, err, "failed to read the catalog %s", th.Catalog())
+	selected, err := json.MarshalIndent(catalog["selected_streams"], "", "  ")
+	require.NoError(t, err, "failed to encode selected_streams")
+	t.Logf("%s syncs with selected_streams: %s", t.Name(), selected)
+	for _, name := range th.TableNames() {
+		stream, err := json.Marshal(testutils.AvailableStreamEntry(catalog, th.Namespace, name))
+		require.NoErrorf(t, err, "failed to encode stream %s", name)
+		t.Logf("stream %s: %s", name, stream)
+	}
 }
 
 // runCappedSync runs one miniature sync with --memory and --memory-swap both at limitMiB, so going over it is an
@@ -112,6 +142,8 @@ func (th *TestHandler) runCappedSync(ctx context.Context, t *testing.T, useState
 	}
 	destination := testutils.Ternary(th.UseArrowWriter, icebergArrowDestinationFile, icebergDestinationFile).(string)
 	syncArgs := testutils.SyncArgs(th.TestConfig, useState, destination)
+	t.Logf("sync %s starts with destination %s, max_threads %d, a %d MiB limit and test sizes in MB %v",
+		t.Name(), destination, maxThreads, limitMiB, testSizesMB)
 	// --rm=false keeps the stopped container for the reads below; removing it frees the name for the next sync.
 	t.Cleanup(func() { _ = exec.Command("docker", "rm", "-f", name).Run() })
 	out, err := exec.CommandContext(ctx, "docker", testutils.DockerRunArgs(th.TestConfig, flags, syncArgs)...).CombinedOutput()

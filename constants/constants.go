@@ -52,6 +52,11 @@ const (
 	DestinationDatabasePrefix   = "DESTINATION_DATABASE_PREFIX"
 	DB2StateTimestampFormat     = "2006-01-02 15:04:05.000000"
 	DefaultStateTimestampFormat = "2006-01-02T15:04:05.000000000Z"
+	// StateDateFormat and StateDateTimeFormat write date and wall-clock (no zone) values into state cursors
+	// and, with normalization off, into the data column. Both are stored formats: do not change them.
+	StateDateFormat = "2006-01-02"
+	// StateDateTimeFormat keeps up to 9 fraction digits, dropping trailing zeros
+	StateDateTimeFormat = "2006-01-02T15:04:05.999999999"
 	// DistributionLower and DistributionUpper define the acceptable range
 	// of the distribution factor for validating evenly distributed numeric PKs.
 	DistributionLower = 0.05
