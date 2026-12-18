@@ -7,9 +7,12 @@ import (
 
 	"github.com/apache/arrow-go/v18/arrow"
 	"github.com/apache/arrow-go/v18/arrow/array"
+	"github.com/apache/arrow-go/v18/arrow/decimal128"
 	"github.com/apache/arrow-go/v18/arrow/memory"
 	"github.com/apache/arrow-go/v18/parquet"
 	"github.com/apache/arrow-go/v18/parquet/schema"
+	"github.com/datazip-inc/olake/types"
+	"github.com/datazip-inc/olake/utils/typeutils"
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 )
@@ -44,6 +47,14 @@ func TestToArrowType(t *testing.T) {
 			want:        arrow.FixedWidthTypes.Timestamp_us,
 		},
 		{
+			icebergType: "timestamp",
+			want:        &arrow.TimestampType{Unit: arrow.Microsecond},
+		},
+		{
+			icebergType: "date",
+			want:        arrow.FixedWidthTypes.Date32,
+		},
+		{
 			icebergType: "binary",
 			want:        arrow.BinaryTypes.Binary,
 		},
@@ -65,6 +76,10 @@ func TestToArrowType(t *testing.T) {
 		},
 		{
 			icebergType: "decimal(9, 2)",
+			want:        &arrow.Decimal128Type{Precision: 9, Scale: 2},
+		},
+		{
+			icebergType: "decimal(39, 2)",
 			want:        arrow.BinaryTypes.String,
 		},
 	}
@@ -126,6 +141,20 @@ func TestAppendValueToBuilder(t *testing.T) {
 			want:  arrow.Timestamp(sample.UnixMicro()),
 		},
 		{
+			name: "a timestamp without zone stores the wall clock as micros",
+			builder: func(mem memory.Allocator) array.Builder {
+				return array.NewTimestampBuilder(mem, &arrow.TimestampType{Unit: arrow.Microsecond})
+			},
+			value: typeutils.NewDateTime(sample.In(time.FixedZone("IST", 19800))),
+			want:  arrow.Timestamp(sample.Add(5*time.Hour + 30*time.Minute).UnixMicro()),
+		},
+		{
+			name:    "a date is its days from 1970",
+			builder: func(mem memory.Allocator) array.Builder { return array.NewDate32Builder(mem) },
+			value:   typeutils.NewDate(time.Date(2024, 1, 2, 0, 0, 0, 0, time.UTC)),
+			want:    arrow.Date32(19724),
+		},
+		{
 			name: "bytes into a binary column",
 			builder: func(mem memory.Allocator) array.Builder {
 				return array.NewBinaryBuilder(mem, arrow.BinaryTypes.Binary)
@@ -163,6 +192,30 @@ func TestAppendValueToBuilder(t *testing.T) {
 				return array.NewFixedSizeBinaryBuilder(mem, &arrow.FixedSizeBinaryType{ByteWidth: 4})
 			},
 			value:   []byte{1, 2, 3, 4, 5},
+			wantErr: true,
+		},
+		{
+			name: "decimal text into a decimal column",
+			builder: func(mem memory.Allocator) array.Builder {
+				return array.NewDecimal128Builder(mem, &arrow.Decimal128Type{Precision: 10, Scale: 2})
+			},
+			value: "-123.4",
+			want:  decimal128.FromI64(-12340),
+		},
+		{
+			name: "a decimal of a smaller scale is padded to the column's",
+			builder: func(mem memory.Allocator) array.Builder {
+				return array.NewDecimal128Builder(mem, &arrow.Decimal128Type{Precision: 11, Scale: 3})
+			},
+			value: decimalValue(t, types.DecimalOf(10, 2), "1.25"),
+			want:  decimal128.FromI64(1250),
+		},
+		{
+			name: "a decimal that would lose a digit is rejected",
+			builder: func(mem memory.Allocator) array.Builder {
+				return array.NewDecimal128Builder(mem, &arrow.Decimal128Type{Precision: 10, Scale: 2})
+			},
+			value:   "1.234",
 			wantErr: true,
 		},
 		{
@@ -223,7 +276,7 @@ func TestAppendValueToBuilder(t *testing.T) {
 		},
 		{
 			name:    "an unsupported builder is rejected",
-			builder: func(mem memory.Allocator) array.Builder { return array.NewDate32Builder(mem) },
+			builder: func(mem memory.Allocator) array.Builder { return array.NewDate64Builder(mem) },
 			value:   sample,
 			wantErr: true,
 		},
@@ -306,6 +359,24 @@ func TestArrowFieldsToParquet(t *testing.T) {
 			fieldID:    -1,
 		},
 		{
+			name:       "timestamp without zone is annotated as local micros",
+			field:      arrow.Field{Name: "t", Type: &arrow.TimestampType{Unit: arrow.Microsecond}, Nullable: true},
+			physical:   parquet.Types.Int64,
+			typeLength: -1,
+			logical:    schema.NewTimestampLogicalType(false, schema.TimeUnitMicros),
+			repetition: parquet.Repetitions.Optional,
+			fieldID:    -1,
+		},
+		{
+			name:       "date is annotated as a date",
+			field:      arrow.Field{Name: "d", Type: arrow.FixedWidthTypes.Date32, Nullable: true},
+			physical:   parquet.Types.Int32,
+			typeLength: -1,
+			logical:    schema.DateLogicalType{},
+			repetition: parquet.Repetitions.Optional,
+			fieldID:    -1,
+		},
+		{
 			name:       "a column that is not nullable is required",
 			field:      arrow.Field{Name: "b", Type: arrow.BinaryTypes.Binary},
 			physical:   parquet.Types.ByteArray,
@@ -352,7 +423,7 @@ func TestArrowFieldsToParquet(t *testing.T) {
 		},
 		{
 			name:       "an arrow type with no mapping falls back to text",
-			field:      arrow.Field{Name: "d", Type: arrow.FixedWidthTypes.Date32, Nullable: true},
+			field:      arrow.Field{Name: "d", Type: arrow.FixedWidthTypes.Date64, Nullable: true},
 			physical:   parquet.Types.ByteArray,
 			typeLength: -1,
 			logical:    schema.StringLogicalType{},
@@ -372,6 +443,33 @@ func TestArrowFieldsToParquet(t *testing.T) {
 			logical:    schema.NoLogicalType{},
 			repetition: parquet.Repetitions.Optional,
 			fieldID:    7,
+		},
+		{
+			name:       "decimal up to 9 digits is an int32",
+			field:      arrow.Field{Name: "d", Type: &arrow.Decimal128Type{Precision: 9, Scale: 2}, Nullable: true},
+			physical:   parquet.Types.Int32,
+			typeLength: -1,
+			logical:    schema.NewDecimalLogicalType(9, 2),
+			repetition: parquet.Repetitions.Optional,
+			fieldID:    -1,
+		},
+		{
+			name:       "decimal up to 18 digits is an int64",
+			field:      arrow.Field{Name: "d", Type: &arrow.Decimal128Type{Precision: 18, Scale: 2}, Nullable: true},
+			physical:   parquet.Types.Int64,
+			typeLength: -1,
+			logical:    schema.NewDecimalLogicalType(18, 2),
+			repetition: parquet.Repetitions.Optional,
+			fieldID:    -1,
+		},
+		{
+			name:       "wider decimal takes the fewest fixed bytes",
+			field:      arrow.Field{Name: "d", Type: &arrow.Decimal128Type{Precision: 20, Scale: 2}, Nullable: true},
+			physical:   parquet.Types.FixedLenByteArray,
+			typeLength: 9,
+			logical:    schema.NewDecimalLogicalType(20, 2),
+			repetition: parquet.Repetitions.Optional,
+			fieldID:    -1,
 		},
 		{
 			name:    "a width parquet cannot store is rejected",
@@ -414,13 +512,24 @@ func firstValue(t *testing.T, arr arrow.Array) any {
 		return typed.Value(0)
 	case *array.Timestamp:
 		return typed.Value(0)
+	case *array.Date32:
+		return typed.Value(0)
 	case *array.Binary:
 		return typed.Value(0)
 	case *array.FixedSizeBinary:
 		return typed.Value(0)
 	case *array.String:
 		return typed.Value(0)
+	case *array.Decimal128:
+		return typed.Value(0)
 	}
 	t.Fatalf("no reader for array type %T", arr)
 	return nil
+}
+
+func decimalValue(t *testing.T, dataType types.DataType, text string) typeutils.Decimal {
+	t.Helper()
+	value, err := typeutils.ReformatDecimal(dataType, text)
+	require.NoError(t, err)
+	return value
 }

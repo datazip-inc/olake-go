@@ -52,6 +52,20 @@ func TestFlatten(t *testing.T) {
 			expected:     types.Record{"payload": string([]byte{0xff, 0x00})},
 			expectError:  false,
 		},
+		// a decimal keeps its type rather than falling through to a json string
+		{
+			name:        "decimal values",
+			input:       types.Record{"price": newDecimal(types.DecimalOf(10, 2), "12345")},
+			expected:    types.Record{"price": newDecimal(types.DecimalOf(10, 2), "12345")},
+			expectError: false,
+		},
+		// a date and a wall-clock timestamp keep their types too
+		{
+			name:        "date and datetime values",
+			input:       types.Record{"born": NewDate(time.Date(2024, 3, 10, 0, 0, 0, 0, time.UTC)), "seen": NewDateTime(time.Date(2024, 3, 10, 2, 30, 0, 0, time.UTC))},
+			expected:    types.Record{"born": NewDate(time.Date(2024, 3, 10, 0, 0, 0, 0, time.UTC)), "seen": NewDateTime(time.Date(2024, 3, 10, 2, 30, 0, 0, time.UTC))},
+			expectError: false,
+		},
 		// basic values like string, int, bool, float, time, etc.
 		{
 			name: "simple values",

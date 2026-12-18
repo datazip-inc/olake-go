@@ -8,6 +8,7 @@ import (
 	"testing"
 
 	"github.com/datazip-inc/olake/tests/testutils"
+	"github.com/datazip-inc/olake/tests/testutils/constants"
 	"github.com/datazip-inc/olake/tests/testutils/require"
 )
 
@@ -22,20 +23,22 @@ func (th *TestHandler) TestDiscover(t *testing.T) {
 	// equality one: discover enumerates everything, so anything an aborted run (or a perf seed)
 	// left behind would show up as an extra stream. Safe only here -- the discover suite runs
 	// alone, while every parallel suite owns a table drop-all would take with it.
-	th.TestConfig.ExecuteQuery(ctx, t, th.TestConfig, "drop-all")
-	th.TestConfig.ExecuteQuery(ctx, t, th.TestConfig, "create")
-	th.TestConfig.ExecuteQuery(ctx, t, th.TestConfig, "add")
+	// Every table the handler lists is seeded, because the expected catalog holds a stream for each
+	// of them and the compare below is an equality one.
+	th.ExecuteQuery(ctx, t, th.TestConfig, "drop-all")
+	th.ExecuteQuery(ctx, t, th.TestConfig, "create")
+	th.ExecuteQuery(ctx, t, th.TestConfig, "add")
 	// Deferred, so a failed discover still hands the parallel suites behind it a clean source.
 	defer func() {
 		if testutils.KeepTestData() {
-			t.Logf("keeping %s discover data in source as (%s) is set", th.TestConfig.Driver, testutils.KeepTestDataEnvVar)
+			t.Logf("keeping %s discover data in source as (%s) is set", th.Driver, testutils.KeepTestDataEnvVar)
 			return
 		}
-		th.TestConfig.ExecuteQuery(ctx, t, th.TestConfig, "drop")
+		th.ExecuteQuery(ctx, t, th.TestConfig, "drop")
 	}()
 
 	// 2. Generate the expected catalog from the committed templates
-	expectedCatalog, err := th.RenderCatalog("expected_discover_")
+	expectedCatalog, err := th.RenderCatalog("expected_discover_", th.catalogTablesWithDefaultSettings())
 	require.NoError(t, err, "failed to generate the expected discover catalog")
 
 	// 3. Run discover against the driver image
@@ -45,6 +48,43 @@ func (th *TestHandler) TestDiscover(t *testing.T) {
 	}
 
 	verifyDiscoveredStreams(t, expectedCatalog, th.Catalog())
+
+	// 4. With preserve_toast_values on, only upsert and the update types that keep a row index (pos, dv) are offered
+	if th.Driver == string(constants.Postgres) {
+		require.NoError(t, EnablePreserveToastValues(th.TestConfig), "failed enabling preserve_toast_values")
+		require.NoError(t, expectedCatalog.Edit(offerIndexUpdateTypesOnly),
+			"failed to generate the expected preserve_toast_values discover catalog")
+		code, out, err := testutils.RunOlake(ctx, t, th.TestConfig, testutils.DiscoverArgs()...)
+		if err != nil || code != 0 {
+			t.Fatal(testutils.RenderOlakeFailure(code, err, out))
+		}
+		verifyDiscoveredStreams(t, expectedCatalog, th.Catalog())
+	}
+}
+
+// offerIndexUpdateTypesOnly turns the expected catalog into what discover writes with preserve_toast_values
+// on: only upsert and pos and dv (the update types that keep a table index) are offered, and pos is the default.
+// Under streams v2 selected_streams has no update_type, so only one set explicitly (streams v1) is changed.
+func offerIndexUpdateTypesOnly(doc map[string]interface{}) error {
+	entries, _ := doc["streams"].([]interface{})
+	for _, raw := range entries {
+		stream, _ := raw.(map[string]interface{})["stream"].(map[string]interface{})
+		stream["available_update_types"] = []interface{}{"pos", "dv"}
+		stream["available_write_modes"] = []interface{}{"upsert"}
+		if defaults, ok := stream["default_stream_properties"].(map[string]interface{}); ok {
+			defaults["update_type"] = "pos"
+		}
+	}
+	byNamespace, _ := doc["selected_streams"].(map[string]interface{})
+	for _, raw := range byNamespace {
+		selected, _ := raw.([]interface{})
+		for _, entry := range selected {
+			if metadata := entry.(map[string]interface{}); metadata["update_type"] != nil {
+				metadata["update_type"] = "pos"
+			}
+		}
+	}
+	return nil
 }
 
 // verifyDiscoveredStreams asserts the discovered catalog holds exactly the streams of the expected catalog

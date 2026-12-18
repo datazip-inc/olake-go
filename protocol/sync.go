@@ -150,10 +150,11 @@ var syncCmd = &cobra.Command{
 		}()
 
 		// start monitoring stats
-		logger.StatsLogger(cmd.Context(), func() (int64, int64, int64, int64) {
+		flushStats := logger.StatsLogger(cmd.Context(), func() (int64, int64, int64, int64) {
 			stats := pool.GetStats()
 			return stats.ThreadCount.Load(), stats.TotalRecordsToSync.Load(), stats.ReadCount.Load(), stats.BytesRead.Load()
 		})
+		defer flushStats()
 
 		// Setup State for Connector
 		connector.SetupState(state)
@@ -217,6 +218,7 @@ func classifyStreams(catalog *types.Catalog, streams []*types.Stream, state *typ
 		stateStreamMap[fmt.Sprintf("%s.%s", stream.Namespace, stream.Stream)] = stream
 	}
 
+	var failure error
 	matchedSelected := make(map[string]struct{}, len(selectedStreamsMap))
 	_, _ = utils.ArrayContains(catalog.Streams, func(elem *types.ConfiguredStream) bool {
 		sMetadata, selected := selectedStreamsMap[elem.ID()]
@@ -224,7 +226,7 @@ func classifyStreams(catalog *types.Catalog, streams []*types.Stream, state *typ
 			matchedSelected[elem.ID()] = struct{}{}
 		}
 		// Check if the stream is in the selectedStreamMap
-		if !(catalog.SelectedStreams == nil || selected) {
+		if catalog.SelectedStreams != nil && !selected {
 			logger.Debugf("Skipping stream %s.%s; not in selected streams.", elem.Namespace(), elem.Name())
 			return false
 		}
@@ -245,8 +247,14 @@ func classifyStreams(catalog *types.Catalog, streams []*types.Stream, state *typ
 		}
 
 		if err := elem.ValidateUpdateType(destinationType); err != nil {
-			logger.Warnf("Skipping; Configured Stream %s found invalid delete mode: %s", elem.ID(), err)
-			return false
+			failure = errs.Precondition(errs.ConfigInvalid, codeUpdateTypeInvalid,
+				fmt.Errorf("stream %s has an invalid update type: %w", elem.ID(), err))
+			return true
+		}
+		if err := elem.ValidateWriteMode(destinationType); err != nil {
+			// ValidateWriteMode classifies each failure with its own code
+			failure = fmt.Errorf("stream %s has an invalid write mode: %w", elem.ID(), err)
+			return true
 		}
 
 		filter, isLegacy, err := elem.GetFilter()
@@ -322,6 +330,9 @@ func classifyStreams(catalog *types.Catalog, streams []*types.Stream, state *typ
 
 		return false
 	})
+	if failure != nil {
+		return nil, failure
+	}
 
 	// available_streams.json and selected_streams.json are edited separately, so a selected
 	// stream can be missing from streams[].

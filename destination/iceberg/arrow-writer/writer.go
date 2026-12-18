@@ -5,6 +5,7 @@ import (
 	"context"
 	"encoding/json"
 	"fmt"
+	"slices"
 	"strings"
 	"time"
 
@@ -78,7 +79,7 @@ type PositionalDelete struct {
 	Position int64
 }
 
-func New(ctx context.Context, options *destination.Options, partitionInfo []internal.PartitionInfo, schema map[string]string, stream types.StreamInterface, server internal.ServerClient, upsertMode bool) (*ArrowWriter, error) {
+func New(ctx context.Context, options *destination.Options, partitionInfo []internal.PartitionInfo, schema map[string]string, stream types.StreamInterface, server internal.ServerClient, upsertMode bool, indexThread *types.StreamIndexThread) (*ArrowWriter, error) {
 	writer := &ArrowWriter{
 		options:       options,
 		partitionInfo: partitionInfo,
@@ -89,7 +90,7 @@ func New(ctx context.Context, options *destination.Options, partitionInfo []inte
 		writers:       make(map[string]*Writer),
 		createdFiles:  make(map[string]*PartitionFiles),
 		upsertMode:    upsertMode,
-		indexThread:   types.NewStreamIndexThread(options.TableIndex),
+		indexThread:   indexThread,
 		deleteMode:    stream.GetUpdateType(),
 
 		pendingVectors: make(map[string]*pendingVector),
@@ -174,7 +175,7 @@ func (w *ArrowWriter) getOrCreateWriter(ctx context.Context, pKey string, values
 	return writer, nil
 }
 
-// extract partitions records and tracks deletes for upsert mode ("d"/"u"/"i" only; "c"/"r" skip dedup).
+// extract partitions records and tracks deletes for upsert mode ("r" skips dedup, "c" skips the equality delete).
 func (w *ArrowWriter) extract(ctx context.Context, records []types.RawRecord) error {
 	for _, rec := range records {
 		pKey, values, err := w.getRecordPartition(rec, rec.OlakeColumns[constants.OlakeTimestamp].(time.Time))
@@ -196,28 +197,19 @@ func (w *ArrowWriter) extract(ctx context.Context, records []types.RawRecord) er
 			if err := w.indexRecord(writer, recordOlakeID, recordOpType, rec.OlakeColumns, filePosition); err != nil {
 				return err
 			}
-		} else if w.upsertMode {
-			if recordOpType == "d" || recordOpType == "u" || recordOpType == "i" || recordOpType == "c" {
-				if _, exists := writer.olakeIDPosition[recordOlakeID]; !exists {
-					// first time, add to equality deletes and track position
-					writer.equalityDeletes = append(writer.equalityDeletes, recordOlakeID)
-					writer.olakeIDPosition[recordOlakeID] = PositionalDelete{
-						FilePath: writer.dataWriter.filePath,
-						Position: filePosition,
-					}
-				} else {
-					// duplicates, add prev position to positional deletes (n-1 logic)
-					// the latest (nth) occurrence is kept in the map but not added to deletes
-					prev := writer.olakeIDPosition[recordOlakeID]
-					writer.positionalDeletes = append(writer.positionalDeletes, PositionalDelete{
-						FilePath: prev.FilePath,
-						Position: prev.Position,
-					})
-					writer.olakeIDPosition[recordOlakeID] = PositionalDelete{
-						FilePath: writer.dataWriter.filePath,
-						Position: filePosition,
-					}
-				}
+		} else if w.upsertMode && recordOpType != "r" {
+			if prev, seen := writer.olakeIDPosition[recordOlakeID]; seen {
+				// duplicate in this thread, equality deletes never apply within the same commit,
+				// so delete the previous occurrence by position (n-1 logic)
+				writer.positionalDeletes = append(writer.positionalDeletes, prev)
+			} else if recordOpType != "c" {
+				// first time, equality delete the committed prior version ("c" has none)
+				writer.equalityDeletes = append(writer.equalityDeletes, recordOlakeID)
+			}
+			// track the latest position of olake_id for a later duplicate
+			writer.olakeIDPosition[recordOlakeID] = PositionalDelete{
+				FilePath: writer.dataWriter.filePath,
+				Position: filePosition,
 			}
 		}
 
@@ -323,6 +315,8 @@ func (w *ArrowWriter) Write(ctx context.Context, records []types.RawRecord) erro
 			return err
 		}
 
+		// written records must not stay reachable through the reused backing array
+		clear(writer.data)
 		writer.data = writer.data[:0]
 		writer.equalityDeletes = writer.equalityDeletes[:0]
 		writer.positionalDeletes = writer.positionalDeletes[:0]
@@ -341,6 +335,12 @@ func (w *ArrowWriter) checkAndFlush(ctx context.Context, rw *RollingWriter, part
 		return rw, nil
 	}
 
+	return w.roll(ctx, rw, partitionKey)
+}
+
+// roll uploads rw's file and returns a writer on a new file. Positions already handed
+// out stay valid: the uploaded file keeps its path.
+func (w *ArrowWriter) roll(ctx context.Context, rw *RollingWriter, partitionKey string) (*RollingWriter, error) {
 	if err := w.flush(ctx, rw, partitionKey); err != nil {
 		return nil, err
 	}
@@ -357,6 +357,26 @@ func (w *ArrowWriter) checkAndFlush(ctx context.Context, rw *RollingWriter, part
 	newWriter.filePath = newFilePath
 
 	return newWriter, nil
+}
+
+// EnsureReadable uploads any file in paths that is still being written, so its rows
+// can be read before the commit.
+func (w *ArrowWriter) EnsureReadable(ctx context.Context, paths []string) error {
+	for partitionKey, writer := range w.writers {
+		// completeWriters (schema evolution) leaves a partition without a data writer until
+		// its next record; its files are already uploaded.
+		if writer.dataWriter == nil || !slices.Contains(paths, writer.dataWriter.filePath) {
+			continue
+		}
+
+		rolled, err := w.roll(ctx, writer.dataWriter, partitionKey)
+		if err != nil {
+			return fmt.Errorf("failed to flush open data file to read unavailable column values: %w", err)
+		}
+		writer.dataWriter = rolled
+	}
+
+	return nil
 }
 
 func (w *ArrowWriter) flush(ctx context.Context, rw *RollingWriter, partitionKey string) error {

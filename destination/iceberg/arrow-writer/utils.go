@@ -28,10 +28,13 @@ const (
 	fileTypeData             = "data"
 	fileTypeEqualityDelete   = "equalityDelete"
 	fileTypePositionalDelete = "positionalDelete"
-	targetDataFileSize       = int64(512 * 1024 * 1024) // 512 MB
-	targetDeleteFileSize     = int64(64 * 1024 * 1024)  // 64 MB
 	// deletionVectorBatchSize is how many positions accumulate before being sent to the server for encoding as deletion vectors.
 	deletionVectorBatchSize = 100_000
+)
+
+var (
+	targetDataFileSize   = constants.SizeFromEnv(constants.ArrowDataFileSizeTestEnv, int64(512*1024*1024))  // 512 MB
+	targetDeleteFileSize = constants.SizeFromEnv(constants.ArrowDeleteFileSizeTestEnv, int64(64*1024*1024)) // 64 MB
 )
 
 func getDefaultWriterProps() []parquet.WriterProperty {
@@ -64,6 +67,10 @@ func getDefaultWriterProps() []parquet.WriterProperty {
 
 		// iceberg writes root name as "table" in parquet's meta
 		parquet.WithRootName("table"),
+
+		// Page index: lets a reader fetch the page holding one row instead of the whole
+		// column. parquet-java writes it by default; query engines use it to skip pages.
+		parquet.WithPageIndexEnabled(true),
 	}
 }
 
@@ -160,7 +167,7 @@ func (fw *parquetWriter) RowGroupTotalBytesWritten() int64 {
 }
 
 // toArrowType maps an iceberg column type to its arrow type; a fixed[n] column takes its width
-// from the type.
+// and a decimal(P, S) column its precision and scale from the type.
 func toArrowType(icebergType string) arrow.DataType {
 	switch icebergType {
 	case "boolean":
@@ -175,11 +182,18 @@ func toArrowType(icebergType string) arrow.DataType {
 		return arrow.PrimitiveTypes.Float64
 	case "timestamptz":
 		return arrow.FixedWidthTypes.Timestamp_us
+	case "timestamp":
+		return &arrow.TimestampType{Unit: arrow.Microsecond}
+	case "date":
+		return arrow.FixedWidthTypes.Date32
 	case "binary":
 		return arrow.BinaryTypes.Binary
 	default:
 		if width, isFixed := types.IcebergFixedWidth(icebergType); isFixed {
 			return &arrow.FixedSizeBinaryType{ByteWidth: width}
+		}
+		if precision, scale, isDecimal := types.IcebergDecimalParams(icebergType); isDecimal {
+			return &arrow.Decimal128Type{Precision: precision, Scale: scale}
 		}
 		return arrow.BinaryTypes.String
 	}
@@ -338,12 +352,20 @@ func appendValueToBuilder(builder array.Builder, val interface{}) error {
 			return err
 		}
 	case *array.TimestampBuilder:
+		// timestamptz takes instants; timestamp without zone only Date and DateTime, which hold their wall
+		// clock as UTC, so UnixMicro fits both
 		if timeVal, err := typeutils.ReformatDate(val, true); err == nil {
 			ts := arrow.Timestamp(timeVal.UnixMicro())
 			builder.Append(ts)
 		} else {
 			return err
 		}
+	case *array.Date32Builder:
+		timeVal, err := typeutils.ReformatDate(val, true)
+		if err != nil {
+			return err
+		}
+		builder.Append(arrow.Date32(typeutils.NewDate(timeVal).EpochDays()))
 	case *array.BinaryBuilder:
 		b, err := typeutils.ReformatBytes(val)
 		if err != nil {
@@ -359,6 +381,13 @@ func appendValueToBuilder(builder array.Builder, val interface{}) error {
 			return fmt.Errorf("fixed[%d] holds exactly %d bytes, got %d", width, width, len(b))
 		}
 		builder.Append(b)
+	case *array.Decimal128Builder:
+		decimalType := builder.Type().(*arrow.Decimal128Type)
+		unscaled, err := typeutils.DecimalUnscaled(val, decimalType.Precision, decimalType.Scale)
+		if err != nil {
+			return err
+		}
+		builder.Append(unscaled)
 	case *array.StringBuilder:
 		// OLake converts the data column to json format for a denormalized table
 		if mapVal, ok := val.(map[string]interface{}); ok {
@@ -449,11 +478,28 @@ func arrowFieldsToParquet(field arrow.Field) (schema.Node, error) {
 		}
 		typeLength = int32(width)
 
+	case arrow.DATE32:
+		pqType = parquet.Types.Int32
+		logicalType = schema.DateLogicalType{}
+
 	case arrow.TIMESTAMP:
 		pqType = parquet.Types.Int64
 		tsType := field.Type.(*arrow.TimestampType)
 		adjustedToUTC := tsType.TimeZone != ""
 		logicalType = schema.NewTimestampLogicalType(adjustedToUTC, schema.TimeUnitMicros)
+
+	case arrow.DECIMAL128:
+		decimalType := field.Type.(*arrow.Decimal128Type)
+		logicalType = schema.NewDecimalLogicalType(decimalType.Precision, decimalType.Scale)
+		switch {
+		case decimalType.Precision <= 9:
+			pqType = parquet.Types.Int32
+		case decimalType.Precision <= 18:
+			pqType = parquet.Types.Int64
+		default:
+			pqType = parquet.Types.FixedLenByteArray
+			typeLength = types.DecimalBytes(decimalType.Precision)
+		}
 
 	default:
 		// Default to string for any unsupported types

@@ -2,12 +2,14 @@ package typeutils
 
 import (
 	"database/sql"
+	"encoding/binary"
 	"encoding/hex"
 	"encoding/json"
 	"fmt"
 	"reflect"
 	"strconv"
 	"strings"
+	"sync"
 	"time"
 
 	"github.com/datazip-inc/olake/constants"
@@ -21,6 +23,8 @@ import (
 
 var (
 	ErrNullValue = fmt.Errorf("null value")
+	// nanAsNull warns once a sync, not once a row, that a NaN decimal is written as null.
+	nanAsNull sync.Once
 )
 
 var DateTimeFormats = []string{
@@ -73,6 +77,8 @@ func ReformatValue(dataType types.DataType, v any) (any, error) {
 		return ReformatInt32(v)
 	case types.Timestamp, types.TimestampMilli, types.TimestampMicro, types.TimestampNano:
 		return ReformatDate(v, true)
+	case types.Date, types.DateTime:
+		return reformatWallClock(dataType.ValueType(), v, true)
 	case types.String:
 		return reformatString(v), nil
 	case types.Float32:
@@ -87,6 +93,13 @@ func ReformatValue(dataType types.DataType, v any) (any, error) {
 		return []any{v}, nil
 	case types.Binary:
 		return ReformatBytes(v)
+	case types.BigDecimal:
+		value, err := ReformatDecimal(dataType, v)
+		if err == errNaN {
+			nanAsNull.Do(func() { logger.Warn("writing NaN as null in decimal columns, which cannot hold it") })
+			return nil, ErrNullValue
+		}
+		return value, err
 	default:
 		return v, nil
 	}
@@ -95,11 +108,15 @@ func ReformatValue(dataType types.DataType, v any) (any, error) {
 // ParseFilterValue parses v into dataType strictly and returns the typed value.
 // For timestamp types, an unparseable string always returns an error
 // ReformatValue which silently falls back to epoch when isTimestampInDB=true).
-// A binary value is hex from state version 8, as JSON cannot carry bytes.
+// A binary value is hex from state version 8, as JSON cannot carry bytes; a decimal keeps its scale.
 func ParseFilterValue(dataType types.DataType, v any) (any, error) {
-	switch dataType {
+	switch dataType.ValueType() {
 	case types.Timestamp, types.TimestampMilli, types.TimestampMicro, types.TimestampNano:
 		return ReformatDate(v, false)
+	case types.Date, types.DateTime:
+		return reformatWallClock(dataType.ValueType(), v, false)
+	case types.BigDecimal:
+		return ReformatValue(types.BigDecimal, v)
 	default:
 		value, err := ReformatValue(dataType, v)
 		hexValue, isString := v.(string)
@@ -110,6 +127,19 @@ func ParseFilterValue(dataType types.DataType, v any) (any, error) {
 		}
 		return value, err
 	}
+}
+
+// reformatWallClock reads v as a Date or a DateTime, keeping the wall clock it shows.
+// isTimestampInDB is as for ReformatDate.
+func reformatWallClock(dataType types.DataType, v any, isTimestampInDB bool) (any, error) {
+	t, err := ReformatDate(v, isTimestampInDB)
+	if err != nil {
+		return nil, err
+	}
+	if dataType == types.Date {
+		return NewDate(t), nil
+	}
+	return NewDateTime(t), nil
 }
 
 // reformatString renders any value as the text a string column holds.
@@ -185,9 +215,10 @@ func ReformatDate(v interface{}, isTimestampInDB bool) (time.Time, error) {
 			strVal := string(v)
 			return parseStringTimestamp(strVal, isTimestampInDB)
 		case []int8:
-			b := make([]byte, 0, len(v))
-			for _, i := range v {
-				b = append(b, byte(i))
+			// the driver hands the text back as signed chars, so lay them back out as raw bytes
+			b, err := binary.Append(nil, binary.NativeEndian, v)
+			if err != nil {
+				return time.Time{}, fmt.Errorf("failed to read date text: %s", err)
 			}
 			strVal := string(b)
 			return parseStringTimestamp(strVal, isTimestampInDB)
@@ -202,6 +233,10 @@ func ReformatDate(v interface{}, isTimestampInDB bool) (time.Time, error) {
 			}
 		case time.Time:
 			return v, nil
+		case Date:
+			return v.Time, nil
+		case DateTime:
+			return v.Time, nil
 		case *time.Time:
 			switch {
 			case v != nil:
@@ -482,6 +517,8 @@ func ReformatFloat64(v interface{}) (float64, error) {
 			return float64(0), fmt.Errorf("failed to change string %v to float64: %v", v, err)
 		}
 		return f, nil
+	case Decimal:
+		return v.Float64(), nil
 	}
 
 	return float64(0), fmt.Errorf("failed to change %v (type:%T) to float64", v, v)

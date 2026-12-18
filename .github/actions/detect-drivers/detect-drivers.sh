@@ -3,13 +3,17 @@ set -euo pipefail
 
 known=$(make -s print.drivers)
 
-if [ "$GITHUB_EVENT_NAME" != "pull_request" ] || [ "$GITHUB_BASE_REF" = master ]; then
+# A PR and its merge queue entry select alike, from the files changed between BASE_SHA and HEAD_SHA.
+if [ -z "$BASE_SHA" ] || [ "${BASE_REF#refs/heads/}" = master ]; then
   selected="$known"
 else
-  changed=$(gh api --paginate \
-    "repos/$GITHUB_REPOSITORY/pulls/$PR_NUMBER/files" \
-    --jq '.[].filename')
+  # Only files Tests' paths filter matches count, since merge_group runs ignore that filter.
+  # A README beside driver code then selects just that driver, and a docs-only change selects none.
+  filter=$(yq 'explode(.) | .on.pull_request.paths[] | ":(glob)" + .' .github/workflows/tests.yml)
+  pathspecs=()
+  while read -r spec; do pathspecs+=("$spec"); done <<<"$filter"
   selected=""
+  changed=$(git diff --name-only --no-renames "$BASE_SHA...$HEAD_SHA" -- "${pathspecs[@]}")
   for file in $changed; do
     case "$file" in
       drivers/*/*|tests/*/*) d=${file#*/}; d=${d%%/*} ;;
@@ -24,10 +28,3 @@ fi
 drivers=$(printf '%s\n' $selected | sort -u | jq -Rc '[., inputs] | map(select(. != ""))')
 echo "drivers=$drivers" >> "$GITHUB_OUTPUT"
 echo "Affected drivers: $drivers"
-
-title_case() {
-  jq -c 'map({key: ., value: ((.[0:1] | ascii_upcase) + .[1:])}) | from_entries'
-}
-
-labels=$(printf '%s' "$drivers" | title_case)
-echo "driver-labels=$labels" >> "$GITHUB_OUTPUT"

@@ -71,7 +71,7 @@ var RootCmd = &cobra.Command{
 		// An S3 job without --config or --destination (spec) has no folder to derive: filepath.Dir("not-set")
 		// would give ".", so keep the TempDir defaults, where ResolveS3Paths downloads the telemetry files.
 		noPathFlag := configPath == "not-set" && destinationConfigPath == "not-set"
-		if s3Err == nil && !noSave && !(s3.IsS3Job() && noPathFlag) {
+		if s3Err == nil && !noSave && (!s3.IsS3Job() || !noPathFlag) {
 			configFolder := utils.Ternary(configPath == "not-set", filepath.Dir(destinationConfigPath), filepath.Dir(configPath)).(string)
 			streamsPathEnv := utils.Ternary(streamsPath == "", filepath.Join(configFolder, "streams.json"), streamsPath).(string)
 			streamsDir := filepath.Dir(streamsPathEnv)
@@ -220,6 +220,8 @@ const (
 	codeNoStreams                    = "catalog.no_streams_discovered"
 	// codeQueryEngineInvalid marks a target query engine selection the CLI cannot serve.
 	codeQueryEngineInvalid = "catalog.query_engine_invalid"
+	// codeUpdateTypeInvalid marks a selected stream whose update type is unset or not offered for it.
+	codeUpdateTypeInvalid = "catalog.update_type_invalid"
 	// codeDestinationConfigInvalid marks a destination config discover cannot read.
 	codeDestinationConfigInvalid = "config.destination_invalid"
 	// recovered panic as an internal error
@@ -320,7 +322,7 @@ func ReportFailure(err error) {
 		errorSource = connector.Type()
 	}
 	// Set only by sync, which is what makes this event joinable to the rest of the run's shape.
-	telemetry.TrackFailure(executedCommand(), errorSource, syncID, f)
+	telemetry.TrackFailure(executedCommand(), errorSource, syncID, destinationConfig, f)
 	telemetry.Flush()
 }
 

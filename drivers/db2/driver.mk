@@ -13,11 +13,16 @@ PROBE.db2 = docker logs db2-test 2>&1 | grep -q "Setup has completed" && docker 
 # that is only resolvable through DYLD_LIBRARY_PATH, and SIP strips DYLD_*
 # around the hardened-runtime go binary, so go-test binaries can never load it.
 #
+# The archive is downloaded and unpacked in a temp dir next to CLIDRIVER_DIR and
+# renamed into place only once complete, so an interrupted run can't leave a
+# partial install that the -d check accepts on the next run. curl writes to a
+# file rather than a pipe because --retry can only rewind a file (see curl(1)).
+#
 # The driver image build sets OVERLAY_DIR (the dir the Dockerfile copies onto /
 # of the runtime image): there the clidriver is installed into the overlay
 # rather than onto the build host, and the binary is linked against the final
 # location it will have in the image, /opt/clidriver.
-CLIDRIVER_URL := https://public.dhe.ibm.com/ibmdl/export/pub/software/data/db2/drivers/odbc_cli
+CLIDRIVER_URL := https://github.com/datazip-inc/go_ibm_db/releases/download/clidriver-v12.1.4
 ifeq ($(OVERLAY_DIR),)
 CLIDRIVER_DIR = $(firstword $(wildcard /opt/clidriver $(HOME)/clidriver $(CURDIR)/clidriver) $(HOME)/clidriver)
 CLIDRIVER_RUNTIME_DIR = $(CLIDRIVER_DIR)
@@ -38,8 +43,12 @@ prepare.db2:
 		esac; \
 		echo "Downloading DB2 clidriver ($$f) to $(CLIDRIVER_DIR) ..."; \
 		mkdir -p "$(dir $(CLIDRIVER_DIR))"; \
+		tmp=$$(mktemp -d "$(dir $(CLIDRIVER_DIR)).clidriver.XXXXXX") || exit 1; \
+		trap 'rm -rf "$$tmp"' EXIT; \
 		curl -fL --retry 5 --retry-delay 5 --retry-all-errors --connect-timeout 30 \
-			"$(CLIDRIVER_URL)/$$f" | tar -xz -C "$(dir $(CLIDRIVER_DIR))"; \
+			-o "$$tmp/$$f" "$(CLIDRIVER_URL)/$$f" && \
+		tar -xzf "$$tmp/$$f" -C "$$tmp" && \
+		mv "$$tmp/clidriver" "$(CLIDRIVER_DIR)" || exit 1; \
 	fi
 	@if [ "$$(uname -s)" = Darwin ] && [ "$$(otool -D "$(CLIDRIVER_DIR)/lib/libdb2.dylib" | tail -1)" = "libdb2.dylib" ]; then \
 		echo "Baking absolute install name into libdb2.dylib (IBM's bare name is unresolvable under SIP)"; \
@@ -51,6 +60,13 @@ ifneq ($(OVERLAY_DIR),)
 # so the runtime image also needs the dir on the ldconfig search path.
 	@mkdir -p $(OVERLAY_DIR)/etc/ld.so.conf.d
 	@echo $(CLIDRIVER_RUNTIME_DIR)/lib > $(OVERLAY_DIR)/etc/ld.so.conf.d/db2-clidriver.conf
+else
+# libdb2 needs libxml2.so.2 by name only (it binds no symbol from it) and Ubuntu 25.10+ ships
+# just libxml2.so.16, so an empty library of that name beside libdb2 satisfies the loader.
+	@if LD_LIBRARY_PATH="$(CLIDRIVER_DIR)/lib" ldd "$(CLIDRIVER_DIR)/lib/libdb2.so" 2>/dev/null | grep -q 'libxml2.so.2 => not found'; then \
+		echo "Stubbing libxml2.so.2 in $(CLIDRIVER_DIR)/lib (this host no longer ships it)"; \
+		$(CC) -shared -Wl,-soname,libxml2.so.2 -o "$(CLIDRIVER_DIR)/lib/libxml2.so.2" -x c /dev/null; \
+	fi
 endif
 
 # cgo env for every go command that touches drivers/db2, exported on the

@@ -24,6 +24,12 @@ func Compare(a, b any) int {
 		return 1
 	}
 
+	// a number cannot be converted to a non number b (it panics), so compare their
+	// string forms the same way the default case does for the reverse order
+	if isNumber(a) && !isNumber(b) {
+		return strings.Compare(fmt.Sprintf("%v", a), fmt.Sprintf("%v", b))
+	}
+
 	switch aVal := a.(type) {
 	case uint, uint8, uint16, uint32, uint64:
 		aUint := reflect.ValueOf(a).Convert(reflect.TypeOf(uint64(0))).Uint()
@@ -53,13 +59,11 @@ func Compare(a, b any) int {
 		}
 		return 0
 	case time.Time:
-		bTime := b.(time.Time)
-		if aVal.Before(bTime) {
-			return -1
-		} else if aVal.After(bTime) {
-			return 1
-		}
-		return 0
+		return compareTime(aVal, b)
+	case Date:
+		return compareTime(aVal.Time, b)
+	case DateTime:
+		return compareTime(aVal.Time, b)
 	case bool:
 		bBool := b.(bool)
 		// false < true
@@ -90,6 +94,11 @@ func Compare(a, b any) int {
 			}
 		}
 		return strings.Compare(aVal.String(), fmt.Sprintf("%v", b))
+	case Decimal:
+		if bVal, err := exactDecimal(b); err == nil {
+			return aVal.Cmp(bVal)
+		}
+		return strings.Compare(aVal.String(), fmt.Sprintf("%v", b))
 	default:
 		// check for custom timestamp
 		aTime, aOk := a.(Time)
@@ -101,4 +110,32 @@ func Compare(a, b any) int {
 		// For any other types, convert to string for comparison
 		return strings.Compare(fmt.Sprintf("%v", a), fmt.Sprintf("%v", b))
 	}
+}
+
+// compareTime compares a with b, where b is a time.Time, a Date or a DateTime: a wall-clock value
+// meets an instant as the wall clock read as UTC. Any other b compares by its string form.
+func compareTime(a time.Time, b any) int {
+	var bTime time.Time
+	switch bVal := b.(type) {
+	case time.Time:
+		bTime = bVal
+	case Date:
+		bTime = bVal.Time
+	case DateTime:
+		bTime = bVal.Time
+	default:
+		return strings.Compare(fmt.Sprintf("%v", a), fmt.Sprintf("%v", b))
+	}
+	return a.Compare(bTime)
+}
+
+// isNumber reports whether v is a Go integer or float value.
+func isNumber(v any) bool {
+	switch reflect.ValueOf(v).Kind() {
+	case reflect.Int, reflect.Int8, reflect.Int16, reflect.Int32, reflect.Int64,
+		reflect.Uint, reflect.Uint8, reflect.Uint16, reflect.Uint32, reflect.Uint64,
+		reflect.Float32, reflect.Float64:
+		return true
+	}
+	return false
 }

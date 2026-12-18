@@ -4,6 +4,7 @@ import (
 	"bytes"
 	"context"
 	"encoding/base64"
+	"errors"
 	"fmt"
 	"io"
 	"math/big"
@@ -12,6 +13,7 @@ import (
 
 	"github.com/datazip-inc/olake/constants"
 	"github.com/datazip-inc/olake/types"
+	"github.com/datazip-inc/olake/utils/typeutils"
 	pq "github.com/parquet-go/parquet-go"
 	"github.com/parquet-go/parquet-go/deprecated"
 	"github.com/shopspring/decimal"
@@ -45,10 +47,18 @@ func TestMapParquetTypeToOlake_LogicalTypes(t *testing.T) {
 		{name: "Unsigned int16 fits Int32", node: pq.Uint(16), expected: types.Int32},
 		{name: "Unsigned int32 widens to Int64 to avoid overflow", node: pq.Uint(32), expected: types.Int64},
 		{name: "Unsigned int64 maps to Int64", node: pq.Uint(64), expected: types.Int64},
-		// Decimal (any physical backing) maps to Float64.
-		{name: "Decimal int32-backed", node: pq.Decimal(2, 9, pq.Int32Type), expected: types.Float64},
-		{name: "Decimal int64-backed", node: pq.Decimal(4, 18, pq.Int64Type), expected: types.Float64},
-		{name: "Decimal fixed-backed", node: pq.Decimal(10, 38, pq.FixedLenByteArrayType(16)), expected: types.Float64},
+		// A decimal keeps its precision and scale, whatever its physical backing.
+		{name: "Decimal int32-backed", node: pq.Decimal(2, 9, pq.Int32Type), expected: types.DataType("decimal(9,2)")},
+		{
+			name:     "Decimal int64-backed",
+			node:     pq.Decimal(4, 18, pq.Int64Type),
+			expected: types.DataType("decimal(18,4)"),
+		},
+		{
+			name:     "Decimal fixed-backed",
+			node:     pq.Decimal(10, 38, pq.FixedLenByteArrayType(16)),
+			expected: types.DataType("decimal(38,10)"),
+		},
 		// Temporal types.
 		{name: "Date", node: pq.Date(), expected: types.Timestamp},
 		{name: "Timestamp millis", node: pq.Timestamp(pq.Millisecond), expected: types.TimestampMilli},
@@ -634,70 +644,17 @@ func TestDecodeParquetDecimal(t *testing.T) {
 }
 
 func TestParquetValueToInterfaceWithType_Decimal(t *testing.T) {
-	// Note: pq.Decimal signature appears to be (precision, scale, type)
-	// But the scale field in the logical type might be read differently
-	// Let's test with a simpler approach - verify decimal conversion works
+	// parquet-go takes a decimal's scale first: this is DECIMAL(10,2) on an INT64
 	schema := pq.NewSchema("test", pq.Group{
-		"decimal": pq.Decimal(10, 2, pq.Int64Type),
+		"decimal": pq.Decimal(2, 10, pq.Int64Type),
 	})
 	decimalType := schema.Fields()[0].Type()
 
-	// Get the actual scale from the schema
-	logicalType := decimalType.LogicalType()
-	require.NotNil(t, logicalType, "Should have logical type")
-	require.NotNil(t, logicalType.Decimal, "Should be decimal type")
-	actualScale := logicalType.Decimal.Scale
+	result := parquetValueToInterfaceWithType(pq.Int64Value(12345), decimalType)
 
-	// Use a value that works with the actual scale
-	// If scale is 10, then 1234500000000 with scale 10 = 123.45
-	// If scale is 2, then 12345 with scale 2 = 123.45
-	var testValue int64
-	var expectedResult float64
-
-	if actualScale == 10 {
-		testValue = 1234500000000 // Will give 123.45 with scale 10
-		expectedResult = 123.45
-	} else if actualScale == 2 {
-		testValue = 12345 // Will give 123.45 with scale 2
-		expectedResult = 123.45
-	} else {
-		// Calculate expected based on scale
-		testValue = 12345
-		expectedResult = float64(testValue) / float64(pow10ForTest(actualScale))
-	}
-
-	val := pq.Int64Value(testValue)
-
-	// Test the decodeParquetDecimal function directly
-	dec, err := decodeParquetDecimal(val, actualScale)
+	want, err := typeutils.ReformatValue(types.DecimalOf(10, 2), "123.45")
 	require.NoError(t, err)
-	directResult, _ := dec.Float64()
-
-	// Now test through the full conversion
-	result := parquetValueToInterfaceWithType(val, decimalType)
-
-	resultFloat, ok := result.(float64)
-	require.True(t, ok, "Result should be float64")
-
-	// Verify both match
-	assert.InDelta(t, directResult, resultFloat, 0.0001,
-		"Full conversion should match direct decode. Got %f, expected %f", resultFloat, directResult)
-
-	// If we calculated expectedResult, verify it
-	if expectedResult > 0 {
-		assert.InDelta(t, expectedResult, resultFloat, 0.01,
-			"Should convert decimal correctly. Got %f, expected %f (scale: %d)",
-			resultFloat, expectedResult, actualScale)
-	}
-}
-
-// Helper function for testing
-func pow10ForTest(n int32) int64 {
-	result := int64(1)
-	for i := int32(0); i < n; i++ {
-		result *= 10
-	}
-	return result
+	assert.Equal(t, want, result)
 }
 
 func TestParquetValueToInterfaceWithType_ByteArray(t *testing.T) {
@@ -1090,8 +1047,8 @@ func TestParquetParser_Integration(t *testing.T) {
 		"p_fixed_len":   types.String,
 		"l_enum":        types.String,
 		"l_json":        types.String,
-		"l_dec_int32":   types.Float64,
-		"l_dec_int64":   types.Float64,
+		"l_dec_int32":   types.BigDecimal,
+		"l_dec_int64":   types.BigDecimal, // GetType reports a decimal(18,4)'s value type
 		"l_date":        types.Timestamp,
 		"l_ts_millis":   types.TimestampMilli,
 		"l_ts_micros":   types.TimestampMicro,
@@ -1132,9 +1089,13 @@ func TestParquetParser_Integration(t *testing.T) {
 	// String-family logical types.
 	assert.Equal(t, "GREEN", record["l_enum"])
 	assert.Equal(t, `{"k":"v"}`, record["l_json"])
-	// Decimals decode with their scale.
-	assert.Equal(t, 123.45, record["l_dec_int32"])
-	assert.Equal(t, 12345.6789, record["l_dec_int64"])
+	// Decimals decode to their exact value.
+	decInt32, err := typeutils.ReformatDecimal(types.DecimalOf(9, 2), "123.45")
+	require.NoError(t, err)
+	assert.Equal(t, decInt32, record["l_dec_int32"])
+	decInt64, err := typeutils.ReformatDecimal(types.DecimalOf(18, 4), "12345.6789")
+	require.NoError(t, err)
+	assert.Equal(t, decInt64, record["l_dec_int64"])
 	// Time-of-day columns
 	assert.Equal(t, int64(49530), record["l_time_millis"])
 	assert.Equal(t, int64(49530), record["l_time_micros"])
@@ -1434,6 +1395,192 @@ func TestParquetParser_FlatNullableColumns(t *testing.T) {
 		assert.Equal(t, w.opt, got[i]["opt"], "row %d opt (null alignment)", i)
 		assert.Equal(t, w.str, got[i]["str"], "row %d str (null alignment)", i)
 	}
+}
+
+func TestParquetParserInferSchema(t *testing.T) {
+	type intRow struct {
+		I32 int32 `parquet:"i32"`
+		I64 int64 `parquet:"i64"`
+	}
+	ints := []intRow{{I32: 1, I64: 2}}
+
+	testCases := []struct {
+		name    string
+		reader  io.Reader
+		want    map[string]types.DataType
+		wantErr string
+	}{
+		{
+			name:   "integer columns keep their width",
+			reader: parquetFile(t, ints),
+			want:   map[string]types.DataType{"i32": types.Int32, "i64": types.Int64},
+		},
+		{
+			name:    "a reader without random access fails",
+			reader:  bytes.NewBufferString("PAR1"),
+			wantErr: "parquet parser requires io.ReaderAt",
+		},
+		{
+			name:    "bytes that are not a parquet file fail",
+			reader:  bytes.NewReader([]byte("not a parquet file")),
+			wantErr: "failed to open parquet file",
+		},
+		{
+			name:    "a reader whose size cannot be found fails",
+			reader:  &seekFailingReader{Reader: parquetFile(t, ints), whence: io.SeekEnd},
+			wantErr: "failed to determine file size: seek refused",
+		},
+		{
+			name:    "a reader that cannot seek back to the start fails",
+			reader:  &seekFailingReader{Reader: parquetFile(t, ints), whence: io.SeekStart},
+			wantErr: "failed to seek to start: seek refused",
+		},
+	}
+
+	for _, tc := range testCases {
+		t.Run(tc.name, func(t *testing.T) {
+			stream := types.NewStream("parquet", "parquet", nil)
+			_, err := NewParquetParser(ParquetConfig{}, stream).InferSchema(context.Background(), tc.reader)
+			if tc.wantErr != "" {
+				require.ErrorContains(t, err, tc.wantErr)
+				require.True(t, IsDecodeFailure(err), "a decode error must carry the decode marker")
+				return
+			}
+			require.NoError(t, err)
+			require.Equal(t, tc.want, columnTypes(t, stream))
+		})
+	}
+}
+
+func TestParquetParserStreamRecords(t *testing.T) {
+	type decimalRow struct {
+		Amount [16]byte `parquet:"amount,decimal(2:38)"`
+	}
+	type flatRow struct {
+		ID   int64  `parquet:"id"`
+		Name string `parquet:"name"`
+	}
+	type item struct {
+		SKU string `parquet:"sku"`
+	}
+	type note struct {
+		Text string `parquet:"text"`
+	}
+	type orderRow struct {
+		ID    int64  `parquet:"id"`
+		Items []item `parquet:"items"`
+		Note  *note  `parquet:"note,optional"`
+	}
+	flat := []flatRow{{ID: 1, Name: "Alice"}, {ID: 2, Name: "Bob"}}
+	orders := []orderRow{{ID: 1, Items: []item{{SKU: "a"}, {SKU: "b"}}}}
+
+	testCases := []struct {
+		name string
+		// reader is the file the parser reads.
+		reader      io.Reader
+		canceled    bool
+		callbackErr error
+		want        []map[string]any
+		wantErr     string
+	}{
+		{
+			// big-endian two's complement of -12345: the set top bit marks it negative
+			name:   "negative fixed width decimal",
+			reader: parquetFile(t, []decimalRow{{Amount: [16]byte{0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xcf, 0xc7}}}),
+			want:   []map[string]any{{"amount": decimalAmount(t, "-123.45")}},
+		},
+		{
+			name:   "positive fixed width decimal",
+			reader: parquetFile(t, []decimalRow{{Amount: [16]byte{14: 0x30, 15: 0x39}}}),
+			want:   []map[string]any{{"amount": decimalAmount(t, "123.45")}},
+		},
+		{
+			name:   "a repeated struct keeps every element and a null optional struct is null",
+			reader: parquetFile(t, orders),
+			want: []map[string]any{
+				{"id": int64(1), "items": []any{map[string]any{"sku": "a"}, map[string]any{"sku": "b"}}, "note": nil},
+			},
+		},
+		{
+			name:    "a reader without random access fails",
+			reader:  bytes.NewBufferString("PAR1"),
+			wantErr: "parquet parser requires io.ReaderAt",
+		},
+		{
+			name:    "bytes that are not a parquet file fail",
+			reader:  bytes.NewReader([]byte("not a parquet file")),
+			wantErr: "failed to open parquet file",
+		},
+		{
+			name:     "a canceled context stops before the first row group",
+			reader:   parquetFile(t, flat),
+			canceled: true,
+			wantErr:  context.Canceled.Error(),
+		},
+		{
+			name:        "a callback error stops a flat file",
+			reader:      parquetFile(t, flat),
+			callbackErr: errWriterClosed,
+			wantErr:     "failed to read row group 0: failed to process record: writer closed",
+		},
+		{
+			name:        "a callback error stops a nested file",
+			reader:      parquetFile(t, orders),
+			callbackErr: errWriterClosed,
+			wantErr:     "failed to read row group 0: failed to process record: writer closed",
+		},
+	}
+
+	for _, tc := range testCases {
+		t.Run(tc.name, func(t *testing.T) {
+			ctx, cancel := context.WithCancel(context.Background())
+			defer cancel()
+			if tc.canceled {
+				cancel()
+			}
+			parser := NewParquetParser(ParquetConfig{}, types.NewStream("parquet", "parquet", nil))
+			records, err := streamedRecords(ctx, parser, tc.reader, tc.callbackErr)
+			if tc.wantErr != "" {
+				require.ErrorContains(t, err, tc.wantErr)
+				require.True(t, IsDecodeFailure(err), "a decode error must carry the decode marker")
+			} else {
+				require.NoError(t, err)
+			}
+			require.Equal(t, tc.want, records)
+		})
+	}
+}
+
+// parquetFile writes rows into an in-memory parquet file; a schema option overrides the one T implies.
+func parquetFile[T any](t *testing.T, rows []T, options ...pq.WriterOption) *bytes.Reader {
+	t.Helper()
+	var buf bytes.Buffer
+	writer := pq.NewGenericWriter[T](&buf, options...)
+	_, err := writer.Write(rows)
+	require.NoError(t, err)
+	require.NoError(t, writer.Close())
+	return bytes.NewReader(buf.Bytes())
+}
+
+// decimalAmount is the value the parser emits for a decimal(38,2) column holding text.
+func decimalAmount(t *testing.T, text string) typeutils.Decimal {
+	t.Helper()
+	amount, err := typeutils.ReformatDecimal(types.DecimalOf(38, 2), text)
+	require.NoError(t, err)
+	return amount
+}
+
+// seekFailingReader is a parquet file whose Seek fails for one whence, as a remote reader's can.
+type seekFailingReader struct {
+	*bytes.Reader
+	whence int
+}
+
+func (r *seekFailingReader) Seek(offset int64, whence int) (int64, error) {
+	if whence == r.whence {
+		return 0, errors.New("seek refused")
+	}
+	return r.Reader.Seek(offset, whence)
 }
 
 // BenchmarkStreamRecords measures decode throughput of the batched reader at several read
