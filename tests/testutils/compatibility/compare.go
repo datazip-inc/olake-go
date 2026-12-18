@@ -96,7 +96,7 @@ func compareTable(ctx context.Context, t *testing.T, diag *diagnostics, spark sq
 		referenceMetadata = testutils.ReadParquetMetadata(ctx, t, referenceDB, referenceTable)
 		upgradedMetadata = testutils.ReadParquetMetadata(ctx, t, upgradedDB, upgradedTable)
 		// both sides were set up from the same settings, so the reference side's stand for both
-		partitionColumns = reference.Tables[key].PartitionColumns()
+		partitionColumns = reference.Tables[key].PartitionColumns(group.destination)
 	}
 	compareDestinationMetadata(t, diag, referenceMetadata, upgradedMetadata, opaquePartitions(partitionColumns, typeOnly), typeOnly)
 }

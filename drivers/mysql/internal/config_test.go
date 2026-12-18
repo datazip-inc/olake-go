@@ -5,6 +5,7 @@ import (
 	"strings"
 	"testing"
 
+	"github.com/datazip-inc/olake/constants"
 	"github.com/datazip-inc/olake/utils"
 	"github.com/datazip-inc/olake/utils/testutils"
 	"github.com/go-sql-driver/mysql"
@@ -19,8 +20,10 @@ func TestConfig_URI(t *testing.T) {
 		expectError      bool
 		// verify-ca's chain check, read back from the TLS config the URI registered
 		expectVerifyConnection bool
+		// stateVersion overrides constants.LoadedStateVersion; nil means the latest.
+		stateVersion *int
 	}{
-		// Ensures JDBC URL parameters are propagated into the DSN.
+		// Ensures JDBC URL parameters are propagated into the DSN, except the zone ones a UTC session replaces.
 		{
 			name: "with JDBC parameters",
 			config: &Config{
@@ -33,12 +36,74 @@ func TestConfig_URI(t *testing.T) {
 					"charset":   "utf8mb4",
 					"parseTime": "true",
 					"loc":       "Local",
+					"time_zone": "'+05:30'",
 				},
 			},
 			expectedContains: []string{
 				"charset=utf8mb4",
 				"parseTime=true",
+				"time_zone=%27%2B00%3A00%27",
+			},
+			notExpected: []string{
+				"loc=",
+				"%2B05%3A30",
+			},
+		},
+		// MySQL variable names ignore case, so a zone parameter in another case is dropped too.
+		{
+			name: "with JDBC zone parameters in upper case",
+			config: &Config{
+				Host:     "localhost",
+				Port:     3306,
+				Username: "testuser",
+				Password: "testpass",
+				Database: "testdb",
+				JDBCURLParams: map[string]string{
+					"LOC":       "Local",
+					"TIME_ZONE": "'+05:30'",
+				},
+			},
+			expectedContains: []string{
+				"time_zone=%27%2B00%3A00%27",
+			},
+			notExpected: []string{
+				"LOC=",
+				"TIME_ZONE=",
+				"%2B05%3A30",
+			},
+		},
+		// Below state version 10 the zone parameters reach the DSN as given.
+		{
+			name: "with JDBC zone parameters at version 9",
+			config: &Config{
+				Host:     "localhost",
+				Port:     3306,
+				Username: "testuser",
+				Password: "testpass",
+				Database: "testdb",
+				JDBCURLParams: map[string]string{
+					"loc":       "Local",
+					"time_zone": "'+05:30'",
+				},
+			},
+			stateVersion: new(9),
+			expectedContains: []string{
 				"loc=Local",
+				"time_zone=%27%2B05%3A30%27",
+			},
+		},
+		// A UTC session is set even when no JDBC parameter is given.
+		{
+			name: "without JDBC parameters",
+			config: &Config{
+				Host:     "localhost",
+				Port:     3306,
+				Username: "testuser",
+				Password: "testpass",
+				Database: "testdb",
+			},
+			expectedContains: []string{
+				"time_zone=%27%2B00%3A00%27",
 			},
 		},
 		// Confirms TLS is disabled when mode is disable.
@@ -194,8 +259,13 @@ func TestConfig_URI(t *testing.T) {
 		},
 	}
 
+	t.Cleanup(func() { constants.LoadedStateVersion = constants.LatestStateVersion })
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
+			constants.LoadedStateVersion = constants.LatestStateVersion
+			if tt.stateVersion != nil {
+				constants.LoadedStateVersion = *tt.stateVersion
+			}
 			uri, err := tt.config.URI()
 			if tt.expectError {
 				if err == nil {

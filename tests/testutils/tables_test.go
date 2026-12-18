@@ -63,7 +63,7 @@ func selectedByName(t *testing.T, cfg *TestConfig, namespace string) map[string]
 func TestUpdateSelectedStreamsKeepsEveryRequestedStreamWithItsOwnSettings(t *testing.T) {
 	cfg := twoStreamCatalog(t, "ns")
 	err := UpdateSelectedStreams(cfg, "ns", []StreamSelection{
-		{Name: "t_a", StreamSettings: StreamSettings{PartitionRegex: "/{id,identity}", ExcludedColumns: []string{"skip_a"}}},
+		{Name: "t_a", PartitionRegex: "/{id,identity}", StreamSettings: StreamSettings{ExcludedColumns: []string{"skip_a"}}},
 		{Name: "t_b", StreamSettings: StreamSettings{FilterConfig: `{"logical_operator":"And","conditions":[]}`}},
 	})
 	if err != nil {
@@ -88,6 +88,62 @@ func TestUpdateSelectedStreamsKeepsEveryRequestedStreamWithItsOwnSettings(t *tes
 	}
 	if filter, _ := got["t_b"]["filter_config"].(map[string]interface{}); filter["logical_operator"] != "And" {
 		t.Fatalf("filter is per stream: %v", got["t_b"]["filter_config"])
+	}
+}
+
+// A stream is selected with normalization on unless its own settings turn it off; the other streams keep theirs.
+func TestUpdateSelectedStreamsWritesEachStreamsNormalization(t *testing.T) {
+	on, off := true, false
+	for _, tc := range []struct {
+		name    string
+		setting *bool
+		want    bool
+	}{
+		{"not set is on", nil, true},
+		{"set on", &on, true},
+		{"set off", &off, false},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			cfg := twoStreamCatalog(t, "ns")
+			err := UpdateSelectedStreams(cfg, "ns", []StreamSelection{
+				{Name: "t_a", StreamSettings: StreamSettings{Normalization: tc.setting}},
+				{Name: "t_b"},
+			})
+			if err != nil {
+				t.Fatal(err)
+			}
+			got := selectedByName(t, cfg, "ns")
+			if got["t_a"]["normalization"] != tc.want {
+				t.Errorf("t_a normalization = %v, want %v", got["t_a"]["normalization"], tc.want)
+			}
+			if got["t_b"]["normalization"] != true {
+				t.Errorf("t_b sets nothing, so its normalization must stay on, got %v", got["t_b"]["normalization"])
+			}
+		})
+	}
+}
+
+// The catalog render writes a stream's text filter (${filter}); a selection leaves it as it is.
+func TestUpdateSelectedStreamsKeepsAStreamsTextFilter(t *testing.T) {
+	cfg := twoStreamCatalog(t, "ns")
+	textFilter := `age > 18 and status = "active"`
+	err := cfg.Catalog().Edit(func(doc map[string]interface{}) error {
+		SelectedStreamEntry(doc, "ns", "t_a")["filter"] = textFilter
+		return nil
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	selections := []StreamSelection{{Name: "t_a"}, {Name: "t_b"}}
+	if err := UpdateSelectedStreams(cfg, "ns", selections); err != nil {
+		t.Fatal(err)
+	}
+	got := selectedByName(t, cfg, "ns")
+	if got["t_a"]["filter"] != textFilter {
+		t.Errorf("t_a filter = %v, want the rendered %q", got["t_a"]["filter"], textFilter)
+	}
+	if _, set := got["t_b"]["filter"]; set {
+		t.Errorf("t_b has no text filter, so its entry must have no filter field, got %v", got["t_b"]["filter"])
 	}
 }
 
@@ -118,17 +174,17 @@ func TestUpdateSelectedStreamsFailsOnAnUnknownStream(t *testing.T) {
 }
 
 // A setting placeholder renders the test's value when one is set, else the default the template
-// writes after ":-", else empty. A cursor_field or filter_config that renders empty is left out of
+// writes after ":-", else empty. A cursor_field, filter_config or filter that renders empty is left out of
 // the catalog, and a filter_config that renders as text becomes the object it spells.
 func TestRenderCatalogSettingPlaceholders(t *testing.T) {
 	dir := t.TempDir()
-	tmpl := `{"selected_streams":{"ns":[{"partition_regex":"${partition_regex:-}","stream_name":"t_${table}_${suite}","sync_mode":"${sync_mode:-cdc}","cursor_field":"${cursor_field}","filter_config":"${filter_config}"}]},"streams":[{"stream":{"name":"t_${table}_${suite}","namespace":"ns","cursor_field":"${cursor_field:-id}"}}]}`
+	tmpl := `{"selected_streams":{"ns":[{"partition_regex":"${partition_regex:-}","stream_name":"t_${table}_${suite}","sync_mode":"${sync_mode:-cdc}","cursor_field":"${cursor_field}","filter_config":"${filter_config}","filter":"${filter}"}]},"streams":[{"stream":{"name":"t_${table}_${suite}","namespace":"ns","cursor_field":"${cursor_field:-id}"}}]}`
 	if err := os.WriteFile(filepath.Join(dir, "streams.template.json"), []byte(tmpl), 0o600); err != nil {
 		t.Fatal(err)
 	}
 	cfg := &TestConfig{Driver: "a", Suite: "s", Namespace: "ns", StreamsV1: true, TestWorkingDir: dir}
 	catalog, err := cfg.RenderCatalog("", []CatalogTable{{Key: "a"},
-		{Key: "b", PartitionRegex: `/{x "q",identity}`, SyncMode: "incremental", CursorField: "ts", FilterConfig: `{"logical_operator":"And","conditions":[]}`}})
+		{Key: "b", PartitionRegex: `/{x "q",identity}`, SyncMode: "incremental", CursorField: "ts", FilterConfig: `{"logical_operator":"And","conditions":[]}`, TextFilter: `"id" >= 10`}})
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -140,7 +196,7 @@ func TestRenderCatalogSettingPlaceholders(t *testing.T) {
 	if defaults["partition_regex"] != "" || defaults["sync_mode"] != "cdc" {
 		t.Fatalf("defaults = %v, want an empty partition_regex and sync_mode cdc", defaults)
 	}
-	for _, key := range []string{"cursor_field", "filter_config"} {
+	for _, key := range []string{"cursor_field", "filter_config", "filter"} {
 		if _, has := defaults[key]; has {
 			t.Fatalf("an unset %s must be left out, got %v", key, defaults)
 		}
@@ -148,7 +204,7 @@ func TestRenderCatalogSettingPlaceholders(t *testing.T) {
 	if AvailableStreamEntry(doc, "ns", "t_a_s")["cursor_field"] != "id" || AvailableStreamEntry(doc, "ns", "t_b_s")["cursor_field"] != "ts" {
 		t.Fatalf("stream cursor_field: want the default id and the set ts, got %v", doc["streams"])
 	}
-	if set["partition_regex"] != `/{x "q",identity}` || set["sync_mode"] != "incremental" || set["cursor_field"] != "ts" {
+	if set["partition_regex"] != `/{x "q",identity}` || set["sync_mode"] != "incremental" || set["cursor_field"] != "ts" || set["filter"] != `"id" >= 10` {
 		t.Fatalf("set = %v, want the values the table set", set)
 	}
 	if filter, ok := set["filter_config"].(map[string]interface{}); !ok || filter["logical_operator"] != "And" {
@@ -278,4 +334,27 @@ func TestRenderCatalogWrapsSelectedStreams(t *testing.T) {
 	if got := SelectedStreamEntry(doc, "ns", "t_b_s"); !reflect.DeepEqual(got, want) {
 		t.Fatalf("set entry = %v, want %v", got, want)
 	}
+}
+
+// A stream names one partition regex per destination, and each destination reads its own.
+func TestDestinationPartitionRegexPicksTheDestinationsRegex(t *testing.T) {
+	settings := StreamSettings{IcebergPartitionRegex: "/{id,identity}/{ts,day}", ParquetPartitionRegex: "/{ts,,DD}"}
+	if got := settings.DestinationPartitionRegex("iceberg"); got != "/{id,identity}/{ts,day}" {
+		t.Fatalf("iceberg regex = %q", got)
+	}
+	if got := settings.DestinationPartitionRegex("parquet"); got != "/{ts,,DD}" {
+		t.Fatalf("parquet regex = %q", got)
+	}
+	if got := settings.PartitionColumns("iceberg"); len(got) != 2 || got[0] != "id" || got[1] != "ts" {
+		t.Fatalf("iceberg partition columns = %v", got)
+	}
+	if got := settings.PartitionColumns("parquet"); len(got) != 1 || got[0] != "ts" {
+		t.Fatalf("parquet partition columns = %v", got)
+	}
+	defer func() {
+		if recover() == nil {
+			t.Fatal("an unknown destination type must panic")
+		}
+	}()
+	settings.DestinationPartitionRegex("delta")
 }

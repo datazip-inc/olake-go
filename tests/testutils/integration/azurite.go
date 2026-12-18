@@ -46,15 +46,15 @@ func (th *TestHandler) testAzureBlob(ctx context.Context, t *testing.T) error {
 	t.Helper()
 
 	client := requireAzurite(t)
-	seed := testutils.Ternary(len(th.DedupKeys) > 0, testutils.Ternary(th.UpsertAddOp != "", th.UpsertAddOp, "upsert_add"), "add").(string)
+	seed := th.seedOp()
 	th.ExecuteQuery(ctx, t, th.TestConfig, "drop")
 	th.ExecuteQuery(ctx, t, th.TestConfig, "create")
 	th.ExecuteQuery(ctx, t, th.TestConfig, "clean")
 	th.ExecuteQuery(ctx, t, th.TestConfig, seed)
 
-	th.resetCatalog(t)
+	th.resetCatalog(t, "parquet")
 	// This sync runs with no partition regex and no filter.
-	if err := th.selectTablesWith(th.tables(), true); err != nil {
+	if err := th.SelectTablesWith(th.TableSpecs(), true, "parquet"); err != nil {
 		return fmt.Errorf("failed to clear partition regex and filter config in streams.json: %s", err)
 	}
 	syncMode := testutils.Ternary(th.Driver == string(constants.Kafka), "strict_cdc", "full_refresh").(string)
