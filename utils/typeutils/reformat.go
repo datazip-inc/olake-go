@@ -121,7 +121,7 @@ func ParseFilterValue(dataType types.DataType, v any) (any, error) {
 		value, err := ReformatValue(dataType, v)
 		hexValue, isString := v.(string)
 		if _, isBinary := value.([]byte); isBinary && isString && utils.IsBinarySupported() {
-			if value, err = hex.DecodeString(hexValue); err != nil {
+			if value, err = DecodeBinary(hexValue); err != nil {
 				return nil, fmt.Errorf("binary filter value[%s] is not hex: %w", hexValue, err)
 			}
 		}
