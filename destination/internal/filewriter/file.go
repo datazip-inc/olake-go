@@ -23,12 +23,12 @@ import (
 	"github.com/datazip-inc/olake/utils/logger"
 )
 
-// Output is where a file's bytes go: Iceberg's in-memory file, sent to Java at close, or the
-// Parquet destination's LocalFile. Close finishes the file after the footer. Abort drops it, also
-// after a Close that failed.
+// Output is where a file's bytes go: Iceberg's upload through Java, or the Parquet destination's
+// LocalFile. Close finishes the file after its footer is written, and is told what the footer says.
+// Abort drops the file, also after a Close that failed.
 type Output interface {
 	io.Writer
-	Close(ctx context.Context) error
+	Close(ctx context.Context, footer *metadata.FileMetaData) error
 	Abort(ctx context.Context)
 }
 
@@ -251,14 +251,21 @@ func (f *parquetFile) NaNCounts() map[int32]int64 {
 }
 
 // Close closes the open row group, writes the footer and closes the output. It returns the file's
-// size. On error the output is aborted.
+// size. On error, or when ctx is done, the output is aborted.
 func (f *parquetFile) Close(ctx context.Context) (int64, error) {
-	err := f.FlushRowGroup()
+	err := ctx.Err()
+	if err == nil {
+		err = f.FlushRowGroup()
+	}
 	if err == nil {
 		err = f.w.Close() // the footer
 	}
+	var footer *metadata.FileMetaData
 	if err == nil {
-		err = f.out.Close(ctx)
+		footer, err = f.w.FileMetadata()
+	}
+	if err == nil {
+		err = f.out.Close(ctx, footer)
 	}
 	if err != nil {
 		f.out.Abort(ctx)
@@ -357,7 +364,7 @@ func (l *LocalFile) Write(p []byte) (int, error) {
 }
 
 // Close flushes and closes the file; it stays on disk.
-func (l *LocalFile) Close(context.Context) error {
+func (l *LocalFile) Close(context.Context, *metadata.FileMetaData) error {
 	if l.closed {
 		return os.ErrClosed
 	}

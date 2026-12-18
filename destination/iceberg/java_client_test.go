@@ -311,7 +311,7 @@ func TestNewPool(t *testing.T) {
 
 			arguments := strings.Split(strings.TrimSpace(readFile(t, dir, "arguments")), "\n")
 			require.Len(t, arguments, 6)
-			require.Equal(t, []string{"-XX:+UseG1GC", "-XX:MaxRAMPercentage=75.0", "-XX:+ExitOnOutOfMemoryError", "-jar", jar}, arguments[:5])
+			require.Equal(t, []string{"-XX:+UseG1GC", "-XX:MaxRAMPercentage=" + javaMaxRAMPercentage, "-XX:+ExitOnOutOfMemoryError", "-jar", jar}, arguments[:5])
 			var settings map[string]any
 			require.NoError(t, json.Unmarshal([]byte(arguments[5]), &settings))
 			environment := readFile(t, dir, "environment")

@@ -17,6 +17,7 @@ import (
 	"github.com/apache/arrow-go/v18/arrow/decimal128"
 	"github.com/apache/arrow-go/v18/arrow/memory"
 	"github.com/apache/arrow-go/v18/parquet/file"
+	"github.com/apache/arrow-go/v18/parquet/metadata"
 	"github.com/apache/arrow-go/v18/parquet/pqarrow"
 )
 
@@ -27,6 +28,8 @@ type memOut struct {
 	buf       bytes.Buffer
 	failAfter int // > 0: writes fail past this many bytes
 	closeErr  error
+	onClose   func(context.Context) error // set: Close's answer
+	footer    *metadata.FileMetaData      // as Close got it
 	closed    bool
 	aborted   bool
 }
@@ -38,8 +41,13 @@ func (m *memOut) Write(p []byte) (int, error) {
 	return m.buf.Write(p)
 }
 
-func (m *memOut) Close(context.Context) error {
-	m.closed = true
+func (m *memOut) Close(ctx context.Context, footer *metadata.FileMetaData) error {
+	if m.onClose != nil {
+		if err := m.onClose(ctx); err != nil {
+			return err
+		}
+	}
+	m.closed, m.footer = true, footer
 	return m.closeErr
 }
 
@@ -53,6 +61,7 @@ type store struct {
 	openErr   error
 	failAfter int
 	closeErr  error
+	onClose   func(ctx context.Context, p Partition) error
 }
 
 func newStore() *store { return &store{files: map[string]*memOut{}} }
@@ -65,6 +74,9 @@ func (s *store) newOutput(_ context.Context, p Partition, k Kind) (string, Outpu
 	}
 	path := fmt.Sprintf("%s/%s-%05d.parquet", p.Path, k, len(s.order))
 	out := &memOut{failAfter: s.failAfter, closeErr: s.closeErr}
+	if s.onClose != nil {
+		out.onClose = func(ctx context.Context) error { return s.onClose(ctx, p) }
+	}
 	s.files[path] = out
 	s.order = append(s.order, path)
 	return path, out, nil

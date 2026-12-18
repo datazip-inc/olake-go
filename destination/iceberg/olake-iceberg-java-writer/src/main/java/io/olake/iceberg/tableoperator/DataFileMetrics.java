@@ -8,23 +8,23 @@ import java.util.Map;
 import java.util.Set;
 import java.util.stream.Stream;
 
+import org.apache.iceberg.MetadataColumns;
 import org.apache.iceberg.Metrics;
 import org.apache.iceberg.MetricsConfig;
-import org.apache.iceberg.io.InputFile;
+import org.apache.iceberg.Table;
 import org.apache.iceberg.parquet.ParquetUtil;
-import org.apache.parquet.ParquetReadOptions;
 import org.apache.parquet.column.statistics.Statistics;
-import org.apache.parquet.hadoop.ParquetFileReader;
+import org.apache.parquet.format.converter.ParquetMetadataConverter;
 import org.apache.parquet.hadoop.metadata.BlockMetaData;
 import org.apache.parquet.hadoop.metadata.ColumnChunkMetaData;
 import org.apache.parquet.hadoop.metadata.ParquetMetadata;
 import org.apache.parquet.schema.Type;
 
-import io.olake.iceberg.tableIndex.RowReader;
+import com.google.protobuf.ByteString;
 
 /**
- * Iceberg metrics of a Parquet data file written by Go: read from its footer, plus the NaN counts Go
- * took while writing.
+ * Iceberg metrics of a Parquet file written by Go: read from the footer Go sends, plus, for a data
+ * file, the NaN counts Go took while writing.
  *
  * <p>The footer has no NaN count and its min/max leave NaN out. Without the counts an engine takes
  * the bounds as covering every row, and a DELETE drops whole files that still hold NaN rows.
@@ -38,27 +38,45 @@ import io.olake.iceberg.tableIndex.RowReader;
  * <p>TODO: remove the bounds workaround (fieldsMissingMinMax) once we use an Iceberg release with the
  * fix (https://github.com/apache/iceberg/pull/19537). The NaN counts stay.
  */
-final class DataFileMetrics {
+public final class DataFileMetrics {
 
   private DataFileMetrics() {
   }
 
-  /** nanCounts: NaN values per float and double column, by field ID. */
-  static Metrics read(InputFile file, MetricsConfig config, Map<Integer, Long> nanCounts) throws IOException {
-    try (ParquetFileReader reader = ParquetFileReader.open(new RowReader.ParquetInput(file),
-        ParquetReadOptions.builder().build())) {
-      return fromFooter(reader.getFooter(), config, nanCounts);
-    }
+  /**
+   * The metrics in a footer as Go wrote it (thrift FileMetaData), without NaN counts. A position
+   * delete file, known by its file_path field ID, keeps full file_path bounds: when both name the
+   * same data file, the delete covers only that file. Without them it covers the whole partition.
+   */
+  public static Metrics parse(ByteString footer, Table table) throws IOException {
+    ParquetMetadata meta = new ParquetMetadataConverter()
+        .readParquetMetadata(footer.newInput(), ParquetMetadataConverter.NO_FILTER);
+    MetricsConfig config = isPositionDelete(meta)
+        ? MetricsConfig.forPositionDelete(table)
+        : MetricsConfig.forTable(table);
+    return fromFooter(meta, config, Map.of());
   }
 
   static Metrics fromFooter(ParquetMetadata footer, MetricsConfig config, Map<Integer, Long> nanCounts) {
     Metrics metrics = ParquetUtil.footerMetrics(footer, Stream.empty(), config);
+    Set<Integer> unbounded = fieldsMissingMinMax(footer);
+    return withNaNCounts(new Metrics(metrics.recordCount(), metrics.columnSizes(), metrics.valueCounts(),
+        metrics.nullValueCounts(), metrics.nanValueCounts(),
+        without(metrics.lowerBounds(), unbounded), without(metrics.upperBounds(), unbounded)), nanCounts);
+  }
+
+  /** metrics with nanCounts, the NaN values per float and double column, by field ID. */
+  public static Metrics withNaNCounts(Metrics metrics, Map<Integer, Long> nanCounts) {
     Map<Integer, Long> nans = new HashMap<>(nanCounts);
     nans.keySet().retainAll(metrics.valueCounts().keySet()); // only columns the table keeps counts for
-    Set<Integer> unbounded = fieldsMissingMinMax(footer);
     return new Metrics(metrics.recordCount(), metrics.columnSizes(), metrics.valueCounts(),
-        metrics.nullValueCounts(), nans,
-        without(metrics.lowerBounds(), unbounded), without(metrics.upperBounds(), unbounded));
+        metrics.nullValueCounts(), nans, metrics.lowerBounds(), metrics.upperBounds());
+  }
+
+  private static boolean isPositionDelete(ParquetMetadata footer) {
+    Type.ID filePath = new Type.ID(MetadataColumns.DELETE_FILE_PATH.fieldId());
+    return footer.getFileMetaData().getSchema().getFields().stream()
+        .anyMatch(field -> filePath.equals(field.getId()));
   }
 
   /** Field IDs of the columns with a row group that holds values but has no min/max. */

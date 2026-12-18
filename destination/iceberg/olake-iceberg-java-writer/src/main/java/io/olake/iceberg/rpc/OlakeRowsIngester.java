@@ -39,6 +39,11 @@ import io.grpc.stub.StreamObserver;
  * arrives once on the GET_OR_CREATE_TABLE payload and is captured on the
  * session; later payloads carry only thread_id (+ evolving schema), so the JVM
  * still needs no global config.
+ *
+ * TODO(cleanup): remove the old row writer; Go writes the files and never sends it rows.
+ * Dead requests: RECORDS, COMMIT, REFRESH_TABLE_SCHEMA, EVOLVE_SCHEMA without schema_only, and
+ * JSONSCHEMA in OlakeArrowIngester. Dead with them: PositionalDeltaWriter, IcebergTableWriterFactory
+ * and the classes only they use, IcebergTableOperator.addToTablePerSchema, and SchemaConvertor.convert.
  */
 public class OlakeRowsIngester extends RecordIngestServiceGrpc.RecordIngestServiceImplBase {
     private static final Logger LOGGER = LoggerFactory.getLogger(OlakeRowsIngester.class);
@@ -71,7 +76,10 @@ public class OlakeRowsIngester extends RecordIngestServiceGrpc.RecordIngestServi
             // CLOSE_SESSION: release the session's Table handle and operator.
             // Mirrors what process exit did for free in the old per-JVM model.
             if (request.getType() == IcebergPayload.PayloadType.CLOSE_SESSION) {
-                sessions.remove(threadId);
+                IcebergSession closed = sessions.remove(threadId);
+                if (closed != null) {
+                    closed.abortUploads();
+                }
                 sendResponseString(responseObserver, requestId + " closed session " + threadId);
                 LOGGER.debug("{} closed session {}", requestId, threadId);
                 return;

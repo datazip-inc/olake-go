@@ -358,7 +358,8 @@ type fakeJava struct {
 	calls    []string // "<kind> <session>", in order
 	records  []*proto.IcebergPayload
 	arrow    []*proto.ArrowPayload
-	files    map[string][]byte // UPLOAD_FILE: path → bytes stored
+	files    map[string][]byte // UPLOAD_FILE: path → the file, stored with its last part
+	parts    map[string][]byte // UPLOAD_FILE: path → the parts of a file that has no last one yet
 	scans    []*proto.TableIndexScanRequest
 	migrates []*proto.MigrateEqualityDeletesRequest
 	paths    int
@@ -392,7 +393,9 @@ func newFakeJava() *fakeJava {
 		},
 		description: &proto.TableDescription{FormatVersion: 2, HasIdentifierFields: true,
 			WriteProperties: &proto.TableWriteProperties{}},
-		fail: map[string]error{},
+		files: map[string][]byte{},
+		parts: map[string][]byte{},
+		fail:  map[string]error{},
 	}
 }
 
@@ -449,11 +452,16 @@ func (f *fakeJava) IcebergAPI(ctx context.Context, in *proto.ArrowPayload, _ ...
 		if up.GetFilePath() == "" {
 			return nil, status.Error(codes.InvalidArgument, "the upload names no file")
 		}
-		if f.files == nil {
-			f.files = map[string][]byte{}
+		path := up.GetFilePath()
+		f.parts[path] = append(f.parts[path], up.GetFileData()...)
+		if size := up.GetFileSize(); size > 0 {
+			if int64(len(f.parts[path])) != size {
+				return nil, status.Errorf(codes.Internal, "received %d of %d bytes", len(f.parts[path]), size)
+			}
+			f.files[path] = f.parts[path]
+			delete(f.parts, path)
 		}
-		f.files[up.GetFilePath()] = bytes.Clone(up.GetFileData())
-		return &proto.ArrowIngestResponse{Result: up.GetFilePath()}, nil
+		return &proto.ArrowIngestResponse{Result: path}, nil
 	case proto.ArrowPayload_FILEPATH:
 		f.paths++
 		return &proto.ArrowIngestResponse{Result: fmt.Sprintf("s3://warehouse/db/t/data/%05d.parquet", f.paths)}, nil

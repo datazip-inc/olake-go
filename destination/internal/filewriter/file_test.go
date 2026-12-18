@@ -1,7 +1,9 @@
 package filewriter
 
 import (
+	"bytes"
 	"context"
+	"encoding/binary"
 	"errors"
 	"fmt"
 	"maps"
@@ -769,5 +771,31 @@ func TestTimestampValues(t *testing.T) {
 				}
 			}
 		})
+	}
+}
+
+// An output's Close is told the footer its file ends with: Iceberg's commit takes the metrics from it.
+func TestCloseGetsTheWrittenFooter(t *testing.T) {
+	ctx := context.Background()
+	s := newStore()
+	w := New(dataSpec(s))
+	rec := rows(t, v2, 0, 1000, true)
+	defer rec.Release()
+	if _, err := w.Write(ctx, Partition{Key: "p", Path: "p"}, rec); err != nil {
+		t.Fatal(err)
+	}
+	files, err := w.Close(ctx)
+	if err != nil || len(files) != 1 {
+		t.Fatalf("close: %v, %d files", err, len(files))
+	}
+	out := s.get(t, files[0].Path)
+	footer, err := out.footer.Serialize(ctx)
+	if err != nil {
+		t.Fatal(err)
+	}
+	data := out.buf.Bytes() // ends with the footer, its length and "PAR1"
+	end := len(data) - 8
+	if n := int(binary.LittleEndian.Uint32(data[end:])); !bytes.Equal(data[end-n:end], footer) {
+		t.Fatal("Close got another footer than the file holds")
 	}
 }

@@ -1,8 +1,13 @@
 package io.olake.iceberg.rpc;
 
+import java.util.concurrent.ConcurrentHashMap;
+import java.util.concurrent.ConcurrentMap;
+
 import org.apache.iceberg.FileFormat;
 import org.apache.iceberg.Table;
 import org.apache.iceberg.io.OutputFileFactory;
+import org.apache.iceberg.util.Tasks;
+import org.apache.iceberg.util.ThreadPools;
 
 import io.olake.iceberg.IcebergUtil;
 import io.olake.iceberg.tableoperator.ArrowDeletionVectorWriter;
@@ -21,6 +26,8 @@ public class IcebergSession {
      * REGISTER_AND_COMMIT. Null in every other mode, and until the first batch arrives.
      */
     public ArrowDeletionVectorWriter dvWriter;
+    /** The files Go sends, by path. */
+    final ConcurrentMap<String, FileUpload> uploads = new ConcurrentHashMap<>();
 
     public IcebergSession(Table icebergTable, boolean upsert, String identifierField, DeleteMode deleteMode) {
         this.icebergTable = icebergTable;
@@ -36,5 +43,10 @@ public class IcebergSession {
     /** Whether the table declares identifier fields; read from the table, since a catalog may refuse the declaration. */
     public boolean createIdentifierFields() {
         return !icebergTable.schema().identifierFieldIds().isEmpty();
+    }
+
+    /** Drops the files that are not stored: their unit failed. */
+    void abortUploads() {
+        Tasks.foreach(uploads.values()).executeWith(ThreadPools.getWorkerPool()).run(FileUpload::abort);
     }
 }

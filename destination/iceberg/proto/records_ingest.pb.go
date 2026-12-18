@@ -1952,10 +1952,17 @@ func (x *ArrowPayload_FileMetadata) GetNanValueCounts() map[int32]int64 {
 	return nil
 }
 
+// UPLOAD_FILE: the next part of a file. Parts come one call at a time, in order, and the server
+// appends them.
 type ArrowPayload_FileUploadRequest struct {
-	state         protoimpl.MessageState `protogen:"open.v1"`
-	FileData      []byte                 `protobuf:"bytes,1,opt,name=file_data,json=fileData,proto3" json:"file_data,omitempty"`
-	FilePath      string                 `protobuf:"bytes,2,opt,name=file_path,json=filePath,proto3" json:"file_path,omitempty"`
+	state    protoimpl.MessageState `protogen:"open.v1"`
+	FileData []byte                 `protobuf:"bytes,1,opt,name=file_data,json=fileData,proto3" json:"file_data,omitempty"`
+	FilePath string                 `protobuf:"bytes,2,opt,name=file_path,json=filePath,proto3" json:"file_path,omitempty"`
+	// The last part only: the size of the whole file. The server checks it and stores the file.
+	FileSize int64 `protobuf:"varint,3,opt,name=file_size,json=fileSize,proto3" json:"file_size,omitempty"`
+	// The last part only: the file's Parquet footer (thrift FileMetaData). The server takes the
+	// file's metrics from it, so the commit reads no file back.
+	Footer        []byte `protobuf:"bytes,4,opt,name=footer,proto3" json:"footer,omitempty"`
 	unknownFields protoimpl.UnknownFields
 	sizeCache     protoimpl.SizeCache
 }
@@ -2002,6 +2009,20 @@ func (x *ArrowPayload_FileUploadRequest) GetFilePath() string {
 		return x.FilePath
 	}
 	return ""
+}
+
+func (x *ArrowPayload_FileUploadRequest) GetFileSize() int64 {
+	if x != nil {
+		return x.FileSize
+	}
+	return 0
+}
+
+func (x *ArrowPayload_FileUploadRequest) GetFooter() []byte {
+	if x != nil {
+		return x.Footer
+	}
+	return nil
 }
 
 // Rows to delete, grouped by the data file holding them - which is also how a
@@ -2763,7 +2784,7 @@ const file_records_ingest_proto_rawDesc = "" +
 	"\x05Range\x12&\n" +
 	"\x0fbatch_start_idx\x18\x01 \x01(\x05R\rbatchStartIdx\x12%\n" +
 	"\x0estart_position\x18\x02 \x01(\x03R\rstartPosition\x12\x14\n" +
-	"\x05count\x18\x03 \x01(\x05R\x05count\"\xae\x0e\n" +
+	"\x05count\x18\x03 \x01(\x05R\x05count\"\xe4\x0e\n" +
 	"\fArrowPayload\x12B\n" +
 	"\x04type\x18\x01 \x01(\x0e2..io.olake.iceberg.rpc.ArrowPayload.PayloadTypeR\x04type\x12G\n" +
 	"\bmetadata\x18\x02 \x01(\v2+.io.olake.iceberg.rpc.ArrowPayload.MetadataR\bmetadata\x1a\xbc\x05\n" +
@@ -2789,10 +2810,12 @@ const file_records_ingest_proto_rawDesc = "" +
 	"\x05value\x1aA\n" +
 	"\x13NanValueCountsEntry\x12\x10\n" +
 	"\x03key\x18\x01 \x01(\x05R\x03key\x12\x14\n" +
-	"\x05value\x18\x02 \x01(\x03R\x05value:\x028\x01\x1aM\n" +
+	"\x05value\x18\x02 \x01(\x03R\x05value:\x028\x01\x1a\x82\x01\n" +
 	"\x11FileUploadRequest\x12\x1b\n" +
 	"\tfile_data\x18\x01 \x01(\fR\bfileData\x12\x1b\n" +
-	"\tfile_path\x18\x02 \x01(\tR\bfilePath\x1a\xa6\x02\n" +
+	"\tfile_path\x18\x02 \x01(\tR\bfilePath\x12\x1b\n" +
+	"\tfile_size\x18\x03 \x01(\x03R\bfileSize\x12\x16\n" +
+	"\x06footer\x18\x04 \x01(\fR\x06footer\x1a\xa6\x02\n" +
 	"\x13DeletionVectorBatch\x12V\n" +
 	"\aentries\x18\x01 \x03(\v2<.io.olake.iceberg.rpc.ArrowPayload.DeletionVectorBatch.EntryR\aentries\x1a\xb6\x01\n" +
 	"\x05Entry\x12$\n" +
