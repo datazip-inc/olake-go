@@ -65,11 +65,19 @@ func (oracleSource) Drop(ctx context.Context, user string) error {
 	return err
 }
 
-// KillSessions ends the user's sessions, as an administrator does to a running sync.
+// KillSessions ends the user's sessions, as an administrator does to a running sync. A session Oracle cannot
+// end at once is marked for kill (ORA-00031), which ends it when its current call completes.
 func KillSessions(ctx context.Context, user string) error {
-	return Exec(ctx, `BEGIN
+	return Exec(ctx, `DECLARE
+		marked_for_kill EXCEPTION;
+		PRAGMA EXCEPTION_INIT(marked_for_kill, -31);
+	BEGIN
 		FOR s IN (SELECT sid, serial# AS serial FROM v$session WHERE username = '`+user+`') LOOP
-			EXECUTE IMMEDIATE 'ALTER SYSTEM KILL SESSION ''' || s.sid || ',' || s.serial || ''' IMMEDIATE';
+			BEGIN
+				EXECUTE IMMEDIATE 'ALTER SYSTEM KILL SESSION ''' || s.sid || ',' || s.serial || ''' IMMEDIATE';
+			EXCEPTION
+				WHEN marked_for_kill THEN NULL;
+			END;
 		END LOOP;
 	END;`)
 }
