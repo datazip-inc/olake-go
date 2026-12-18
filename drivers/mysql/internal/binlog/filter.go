@@ -53,11 +53,31 @@ func NewChangeFilter(schemaClient *sqlx.DB, state Binlog, foldCase bool, typeCon
 	return filter
 }
 
+// DecodeRowsEvent decodes the row header for every event so the table can be
+// identified, but only decodes row values for tables that are being streamed.
+// go-mysql invokes this callback instead of its default RowsEvent decoder.
+func (f ChangeFilter) DecodeRowsEvent(e *replication.RowsEvent, data []byte) error {
+	pos, err := e.DecodeHeader(data)
+	if err != nil {
+		return err
+	}
+	if _, exists := f.streamFor(e.Table); !exists {
+		return nil
+	}
+	return e.DecodeData(pos, data)
+}
+
+func (f ChangeFilter) streamFor(table *replication.TableMapEvent) (types.StreamInterface, bool) {
+	if table == nil {
+		return nil, false
+	}
+	stream, exists := f.streams[string(table.Schema)+"."+string(table.Table)]
+	return stream, exists
+}
+
 // FilterRowsEvent processes RowsEvent and calls the callback for matching streams.
 func (f ChangeFilter) FilterRowsEvent(ctx context.Context, e *replication.RowsEvent, ev *replication.BinlogEvent, pos mysql.Position, callback abstract.CDCMsgFn) error {
-	schemaName := string(e.Table.Schema)
-	tableName := string(e.Table.Table)
-	stream, exists := f.streams[schemaName+"."+tableName]
+	stream, exists := f.streamFor(e.Table)
 	if !exists {
 		return nil
 	}
