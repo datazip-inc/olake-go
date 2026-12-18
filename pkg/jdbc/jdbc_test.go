@@ -610,7 +610,7 @@ func TestThresholdFilter(t *testing.T) {
 		wantErr    string
 	}{
 		{
-			name:     "only incremental streams get a threshold",
+			name:     "cdc streams get no threshold",
 			driver:   constants.Postgres,
 			syncMode: types.CDC,
 			cursor:   "updated_at",
@@ -623,6 +623,50 @@ func TestThresholdFilter(t *testing.T) {
 			cursor:     "updated_at",
 			state:      map[string]any{"updated_at": "2024-01-02T03:04:05Z"},
 			wantFilter: `("updated_at" IS NULL OR "updated_at" <= $1)`,
+			wantArgs:   []any{"2024-01-02T03:04:05Z"},
+		},
+		{
+			name:       "full refresh with a saved cursor stops at it",
+			driver:     constants.Postgres,
+			syncMode:   types.FULLREFRESH,
+			cursor:     "updated_at",
+			state:      map[string]any{"updated_at": "2024-01-02T03:04:05Z"},
+			wantFilter: `("updated_at" IS NULL OR "updated_at" <= $1)`,
+			wantArgs:   []any{"2024-01-02T03:04:05Z"},
+		},
+		{
+			name:     "full refresh without a saved cursor reads everything",
+			driver:   constants.Postgres,
+			syncMode: types.FULLREFRESH,
+			cursor:   "updated_at",
+			state:    map[string]any{},
+		},
+		{
+			name:     "full refresh with both cursors saved",
+			driver:   constants.MySQL,
+			syncMode: types.FULLREFRESH,
+			cursor:   "updated_at:id",
+			state: map[string]any{
+				"updated_at": "2024-01-02T03:04:05Z",
+				"id":         float64(42),
+			},
+			wantFilter: "(`updated_at` IS NULL OR `updated_at` <= ?) AND (`id` IS NULL OR `id` <= ?)",
+			wantArgs:   []any{"2024-01-02T03:04:05Z", float64(42)},
+		},
+		{
+			name:     "full refresh with only the secondary cursor saved reads everything",
+			driver:   constants.MySQL,
+			syncMode: types.FULLREFRESH,
+			cursor:   "updated_at:id",
+			state:    map[string]any{"id": float64(42)},
+		},
+		{
+			name:       "secondary cursor with no saved value is skipped, as in the incremental query",
+			driver:     constants.MySQL,
+			syncMode:   types.INCREMENTAL,
+			cursor:     "updated_at:id",
+			state:      map[string]any{"updated_at": "2024-01-02T03:04:05Z", "id": nil},
+			wantFilter: "(`updated_at` IS NULL OR `updated_at` <= ?)",
 			wantArgs:   []any{"2024-01-02T03:04:05Z"},
 		},
 		{
