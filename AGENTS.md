@@ -142,3 +142,13 @@ Integration tests need Docker. `make olake.<driver>.up` / `olake.destination.all
 - Feature PRs target **`staging`**. `staging` -> `master` PRs are releases of commits that were already reviewed.
 - Both branches are protected by rulesets: review approval, code-owner review for state-version files and resolved review threads before merge.
 - User-facing changes need docs at olake.io/docs (the `olake-docs` repo). The PR template asks for the link.
+
+## Before you report a bug in OLake
+
+Applies when you are asked to find bugs, review or audit this code.
+
+- Every bug claim names a trigger (the inputs and config that cause it) and a `file:line`.
+- Check the "Invariants" section above. Then read the known-behaviour files before you report anything: `docs/known-behaviour/README.md` (index), `docs/known-behaviour/common.md` and `docs/known-behaviour/<driver>.md` (kafka, postgres, oracle, mysql, mssql, mongodb).
+- These files list some of the cases that are not a bug but by design. Each item says when it IS a genuine bug.
+- Do not report an item that matches a known behaviour, unless its "When it IS a genuine bug" condition holds. If it holds, report it and name the item ID.
+- The list is not proof. Check the current code, not only the entry.
