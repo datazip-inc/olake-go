@@ -1,7 +1,6 @@
 package destination
 
 import (
-	"cmp"
 	"context"
 	"fmt"
 	"sync"
@@ -69,10 +68,9 @@ type (
 		recordsFiltered atomic.Int64
 		bytesPushed     atomic.Int64
 		bufferBytes     int64 // source bytes currently held in buffer (for byte-based flush)
-		// flattenQueue and flattenGroup are set when the stream is normalized: Push sends records to a
-		// goroutine that flattens and buffers them. While it runs, only it touches buffer and bufferBytes.
+		// flattenQueue is set when the stream is normalized: Push sends records to a goroutine of group that
+		// flattens and buffers them. While it runs, only it touches buffer and bufferBytes.
 		flattenQueue chan pushedRecord
-		flattenGroup *utils.CxGroup
 	}
 
 	// pushedRecord is a record waiting in flattenQueue, with the source bytes Push was given for it.
@@ -83,7 +81,8 @@ type (
 )
 
 // flattenQueueSize is kept small: queued records are not flattened yet and their bytes are not in
-// bufferBytes, so a thread holds up to flattenQueueSize+2 of them outside MaxDestinationBatchBytes.
+// bufferBytes, so a thread holds up to flattenQueueSize+2 of them (one waiting in Push, one being
+// flattened) outside MaxDestinationBatchBytes.
 const flattenQueueSize = 2
 
 var RegisteredWriters = map[types.DestinationType]initWriter{}
@@ -250,9 +249,15 @@ func (w *WriterPool) NewWriter(ctx context.Context, stream types.StreamInterface
 		writer:         writerThread,
 		stats:          w.stats,
 		streamArtifact: streamArtifact,
-		group:          utils.NewCGroupWithLimit(ctx, 1), // currently only one thread (To make sure flush can run parallel when buffer filling)
+		// one flush at a time, running while the buffer fills, plus the flatten goroutine of a normalized stream
+		group: utils.NewCGroupWithLimit(ctx, utils.Ternary(stream.NormalizationEnabled(), 2, 1).(int)),
 	}
-	thread.startFlattening(ctx, stream)
+	if stream.NormalizationEnabled() {
+		thread.flattenQueue = make(chan pushedRecord, flattenQueueSize)
+		thread.group.Add(func(ctx context.Context) error {
+			return thread.flatten(ctx, stream.ResolveColumnName)
+		})
+	}
 	return thread, prevStreamState, nil
 }
 
@@ -266,11 +271,7 @@ func (wt *WriterThread) Push(ctx context.Context, record types.RawRecord, source
 		return ctx.Err()
 	case <-wt.group.Ctx().Done():
 		// if group context is done, return the group err (retry error as there can be rate limits on s3)
-		if wt.flattenQueue != nil {
-			// only the flatten goroutine adds flushes, so wait for it, not the group: it returns the group err
-			return wt.flattenGroup.Block()
-		}
-		return wt.group.Block()
+		return context.Cause(wt.group.Ctx())
 	default:
 		wt.stats.ReadCount.Add(1)
 		wt.recordsPushed.Add(1)
@@ -287,8 +288,8 @@ func (wt *WriterThread) Push(ctx context.Context, record types.RawRecord, source
 			return nil
 		case <-ctx.Done():
 			return ctx.Err()
-		case <-wt.flattenGroup.Ctx().Done():
-			return wt.flattenGroup.Block()
+		case <-wt.group.Ctx().Done():
+			return context.Cause(wt.group.Ctx())
 		}
 	}
 }
@@ -309,33 +310,20 @@ func (wt *WriterThread) bufferRecord(record types.RawRecord, sourceBytes int64) 
 	}
 }
 
-// startFlattening starts, for a normalized stream, the goroutine that flattens records, so the buffer holds no
-// nested source record. Its flattener's key cache lasts the thread.
-func (wt *WriterThread) startFlattening(ctx context.Context, stream types.StreamInterface) {
-	if !stream.NormalizationEnabled() {
-		return
-	}
-	flattener := typeutils.NewFlattener(stream.ResolveColumnName)
-	wt.flattenQueue = make(chan pushedRecord, flattenQueueSize)
-	wt.flattenGroup = utils.NewCGroup(ctx)
-	wt.flattenGroup.Add(func(context.Context) error {
-		return wt.flatten(flattener)
-	})
-}
-
-// flatten flattens the records Push sends and buffers them in order, until Close closes the queue.
-func (wt *WriterThread) flatten(flattener typeutils.Flattener) (err error) {
+// flatten flattens the records Push sends and buffers them in order, so the buffer holds no nested source
+// record. It returns nil once Close closes the queue and every pushed record is buffered.
+func (wt *WriterThread) flatten(ctx context.Context, resolveColumnName func(string) string) (err error) {
 	defer func() {
 		if rec := recover(); rec != nil {
 			err = fmt.Errorf("panic recovered in flatten: %v", rec)
 		}
 	}()
 
+	flattener := typeutils.NewFlattener(resolveColumnName)
 	for {
 		select {
-		case <-wt.group.Ctx().Done():
-			// a flush failed or the thread was aborted: buffer nothing more, as Push would not
-			return cmp.Or(wt.group.Block(), wt.group.Ctx().Err())
+		case <-ctx.Done():
+			return ctx.Err() // a flush failed, and the group keeps its error, or the thread was aborted
 		case pushed, ok := <-wt.flattenQueue:
 			if !ok {
 				return nil
@@ -350,16 +338,10 @@ func (wt *WriterThread) flatten(flattener typeutils.Flattener) (err error) {
 	}
 }
 
-// closeFlattening closes the queue and waits for the flatten goroutine; nil means every pushed record was buffered.
-func (wt *WriterThread) closeFlattening() error {
-	if wt.flattenQueue == nil {
-		return nil
-	}
-	close(wt.flattenQueue)
-	return wt.flattenGroup.Block()
-}
-
 func (wt *WriterThread) flush(ctx context.Context, buf []types.RawRecord) (err error) {
+	if err := ctx.Err(); err != nil {
+		return err
+	}
 	// skip empty buffers
 	if len(buf) == 0 {
 		return nil
@@ -443,11 +425,14 @@ func (wt *WriterThread) rollbackStats() {
 }
 
 func (wt *WriterThread) Close(closeCtx context.Context, finalMetadataState any) (err error) {
+	if wt.flattenQueue != nil {
+		close(wt.flattenQueue) // ends the flatten goroutine once it has buffered what was pushed
+	}
+
 	select {
 	case <-closeCtx.Done():
-		// Wait for the flatten goroutine and in-flight flushes so rollback below can't race their stat
-		// updates. Their errors are ignored: the abort that brought us here ends the thread.
-		_ = wt.closeFlattening()
+		// Wait for in-flight flushes so rollback below can't race their stat updates.
+		// Block's error is ctx cancellation that brought us here, so ignored.
 		_ = wt.group.Block()
 		// Aborted before commit: writer.Close releases resources without committing,
 		// so nothing this thread pushed reaches the destination — roll its stats back.
@@ -489,18 +474,12 @@ func (wt *WriterThread) Close(closeCtx context.Context, finalMetadataState any) 
 			}
 		}()
 
-		flattenErr := wt.closeFlattening()
-		if flattenErr == nil {
-			wt.group.Add(func(flushCtx context.Context) error {
-				return wt.flush(flushCtx, wt.buffer)
-			})
+		// flush the rest only after the flatten goroutine and the running flush end: flushes must not overlap
+		if err = wt.group.Block(); err == nil {
+			err = wt.flush(ctx, wt.buffer)
 		}
-
-		if err := wt.group.Block(); err != nil {
+		if err != nil {
 			return fmt.Errorf("failed to flush data while closing: %w", err)
-		}
-		if flattenErr != nil {
-			return fmt.Errorf("failed to finish pushed records while closing: %w", flattenErr)
 		}
 
 		return nil

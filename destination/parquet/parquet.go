@@ -706,8 +706,8 @@ func (p *Parquet) getPartitionedFilePath(values map[string]any, olakeTimestamp t
 			return granularityFunction(olakeTimestamp)
 		}
 		// Resolve the regex column name using the stream's naming strategy so that the
-		// key matches record.Data keys (resolved when
-		// normalization=true, raw source name when normalization=false).
+		// key matches record.Data keys (resolved when normalization=true, raw source
+		// name when normalization=false).
 		// Try the resolved key first; fall back to the raw source name so that
 		// normalization=false + use_source_column_names=false still works.
 		resolvedColName := p.stream.ResolveColumnName(colName)

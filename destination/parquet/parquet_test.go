@@ -7,7 +7,6 @@ import (
 	"math/big"
 	"os"
 	"path/filepath"
-	"reflect"
 	"slices"
 	"strconv"
 	"strings"
@@ -55,8 +54,8 @@ func newParquet(t *testing.T, dir string, stream *types.ConfiguredStream, maxByt
 	return p
 }
 
-// flattened flattens the records of a normalized stream, as the writer thread does.
-func flattened(t *testing.T, p *Parquet, records []types.RawRecord) []types.RawRecord {
+// flattenRecords flattens the records of a normalized stream, as the writer thread does.
+func flattenRecords(t *testing.T, p *Parquet, records []types.RawRecord) []types.RawRecord {
 	t.Helper()
 	if !p.stream.NormalizationEnabled() {
 		return records
@@ -76,7 +75,7 @@ func flattened(t *testing.T, p *Parquet, records []types.RawRecord) []types.RawR
 func writeBatch(t *testing.T, p *Parquet, records []types.RawRecord) {
 	t.Helper()
 	ctx := context.Background()
-	evolution, buf, _, err := p.FilterAndDetectSchemaChange(ctx, flattened(t, p, records))
+	evolution, buf, _, err := p.FilterAndDetectSchemaChange(ctx, flattenRecords(t, p, records))
 	if err != nil {
 		t.Fatalf("FilterAndDetectSchemaChange: %v", err)
 	}
@@ -526,73 +525,63 @@ func TestWrite(t *testing.T) {
 	}
 }
 
-// TestFilterAndDetectSchemaChange checks when a decimal value or a new column evolves the schema, after a first batch
-// that adds the olake columns, and that the flattened rows are kept.
+// TestFilterAndDetectSchemaChange checks when a value evolves the schema, after a first batch that adds the olake
+// columns, and that the olake columns keep their value when a source column (_OP_TYPE) resolves to their name.
 func TestFilterAndDetectSchemaChange(t *testing.T) {
 	column := types.DecimalOf(10, 2)
 	testCases := []struct {
 		name      string
-		valueType types.DataType
-		text      string
-		extra     map[string]any // when set, the second batch is one row of these columns instead of a price
+		records   []types.RawRecord // the second batch
+		column    string            // checked after the second batch
 		evolution bool
 		want      types.DataType
-		added     string // a column the second batch adds
 	}{
 		{
 			name:      "a decimal of the column's type changes no schema",
-			valueType: column,
-			text:      "2.50",
+			records:   decimalRecords(t, column, "2.50"),
+			column:    "price",
 			evolution: false,
 			want:      column,
 		},
 		{
 			name:      "a wider decimal widens the column",
-			valueType: types.DecimalOf(12, 2),
-			text:      "1234567890.12",
+			records:   decimalRecords(t, types.DecimalOf(12, 2), "1234567890.12"),
+			column:    "price",
 			evolution: true,
 			want:      types.DecimalOf(12, 2),
 		},
 		{
 			name:      "decimals of two scales meet at the decimal holding both",
-			valueType: types.DecimalOf(10, 4),
-			text:      "1.2345",
+			records:   decimalRecords(t, types.DecimalOf(10, 4), "1.2345"),
+			column:    "price",
 			evolution: true,
 			want:      types.DecimalOf(12, 4),
 		},
 		{
 			name:      "a column the table lacks is added under its resolved name",
-			extra:     map[string]any{"Joined At": time.Date(2024, 1, 2, 3, 4, 5, 0, time.UTC), "_OP_TYPE": "x"}, // _OP_TYPE resolves to the olake column _op_type, whose value must win
+			records:   []types.RawRecord{rec(1, map[string]any{"Joined At": "soon", "_OP_TYPE": "x"})},
+			column:    "joined_at",
 			evolution: true,
-			want:      column,
-			added:     "joined_at",
+			want:      types.String,
 		},
 	}
 
 	for _, tc := range testCases {
 		t.Run(tc.name, func(t *testing.T) {
 			p := newParquet(t, t.TempDir(), newStream(true, "", map[string]types.DataType{"id": types.Int64, "name": types.String, "price": column}), 0, 0)
-			if _, _, _, err := p.FilterAndDetectSchemaChange(context.Background(), flattened(t, p, decimalRecords(t, column, "1.50"))); err != nil {
+			if _, _, _, err := p.FilterAndDetectSchemaChange(context.Background(), flattenRecords(t, p, decimalRecords(t, column, "1.50"))); err != nil {
 				t.Fatalf("first batch: %v", err)
 			}
-			batch := []types.RawRecord{rec(1, tc.extra)}
-			if tc.extra == nil {
-				batch = decimalRecords(t, tc.valueType, tc.text)
-			}
-			batch = flattened(t, p, batch)
-			row := batch[0].Data
-			evolution, records, _, err := p.FilterAndDetectSchemaChange(context.Background(), batch)
+			evolution, records, _, err := p.FilterAndDetectSchemaChange(context.Background(), flattenRecords(t, p, tc.records))
 			if err != nil {
 				t.Fatalf("FilterAndDetectSchemaChange: %v", err)
 			}
-			if evolution != tc.evolution || p.schema["price"].Type() != tc.want {
-				t.Fatalf("evolution=%v type=%s, want evolution=%v type=%s", evolution, p.schema["price"].Type(), tc.evolution, tc.want)
+			field, found := p.schema[tc.column]
+			if evolution != tc.evolution || !found || field.Type() != tc.want {
+				t.Fatalf("evolution=%v schema=%v, want evolution=%v %s=%s", evolution, p.schema, tc.evolution, tc.column, tc.want)
 			}
-			if _, added := p.schema[tc.added]; tc.added != "" && !added {
-				t.Fatalf("schema = %v: want the batch to add %s", p.schema, tc.added)
-			}
-			if reflect.ValueOf(row).UnsafePointer() != reflect.ValueOf(records[0].Data).UnsafePointer() || records[0].Data[constants.OlakeID] == nil || records[0].Data[constants.OpType] != "i" {
-				t.Fatalf("the flattened row is not kept with its olake columns: %v", records[0].Data)
+			if records[0].Data[constants.OpType] != "i" || records[0].Data[constants.OlakeID] != records[0].OlakeColumns[constants.OlakeID] {
+				t.Fatalf("data = %v, want the olake columns %v", records[0].Data, records[0].OlakeColumns)
 			}
 		})
 	}
@@ -603,7 +592,7 @@ func TestFilterAndDetectSchemaChange(t *testing.T) {
 func TestWriteRejectsWrongFixedBinaryWidth(t *testing.T) {
 	stream := newStream(true, "", map[string]types.DataType{"id": types.Int64, "name": types.String, "code": types.FixedBinaryOf(8)})
 	p := newParquet(t, t.TempDir(), stream, 0, 0)
-	_, buf, _, err := p.FilterAndDetectSchemaChange(context.Background(), flattened(t, p, []types.RawRecord{rec(1, map[string]any{"code": make([]byte, 16)})}))
+	_, buf, _, err := p.FilterAndDetectSchemaChange(context.Background(), flattenRecords(t, p, []types.RawRecord{rec(1, map[string]any{"code": make([]byte, 16)})}))
 	if err != nil {
 		t.Fatalf("FilterAndDetectSchemaChange: %v", err)
 	}

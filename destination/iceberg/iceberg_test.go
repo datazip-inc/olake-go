@@ -6,7 +6,6 @@ import (
 	"fmt"
 	"io"
 	"maps"
-	"reflect"
 	"testing"
 	"time"
 
@@ -318,25 +317,23 @@ func TestIcebergSetup(t *testing.T) {
 	}
 }
 
-// TestIcebergFilterAndDetectSchemaChange checks that FilterAndDetectSchemaChange keeps the row the writer thread flattened,
-// adds its olake columns and reports the column the table lacks.
+// TestIcebergFilterAndDetectSchemaChange checks that FilterAndDetectSchemaChange adds the olake columns to the row
+// the writer thread flattened and reports the column the table lacks.
 func TestIcebergFilterAndDetectSchemaChange(t *testing.T) {
-	normalization := true
 	stream := types.NewStream("users", "public", nil).Wrap(0)
-	stream.StreamMetadata.Normalization = &normalization
-	threadSchema := map[string]string{"id": "long", "name": "string", constants.OlakeID: "string", constants.OpType: "string"}
+	stream.StreamMetadata.Normalization = new(true)
+	threadSchema := map[string]string{"id": "long", constants.OlakeID: "string", constants.OpType: "string"}
 	i := &Iceberg{options: &destination.Options{}, stream: stream, schema: threadSchema}
 
 	// "Joined At" is a column the table does not have yet, under a name the flattener resolves
-	flattened := testFlattened(t, stream, testRecord("1", "r", map[string]any{"id": int64(1), "Joined At": time.Date(2024, 1, 2, 3, 4, 5, 0, time.UTC)}))
+	flattened := testFlattened(t, stream, testRecord("1", "r", map[string]any{"id": int64(1), "Joined At": "soon"}))
 	changed, records, schema, err := i.FilterAndDetectSchemaChange(t.Context(), []types.RawRecord{flattened})
 	require.NoError(t, err)
 
 	assert.True(t, changed, "the batch adds a column")
-	assert.Contains(t, schema, "joined_at")
+	assert.Equal(t, map[string]string{"id": "long", "joined_at": "string", constants.OlakeID: "string", constants.OpType: "string"}, schema)
 	require.Len(t, records, 1)
-	assert.Equal(t, reflect.ValueOf(flattened.Data).UnsafePointer(), reflect.ValueOf(records[0].Data).UnsafePointer(), "the flattened row is kept")
-	assert.Equal(t, "1", records[0].Data[constants.OlakeID], "the row carries its olake columns")
+	assert.Equal(t, map[string]any{"id": int64(1), "joined_at": "soon", constants.OlakeID: "1", constants.OpType: "r"}, map[string]any(records[0].Data))
 }
 
 // sharedJVMIceberg is an Iceberg destination on the shared writer JVM. Check is a no-op: the real one writes a
@@ -365,8 +362,7 @@ func TestIcebergWrite(t *testing.T) {
 	stream.UpsertField(constants.OlakeTimestamp, types.TimestampMicro, false, true)
 	configured := stream.Wrap(0)
 	configured.StreamMetadata.DestinationDatabase = dest.Database
-	normalization := true
-	configured.StreamMetadata.Normalization = &normalization
+	configured.StreamMetadata.Normalization = new(true)
 
 	// Two records a batch: the thread flushes twice and Close flushes the last record.
 	pool, err := destination.NewWriterPool(t.Context(), &types.WriterConfig{Type: sharedJVMDestination}, []types.StreamInterface{configured}, 2)

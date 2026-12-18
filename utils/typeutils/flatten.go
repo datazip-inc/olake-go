@@ -15,8 +15,8 @@ type Flattener interface {
 }
 
 // FlattenerImpl holds a key cache (sync.Map) so the resolve function is called
-// at most once per unique column name, not once per record. A writer thread keeps
-// one for its life, as it flattens records when they are pushed.
+// at most once per unique column name, not once per record. Create one flattener
+// and reuse it across records.
 type FlattenerImpl struct {
 	omitNilValues     bool
 	resolveColumnName func(string) string
