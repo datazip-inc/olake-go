@@ -9,6 +9,7 @@ import (
 	"regexp"
 	"strconv"
 	"strings"
+	"sync"
 	"time"
 
 	"github.com/datazip-inc/olake/constants"
@@ -44,6 +45,9 @@ type MySQL struct {
 	BinlogConn *binlog.Connection
 	streams    []types.StreamInterface
 	state      *types.State // reference to globally present state
+	// chunkPlans holds, per stream ID, the chunkPlan this sync split the stream on. A pointer, as
+	// GetStreamNames copies the struct; set in Setup.
+	chunkPlans *sync.Map
 	// effectiveTZ is the zone binlog TIMESTAMP values are formatted in (TimestampStringLocation), see binlogTimeZone.
 	effectiveTZ *time.Location
 	// typeMapping is mysqlTypeToDataTypes for the loaded state version, built once in Setup so the
@@ -82,6 +86,7 @@ func (m *MySQL) Setup(ctx context.Context) error {
 		return fmt.Errorf("failed to validate config: %w", err)
 	}
 	m.typeMapping = mysqlTypeToDataTypes()
+	m.chunkPlans = &sync.Map{}
 
 	if m.config.SSHConfig != nil && m.config.SSHConfig.Host != "" {
 		logger.Info("Found SSH Configuration")

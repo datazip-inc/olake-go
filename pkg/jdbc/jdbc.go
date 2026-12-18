@@ -92,9 +92,12 @@ func MinMaxQuery(stream types.StreamInterface, column string) string {
 //	  ORDER BY id, created_at
 //	  LIMIT 1 OFFSET 1000
 //	) AS subquery
-func NextChunkEndQuery(stream types.StreamInterface, columns []string, chunkSize int64) string {
+//
+// With forcePrimary the table gets FORCE INDEX (`PRIMARY`), so MySQL walks the primary key instead of
+// sorting the rest of the table; the columns must then be the primary key in index order.
+func NextChunkEndQuery(stream types.StreamInterface, columns []string, chunkSize int64, forcePrimary bool) string {
 	quotedCols := QuoteColumns(columns, constants.MySQL)
-	quotedTable := QuoteTable(stream.Namespace(), stream.Name(), constants.MySQL)
+	quotedTable := mysqlTableRef(stream, forcePrimary)
 
 	var query strings.Builder
 	// SELECT with quoted and concatenated values
@@ -373,16 +376,18 @@ func MysqlLimitOffsetScanQuery(stream types.StreamInterface, chunk types.Chunk, 
 }
 
 // MySQLWithoutState builds a chunk scan query for MySql
-func MysqlChunkScanQuery(stream types.StreamInterface, filterColumns []string, chunk types.Chunk, extraFilter string) string {
+// With forcePrimary the read uses FORCE INDEX (`PRIMARY`), see NextChunkEndQuery.
+func MysqlChunkScanQuery(stream types.StreamInterface, filterColumns []string, chunk types.Chunk, extraFilter string, forcePrimary bool) string {
 	condition := buildChunkConditionMySQL(filterColumns, chunk, extraFilter)
-	quotedTable := QuoteTable(stream.Namespace(), stream.Name(), constants.MySQL)
+	quotedTable := mysqlTableRef(stream, forcePrimary)
 	return fmt.Sprintf("SELECT * FROM %s WHERE %s", quotedTable, condition)
 }
 
 // MinMaxQueryMySQL returns the query to fetch MIN and MAX values of a column in a MySQL table
-func MinMaxQueryMySQL(stream types.StreamInterface, columns []string) string {
+// With forcePrimary both lookups use FORCE INDEX (`PRIMARY`), see NextChunkEndQuery.
+func MinMaxQueryMySQL(stream types.StreamInterface, columns []string, forcePrimary bool) string {
 	quotedCols := QuoteColumns(columns, constants.MySQL)
-	quotedTable := QuoteTable(stream.Namespace(), stream.Name(), constants.MySQL)
+	quotedTable := mysqlTableRef(stream, forcePrimary)
 	concatCols := fmt.Sprintf("CONCAT_WS(',', %s)", strings.Join(quotedCols, ", "))
 
 	orderAsc := strings.Join(quotedCols, ", ")
@@ -433,6 +438,26 @@ func MySQLTableSchemaQuery() string {
 			TABLE_SCHEMA = ? AND TABLE_NAME = ?
 		ORDER BY 
 			ORDINAL_POSITION
+	`
+}
+
+// mysqlTableRef returns the quoted MySQL table, with FORCE INDEX (`PRIMARY`) when forcePrimary is set.
+func mysqlTableRef(stream types.StreamInterface, forcePrimary bool) string {
+	quotedTable := QuoteTable(stream.Namespace(), stream.Name(), constants.MySQL)
+	if forcePrimary {
+		return quotedTable + " FORCE INDEX (`PRIMARY`)"
+	}
+	return quotedTable
+}
+
+// MySQLPrimaryKeyOrderQuery returns the primary key columns of a table in index order.
+// INFORMATION_SCHEMA.COLUMNS (used by discovery) has no key position, so the order comes from here.
+func MySQLPrimaryKeyOrderQuery() string {
+	return `
+		SELECT COLUMN_NAME
+		FROM INFORMATION_SCHEMA.STATISTICS
+		WHERE TABLE_SCHEMA = ? AND TABLE_NAME = ? AND INDEX_NAME = 'PRIMARY'
+		ORDER BY SEQ_IN_INDEX
 	`
 }
 
