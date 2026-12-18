@@ -1,6 +1,7 @@
 package olake
 
 import (
+	"io"
 	"os"
 
 	_ "github.com/datazip-inc/olake/destination/iceberg" // registering iceberg destination
@@ -19,6 +20,12 @@ func RegisterDriver(driver abstract.DriverInterface) {
 	if err != nil {
 		protocol.ReportFailure(err)
 		logger.Fatal(err)
+	}
+
+	if closer, ok := driver.(io.Closer); ok {
+		if closeErr := closer.Close(); closeErr != nil {
+			logger.Warnf("failed to close driver: %v", closeErr)
+		}
 	}
 
 	os.Exit(0)
