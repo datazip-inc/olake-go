@@ -111,8 +111,9 @@ func postgresSyncConfig(t *testing.T, setRows func(*testutils.TableSpec), opts .
 func TestPostgresSync(t *testing.T) {
 	t.Parallel()
 	cfg := postgresSyncConfig(t, setPostgresExpectedRows)
+	cfg.PrimaryKeyMarkerColumn = "col_cursor"
 	cfg.TestSync(t, []integration.SyncRun{
-		{Mode: "cdc", SeedOp: "add", Iceberg: cfg.CDCSteps(), Parquet: cfg.CDCSteps()},
+		{Mode: "cdc", SeedOp: "add", Iceberg: append(cfg.CDCSteps(), cfg.PrimaryKeyUpdateSteps(primaryKeyUpdates)...), Parquet: cfg.CDCSteps()},
 		{Mode: "incremental", SeedOp: "add", Iceberg: cfg.IncrementalSteps(), Parquet: cfg.IncrementalSteps()},
 	})
 }

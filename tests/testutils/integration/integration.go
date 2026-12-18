@@ -31,6 +31,7 @@ type TestHandler struct {
 	ParquetTypeMapping      map[string]string
 	DedupKeys               []string
 	UpsertAddOp             string
+	PrimaryKeyMarkerColumn  string            // column whose value names the source row, checked by PrimaryKeyUpdate steps
 	MultiTableSource        *MultiTableSource // the driver's source access for TestMultiTableCDC; nil for drivers that do not run it
 }
 
