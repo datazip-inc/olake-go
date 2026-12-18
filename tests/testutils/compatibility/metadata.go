@@ -31,8 +31,16 @@ import (
 //
 // A typeOnly column's values are not compared, as they may legitimately differ, so neither is its
 // null count: a value that turns from NULL into data changes the count without breaking anything.
-func compareDestinationMetadata(t *testing.T, diag *diagnostics, reference, upgraded testutils.DestinationMetadata, opaque bool, typeOnly []string) {
+// A retyped column's Parquet file_schema is not compared either: its type change is the rule's point.
+func compareDestinationMetadata(t *testing.T, diag *diagnostics, reference, upgraded testutils.DestinationMetadata, opaque bool, typeOnly, retyped []string) {
 	referenceFlat, upgradedFlat := flatten(reference, opaque), flatten(upgraded, opaque)
+	for _, col := range retyped {
+		for _, name := range []string{col, testutils.Reformat(col)} {
+			key := testutils.MetaFileSchema + "." + name
+			delete(referenceFlat, key)
+			delete(upgradedFlat, key)
+		}
+	}
 	for _, col := range typeOnly {
 		// A rule may name the source column; the destination writes it reformatted (see opaquePartitions).
 		for _, name := range []string{col, testutils.Reformat(col)} {

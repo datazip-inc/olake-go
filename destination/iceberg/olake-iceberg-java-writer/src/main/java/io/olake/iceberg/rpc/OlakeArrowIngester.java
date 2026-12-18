@@ -91,6 +91,10 @@ public class OlakeArrowIngester extends ArrowIngestServiceGrpc.ArrowIngestServic
 
                 case REGISTER_AND_COMMIT -> {
                     List<ArrowPayload.FileMetadata> fileMetadataList = metadata.getFileMetadataList();
+                    // Another Writer may have widened a partition column since this session loaded
+                    // the table: register the files against the current spec, so their partition
+                    // values are converted to its types before the commit checks them.
+                    session.icebergTable.refresh();
                     int dataFileCount = 0;
                     int eqDeleteFileCount = 0;
                     int posDeleteFileCount = 0;
@@ -118,7 +122,7 @@ public class OlakeArrowIngester extends ArrowIngestServiceGrpc.ArrowIngestServic
                             }
                             case FILE_TYPE_DATA -> {
                                 session.op.registerDataFiles(threadId, session.icebergTable, filePath,
-                                        fileMeta.getPartitionValuesList());
+                                        fileMeta.getPartitionValuesList(), fileMeta.getNanValueCountsMap());
                                 dataFileCount++;
                             }
                             default -> LOGGER.warn("{} Unknown file type '{}' for path: {}", requestId, fileType, filePath);

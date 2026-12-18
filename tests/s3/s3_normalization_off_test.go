@@ -20,8 +20,9 @@ import (
 // from the row itself (destination/parquet/parquet.go:725).
 //
 // The suite's files are the standard files with one more field, Status, whose name has a capital letter: the Parquet
-// regex partitions on it, so the writer does not find the reformatted name "status" among the row's source names and
-// looks up the raw one (parquet.go:727). Every third row also holds NULL in the table's null column.
+// regex partitions on it, so the writer reads the row by its source name, not the reformatted "status". The catalog
+// templates predate Status, so the suite adds it to its catalog, as discover would: with normalization off, a
+// partition column the catalog lacks is refused. Every third row also holds NULL in the table's null column.
 //
 // The Iceberg regex partitions on a string column, a column that is not a string and is NULL on every third row, a
 // timestamp and now() (skipped when the partition columns are copied, iceberg.go:397). On JSON the string column is
@@ -205,6 +206,7 @@ func s3NormalizationOffTables(variant S3TestVariant) map[string]*testutils.Table
 				Normalization:         &normalizationOff,
 				IcebergPartitionRegex: offCase.icebergPartitionRegex,
 				ParquetPartitionRegex: offCase.parquetPartitionRegex,
+				ExtraCatalogColumns:   []string{s3StatusColumn},
 			},
 		}
 	}

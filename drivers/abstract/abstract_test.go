@@ -16,8 +16,12 @@ import (
 	"testing"
 	"time"
 
+	"github.com/apache/arrow-go/v18/arrow"
+	"github.com/apache/arrow-go/v18/arrow/array"
+
 	"github.com/datazip-inc/olake/constants"
 	"github.com/datazip-inc/olake/destination"
+	"github.com/datazip-inc/olake/pipeline"
 	"github.com/datazip-inc/olake/types"
 	"github.com/datazip-inc/olake/utils/errs"
 	"github.com/spf13/viper"
@@ -43,7 +47,7 @@ func writerArg(nilWriter bool) any {
 	if nilWriter {
 		return nil
 	}
-	return cdcWriters{writers: map[string]*destination.WriterThread{}, closeLimit: 1}
+	return cdcWriters{writers: map[string]*pipeline.Thread{}, closeLimit: 1}
 }
 
 func networkReset() error {
@@ -487,7 +491,7 @@ func (s stubDriver) ProduceSchema(context.Context, types.StreamID) (*types.Strea
 	}
 	return &types.Stream{}, nil
 }
-func (s stubDriver) GetOrSplitChunks(context.Context, *destination.WriterPool, types.StreamInterface) (*types.Set[types.Chunk], error) {
+func (s stubDriver) GetOrSplitChunks(context.Context, *pipeline.Pool, types.StreamInterface) (*types.Set[types.Chunk], error) {
 	if s.chunks == nil {
 		return types.NewSet[types.Chunk](), nil
 	}
@@ -843,10 +847,10 @@ func TestDiscoverSampledBucketsContextEndsBetweenBuckets(t *testing.T) {
 
 // testWriters builds n writers keyed s0..s<n-1>. closeWriters never touches a writer itself, so empty
 // threads are enough when closeFn is faked.
-func testWriters(n int) map[string]*destination.WriterThread {
-	writers := make(map[string]*destination.WriterThread, n)
+func testWriters(n int) map[string]*pipeline.Thread {
+	writers := make(map[string]*pipeline.Thread, n)
 	for i := range n {
-		writers[fmt.Sprintf("s%d", i)] = &destination.WriterThread{}
+		writers[fmt.Sprintf("s%d", i)] = &pipeline.Thread{}
 	}
 	return writers
 }
@@ -884,7 +888,7 @@ func TestCloseWritersClosesAllAndJoinsErrors(t *testing.T) {
 			writers["nil-writer"] = nil
 
 			probe := &concurrencyProbe{}
-			err := closeWriters(writers, limit, func(streamID string, w *destination.WriterThread) error {
+			err := closeWriters(writers, limit, func(streamID string, w *pipeline.Thread) error {
 				assert.NotNil(t, w, "nil writers are skipped")
 				probe.close(streamID, time.Millisecond)
 				return failures[streamID]
@@ -904,7 +908,7 @@ func TestCloseWritersReturnsPanicAsError(t *testing.T) {
 	probe := &concurrencyProbe{}
 	var err error
 	require.NotPanics(t, func() {
-		err = closeWriters(testWriters(4), 2, func(streamID string, _ *destination.WriterThread) error {
+		err = closeWriters(testWriters(4), 2, func(streamID string, _ *pipeline.Thread) error {
 			if streamID == "s2" {
 				panic("boom")
 			}
@@ -922,23 +926,24 @@ func TestCloseWritersReturnsPanicAsError(t *testing.T) {
 }
 
 // closeTestDestination is a destination type registered only by the tests below, so they can build
-// real WriterThreads through a WriterPool and run the real WriterThread.Close around a fake commit.
+// real Threads through a Pool and run the real Thread.Close around a fake commit.
 const closeTestDestination types.DestinationType = "abstract-close-test"
 
 // closeRecorder is the fake destination's behavior and log, keyed by stream ID.
 type closeRecorder struct {
-	failures map[string]error // commit error returned by that stream's Close
-	panics   map[string]any   // panic raised by that stream's Close
-	// barrier, when set, holds every Close until all of them have started, so the closes are in
-	// flight together when one of them fails
+	failures map[string]error // commit error returned by that stream's Commit
+	panics   map[string]any   // panic raised by that stream's Commit
+	// barrier, when set, holds every Commit or Abort until all of them have started, so the closes
+	// are in flight together when one of them fails
 	barrier *sync.WaitGroup
 
 	mu        sync.Mutex
-	committed []string // Close called with a live context: the destination commits
-	rolled    []string // Close called with a canceled context: nothing is committed
+	committed []string // Commit called with a live context: the destination commits
+	rolled    []string // Abort called, or Commit with a canceled context: nothing is committed
 }
 
-func (r *closeRecorder) close(ctx context.Context, streamID string) error {
+// end records how one writer's unit ended: committed when Commit runs with a live context.
+func (r *closeRecorder) end(ctx context.Context, streamID string, commit bool) error {
 	if r.barrier != nil {
 		r.barrier.Done()
 		allStarted := make(chan struct{})
@@ -953,7 +958,7 @@ func (r *closeRecorder) close(ctx context.Context, streamID string) error {
 		}
 	}
 
-	committed := ctx.Err() == nil
+	committed := commit && ctx.Err() == nil
 	r.mu.Lock()
 	if committed {
 		r.committed = append(r.committed, streamID)
@@ -962,64 +967,81 @@ func (r *closeRecorder) close(ctx context.Context, streamID string) error {
 	}
 	r.mu.Unlock()
 
-	if p, ok := r.panics[streamID]; ok && committed {
+	if !committed {
+		return nil
+	}
+	if p, ok := r.panics[streamID]; ok {
 		panic(p)
 	}
 	return r.failures[streamID]
 }
 
-// closeTestWriter is the fake destination: every call succeeds except Close, which the recorder drives.
+// closeTestDest is the fake destination: every call succeeds except Commit, which the recorder drives.
+type closeTestDest struct{ rec *closeRecorder }
+
+func (d *closeTestDest) Check(context.Context, []destination.TableSettings) error { return nil }
+func (d *closeTestDest) OpenTable(_ context.Context, s destination.TableSettings) (destination.Table, error) {
+	return &closeTestTable{rec: d.rec, streamID: s.Ref.Key, schema: s.Schema}, nil
+}
+func (d *closeTestDest) DropTables(context.Context, []destination.TableRef) error { return nil }
+func (d *closeTestDest) Close(context.Context) error                              { return nil }
+
+type closeTestTable struct {
+	rec      *closeRecorder
+	streamID string
+	schema   *arrow.Schema
+}
+
+func (t *closeTestTable) Schema() *arrow.Schema { return t.schema }
+func (t *closeTestTable) NewWriter(context.Context, destination.WriterOptions) (destination.Writer, *types.MetadataState, error) {
+	return &closeTestWriter{rec: t.rec, streamID: t.streamID}, nil, nil
+}
+func (t *closeTestTable) Close(context.Context) error { return nil }
+
 type closeTestWriter struct {
 	rec      *closeRecorder
 	streamID string
 }
 
-func (w *closeTestWriter) Spec() any                   { return nil }
-func (w *closeTestWriter) Type() string                { return string(closeTestDestination) }
-func (w *closeTestWriter) Check(context.Context) error { return nil }
-func (w *closeTestWriter) Write(context.Context, []types.RawRecord) error {
-	return nil
+func (w *closeTestWriter) Write(context.Context, arrow.RecordBatch) error { return nil }
+func (w *closeTestWriter) Commit(ctx context.Context, _ *types.MetadataState) error {
+	return w.rec.end(ctx, w.streamID, true)
 }
-func (w *closeTestWriter) Setup(_ context.Context, stream types.StreamInterface, _ any, _ *destination.Options) (any, *types.MetadataState, error) {
-	w.streamID = stream.ID()
-	return nil, nil, nil
-}
-func (w *closeTestWriter) FlattenAndCleanData(_ context.Context, records []types.RawRecord) (bool, []types.RawRecord, any, error) {
-	return false, records, nil, nil
-}
-func (w *closeTestWriter) EvolveSchema(context.Context, any, any) (any, error) {
-	return nil, nil //nolint:nilnil // the fake never evolves a schema
-}
-func (w *closeTestWriter) DropStreams(context.Context, []types.StreamInterface) error { return nil }
-func (w *closeTestWriter) Close(ctx context.Context, _ any) error {
-	return w.rec.close(ctx, w.streamID)
+func (w *closeTestWriter) Abort(ctx context.Context) error { return w.rec.end(ctx, w.streamID, false) }
+func (w *closeTestWriter) EvolveSchema(_ context.Context, proposed *arrow.Schema) (*arrow.Schema, error) {
+	return proposed, nil
 }
 
 // newCloseTestPool registers the fake destination for the test and returns a pool over n streams.
-func newCloseTestPool(ctx context.Context, t *testing.T, rec *closeRecorder, n int) (*destination.WriterPool, []types.StreamInterface) {
+func newCloseTestPool(ctx context.Context, t *testing.T, rec *closeRecorder, n int) (*pipeline.Pool, []types.StreamInterface) {
 	t.Helper()
-	destination.RegisteredWriters[closeTestDestination] = func(any) (destination.Writer, func(context.Context), error) {
-		return &closeTestWriter{rec: rec}, nil, nil
+	destination.Registered[closeTestDestination] = func(any) (destination.Destination, error) {
+		return &closeTestDest{rec: rec}, nil
 	}
-	t.Cleanup(func() { delete(destination.RegisteredWriters, closeTestDestination) })
+	t.Cleanup(func() { delete(destination.Registered, closeTestDestination) })
 
 	streams := make([]types.StreamInterface, n)
 	for i := range n {
-		streams[i] = types.NewStream(fmt.Sprintf("s%d", i), "db", nil).Wrap(0)
+		s := types.NewStream(fmt.Sprintf("s%d", i), "db", nil)
+		s.UpsertField(constants.OlakeID, types.String, false, true)
+		s.UpsertField(constants.OlakeTimestamp, types.TimestampMicro, false, true)
+		s.UpsertField(constants.OpType, types.String, false, true)
+		streams[i] = s.Wrap(0)
 	}
-	pool, err := destination.NewWriterPool(ctx, &types.WriterConfig{Type: closeTestDestination}, streams, 1000)
+	pool, err := pipeline.NewPool(ctx, &types.WriterConfig{Type: closeTestDestination}, streams, 1000)
 	require.NoError(t, err)
+	t.Cleanup(func() { _ = pool.Close(context.WithoutCancel(ctx)) })
 	return pool, streams
 }
 
-// newCloseTestWriters returns one real WriterThread per stream, keyed by stream ID as CDC keys them.
-func newCloseTestWriters(ctx context.Context, t *testing.T, rec *closeRecorder, n int) (map[string]*destination.WriterThread, []string) {
+// newCloseTestWriters returns one real Thread per stream, keyed by stream ID as CDC keys them.
+func newCloseTestWriters(ctx context.Context, t *testing.T, rec *closeRecorder, n int) (map[string]*pipeline.Thread, []string) {
 	t.Helper()
 	pool, streams := newCloseTestPool(ctx, t, rec, n)
-	writers := make(map[string]*destination.WriterThread, n)
+	writers := make(map[string]*pipeline.Thread, n)
 	ids := make([]string, n)
 	for i, stream := range streams {
-		w, _, err := pool.NewWriter(ctx, stream, destination.WithThreadID(stream.ID()))
+		w, _, err := pool.NewThread(ctx, stream, pipeline.WithThreadID(stream.ID()))
 		require.NoError(t, err)
 		writers[stream.ID()] = w
 		ids[i] = stream.ID()
@@ -1029,7 +1051,7 @@ func newCloseTestWriters(ctx context.Context, t *testing.T, rec *closeRecorder, 
 
 // runWriterCleanup runs handleWriterCleanup the way streamChanges defers it and reports the error
 // it set and whether it canceled the shared context.
-func runWriterCleanup(ctx context.Context, writers map[string]*destination.WriterThread, limit int, mtState any) (bool, error) {
+func runWriterCleanup(ctx context.Context, writers map[string]*pipeline.Thread, limit int, mtState any) (bool, error) {
 	ctx, cancel := context.WithCancel(ctx)
 	defer cancel()
 	var canceled atomic.Bool
@@ -1041,7 +1063,7 @@ func runWriterCleanup(ctx context.Context, writers map[string]*destination.Write
 // No writer threads (none created, or only nil entries): nothing to close, no error, and the context
 // is left live, even with a metadata state to commit.
 func TestHandleWriterCleanupNoWriters(t *testing.T) {
-	for name, writers := range map[string]map[string]*destination.WriterThread{
+	for name, writers := range map[string]map[string]*pipeline.Thread{
 		"empty map":        {},
 		"only nil writers": {"db.s0": nil, "db.s1": nil},
 	} {
@@ -1069,7 +1091,7 @@ func TestHandleWriterCleanupOneOfThreeFails(t *testing.T) {
 	assert.ErrorIs(t, err, commitErr)
 	assert.True(t, canceled)
 	assert.ElementsMatch(t, ids, rec.committed, "every writer reached its commit")
-	assert.Empty(t, rec.rolled)
+	assert.Equal(t, []string{ids[1]}, rec.rolled, "the failed commit's unit is aborted")
 }
 
 // A panicking commit comes back as an error: no panic leaves the cleanup, the other writers
@@ -1246,8 +1268,8 @@ func (t *syncTestTables) hasCommittedState(streamID string, state any) bool {
 	return slices.Contains(t.committedStates[streamID], state)
 }
 
-func (t *syncTestTables) commit(w *syncTestWriter, finalMetadataState any) error {
-	if t.failCommit != "" && strings.Contains(w.opts.ThreadID, t.failCommit) {
+func (t *syncTestTables) commit(w *syncTestWriter, final *types.MetadataState) error {
+	if t.failCommit != "" && strings.Contains(w.opts.ID, t.failCommit) {
 		return errors.New("commit failed")
 	}
 	t.mu.Lock()
@@ -1261,8 +1283,8 @@ func (t *syncTestTables) commit(w *syncTestWriter, finalMetadataState any) error
 		t.metadata[w.streamID] = meta
 	}
 	if w.opts.Backfill {
-		meta.FullRefreshCommittedIDs = append(meta.FullRefreshCommittedIDs, w.opts.ThreadID)
-	} else if final, ok := finalMetadataState.(*types.MetadataState); ok && final != nil {
+		meta.FullRefreshCommittedIDs = append(meta.FullRefreshCommittedIDs, w.opts.ID)
+	} else if final != nil {
 		meta.ID, meta.State, meta.DedupInserts = final.ID, final.State, final.DedupInserts
 		t.committedStates[w.streamID] = append(t.committedStates[w.streamID], final.State)
 	}
@@ -1270,49 +1292,102 @@ func (t *syncTestTables) commit(w *syncTestWriter, finalMetadataState any) error
 	return nil
 }
 
-// syncTestWriter is one writer thread of the fake destination: its rows stay pending until a Close
-// with a live context commits them, and a Close with a canceled context drops them.
+// syncTestDest is the fake destination over tables.
+type syncTestDest struct {
+	destination.Destination // the calls a sync never makes
+	tables                  *syncTestTables
+}
+
+func (d *syncTestDest) Check(context.Context, []destination.TableSettings) error { return nil }
+func (d *syncTestDest) OpenTable(_ context.Context, s destination.TableSettings) (destination.Table, error) {
+	return &syncTestTable{tables: d.tables, streamID: s.Ref.Key, schema: s.Schema}, nil
+}
+func (d *syncTestDest) Close(context.Context) error { return nil }
+
+type syncTestTable struct {
+	tables   *syncTestTables
+	streamID string
+	schema   *arrow.Schema
+}
+
+func (t *syncTestTable) Schema() *arrow.Schema { return t.schema }
+func (t *syncTestTable) NewWriter(_ context.Context, opts destination.WriterOptions) (destination.Writer, *types.MetadataState, error) {
+	return &syncTestWriter{tables: t.tables, streamID: t.streamID, opts: opts}, t.tables.metadataOf(t.streamID), nil
+}
+func (t *syncTestTable) Close(context.Context) error { return nil }
+
+// syncTestWriter is one unit of the fake destination: its rows stay pending until Commit lands
+// them, and Abort drops them.
 type syncTestWriter struct {
-	destination.Writer // the calls a sync never makes
+	destination.Writer // EvolveSchema: no row of these tests needs it
 	tables             *syncTestTables
 	streamID           string
-	opts               *destination.Options
+	opts               destination.WriterOptions
 	pending            []types.RawRecord
 }
 
-func (w *syncTestWriter) Check(context.Context) error { return nil }
-func (w *syncTestWriter) Setup(_ context.Context, stream types.StreamInterface, _ any, opts *destination.Options) (any, *types.MetadataState, error) {
-	w.streamID, w.opts = stream.ID(), opts
-	return nil, w.tables.metadataOf(w.streamID), nil
-}
-func (w *syncTestWriter) FlattenAndCleanData(_ context.Context, records []types.RawRecord) (bool, []types.RawRecord, any, error) {
-	return false, records, nil, nil
-}
-func (w *syncTestWriter) Write(_ context.Context, records []types.RawRecord) error {
-	if w.tables.failWrite != "" && strings.Contains(w.opts.ThreadID, w.tables.failWrite) {
+func (w *syncTestWriter) Write(_ context.Context, rec arrow.RecordBatch) error {
+	defer rec.Release()
+	if w.tables.failWrite != "" && strings.Contains(w.opts.ID, w.tables.failWrite) {
 		return errors.New("write failed")
 	}
-	w.pending = append(w.pending, records...)
+	rows, err := syncTestRows(rec)
+	w.pending = append(w.pending, rows...)
+	return err
+}
+func (w *syncTestWriter) Commit(ctx context.Context, state *types.MetadataState) error {
+	if err := ctx.Err(); err != nil {
+		return err
+	}
+	return w.tables.commit(w, state)
+}
+func (w *syncTestWriter) Abort(context.Context) error {
+	w.pending = nil
 	return nil
 }
-func (w *syncTestWriter) Close(ctx context.Context, finalMetadataState any) error {
-	select {
-	case <-ctx.Done():
-		return nil
-	default:
-		return w.tables.commit(w, finalMetadataState)
+
+// syncTestRows reads a record's rows back, the OLake columns apart from the source's. A null is
+// left out, as a column the row never had.
+func syncTestRows(rec arrow.RecordBatch) ([]types.RawRecord, error) {
+	olakeColumns := []string{constants.OlakeID, constants.OpType, constants.OlakeTimestamp, constants.CdcTimestamp}
+	rows := make([]types.RawRecord, rec.NumRows())
+	for i := range rows {
+		rows[i] = types.RawRecord{Data: map[string]any{}, OlakeColumns: map[string]any{}}
+		for c, field := range rec.Schema().Fields() {
+			if rec.Column(c).IsNull(i) {
+				continue
+			}
+			var value any
+			switch column := rec.Column(c).(type) {
+			case *array.String:
+				value = strings.Clone(column.Value(i)) // the record's buffers are released after Write
+			case *array.Int64:
+				value = column.Value(i)
+			case *array.Timestamp:
+				value = column.Value(i).ToTime(column.DataType().(*arrow.TimestampType).Unit)
+			default:
+				return nil, fmt.Errorf("column %s is %s, which these tests never write", field.Name, column.DataType())
+			}
+			if slices.Contains(olakeColumns, field.Name) {
+				rows[i].OlakeColumns[field.Name] = value
+			} else {
+				rows[i].Data[field.Name] = value
+			}
+		}
 	}
+	return rows, nil
 }
 
 // newSyncTestPool registers the fake destination for the test and returns a pool over streams.
-func newSyncTestPool(t *testing.T, tables *syncTestTables, streams ...types.StreamInterface) *destination.WriterPool {
+func newSyncTestPool(t *testing.T, tables *syncTestTables, streams ...types.StreamInterface) *pipeline.Pool {
 	t.Helper()
-	destination.RegisteredWriters[syncTestDestination] = func(any) (destination.Writer, func(context.Context), error) {
-		return &syncTestWriter{tables: tables}, nil, nil
+	destination.Registered[syncTestDestination] = func(any) (destination.Destination, error) {
+		return &syncTestDest{tables: tables}, nil
 	}
-	t.Cleanup(func() { delete(destination.RegisteredWriters, syncTestDestination) })
-	pool, err := destination.NewWriterPool(t.Context(), &types.WriterConfig{Type: syncTestDestination}, streams, 1000)
+	t.Cleanup(func() { delete(destination.Registered, syncTestDestination) })
+	pool, err := pipeline.NewPool(t.Context(), &types.WriterConfig{Type: syncTestDestination}, streams, 1000)
 	require.NoError(t, err)
+	t.Cleanup(func() { assert.NoError(t, pool.Close(context.Background())) })
 	return pool
 }
 
@@ -1357,8 +1432,15 @@ func savedStreamState(t *testing.T) map[string]json.RawMessage {
 func syncTestStream(name string, mode types.SyncMode) *types.ConfiguredStream {
 	stream := types.NewStream(name, "db", nil).WithPrimaryKey("id").WithSyncMode(mode)
 	stream.UpsertField("id", types.Int64, false, false)
-	stream.UpsertField("cursor", types.Int64, false, false)
+	stream.UpsertField("cursor", types.Int64, true, false)
+	stream.UpsertField(constants.OlakeID, types.String, false, true)
+	stream.UpsertField(constants.OlakeTimestamp, types.TimestampMicro, false, true)
+	stream.UpsertField(constants.OpType, types.String, false, true)
+	stream.UpsertField(constants.CdcTimestamp, types.TimestampMicro, true, true)
 	stream.SyncMode = mode
 	stream.CursorField = "cursor"
-	return stream.Wrap(0)
+	configured := stream.Wrap(0)
+	normalization := true
+	configured.StreamMetadata.Normalization = &normalization
+	return configured
 }

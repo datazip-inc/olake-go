@@ -10,7 +10,7 @@ import (
 	"time"
 
 	"github.com/datazip-inc/olake/constants"
-	"github.com/datazip-inc/olake/destination"
+	"github.com/datazip-inc/olake/pipeline"
 	"github.com/datazip-inc/olake/types"
 	"github.com/datazip-inc/olake/utils"
 	"github.com/datazip-inc/olake/utils/errs"
@@ -301,7 +301,7 @@ func (a *AbstractDriver) ClearState(streams []types.StreamInterface) (*types.Sta
 	return a.state, nil
 }
 
-func (a *AbstractDriver) Read(ctx context.Context, pool *destination.WriterPool, backfillStreams, cdcStreams, incrementalStreams []types.StreamInterface) error {
+func (a *AbstractDriver) Read(ctx context.Context, pool *pipeline.Pool, backfillStreams, cdcStreams, incrementalStreams []types.StreamInterface) error {
 	// set max read connections
 	if a.driver.MaxConnections() > 0 {
 		a.GlobalConnGroup = utils.NewCGroupWithLimit(ctx, a.driver.MaxConnections())
@@ -382,7 +382,7 @@ func generateThreadID(streamID, hash string) string {
 // cdcWriters are the writers of one CDC change stream, keyed by stream ID, and how many of them
 // handleWriterCleanup closes at once (values below 1 close them one at a time).
 type cdcWriters struct {
-	writers    map[string]*destination.WriterThread
+	writers    map[string]*pipeline.Thread
 	closeLimit int
 }
 
@@ -391,7 +391,7 @@ type cdcWriters struct {
 // The err parameter should be a pointer to the error variable that will be returned from the function
 // The cancel parameter is used to cancel the context when an error occurs, so other threads can detect the failure
 // The writer parameter can be either:
-//   - *destination.WriterThread for a single writer
+//   - *pipeline.Thread for a single writer
 //   - cdcWriters for the writers of a CDC change stream, closed up to their closeLimit at once
 //
 // A close that fails or panics sets *err and cancels ctx once every close has returned, so a deferred
@@ -414,23 +414,24 @@ func handleWriterCleanup(ctx context.Context, cancel context.CancelFunc, err *er
 	// that context, so this writer's Close rolls back instead of committing while writers closing
 	// next to it still commit; the shared context is canceled below, once every close has
 	// returned and the error is known.
-	closeWriter := func(w *destination.WriterThread, metadataValue any) error {
-		var metadataState any
+	closeWriter := func(w *pipeline.Thread, metadataValue any) error {
+		var state *types.MetadataState
 		var setErr error
 
 		closeCtx, closeCancel := context.WithCancel(ctx)
 		defer closeCancel()
 
 		if metadataValue != nil {
-			ms, err := types.SetMetadataState(metadataValue, threadID)
-			if err != nil {
-				setErr = fmt.Errorf("failed to set metadata state: %w", err)
+			ms, stateErr := types.SetMetadataState(metadataValue, threadID)
+			if stateErr != nil {
+				setErr = fmt.Errorf("failed to set metadata state: %w", stateErr)
+				// Close sees closeCtx canceled and aborts: rows are never committed without their state
 				closeCancel()
 			}
 			types.SetDedupInserts(ms, dedupInserts)
-			metadataState = ms
+			state = ms
 		}
-		if threadErr := w.Close(closeCtx, metadataState); threadErr != nil {
+		if threadErr := w.Close(closeCtx, state); threadErr != nil {
 			setErr = errors.Join(setErr, fmt.Errorf("failed to close writer: %w", threadErr))
 		}
 
@@ -438,7 +439,7 @@ func handleWriterCleanup(ctx context.Context, cancel context.CancelFunc, err *er
 	}
 
 	switch w := writer.(type) {
-	case *destination.WriterThread:
+	case *pipeline.Thread:
 		var mtStateValue any
 		if mtState != nil {
 			// Incremental stores cursor metadata as map[string]any; use *mtState directly (not per-stream lookup).
@@ -447,7 +448,7 @@ func handleWriterCleanup(ctx context.Context, cancel context.CancelFunc, err *er
 		closeErr = closeWriter(w, mtStateValue)
 	case cdcWriters:
 		// Multiple writers keyed by stream ID
-		closeErr = closeWriters(w.writers, w.closeLimit, func(streamID string, inserter *destination.WriterThread) error {
+		closeErr = closeWriters(w.writers, w.closeLimit, func(streamID string, inserter *pipeline.Thread) error {
 			var mtStateValue any
 			if mtState != nil {
 				if mtStateValueByStream, ok := (*mtState).(map[string]any); ok {
@@ -480,7 +481,7 @@ func handleWriterCleanup(ctx context.Context, cancel context.CancelFunc, err *er
 // naming the stream rather than re-raised: the caller then fails the run and cancels its context, so a
 // deferred post-step (the CDC position ack) sees the failure instead of running during the unwind and
 // acknowledging changes whose table never committed.
-func closeWriters(writers map[string]*destination.WriterThread, limit int, closeFn func(streamID string, w *destination.WriterThread) error) error {
+func closeWriters(writers map[string]*pipeline.Thread, limit int, closeFn func(streamID string, w *pipeline.Thread) error) error {
 	streamIDs := slices.DeleteFunc(slices.Sorted(maps.Keys(writers)), func(streamID string) bool { return writers[streamID] == nil })
 	return utils.ConcurrentAll(streamIDs, limit, func(streamID string, _ int) (err error) {
 		defer func() {

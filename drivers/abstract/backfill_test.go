@@ -179,7 +179,7 @@ func TestAbstractDriverBackfill(t *testing.T) {
 				cdcTimestamp, hasCDCTimestamp := row.OlakeColumns[constants.CdcTimestamp]
 				assert.Equal(t, tc.syncMode == types.CDC, hasCDCTimestamp)
 				if hasCDCTimestamp {
-					assert.Equal(t, time.Unix(0, 0), cdcTimestamp)
+					assert.Equal(t, time.Unix(0, 0).UTC(), cdcTimestamp)
 				}
 			}
 		})

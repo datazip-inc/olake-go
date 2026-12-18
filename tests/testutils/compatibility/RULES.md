@@ -88,6 +88,7 @@ column types the destination reports, such as `timestamp`, and only
 | `type_only: true` | the value is different on every run |
 | `assert_value_from: "vX"` | releases before vX wrote a wrong value |
 | `exclude_below: "vX"` | releases before vX cannot handle the column |
+| `retyped_to: "T"` | the new build deliberately writes the column as type `T` |
 
 Then add a `note`: what went wrong, and where it was fixed.
 
@@ -137,6 +138,25 @@ data entirely, on both sides:
 
 Prefer `assert_value_from` when the old release only writes a wrong value:
 `exclude_below` stops testing the column altogether.
+
+### `retyped_to`: a deliberate type change
+
+Destination v2's Parquet writer gives a MongoDB field that is null in every
+row a `string` column, as Iceberg always did; the older Parquet writer wrote
+untyped bytes, which Spark reads as `binary`. The values are null either way.
+So the upgrade run may report these columns as `string` where the reference
+reports `binary`. They are compared by type only, and their Parquet
+`file_schema` is not compared. Any other type change still fails:
+
+```json
+{
+  "data_types": ["null"],
+  "retyped_to": "string",
+  "note": "always-null field: untyped bytes before destination v2, string since"
+}
+```
+
+Under `"*"`, a `retyped_to` rule must name `columns`.
 
 ### Where a rule can go
 
@@ -195,10 +215,16 @@ Each key starts with its category:
 | `files` | data and position delete files per partition | data files per partition folder |
 | `data_records` | records per partition | records per partition folder |
 | `delete_records` | position delete records per partition and format | |
+| `delete_scope` | position delete files and deletion vectors that point at one data file, per partition and format | |
 | `column_stats` | null count per column | null count per column |
 | `file_schema` | | physical type, logical type and repetition per column |
 
 `files`, `data_records` and `delete_records` also carry the `total` above.
+
+`delete_scope` has no zero total: a delete file that points at one data file
+leaves the partition's other files alone, for readers and for a compaction that
+runs meanwhile. An upgrade may narrow the baseline's delete files to that, never
+widen them.
 
 A column compared by type only also has its `column_stats` null count left
 out: its values may legitimately differ, and a value that turns from NULL into

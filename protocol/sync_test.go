@@ -7,6 +7,7 @@ import (
 	"testing"
 
 	"github.com/datazip-inc/olake/constants"
+	"github.com/datazip-inc/olake/drivers/abstract"
 	"github.com/datazip-inc/olake/types"
 	"github.com/datazip-inc/olake/utils"
 	"github.com/datazip-inc/olake/utils/errs"
@@ -466,6 +467,9 @@ func TestSyncCmd(t *testing.T) {
 			if !tc.omitCatalog {
 				catalog := &types.Catalog{SelectedStreams: map[string][]types.StreamMetadata{"db": tc.selected}}
 				for _, stream := range commandTestStreams() {
+					for column, dataType := range abstract.DefaultColumns { // as discover adds them
+						stream.UpsertField(column, dataType, true, true)
+					}
 					catalog.Streams = append(catalog.Streams, stream.Wrap(0))
 				}
 				available, selected := filepath.Join(configDir, "available_streams.json"), filepath.Join(configDir, "selected_streams.json")

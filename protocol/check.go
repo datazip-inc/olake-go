@@ -4,7 +4,7 @@ import (
 	"context"
 	"fmt"
 
-	"github.com/datazip-inc/olake/destination"
+	"github.com/datazip-inc/olake/pipeline"
 	"github.com/datazip-inc/olake/types"
 	"github.com/datazip-inc/olake/utils"
 	"github.com/datazip-inc/olake/utils/errs"
@@ -42,13 +42,16 @@ var checkCmd = &cobra.Command{
 		err := func() error {
 			// If connector is not set, we are checking the destination
 			if destinationConfigPath != "not-set" {
-				// NewWriterPool initializes destination resources and runs Check;
-				// close immediately since a check has no further work.
-				pool, err := destination.NewWriterPool(cmd.Context(), destinationConfig, nil, batchSize)
+				// NewPool initializes destination resources and runs Check; with no streams it
+				// checks connectivity only. Close immediately since a check has no further work.
+				pool, err := pipeline.NewPool(cmd.Context(), destinationConfig, nil, batchSize)
 				if err != nil {
 					return err
 				}
-				pool.Shutdown(context.Background())
+				// the verdict is the connection's: a failed shutdown is logged
+				if cerr := pool.Close(context.Background()); cerr != nil {
+					logger.Errorf("failed to close destination: %s", cerr)
+				}
 				return nil
 			}
 

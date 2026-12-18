@@ -17,10 +17,13 @@ import (
 	"testing"
 	"time"
 
+	"github.com/spf13/viper"
+	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 
-	"github.com/datazip-inc/olake/destination"
+	"github.com/datazip-inc/olake/constants"
 	"github.com/datazip-inc/olake/destination/destinationtest"
+	"github.com/datazip-inc/olake/pipeline"
 	"github.com/datazip-inc/olake/types"
 )
 
@@ -68,9 +71,9 @@ func relayWriterPort(t *testing.T) {
 	}()
 }
 
-// TestNewWriterPool covers the JVM the Iceberg destination starts and stops. A script stands in for java, as a real one
+// TestNewPool covers the JVM the Iceberg destination starts and stops. A script stands in for java, as a real one
 // would first kill whatever listens on its fixed port; what the pool sends to that port reaches the shared JVM.
-func TestNewWriterPool(t *testing.T) {
+func TestNewPool(t *testing.T) {
 	const (
 		jar            = "olake-iceberg-java-writer.jar"
 		credentials    = `{"type":"service_account"}`
@@ -258,7 +261,7 @@ func TestNewWriterPool(t *testing.T) {
 	for _, tc := range testCases {
 		t.Run(tc.name, func(t *testing.T) {
 			table := destinationtest.NewIcebergTable(t, nil)
-			ownCheckTable(t, table.Namespace, "shared")
+			ownCheckTable(t, table.Namespace)
 			relayWriterPort(t)
 			left := exec.Command("/bin/sleep", "600")
 			require.NoError(t, left.Start())
@@ -287,7 +290,7 @@ func TestNewWriterPool(t *testing.T) {
 			maps.Copy(config, tc.catalog)
 			stream := usersStream(table.Namespace, true, usersColumns)
 
-			pool, err := destination.NewWriterPool(t.Context(), &types.WriterConfig{Type: types.Iceberg, WriterConfig: config}, []types.StreamInterface{stream}, 10)
+			pool, err := pipeline.NewPool(t.Context(), &types.WriterConfig{Type: types.Iceberg, WriterConfig: config}, []types.StreamInterface{stream}, 10)
 			if tc.wantErr != "" {
 				require.ErrorContains(t, err, tc.wantErr)
 				require.Empty(t, fileNames(t, temporary))
@@ -296,10 +299,10 @@ func TestNewWriterPool(t *testing.T) {
 			require.NoError(t, err)
 			ctx, cancel := context.WithCancel(t.Context())
 			defer cancel()
-			defer pool.Shutdown(ctx)
-			// Two threads write through the pool's one JVM.
+			defer func() { _ = pool.Close(ctx) }()
+			// Two Threads write through the pool's one JVM.
 			for id := range int64(2) {
-				writer, _, err := pool.NewWriter(t.Context(), stream, destination.WithThreadID(table.Namespace+strconv.FormatInt(id, 10)), destination.WithBackfill(true))
+				writer, _, err := pool.NewThread(t.Context(), stream, pipeline.WithThreadID(table.Namespace+strconv.FormatInt(id, 10)), pipeline.WithBackfill(true))
 				require.NoError(t, err)
 				require.NoError(t, writer.Push(t.Context(), userChange(id, "r"), 0))
 				require.NoError(t, writer.Close(t.Context(), nil))
@@ -327,7 +330,7 @@ func TestNewWriterPool(t *testing.T) {
 				"catalog-name":           "olake_iceberg",
 				"table-prefix":           "",
 				"write.format.default":   "parquet",
-				"arrow-writer-enabled":   "false",
+				"arrow-writer-enabled":   "true",
 				"io-impl":                "org.apache.iceberg.io.ResolvingFileIO",
 				"s3.client-factory-impl": "io.olake.iceberg.OlakeS3ClientFactory",
 				"s3.endpoint":            "http://minio:9000",
@@ -344,7 +347,7 @@ func TestNewWriterPool(t *testing.T) {
 			if tc.stopNow {
 				cancel()
 			}
-			pool.Shutdown(ctx)
+			_ = pool.Close(ctx) // with a canceled context, the tables may fail to close
 			pid, err := strconv.Atoi(strings.TrimSpace(readFile(t, dir, "pid")))
 			require.NoError(t, err)
 			require.Eventually(t, func() bool { return errors.Is(syscall.Kill(pid, 0), syscall.ESRCH) }, 5*time.Second, 10*time.Millisecond)
@@ -372,4 +375,59 @@ func fileNames(t *testing.T, dir string) []string {
 		names = append(names, entry.Name())
 	}
 	return names
+}
+
+// usersColumns are the columns of the users stream TestNewPool syncs.
+var usersColumns = map[string]types.DataType{"id": types.Int64, "name": types.String}
+
+// usersStream is a users stream of columns and the olake columns, synced into namespace.
+func usersStream(namespace string, normalization bool, columns map[string]types.DataType) *types.ConfiguredStream {
+	stream := types.NewStream("users", "public", nil)
+	for column, dataType := range columns {
+		stream.UpsertField(column, dataType, column != "id", false)
+	}
+	stream.UpsertField(constants.OlakeID, types.String, false, true)
+	stream.UpsertField(constants.OpType, types.String, false, true)
+	stream.UpsertField(constants.OlakeTimestamp, types.TimestampMicro, false, true)
+	stream.UpsertField(constants.CdcTimestamp, types.TimestampMicro, true, true)
+	configured := stream.Wrap(0)
+	configured.StreamMetadata.DestinationDatabase = namespace
+	configured.StreamMetadata.Normalization = &normalization
+	return configured
+}
+
+// ownCheckTable puts the table Check makes in a namespace beside the test's own namespace, and drops that namespace
+// when the test ends.
+func ownCheckTable(t *testing.T, namespace string) {
+	t.Helper()
+	previousPrefix := viper.Get(constants.DestinationDatabasePrefix)
+	viper.Set(constants.DestinationDatabasePrefix, namespace)
+	t.Cleanup(func() {
+		viper.Set(constants.DestinationDatabasePrefix, previousPrefix)
+		assert.NoError(t, destinationtest.IcebergJVM.Drop(context.Background(), namespace+"_test_olake"))
+	})
+}
+
+// userChange is a change stream record of the users row id, synced with op.
+func userChange(id int64, op string) types.RawRecord {
+	return types.RawRecord{
+		Data: map[string]any{"id": id, "name": "user " + strconv.FormatInt(id, 10)},
+		OlakeColumns: map[string]any{
+			constants.OlakeID:        strconv.FormatInt(id, 10),
+			constants.OpType:         op,
+			constants.OlakeTimestamp: time.Date(2024, 3, 5, 7, 8, 9, 0, time.UTC),
+		},
+	}
+}
+
+// userRow is how the table stores userChange.
+func userRow(id int64, op string) map[string]any {
+	return map[string]any{
+		constants.OlakeID:        strconv.FormatInt(id, 10),
+		constants.OpType:         op,
+		constants.OlakeTimestamp: "2024-03-05T07:08:09Z",
+		constants.CdcTimestamp:   nil,
+		"id":                     float64(id),
+		"name":                   "user " + strconv.FormatInt(id, 10),
+	}
 }

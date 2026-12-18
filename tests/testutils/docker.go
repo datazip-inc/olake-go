@@ -1,6 +1,8 @@
 package testutils
 
 import (
+	"bufio"
+	"bytes"
 	"context"
 	"fmt"
 	"os"
@@ -209,6 +211,51 @@ func RunOlake(ctx context.Context, t *testing.T, cfg *TestConfig, olakeArgs ...s
 	}
 
 	return DockerExitResult(out, err, olakeArgs[0])
+}
+
+// RunOlakeUntil runs olake like RunOlake, but kills the container (SIGKILL, as a crash or an
+// evicted pod would) at the first output line kill matches. killed reports whether it did; a run
+// that ends before any line matches returns as RunOlake would.
+func RunOlakeUntil(ctx context.Context, t *testing.T, cfg *TestConfig, kill func(line string) bool, olakeArgs ...string) (killed bool, code int, out []byte, err error) {
+	if len(olakeArgs) == 0 {
+		return false, -1, nil, fmt.Errorf("olake run of driver %s needs a command", cfg.Driver)
+	}
+	name := generateUniqueContainerName(cfg)
+	args := DockerRunArgs(cfg, []string{"--add-host", "host.docker.internal:host-gateway", "--name", name}, olakeArgs)
+
+	runCtx, cancel := context.WithTimeout(ctx, SyncTimeout)
+	defer cancel()
+	cmd := exec.CommandContext(runCtx, "docker", args...)
+	pipe, err := cmd.StdoutPipe()
+	if err != nil {
+		return false, -1, nil, err
+	}
+	cmd.Stderr = cmd.Stdout
+	if err := cmd.Start(); err != nil {
+		return false, -1, nil, fmt.Errorf("docker run (%s) failed to start: %w", olakeArgs[0], err)
+	}
+	var output bytes.Buffer
+	scanner := bufio.NewScanner(pipe)
+	scanner.Buffer(make([]byte, 64*1024), 16*1024*1024)
+	for scanner.Scan() {
+		line := scanner.Text()
+		output.WriteString(line + "\n")
+		if !killed && kill(line) {
+			killed = true
+			t.Logf("killing container %s at: %s", name, strings.TrimSpace(line))
+			if killOut, killErr := exec.Command("docker", "kill", name).CombinedOutput(); killErr != nil {
+				t.Logf("docker kill %s: %s: %s", name, killErr, killOut)
+			}
+		}
+	}
+	waitErr := cmd.Wait()
+	logContainerTimings(t, output.Bytes())
+	if runCtx.Err() == context.DeadlineExceeded {
+		_ = exec.Command("docker", "rm", "-f", name).Run()
+		return killed, -1, output.Bytes(), fmt.Errorf("olake %s of driver %s timed out after %s", olakeArgs[0], cfg.Driver, SyncTimeout)
+	}
+	code, out, err = DockerExitResult(output.Bytes(), waitErr, olakeArgs[0])
+	return killed, code, out, err
 }
 
 // logContainerTimings re-emits the `[timing]` lines the driver wrote inside the container, which a

@@ -53,7 +53,9 @@ func resolveColumnPolicies(rules []ColumnRule, spec string) *assertionPolicies {
 type assertionPolicies struct {
 	seedExcluded []string
 	typeOnly     []string
-	notes        []string
+	// retyped is column -> the destination type the upgrade run may write it as (retyped_to).
+	retyped map[string]string
+	notes   []string
 }
 
 // resolveAssertionPolicies folds "*"'s and the driver's rules -- type-keyed and column-keyed, dated
@@ -84,11 +86,15 @@ func resolveAssertionPolicies(fixture *TestHandler, spec string, driverRules com
 		}
 	}
 
-	columnRules, alwaysTypeOnly, err := resolveTypeRules(typeRules, columnTypes)
+	columnRules, alwaysTypeOnly, retyped, err := resolveTypeRules(typeRules, columnTypes)
 	if err != nil {
 		return nil, err
 	}
 	policies := resolveColumnPolicies(columnRules, spec)
+	policies.retyped = retyped
+	for _, column := range slices.Sorted(maps.Keys(retyped)) {
+		policies.notes = append(policies.notes, fmt.Sprintf("column %s: may be written as %s after the upgrade, compared by type only", column, retyped[column]))
+	}
 
 	// Compared by type but never by value: the driver's CDC columns (source-log coordinates),
 	// the dated rules' columns, and the unconditional type_only ones -- olake's own and any
@@ -107,11 +113,20 @@ func resolveAssertionPolicies(fixture *TestHandler, spec string, driverRules com
 // resolveTypeRules maps type-keyed rules onto the fixture's declared column types, merging
 // multiple matches per column into one ColumnRule. A data_types rule matching no declared
 // column is an error: the fixture does not carry the type, so the rule would assert nothing.
-func resolveTypeRules(rules []compatibilityTypeRule, columnTypes map[string][]string) ([]ColumnRule, []string, error) {
+// It also returns the retyped_to columns with their new type; they are type-only as well.
+func resolveTypeRules(rules []compatibilityTypeRule, columnTypes map[string][]string) ([]ColumnRule, []string, map[string]string, error) {
 	alwaysTypeOnly := map[string]bool{}
+	retyped := map[string]string{}
 	merged := map[string]*ColumnRule{}
 	apply := func(column string, policy compatibilityPolicy) error {
 		if policy.TypeOnly {
+			alwaysTypeOnly[column] = true
+		}
+		if policy.RetypedTo != "" {
+			if to, ok := retyped[column]; ok && to != policy.RetypedTo {
+				return fmt.Errorf("column %s: conflicting retyped_to %s and %s", column, to, policy.RetypedTo)
+			}
+			retyped[column] = policy.RetypedTo
 			alwaysTypeOnly[column] = true
 		}
 		// Only a dated policy becomes a ColumnRule; type_only alone is carried by alwaysTypeOnly.
@@ -149,7 +164,7 @@ func resolveTypeRules(rules []compatibilityTypeRule, columnTypes map[string][]st
 		case len(r.Columns) > 0:
 			for _, column := range r.Columns {
 				if err := apply(column, r.compatibilityPolicy); err != nil {
-					return nil, nil, err
+					return nil, nil, nil, err
 				}
 			}
 		case len(r.DataTypes) > 0:
@@ -162,12 +177,12 @@ func resolveTypeRules(rules []compatibilityTypeRule, columnTypes map[string][]st
 					continue
 				}
 				if err := apply(column, r.compatibilityPolicy); err != nil {
-					return nil, nil, err
+					return nil, nil, nil, err
 				}
 				found = true
 			}
 			if !found {
-				return nil, nil, fmt.Errorf("no declared column matches data_types %v (%s); tag the column in the fixture's ColumnTypes or drop the rule", r.DataTypes, r.Note)
+				return nil, nil, nil, fmt.Errorf("no declared column matches data_types %v (%s); tag the column in the fixture's ColumnTypes or drop the rule", r.DataTypes, r.Note)
 			}
 		}
 	}
@@ -176,5 +191,5 @@ func resolveTypeRules(rules []compatibilityTypeRule, columnTypes map[string][]st
 	for _, column := range slices.Sorted(maps.Keys(merged)) {
 		out = append(out, *merged[column])
 	}
-	return out, slices.Collect(maps.Keys(alwaysTypeOnly)), nil
+	return out, slices.Collect(maps.Keys(alwaysTypeOnly)), retyped, nil
 }

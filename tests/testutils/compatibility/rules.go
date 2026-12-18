@@ -34,12 +34,16 @@ type compatibilityRuleScope struct {
 }
 
 // compatibilityPolicy is what a rule asserts about the columns it selects, at least one of the
-// three, and the note saying why.
+// four, and the note saying why.
 type compatibilityPolicy struct {
 	ExcludeBelow    string `json:"exclude_below"`
 	AssertValueFrom string `json:"assert_value_from"`
 	TypeOnly        bool   `json:"type_only"`
-	Note            string `json:"note"`
+	// RetypedTo accepts the upgrade run writing the selected columns as this destination type where
+	// the reference wrote another: a deliberate type change. The columns are then compared by type
+	// only, and their Parquet file_schema is not compared. Under "*", columns rules only.
+	RetypedTo string `json:"retyped_to"`
+	Note      string `json:"note"`
 }
 
 // compatibilityTypeRule is one selector with its policy; validateRules enforces both counts.
@@ -104,8 +108,12 @@ func validateRules(scope string, rules []compatibilityTypeRule) error {
 		if len(r.Columns) > 0 && len(r.DataTypes) > 0 {
 			return fmt.Errorf("%s rule %d: sets both columns and data_types; use one", scope, i)
 		}
-		if r.ExcludeBelow == "" && r.AssertValueFrom == "" && !r.TypeOnly {
-			return fmt.Errorf("%s rule %d: asserts nothing (needs exclude_below, assert_value_from or type_only): %s", scope, i, r.Note)
+		if r.ExcludeBelow == "" && r.AssertValueFrom == "" && !r.TypeOnly && r.RetypedTo == "" {
+			return fmt.Errorf("%s rule %d: asserts nothing (needs exclude_below, assert_value_from, type_only or retyped_to): %s", scope, i, r.Note)
+		}
+		// "*"'s data_types name destination types, which only assert_value_from resolves.
+		if r.RetypedTo != "" && len(r.DataTypes) > 0 && scope == fmt.Sprintf("%q", allDrivers) {
+			return fmt.Errorf("%s rule %d: retyped_to under %q needs columns, not data_types: %s", scope, i, allDrivers, r.Note)
 		}
 		for _, tag := range []string{r.ExcludeBelow, r.AssertValueFrom} {
 			if tag == "" {

@@ -881,14 +881,6 @@ func MongoTypeMapping() map[string]string {
 	}
 }
 
-// MongoParquetTypeMapping is MongoTypeMapping for Parquet, which writes an always-null field as untyped bytes that Spark reads as binary.
-// NOTE: this behavior was even before the binary column support was added in olake
-func MongoParquetTypeMapping() map[string]string {
-	mapping := MongoTypeMapping()
-	mapping["null"] = "binary"
-	return mapping
-}
-
 // mustDecimal128 parses a Decimal128 seed value.
 func mustDecimal128(value string) primitive.Decimal128 {
 	d, err := primitive.ParseDecimal128(value)

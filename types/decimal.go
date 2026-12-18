@@ -2,10 +2,8 @@ package types
 
 import (
 	"math"
-	"strings"
 
 	"github.com/datazip-inc/olake/utils"
-	"github.com/parquet-go/parquet-go"
 )
 
 // MaxDecimalPrecision is the widest decimal iceberg and spark can store.
@@ -37,21 +35,6 @@ func NumericOf(precision, scale int64) DataType {
 	return Decimal.Of(precision, scale)
 }
 
-// decimalNode stores the unscaled value in an int32 up to 9 digits, an int64 up to 18 and, past that, the
-// fewest bytes of big-endian two's complement that hold it, as iceberg does.
-func decimalNode(params ...any) parquet.Node {
-	precision, scale := params[0].(int), params[1].(int)
-	switch {
-	case precision <= 9:
-		return parquet.Decimal(scale, precision, parquet.Int32Type)
-	case precision <= 18:
-		return parquet.Decimal(scale, precision, parquet.Int64Type)
-	default:
-		fixed := parquet.Decimal(scale, precision, parquet.FixedLenByteArrayType(DecimalBytes(precision)))
-		return parquet.Leaf(signedDecimal{fixed.Type()})
-	}
-}
-
 // DecimalOf returns the DataType of an exact number of precision digits, scale of them after the
 // point. Iceberg and spark hold no decimal past 38 digits or a negative scale, so those are String.
 func DecimalOf(precision, scale int) DataType {
@@ -68,11 +51,6 @@ func IsDecimal(d DataType) (isDecimal bool, precision, scale int32) {
 		return false, 0, 0
 	}
 	return true, params[0], params[1]
-}
-
-// IsIcebergDecimal reports whether an iceberg type is a decimal(p, s).
-func IsIcebergDecimal(icebergType string) bool {
-	return strings.HasPrefix(icebergType, "decimal(")
 }
 
 // icebergDecimal is decimalFamily's iceberg pattern, decimal(%d, %d).

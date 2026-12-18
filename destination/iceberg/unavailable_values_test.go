@@ -22,6 +22,7 @@ import (
 	"github.com/datazip-inc/olake/constants"
 	"github.com/datazip-inc/olake/destination/iceberg/proto"
 	"github.com/datazip-inc/olake/types"
+	"github.com/datazip-inc/olake/utils"
 )
 
 // placeholder is what the source writes for a column it could not send.
@@ -180,10 +181,10 @@ func (s *testStream) Recv() (*proto.ReadRowsBatch, error) {
 	return batch, nil
 }
 
-// testConfiguredStream is a stream that keeps source column names, so destination columns
+// testColumns is the naming of a stream that keeps source column names, so destination columns
 // in the tests read the same as the source ones.
-func testConfiguredStream(normalized bool) *types.ConfiguredStream {
-	return &types.ConfiguredStream{StreamMetadata: types.StreamMetadata{Normalization: new(normalized), UseSourceColumnNames: true}}
+func testColumns(normalized bool) columnNames {
+	return columnNames{raw: !normalized, resolve: func(source string) string { return source }}
 }
 
 func testResolver(t *testing.T, normalized bool, writer *testWriter, tableIndexClient *testTableIndexClient) *unavailableValuesResolver {
@@ -194,7 +195,7 @@ func testResolver(t *testing.T, normalized bool, writer *testWriter, tableIndexC
 		index:              types.NewStreamIndexThread(testIndex{writer: writer}),
 		tableIndexClient:   tableIndexClient,
 		threadID:           "test-thread",
-		stream:             testConfiguredStream(normalized),
+		columns:            testColumns(normalized),
 		unavailableColumns: make(map[string]struct{}),
 		cachedValues:       newCachedValues(),
 		tableValues:        newTableValues(),
@@ -301,7 +302,7 @@ func TestRecoverUnavailableValues(t *testing.T) {
 			name: "insert then update in one batch reuses the inserted value",
 			steps: []recoverStep{{
 				records: []types.RawRecord{
-					testRecord("1", "i", map[string]any{"id": 1, "payload": "inserted"}),
+					testRecord("1", "c", map[string]any{"id": 1, "payload": "inserted"}),
 					testRecord("1", "u", map[string]any{"id": 1, "payload": placeholder}, "payload"),
 				},
 				expected: []map[string]any{nil, {"payload": "inserted"}},
@@ -462,7 +463,7 @@ func TestRecoverUnavailableValues(t *testing.T) {
 			name: "values from before a delete are not recovered",
 			steps: []recoverStep{{
 				records: []types.RawRecord{
-					testRecord("1", "i", map[string]any{"id": 1, "payload": "inserted"}),
+					testRecord("1", "c", map[string]any{"id": 1, "payload": "inserted"}),
 					testRecord("1", "d", map[string]any{"id": 1}),
 					testRecord("1", "u", map[string]any{"id": 1, "payload": placeholder}, "payload"),
 				},
@@ -475,7 +476,7 @@ func TestRecoverUnavailableValues(t *testing.T) {
 			steps: []recoverStep{{
 				records: []types.RawRecord{
 					testRecord("1", "d", map[string]any{"id": 1}),
-					testRecord("1", "i", map[string]any{"id": 1, "payload": "re-inserted"}),
+					testRecord("1", "c", map[string]any{"id": 1, "payload": "re-inserted"}),
 					testRecord("1", "u", map[string]any{"id": 1, "payload": placeholder}, "payload"),
 				},
 				expected: []map[string]any{nil, nil, {"payload": "re-inserted"}},
@@ -765,7 +766,7 @@ func TestRecoverUnavailableValuesColumnsSharingDestinationName(t *testing.T) {
 		{"a.parquet", 0, "foo"}:            "big value",
 	}
 	resolver := testResolver(t, true, writer, &testTableIndexClient{table: table, inParts: true})
-	resolver.stream = &types.ConfiguredStream{StreamMetadata: types.StreamMetadata{Normalization: new(true)}}
+	resolver.columns = columnNames{resolve: utils.Reformat} // normalized, source names reformatted
 
 	records := []types.RawRecord{testRecord("1", "u", map[string]any{"id": 1, "Foo": placeholder, "foo": placeholder}, "Foo", "foo")}
 	require.NoError(t, testRecoverAll(resolver, records))
@@ -984,7 +985,7 @@ func TestRecoverUnavailableValuesReadRequest(t *testing.T) {
 		{
 			name: "no request when every value comes from the batch",
 			records: []types.RawRecord{
-				testRecord("1", "i", map[string]any{"id": 1, "payload": "inserted"}),
+				testRecord("1", "c", map[string]any{"id": 1, "payload": "inserted"}),
 				testRecord("1", "u", map[string]any{"id": 1, "payload": placeholder}, "payload"),
 			},
 		},
@@ -1026,44 +1027,19 @@ func TestRecoverUnavailableValuesReadRequest(t *testing.T) {
 	}
 }
 
+// The data FileWriter holds the unit's files open on the Go side, so the resolver asks it to
+// close the files it reads.
 func TestRecoverUnavailableValuesOpenFiles(t *testing.T) {
-	testCases := []struct {
-		name            string
-		writer          func(files *testWriter) Writer
-		expectedFlushes [][]string
-	}{
-		// the arrow writer holds data files open on the Go side, so it is asked to close them
-		{
-			name: "arrow writer closes the files to read",
-			writer: func(files *testWriter) Writer {
-				return struct {
-					Writer
-					*testWriter
-				}{testWriter: files}
-			},
-			expectedFlushes: [][]string{{"a.parquet"}},
-		},
-		// the legacy writer's files are closed by Java when ReadRows asks for them
-		{
-			name:   "legacy writer leaves open files to Java",
-			writer: func(*testWriter) Writer { return struct{ Writer }{} },
-		},
-	}
+	files := &testWriter{locations: map[string]types.RowLocation{"1": {FilePath: "a.parquet", Position: 0}}}
+	resolver := newUnavailableValuesResolver("test-thread", testColumns(true), files.EnsureReadable,
+		types.NewStreamIndexThread(testIndex{writer: files}), &testTableIndexClient{table: testTable{{"a.parquet", 0, "payload"}: "stored"}})
+	t.Cleanup(resolver.Close)
+	records := []types.RawRecord{testRecord("1", "u", map[string]any{"id": 1, "payload": placeholder}, "payload")}
 
-	for _, tc := range testCases {
-		t.Run(tc.name, func(t *testing.T) {
-			files := &testWriter{locations: map[string]types.RowLocation{"1": {FilePath: "a.parquet", Position: 0}}}
-			resolver := newUnavailableValuesResolver("test-thread", testConfiguredStream(true), tc.writer(files),
-				types.NewStreamIndexThread(testIndex{writer: files}), &testTableIndexClient{table: testTable{{"a.parquet", 0, "payload"}: "stored"}})
-			t.Cleanup(resolver.Close)
-			records := []types.RawRecord{testRecord("1", "u", map[string]any{"id": 1, "payload": placeholder}, "payload")}
+	require.NoError(t, testRecoverAll(resolver, records))
 
-			require.NoError(t, testRecoverAll(resolver, records))
-
-			assert.Equal(t, "stored", records[0].Data["payload"])
-			assert.Equal(t, tc.expectedFlushes, files.flushes, "files made readable")
-		})
-	}
+	assert.Equal(t, "stored", records[0].Data["payload"])
+	assert.Equal(t, [][]string{{"a.parquet"}}, files.flushes, "files made readable")
 }
 
 func TestRecoverUnavailableValuesErrors(t *testing.T) {
@@ -1129,7 +1105,7 @@ func TestRecoverUnavailableValuesWriteCacheBudget(t *testing.T) {
 		{
 			name: "under budget the written values are cached",
 			records: []types.RawRecord{
-				testRecord("1", "i", map[string]any{"id": 1, "payload": "inserted"}),
+				testRecord("1", "c", map[string]any{"id": 1, "payload": "inserted"}),
 				testRecord("1", "u", map[string]any{"id": 1, "payload": placeholder}, "payload"),
 			},
 			expectedCachedRows: 1,
@@ -1139,7 +1115,7 @@ func TestRecoverUnavailableValuesWriteCacheBudget(t *testing.T) {
 			name:       "over budget the cached values are dropped",
 			overBudget: true,
 			records: []types.RawRecord{
-				testRecord("1", "i", map[string]any{"id": 1, "payload": "inserted"}),
+				testRecord("1", "c", map[string]any{"id": 1, "payload": "inserted"}),
 				testRecord("1", "u", map[string]any{"id": 1, "payload": placeholder}, "payload"),
 			},
 		},
@@ -1183,7 +1159,7 @@ func TestUnavailableValuesResolverCloseReleasesBudget(t *testing.T) {
 	resolver := testResolver(t, true, &testWriter{locations: map[string]types.RowLocation{}}, &testTableIndexClient{table: testTable{}})
 
 	require.NoError(t, testRecoverAll(resolver, []types.RawRecord{
-		testRecord("1", "i", map[string]any{"id": 1, "payload": "inserted"}),
+		testRecord("1", "c", map[string]any{"id": 1, "payload": "inserted"}),
 		testRecord("1", "u", map[string]any{"id": 1, "payload": placeholder}, "payload"),
 	}))
 	require.Equal(t, before+1, cachingThreads.Load(), "a thread that caches takes a share of the budget")

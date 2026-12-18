@@ -15,7 +15,7 @@ import (
 // previous value: what this thread last wrote for the row, else what the destination table stores for it.
 type unavailableValuesResolver struct {
 	threadID string
-	stream   types.StreamInterface
+	columns  columnNames // raw layout or not, and each source column's destination name
 	// index locates a row's previous version: this thread's uncommitted writes first, then the committed index.
 	index *types.StreamIndexThread
 	// tableIndexClient calls the Java table index service, which reads stored values back out of the data files.
@@ -34,14 +34,11 @@ type unavailableValuesResolver struct {
 	unresolved int64 // values left as the placeholder
 }
 
-func newUnavailableValuesResolver(threadID string, stream types.StreamInterface, writer Writer, index *types.StreamIndexThread, tableIndexClient proto.TableIndexServiceClient) *unavailableValuesResolver {
-	ensureReadable := func(context.Context, []string) error { return nil }
-	if withOpenFiles, ok := writer.(openFileWriter); ok {
-		ensureReadable = withOpenFiles.EnsureReadable
-	}
+func newUnavailableValuesResolver(threadID string, columns columnNames, ensureReadable func(context.Context, []string) error,
+	index *types.StreamIndexThread, tableIndexClient proto.TableIndexServiceClient) *unavailableValuesResolver {
 	return &unavailableValuesResolver{
 		threadID:           threadID,
-		stream:             stream,
+		columns:            columns,
 		index:              index,
 		tableIndexClient:   tableIndexClient,
 		ensureReadable:     ensureReadable,

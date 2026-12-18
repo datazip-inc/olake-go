@@ -25,11 +25,14 @@ import (
 // icebergMaxInferredMetricColumns is Iceberg's write.metadata.metrics.max-inferred-column-defaults default.
 const icebergMaxInferredMetricColumns = 100
 
-// compareSyncMode asserts the upgrade run's destination for one scenario is indistinguishable from the reference run's.
-func compareSyncMode(t *testing.T, diag *diagnostics, policies *assertionPolicies, reference, upgraded *testutils.TestConfig, group compatibilityGroup, v compatibilitySyncMode, baselineRelease string) {
-	if reference.DriverVersion == upgraded.DriverVersion {
-		// Both sides ran this case on the same image so skipping comparison
-		t.Logf("both sides ran %s on %s; nothing to compare until the upgrade side switches to the candidate",
+// compareSyncMode asserts the second side's destination for one scenario is indistinguishable from
+// the reference run's. diverged reports whether the second side has run any case so far on another
+// image than the reference's: until it has, both destinations are the same build's output and there
+// is nothing to compare. Once it has, every case is compared, those it runs back on the baseline
+// included, since the baseline then continues what the other build wrote.
+func compareSyncMode(t *testing.T, diag *diagnostics, policies *assertionPolicies, reference, upgraded *testutils.TestConfig, group compatibilityGroup, v compatibilitySyncMode, baselineRelease string, diverged bool) {
+	if !diverged {
+		t.Logf("both sides ran %s on %s so far; nothing to compare until the second side switches builds",
 			v.name, reference.DriverVersion)
 		return
 	}
@@ -73,7 +76,7 @@ func compareTable(ctx context.Context, t *testing.T, diag *diagnostics, spark sq
 
 	// typeOnly is the list the value comparison used, data_types rules included, so the metadata
 	// comparison exempts the same columns. referenceColumns is the reference schema's column count.
-	typeOnly, referenceColumns := compareDestinationOutputs(ctx, t, diag, spark, referenceOutput, upgradedOutput, policies.typeOnly, baselineRelease)
+	typeOnly, referenceColumns := compareDestinationOutputs(ctx, t, diag, spark, referenceOutput, upgradedOutput, policies.typeOnly, policies.retyped, baselineRelease)
 
 	// The rows match; the metadata below is what readers and the next sync's resume consume, so it must match too.
 	var referenceMetadata, upgradedMetadata testutils.DestinationMetadata
@@ -98,7 +101,7 @@ func compareTable(ctx context.Context, t *testing.T, diag *diagnostics, spark sq
 		// both sides were set up from the same settings, so the reference side's stand for both
 		partitionColumns = reference.Tables[key].PartitionColumns(group.destination)
 	}
-	compareDestinationMetadata(t, diag, referenceMetadata, upgradedMetadata, opaquePartitions(partitionColumns, typeOnly), typeOnly)
+	compareDestinationMetadata(t, diag, referenceMetadata, upgradedMetadata, opaquePartitions(partitionColumns, typeOnly), typeOnly, slices.Collect(maps.Keys(policies.retyped)))
 }
 
 // icebergTable refreshes and returns the fully-qualified name of an Iceberg table: the shared
@@ -124,7 +127,7 @@ func parquetView(ctx context.Context, t *testing.T, spark sql.SparkSession, db, 
 // row query that would fail confusingly because of it. It returns the columns it compared by type only:
 // typeOnly plus the columns the "*" data_types rules resolve to against the reference schema. It also
 // returns the reference schema's column count, so the caller does not describe the table again.
-func compareDestinationOutputs(ctx context.Context, t *testing.T, diag *diagnostics, spark sql.SparkSession, referenceOutput, upgradedOutput string, typeOnly []string, baselineRelease string) ([]string, int) {
+func compareDestinationOutputs(ctx context.Context, t *testing.T, diag *diagnostics, spark sql.SparkSession, referenceOutput, upgradedOutput string, typeOnly []string, retyped map[string]string, baselineRelease string) ([]string, int) {
 	// 1. Non-vacuity FIRST. Two empty tables satisfy every diff below, and an empty reference is a
 	//    plausible outcome, not a far-fetched one: a stream the baseline binary could not validate
 	//    is skipped with a Warn and the sync still exits 0 (protocol/sync.go, D3 in the doc). Without
@@ -147,6 +150,16 @@ func compareDestinationOutputs(ctx context.Context, t *testing.T, diag *diagnost
 	for _, col := range typeOnly {
 		if _, ok := referenceSchema[col]; !ok {
 			delete(upgradedSchema, col)
+		}
+	}
+	// A retyped_to column may carry its new type after the upgrade (a rule may name the source column,
+	// the destination writes it reformatted); any other change to it still fails.
+	for col, to := range retyped {
+		for _, name := range []string{col, testutils.Reformat(col)} {
+			if from, ok := referenceSchema[name]; ok && from != to && upgradedSchema[name] == to {
+				t.Logf("column %s: %s in the reference run, %s after the upgrade, as its retyped_to rule allows", name, from, to)
+				upgradedSchema[name] = from
+			}
 		}
 	}
 	if !maps.Equal(referenceSchema, upgradedSchema) {

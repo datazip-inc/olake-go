@@ -1,11 +1,23 @@
 package parquet
 
 import (
+	"context"
+	"encoding/json"
+	"os"
+	"path/filepath"
+	"reflect"
+	"sort"
+	"strings"
 	"testing"
 
-	"github.com/datazip-inc/olake/destination/parquet/azure"
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
+
+	"github.com/datazip-inc/olake/destination"
+	"github.com/datazip-inc/olake/destination/parquet/azure"
+	"github.com/datazip-inc/olake/types"
+	"github.com/datazip-inc/olake/utils"
+	"github.com/datazip-inc/olake/utils/errs"
 )
 
 func TestConfigValidateMaxFileSizeMB(t *testing.T) {
@@ -333,4 +345,204 @@ func TestConfigUsingObjectStore(t *testing.T) {
 			require.Equal(t, tt.wantS3, tt.cfg.usingS3())
 		})
 	}
+}
+
+// specProperties collects every writer property of spec.json with its JSON type.
+func specProperties(t *testing.T) map[string]string {
+	t.Helper()
+	data, err := os.ReadFile(filepath.Join("resources", "spec.json"))
+	require.NoError(t, err)
+	var spec map[string]any
+	require.NoError(t, json.Unmarshal(data, &spec))
+	props := map[string]string{}
+	var walk func(node any)
+	walk = func(node any) {
+		switch n := node.(type) {
+		case map[string]any:
+			if p, ok := n["properties"].(map[string]any); ok {
+				for name, def := range p {
+					if d, ok := def.(map[string]any); ok {
+						if typ, ok := d["type"].(string); ok && typ != "object" {
+							props[name] = typ
+						}
+					}
+				}
+			}
+			for _, v := range n {
+				walk(v)
+			}
+		case []any:
+			for _, v := range n {
+				walk(v)
+			}
+		}
+	}
+	walk(spec["properties"].(map[string]any)["writer"])
+	return props
+}
+
+// TestConfigParsesEverySpecProperty parses one writer config holding every property of spec.json
+// (and local_path, which the spec leaves to the CLI) and checks each reaches a Config field.
+func TestConfigParsesEverySpecProperty(t *testing.T) {
+	props := specProperties(t)
+	require.Contains(t, props, "s3_bucket")
+	require.Contains(t, props, "azure_container_name")
+	require.Contains(t, props, "max_file_size_mb")
+
+	writer := map[string]any{"local_path": "/tmp/olake-local"}
+	for name, typ := range props {
+		switch typ {
+		case "number", "integer":
+			writer[name] = 0.25
+		case "boolean":
+			writer[name] = true
+		default:
+			writer[name] = "value-of-" + name
+		}
+	}
+
+	v2 := &Config{}
+	require.NoError(t, utils.Unmarshal(writer, v2))
+	vv := reflect.ValueOf(v2).Elem()
+
+	// Every spec property reaches a field of the config, but the destination type itself.
+	tags := map[string]bool{}
+	for i := range vv.NumField() {
+		tags[strings.Split(vv.Type().Field(i).Tag.Get("json"), ",")[0]] = true
+	}
+	var missing []string
+	for name := range props {
+		if !tags[name] && name != "type" {
+			missing = append(missing, name)
+		}
+	}
+	sort.Strings(missing)
+	require.Empty(t, missing)
+}
+
+// TestConfigValidatesLikeToday pins Validate's result for each config, so a config earlier
+// versions accepted or refused still is.
+func TestConfigValidatesLikeToday(t *testing.T) {
+	const authTypes = `azure_auth_type must be "shared-key", "sas-token", "connection-string", or ` +
+		`"managed-or-workload-identity"`
+	for _, tc := range []struct {
+		writer map[string]any
+		err    string
+	}{
+		{writer: map[string]any{"local_path": "/tmp/x"}},
+		{writer: map[string]any{"s3_bucket": "b", "s3_region": "r", "s3_path": "/p"}},
+		{writer: map[string]any{"storage_type": "gcs"}, err: `storage_type must be "S3" or "Azure"`},
+		{writer: map[string]any{"max_file_size_mb": -1}, err: "max_file_size_mb must be 0 or greater"},
+		{
+			writer: map[string]any{"storage_type": "Azure", "azure_storage_account_name": "a", "azure_container_name": "c"},
+			err:    authTypes,
+		},
+		{
+			writer: map[string]any{"storage_type": "Azure", "azure_storage_account_name": "a", "azure_container_name": "c",
+				"azure_auth_type": "shared_key"},
+			err: authTypes,
+		},
+		{
+			writer: map[string]any{"storage_type": "Azure", "azure_auth_type": "connection_string",
+				"azure_connection_string": "UseDevelopmentStorage=true"},
+			err: "azure_container_name is required",
+		},
+	} {
+		cfg := &Config{}
+		require.NoError(t, utils.Unmarshal(tc.writer, cfg))
+		if tc.err == "" {
+			require.NoError(t, cfg.Validate(), "%v", tc.writer)
+			continue
+		}
+		require.EqualError(t, cfg.Validate(), tc.err, "%v", tc.writer)
+	}
+}
+
+func TestMaxFileBytes(t *testing.T) {
+	require.Equal(t, int64(512*1024*1024), (&Config{}).maxFileBytes())
+	require.Equal(t, int64(512*1024*1024), (&Config{MaxFileSizeMB: -3}).maxFileBytes())
+	require.Equal(t, int64(128*1024), (&Config{MaxFileSizeMB: 0.125}).maxFileBytes())
+	require.Equal(t, int64(64*1024*1024), (&Config{MaxFileSizeMB: 64}).maxFileBytes())
+}
+
+func TestNewDestination(t *testing.T) {
+	t.Run("registered for parquet", func(t *testing.T) {
+		newFunc, ok := destination.Registered[types.Parquet]
+		require.True(t, ok)
+		d, err := newFunc(map[string]any{"local_path": t.TempDir()})
+		require.NoError(t, err)
+		require.IsType(t, &parquetDestination{}, d)
+		require.NoError(t, d.Close(context.Background()))
+	})
+
+	t.Run("local mode has no store", func(t *testing.T) {
+		d, err := newDestination(map[string]any{"local_path": "/tmp/x", "max_file_size_mb": 0.5})
+		require.NoError(t, err)
+		pd := d.(*parquetDestination)
+		require.Nil(t, pd.store)
+		require.Empty(t, pd.tempRoot)
+		require.Equal(t, int64(512*1024), pd.maxFileBytes)
+	})
+
+	t.Run("s3 builds the store and uses the system temp folder", func(t *testing.T) {
+		d, err := newDestination(map[string]any{
+			"s3_bucket": "b", "s3_region": "us-east-1", "s3_path": "/p", "local_path": "/ignored",
+		})
+		require.NoError(t, err)
+		pd := d.(*parquetDestination)
+		require.NotNil(t, pd.store)
+		require.Equal(t, "s3", storeKind(pd.store))
+		require.Equal(t, "p/x", pd.store.ObjectKey("x"))
+		require.Equal(t, os.TempDir(), pd.tempRoot)
+	})
+
+	t.Run("invalid config", func(t *testing.T) {
+		_, err := newDestination(map[string]any{"max_file_size_mb": -1})
+		require.ErrorContains(t, err, "max_file_size_mb")
+		_, err = newDestination("not a config")
+		require.Error(t, err)
+	})
+}
+
+func TestCheck(t *testing.T) {
+	ctx := context.Background()
+
+	t.Run("local path is created and writable", func(t *testing.T) {
+		dir := filepath.Join(t.TempDir(), "nested", "out")
+		require.NoError(t, newLocalDestination(dir).Check(ctx, nil))
+		require.DirExists(t, dir)
+		entries, err := os.ReadDir(dir)
+		require.NoError(t, err)
+		require.Empty(t, entries, "the probe file is removed")
+	})
+
+	t.Run("local path that is a file", func(t *testing.T) {
+		file := filepath.Join(t.TempDir(), "file")
+		require.NoError(t, os.WriteFile(file, nil, 0o600))
+		require.ErrorContains(t, newLocalDestination(file).Check(ctx, nil), "failed to create path")
+	})
+
+	t.Run("no destination", func(t *testing.T) {
+		err := (&parquetDestination{cfg: &Config{}}).Check(ctx, nil)
+		require.ErrorContains(t, err, "invalid configuration found")
+		require.Equal(t, codeNoDestinationConfigured, errs.From(err).Code)
+		require.Equal(t, errs.ConfigInvalid, errs.From(err).Category)
+	})
+
+	t.Run("object store writes a test object", func(t *testing.T) {
+		mem := newMemoryS3()
+		d := newS3Destination(t, mem, "root")
+		require.NoError(t, d.Check(ctx, []destination.TableSettings{testSettings()}))
+		keys := mem.keys("root/olake_writer_test/")
+		require.Len(t, keys, 1)
+		require.Equal(t, []byte("write test"), mem.get(keys[0]))
+		require.DirExists(t, d.tempRoot)
+	})
+
+	t.Run("object store write failure", func(t *testing.T) {
+		mem := newMemoryS3()
+		d := newS3Destination(t, mem, "root")
+		mem.failNextMatch(memoryS3Put, func(string) bool { return true })
+		require.ErrorContains(t, d.Check(ctx, nil), "failed to write test file to s3")
+	})
 }

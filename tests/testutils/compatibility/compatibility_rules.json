@@ -39,7 +39,8 @@
   "mongodb": {
     "note": "G1 (BSON regex serialized with Go field names, not lowercase keys, fixed v0.3.14) needs no rule: its threshold sits below the v0.3.17 floor",
     "rules": [
-      {"columns": ["_id", "_olake_id"], "type_only": true, "note": "_id is a server-generated ObjectID, so it cannot match across two independent runs; _olake_id hashes it, so it is as non-deterministic as its source"}
+      {"columns": ["_id", "_olake_id"], "type_only": true, "note": "_id is a server-generated ObjectID, so it cannot match across two independent runs; _olake_id hashes it, so it is as non-deterministic as its source"},
+      {"data_types": ["null", "regex", "min key", "max key"], "retyped_to": "string", "note": "a field that is null in every row of a file -- declared null, or a BSON type discover leaves unknown (regex, minkey, maxkey) in a delete-only CDC batch: the Parquet writer wrote it as untyped bytes (Spark reads binary) until destination v2, which writes a string column as Iceberg always did; the values are all null either way. Drop once the oldest baseline is a v2 release"}
     ]
   },
   "mssql": {

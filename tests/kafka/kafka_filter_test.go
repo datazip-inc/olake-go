@@ -35,10 +35,8 @@ import (
 //
 // A table has one of three kinds of filter:
 //
-//   - a structured filter (filter_config): applied in the destination to every message. Iceberg filters the records as
-//     the driver read them (iceberg.go:422), so a JSON number is a json.Number and a JSON timestamp is still text;
-//     Parquet filters them after ReformatRecord, on typed values. The two writers disagree on JSON timestamps (KNOWN
-//     BUG, JSON table t4).
+//   - a structured filter (filter_config): applied in the destination to every message, on typed values, so Iceberg
+//     and Parquet keep the same rows.
 //   - a text filter (the selected stream's "filter" field): Kafka has no pushdown and the destination skips every
 //     text filter (filter.go:28), so every message lands (JSON suite only, it covers the Kafka driver).
 //   - a filter the sync refuses (protocol/sync.go:260-286): the stream is skipped with a warning, the sync exits 0 and
@@ -54,12 +52,8 @@ import (
 // under their own schema, so every other Kafka suite keeps the shared schema.
 const (
 	// kafkaFilterAddOp is the suite's seed: every topic's base messages, its filter message and its own seeded messages.
-	// Its rows are the rows Parquet holds after the first sync.
+	// Its rows are the rows each writer holds after the first sync.
 	kafkaFilterAddOp = "filter_add"
-
-	// kafkaFilterIcebergAddOp names the rows Iceberg holds after the first sync. They are the rows of kafkaFilterAddOp
-	// except where the writers disagree (KNOWN BUG, JSON table t4).
-	kafkaFilterIcebergAddOp = "filter_iceberg_add"
 
 	// kafkaFilterMessageID is the id in the key of every topic's filter message.
 	kafkaFilterMessageID = 6
@@ -123,11 +117,9 @@ type kafkaFilterCase struct {
 	textFilter    string
 	expectSkipped bool
 	// keepsBase and keepsFiltered say whether the filter keeps the base messages and the filter message.
-	// icebergKeepsBase says Iceberg also keeps the base messages Parquet drops (KNOWN BUG:).
-	keepsBase        bool
-	keepsFiltered    bool
-	icebergKeepsBase bool
-	seeds            []kafkaFilterSeed
+	keepsBase     bool
+	keepsFiltered bool
+	seeds         []kafkaFilterSeed
 	// baseFields are fields every message of this table carries beyond the format's message, each with the value the
 	// destination returns; catalogFields are their catalog types, added before the first sync; avroSchema, when set,
 	// is the Avro schema of this table's topic, which must have them.
@@ -190,13 +182,10 @@ var kafkaJSONFilterCases = []kafkaFilterCase{
 		},
 	},
 	{
-		// t4: Or of a timestamp >= the base message's day at 23:59:59 and a null value with =. On
-		// Parquet the timestamp is typed: the base is below the bound, seed 10 equal and seed 11 above; the base's int_val_to_null 5
-		// is not null, so Parquet drops the base messages. The filter message has neither field (nil
-		// = null), and the updated message's int_val_to_null is null, so both are kept.
-		// KNOWN BUG: on Iceberg the JSON timestamp reaches the filter as text and is compared as text with the
-		// bound's Go form ("2026-03-22 23:59:59 +0000 UTC"): "2026-03-22T14:30:00Z" is greater at the 'T', so
-		// Iceberg keeps the base messages that Parquet drops. The expected rows pin today's output.
+		// t4: Or of a timestamp >= the base message's day at 23:59:59 and a null value with =. The timestamp is
+		// compared as a timestamp: the base is below the bound, seed 10 equal and seed 11 above; the base's
+		// int_val_to_null 5 is not null, so both writers drop the base messages. The filter message has neither field
+		// (nil = null), and the updated message's int_val_to_null is null, so both are kept.
 		key: "t4",
 		filter: `{
 			"logical_operator": "Or",
@@ -205,8 +194,7 @@ var kafkaJSONFilterCases = []kafkaFilterCase{
 				{"column": "int_val_to_null", "operator": "=", "value": null}
 			]
 		}`,
-		keepsFiltered:    true,
-		icebergKeepsBase: true,
+		keepsFiltered: true,
 		seeds: []kafkaFilterSeed{
 			{id: 10, partition: 1, fields: integration.PartitionRow{"timestamp_value": {
 				Source:   "2026-03-22T23:59:59Z",
@@ -540,7 +528,7 @@ func kafkaFilterTables(format kafkaFilterFormat) map[string]*testutils.TableSpec
 				row[field] = value.Expected
 			}
 		}
-		var parquetAddedRows testutils.ExpectedRows
+		var addedRows testutils.ExpectedRows
 		for _, seed := range filterCase.seeds {
 			if !seed.kept {
 				continue
@@ -552,28 +540,22 @@ func kafkaFilterTables(format kafkaFilterFormat) map[string]*testutils.TableSpec
 			}
 			seedKey := []any{kafkaPartitionKey(seed.id)}
 			seedRow := testutils.RowsOf(format.expected, seedKey, baseOverride, seedOverride)
-			parquetAddedRows = parquetAddedRows.Merge(seedRow)
+			addedRows = addedRows.Merge(seedRow)
 		}
 		if filterCase.keepsFiltered {
 			filteredRow := testutils.RowsOf(format.filteredExpected, filterKey, baseOverride)
-			parquetAddedRows = parquetAddedRows.Merge(filteredRow)
+			addedRows = addedRows.Merge(filteredRow)
 		}
-		baseRows := testutils.RowsOf(format.expected, baseKeys, baseOverride)
-		icebergAddedRows := parquetAddedRows
 		if filterCase.keepsBase {
-			parquetAddedRows = parquetAddedRows.Merge(baseRows)
-		}
-		if filterCase.keepsBase || filterCase.icebergKeepsBase {
-			icebergAddedRows = icebergAddedRows.Merge(baseRows)
+			addedRows = addedRows.Merge(testutils.RowsOf(format.expected, baseKeys, baseOverride))
 		}
 		tables[filterCase.key] = &testutils.TableSpec{
 			RowKey:                           kafkaPartitionRowKey,
 			DestinationDataTypeSchema:        format.destinationSchema,
 			UpdatedDestinationDataTypeSchema: format.updatedSchema,
 			ExpectedRowsByOperation: map[testutils.Operation]testutils.ExpectedRows{
-				kafkaFilterAddOp:        parquetAddedRows,
-				kafkaFilterIcebergAddOp: icebergAddedRows,
-				"update":                updatedRows,
+				kafkaFilterAddOp: addedRows,
+				"update":         updatedRows,
 			},
 			StreamSettings: settings,
 		}
@@ -617,11 +599,9 @@ func TestKafkaFilterSync(t *testing.T) {
 			cfg := kafkaFilterConfig(t, format)
 			fieldsByTable := format.streamFields()
 			preSetup := []func(*testutils.TestConfig) error{addKafkaStreamFields(fieldsByTable)}
-			// the first step's rows differ per writer (kafkaFilterIcebergAddOp); kafkaStrictCDCSteps only names them
-			icebergSteps := kafkaStrictCDCSteps(cfg, kafkaFilterIcebergAddOp, "update", "c", "update", preSetup)
-			parquetSteps := kafkaStrictCDCSteps(cfg, kafkaFilterAddOp, "update", "c", "update", preSetup)
+			steps := kafkaStrictCDCSteps(cfg, kafkaFilterAddOp, "update", "c", "update", preSetup)
 			runs := []integration.SyncRun{
-				{Mode: "strict_cdc", SeedOp: kafkaFilterAddOp, Iceberg: icebergSteps, ArrowOnly: true, Parquet: parquetSteps},
+				{Mode: "strict_cdc", SeedOp: kafkaFilterAddOp, Iceberg: steps, ArrowOnly: true, Parquet: steps},
 			}
 			cfg.TestCommonSync(t, runs)
 			if !testutils.KeepTestData() {

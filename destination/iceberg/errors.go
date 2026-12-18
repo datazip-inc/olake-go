@@ -39,6 +39,8 @@ const (
 	codeJarNotFound            = "iceberg.jar_not_found"
 	codeJVMStartFailed         = "iceberg.jvm_start_failed"
 	codePartitionRegexNoMatch  = "iceberg.partition_regex_no_match"
+	codeUpdateTypeInvalid      = "iceberg.update_type_invalid"
+	codeTableSchemaInvalid     = "iceberg.table_schema_invalid"
 )
 
 // errJVMStart marks the startup path so the classifier can find it with errors.Is, not message text.

@@ -2,10 +2,6 @@ package types
 
 import (
 	"fmt"
-
-	"github.com/datazip-inc/olake/constants"
-	"github.com/datazip-inc/olake/destination/iceberg/proto"
-	"github.com/parquet-go/parquet-go"
 )
 
 type DataType string
@@ -87,23 +83,6 @@ func (d DataType) ValueType() DataType {
 	}
 }
 
-// IcebergValueType is ValueType for an iceberg type: the type of the values a column of
-// icebergType holds. A fixed[n] column holds binary values, as a value cannot reveal a width.
-func IcebergValueType(icebergType string) string {
-	if _, isFixed := IsIcebergBytes(icebergType); isFixed {
-		return "binary"
-	}
-	return icebergType
-}
-
-var RawSchema = map[string]DataType{
-	constants.StringifiedData: String,
-	constants.CdcTimestamp:    Timestamp,
-	constants.OlakeTimestamp:  Timestamp,
-	constants.OpType:          String,
-	constants.OlakeID:         String,
-}
-
 type destinationTypesMap map[DataType]destinationType
 
 // get returns the destination type a DataType maps to, along with any parameters it carries.
@@ -126,60 +105,24 @@ func (m destinationTypesMap) get(d DataType) (destinationType, []any, bool) {
 // destinationTypes is the canonical DataType -> destination type mapping. Every declared DataType
 // must have an entry here (enforced by unit tests)
 var destinationTypes = destinationTypesMap{
-	Bool:           {"boolean", leafNode(parquet.BooleanType)},
-	Int32:          {"int", leafNode(parquet.Int32Type)},
-	Int64:          {"long", leafNode(parquet.Int64Type)},
-	Float32:        {"float", leafNode(parquet.FloatType)},
-	Float64:        {"double", leafNode(parquet.DoubleType)},
-	String:         {"string", plainNode(parquet.String)},
-	Timestamp:      {"timestamptz", timestampNode}, // timestamptz as we use default utc
-	TimestampMilli: {"timestamptz", timestampNode},
-	TimestampMicro: {"timestamptz", timestampNode},
-	TimestampNano:  {"timestamptz", timestampNode},
-	Date:           {"date", plainNode(parquet.Date)},
-	DateTime:       {"timestamp", dateTimeNode},
-	Object:         {"string", plainNode(parquet.String)}, // nested structures are serialized as strings
-	Array:          {"string", plainNode(parquet.String)},
-	Binary:         {"binary", leafNode(parquet.ByteArrayType)},
-	FixedBinary:    {"fixed[%d]", fixedBinaryNode}, // the pattern is a registry key; only an instance renders
+	Bool:           {"boolean"},
+	Int32:          {"int"},
+	Int64:          {"long"},
+	Float32:        {"float"},
+	Float64:        {"double"},
+	String:         {"string"},
+	Timestamp:      {"timestamptz"}, // timestamptz as we use default utc
+	TimestampMilli: {"timestamptz"},
+	TimestampMicro: {"timestamptz"},
+	TimestampNano:  {"timestamptz"},
+	Date:           {"date"},
+	DateTime:       {"timestamp"}, // no zone: OLake's Timestamp is Iceberg's timestamptz
+	Object:         {"string"},    // nested structures are serialized as strings
+	Array:          {"string"},
+	Binary:         {"binary"},
+	FixedBinary:    {"fixed[%d]"}, // the pattern is a registry key; only an instance renders
 	// the space is intentional: iceberg prints decimal(P, S), unlike the DataType's decimal(%d,%d)
-	Decimal: {"decimal(%d, %d)", decimalNode},
-}
-
-type icebergToDataTypeMap map[string]DataType
-
-// get returns the DataType an iceberg type denotes.
-func (m icebergToDataTypeMap) get(icebergType string) (DataType, bool) {
-	if dataType, declared := m[icebergType]; declared {
-		return dataType, true
-	}
-	family, params := icebergInstanceOf(icebergType)
-	if family == nil {
-		return "", false
-	}
-	pattern, registered := m[family.icebergPattern()]
-	if !registered {
-		return "", false
-	}
-	return pattern.Of(asAny(params)...), true
-}
-
-// icebergToDataType maps each iceberg type back to one canonical DataType — several DataTypes
-// share the same iceberg type. A family is registered under its pattern, the same key its
-// destination mapping produces. IcebergTypeToDatatype falls back to fallbackType.
-var icebergToDataType = icebergToDataTypeMap{
-	"boolean":         Bool,
-	"int":             Int32,
-	"long":            Int64,
-	"float":           Float32,
-	"double":          Float64,
-	"timestamptz":     TimestampMicro,
-	"date":            Date,
-	"timestamp":       DateTime, // no zone: OLake's Timestamp is iceberg's timestamptz
-	"string":          String,
-	"binary":          Binary,
-	"fixed[%d]":       FixedBinary,
-	"decimal(%d, %d)": Decimal,
+	Decimal: {"decimal(%d, %d)"},
 }
 
 type Record map[string]any
@@ -200,27 +143,6 @@ func CreateRawRecord(data map[string]any, olakeColumns map[string]any, unavailab
 	}
 }
 
-// returns raw schema in iceberg format
-func GetIcebergRawSchema() []*proto.IcebergPayload_SchemaField {
-	var icebergFields []*proto.IcebergPayload_SchemaField
-	for key, typ := range RawSchema {
-		icebergFields = append(icebergFields, &proto.IcebergPayload_SchemaField{
-			IceType: typ.ToIceberg(),
-			Key:     key,
-		})
-	}
-	return icebergFields
-}
-
-// ToNewParquet returns the parquet node for d, always optional so the field is nullable.
-func (d DataType) ToNewParquet() parquet.Node {
-	mapping, params, registered := destinationTypes.get(d)
-	if !registered {
-		return parquet.Optional(parquet.Leaf(parquet.ByteArrayType)) // unregistered types travel as bytes
-	}
-	return parquet.Optional(mapping.parquetNodeConstructor(params...))
-}
-
 func (d DataType) ToIceberg() string {
 	mapping, params, registered := destinationTypes.get(d)
 	switch {
@@ -231,11 +153,4 @@ func (d DataType) ToIceberg() string {
 	default:
 		return fmt.Sprintf(mapping.icebergType, params...)
 	}
-}
-
-func IcebergTypeToDatatype(d string) DataType {
-	if dataType, registered := icebergToDataType.get(d); registered {
-		return dataType
-	}
-	return fallbackType
 }

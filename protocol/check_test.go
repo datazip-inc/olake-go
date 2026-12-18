@@ -39,7 +39,7 @@ func TestCheckCmd(t *testing.T) {
 			name:        "a destination type OLake does not know fails the check",
 			destination: map[string]any{"type": "blackhole"},
 			wantStatus:  "FAILED",
-			wantMessage: "invalid destination type has been passed [blackhole]",
+			wantMessage: "invalid destination type [blackhole]",
 		},
 		{
 			name:       "a source that connects checks out",

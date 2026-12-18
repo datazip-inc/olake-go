@@ -11,6 +11,7 @@ import (
 	"github.com/DATA-DOG/go-sqlmock"
 	"github.com/datazip-inc/olake/constants"
 	"github.com/datazip-inc/olake/destination"
+	"github.com/datazip-inc/olake/pipeline"
 	"github.com/datazip-inc/olake/pkg/jdbc"
 	"github.com/datazip-inc/olake/types"
 	"github.com/datazip-inc/olake/utils"
@@ -20,15 +21,16 @@ import (
 	"github.com/stretchr/testify/require"
 )
 
-// chunkTestDestination is the fake destination TestMSSQLGetOrSplitChunks builds its WriterPool on.
+// chunkTestDestination is the fake destination TestMSSQLGetOrSplitChunks builds its Pool on.
 const chunkTestDestination types.DestinationType = "mssql_chunk_test"
 
-// chunkTestWriter only passes the pool's destination check; GetOrSplitChunks writes nothing.
-type chunkTestWriter struct {
-	destination.Writer
+// chunkTestDest only passes the pool's destination check; GetOrSplitChunks writes nothing.
+type chunkTestDest struct {
+	destination.Destination
 }
 
-func (chunkTestWriter) Check(context.Context) error { return nil }
+func (chunkTestDest) Check(context.Context, []destination.TableSettings) error { return nil }
+func (chunkTestDest) Close(context.Context) error                              { return nil }
 
 // newStrictMockMSSQL fails the test on a query sent out of turn. Plain sqlmock only returns that
 // error to the driver, and a chunking fallback would hide it.
@@ -385,10 +387,10 @@ func TestMSSQLGetOrSplitChunks(t *testing.T) {
 		},
 	}
 
-	destination.RegisteredWriters[chunkTestDestination] = func(any) (destination.Writer, func(context.Context), error) {
-		return chunkTestWriter{}, nil, nil
+	destination.Registered[chunkTestDestination] = func(any) (destination.Destination, error) {
+		return chunkTestDest{}, nil
 	}
-	t.Cleanup(func() { delete(destination.RegisteredWriters, chunkTestDestination) })
+	t.Cleanup(func() { delete(destination.Registered, chunkTestDestination) })
 
 	for _, tc := range testCases {
 		t.Run(tc.name, func(t *testing.T) {
@@ -415,7 +417,7 @@ func TestMSSQLGetOrSplitChunks(t *testing.T) {
 				stream = discovered.Wrap(0)
 				stream.StreamMetadata.ChunkColumn = tc.chunkColumn
 			}
-			pool, err := destination.NewWriterPool(t.Context(), &types.WriterConfig{Type: chunkTestDestination}, nil, 1)
+			pool, err := pipeline.NewPool(t.Context(), &types.WriterConfig{Type: chunkTestDestination}, nil, 1)
 			require.NoError(t, err)
 
 			chunks, err := m.GetOrSplitChunks(t.Context(), pool, stream)

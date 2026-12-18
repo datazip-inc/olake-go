@@ -18,6 +18,23 @@ func TestTableName(t *testing.T) {
 	}
 }
 
+// A suite name that pushes the table name past Postgres's 63 bytes (the rollback suite's, for one)
+// still yields a distinct name that fits.
+func TestTableNameFitsIdentifierLimit(t *testing.T) {
+	ref := &TestConfig{Driver: "postgres", Suite: "compatibilityrollback_v0_13_2_legacy_cdc_ref"}
+	rbk := &TestConfig{Driver: "postgres", Suite: "compatibilityrollback_v0_13_2_legacy_cdc_rbk"}
+	a, b := ref.TableName("postgres"), rbk.TableName("postgres")
+	if len(a) > maxTableNameLength || len(b) > maxTableNameLength {
+		t.Fatalf("names longer than %d: %q (%d), %q (%d)", maxTableNameLength, a, len(a), b, len(b))
+	}
+	if a == b {
+		t.Fatalf("two suites share the table name %q", a)
+	}
+	if a != ref.TableName("postgres") {
+		t.Fatalf("table name is not deterministic")
+	}
+}
+
 // twoStreamCatalog is a streams v1 document with two tables, both selected.
 func twoStreamCatalog(t *testing.T, namespace string) *TestConfig {
 	t.Helper()
@@ -333,6 +350,44 @@ func TestRenderCatalogWrapsSelectedStreams(t *testing.T) {
 	want = map[string]interface{}{"partition_regex": "/{x,identity}", "stream_name": "t_b_s", "sync_mode": "incremental", "cursor_field": "id"}
 	if got := SelectedStreamEntry(doc, "ns", "t_b_s"); !reflect.DeepEqual(got, want) {
 		t.Fatalf("set entry = %v, want %v", got, want)
+	}
+}
+
+// ExtraColumns adds string columns to a table's rendered schema and selectable columns, as discover
+// writes a column the template lacks; the other tables are left as they are.
+func TestRenderCatalogAddsExtraColumns(t *testing.T) {
+	dir := t.TempDir()
+	available := `{"streams":[{"stream":{"name":"t_${table}_${suite}","namespace":"ns",` +
+		`"type_schema":{"properties":{"id":{"type":["integer"]}}},"selectable_columns":["id"]}}]}`
+	selected := `{"ns":[{"stream_name":"t_${table}_${suite}"}]}`
+	for name, text := range map[string]string{"available_streams.template.json": available, "selected_streams.template.json": selected} {
+		if err := os.WriteFile(filepath.Join(dir, name), []byte(text), 0o600); err != nil {
+			t.Fatal(err)
+		}
+	}
+	cfg := &TestConfig{Driver: "a", Suite: "s", Namespace: "ns", TestWorkingDir: dir}
+	catalog, err := cfg.RenderCatalog("", []CatalogTable{{Key: "a", ExtraColumns: []string{"Status"}}, {Key: "b"}})
+	if err != nil {
+		t.Fatal(err)
+	}
+	doc, err := catalog.Read()
+	if err != nil {
+		t.Fatal(err)
+	}
+	properties := func(stream string) map[string]interface{} {
+		schema, _ := AvailableStreamEntry(doc, "ns", stream)["type_schema"].(map[string]interface{})
+		props, _ := schema["properties"].(map[string]interface{})
+		return props
+	}
+	want := map[string]interface{}{"type": []interface{}{"string", "null"}, "destination_column_name": "status"}
+	if got := properties("t_a_s")["Status"]; !reflect.DeepEqual(got, want) {
+		t.Fatalf("Status = %v, want %v", got, want)
+	}
+	if got := AvailableStreamEntry(doc, "ns", "t_a_s")["selectable_columns"]; !reflect.DeepEqual(got, []interface{}{"id", "Status"}) {
+		t.Fatalf("selectable_columns = %v, want [id Status]", got)
+	}
+	if _, added := properties("t_b_s")["Status"]; added {
+		t.Fatal("a table without ExtraColumns got Status")
 	}
 }
 

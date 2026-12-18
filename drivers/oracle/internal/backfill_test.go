@@ -13,6 +13,7 @@ import (
 	"github.com/datazip-inc/olake/constants"
 	"github.com/datazip-inc/olake/destination"
 	"github.com/datazip-inc/olake/drivers/oracle/internal/oracletest"
+	"github.com/datazip-inc/olake/pipeline"
 	"github.com/datazip-inc/olake/pkg/jdbc"
 	"github.com/datazip-inc/olake/types"
 	"github.com/datazip-inc/olake/utils"
@@ -48,12 +49,13 @@ func newStrictMockOracle(t *testing.T) (*Oracle, sqlmock.Sqlmock) {
 // oracleChunkTestDestination is the fake destination TestOracleGetOrSplitChunks builds its pool on.
 const oracleChunkTestDestination types.DestinationType = "oracle_chunk_test"
 
-// oracleChunkTestWriter only passes the pool's destination check; chunking writes nothing.
-type oracleChunkTestWriter struct {
-	destination.Writer
+// oracleChunkTestDest only passes the pool's destination check; chunking writes nothing.
+type oracleChunkTestDest struct {
+	destination.Destination
 }
 
-func (oracleChunkTestWriter) Check(context.Context) error { return nil }
+func (oracleChunkTestDest) Check(context.Context, []destination.TableSettings) error { return nil }
+func (oracleChunkTestDest) Close(context.Context) error                              { return nil }
 
 func TestOracleGetOrSplitChunks(t *testing.T) {
 	// two of the server's blocks fill a chunk, so the seeded rows of 1KB span several
@@ -245,10 +247,10 @@ func TestOracleGetOrSplitChunks(t *testing.T) {
 		},
 	}
 
-	destination.RegisteredWriters[oracleChunkTestDestination] = func(any) (destination.Writer, func(context.Context), error) {
-		return oracleChunkTestWriter{}, nil, nil
+	destination.Registered[oracleChunkTestDestination] = func(any) (destination.Destination, error) {
+		return oracleChunkTestDest{}, nil
 	}
-	t.Cleanup(func() { delete(destination.RegisteredWriters, oracleChunkTestDestination) })
+	t.Cleanup(func() { delete(destination.Registered, oracleChunkTestDestination) })
 
 	for _, tc := range testCases {
 		t.Run(tc.name, func(t *testing.T) {
@@ -269,11 +271,11 @@ func TestOracleGetOrSplitChunks(t *testing.T) {
 				}
 			}
 
-			var pool *destination.WriterPool
+			var pool *pipeline.Pool
 			var chunks *types.Set[types.Chunk]
 			var err error
 			for range utils.Ternary(tc.sampled, 40, 1).(int) {
-				pool, err = destination.NewWriterPool(t.Context(), &types.WriterConfig{Type: oracleChunkTestDestination}, nil, 1)
+				pool, err = pipeline.NewPool(t.Context(), &types.WriterConfig{Type: oracleChunkTestDestination}, nil, 1)
 				require.NoError(t, err)
 				chunks, err = driver.GetOrSplitChunks(t.Context(), pool, split)
 				if err != nil || chunks.Len() == tc.wantCount {

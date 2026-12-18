@@ -12,9 +12,11 @@ import (
 	"sync"
 	"testing"
 
+	"github.com/apache/arrow-go/v18/arrow"
 	"github.com/datazip-inc/olake/constants"
 	"github.com/datazip-inc/olake/destination"
 	"github.com/datazip-inc/olake/drivers/abstract"
+	"github.com/datazip-inc/olake/pipeline"
 	"github.com/datazip-inc/olake/types"
 	"github.com/spf13/cobra"
 	"github.com/spf13/pflag"
@@ -75,7 +77,7 @@ func (s *commandTestSource) ProduceSchema(_ context.Context, id types.StreamID) 
 	}
 	return nil, errors.New("stream not in source")
 }
-func (s *commandTestSource) GetOrSplitChunks(context.Context, *destination.WriterPool, types.StreamInterface) (*types.Set[types.Chunk], error) {
+func (s *commandTestSource) GetOrSplitChunks(context.Context, *pipeline.Pool, types.StreamInterface) (*types.Set[types.Chunk], error) {
 	return types.NewSet(types.Chunk{}), nil
 }
 func (s *commandTestSource) ChunkIterator(ctx context.Context, stream types.StreamInterface, _ types.Chunk, processFn abstract.BackfillMsgFn) error {
@@ -123,56 +125,99 @@ func (t *commandTestTables) rowsOf(streamID string) []string {
 	return t.rows[streamID]
 }
 
-type commandTestWriter struct {
-	destination.Writer // the calls the commands never make
-	tables             *commandTestTables
-	streamID           string
-	pending            []types.RawRecord
+// commandTestDest is the fake destination over tables.
+type commandTestDest struct{ tables *commandTestTables }
+
+func (d *commandTestDest) Check(context.Context, []destination.TableSettings) error {
+	return d.tables.checkErr
+}
+func (d *commandTestDest) OpenTable(_ context.Context, s destination.TableSettings) (destination.Table, error) {
+	return &commandTestTable{tables: d.tables, streamID: s.Ref.Key, schema: s.Schema}, nil
+}
+func (d *commandTestDest) DropTables(_ context.Context, refs []destination.TableRef) error {
+	d.tables.mu.Lock()
+	defer d.tables.mu.Unlock()
+	for _, ref := range refs {
+		d.tables.dropped = append(d.tables.dropped, ref.Key)
+	}
+	return d.tables.dropErr
+}
+func (d *commandTestDest) Close(context.Context) error { return nil }
+
+type commandTestTable struct {
+	tables   *commandTestTables
+	streamID string
+
+	mu     sync.Mutex
+	schema *arrow.Schema
 }
 
-func (w *commandTestWriter) Check(context.Context) error { return w.tables.checkErr }
-func (w *commandTestWriter) Setup(_ context.Context, stream types.StreamInterface, _ any, _ *destination.Options) (any, *types.MetadataState, error) {
-	w.streamID = stream.ID()
-	return nil, nil, nil
+func (t *commandTestTable) Schema() *arrow.Schema {
+	t.mu.Lock()
+	defer t.mu.Unlock()
+	return t.schema
 }
-func (w *commandTestWriter) FlattenAndCleanData(_ context.Context, records []types.RawRecord) (bool, []types.RawRecord, any, error) {
-	return false, records, nil, nil
+func (t *commandTestTable) NewWriter(context.Context, destination.WriterOptions) (destination.Writer, *types.MetadataState, error) {
+	return &commandTestWriter{table: t}, nil, nil
 }
-func (w *commandTestWriter) Write(_ context.Context, records []types.RawRecord) error {
-	w.pending = append(w.pending, records...)
+func (t *commandTestTable) Close(context.Context) error { return nil }
+
+// commandTestWriter is one unit: its rows land on Commit.
+type commandTestWriter struct {
+	table   *commandTestTable
+	pending []string // "<id>/<_op_type>"
+}
+
+func (w *commandTestWriter) Write(_ context.Context, rec arrow.RecordBatch) error {
+	defer rec.Release()
+	column := func(name string) (arrow.Array, error) {
+		at := rec.Schema().FieldIndices(name)
+		if len(at) == 0 {
+			return nil, fmt.Errorf("record has no %s column", name)
+		}
+		return rec.Column(at[0]), nil
+	}
+	// a single-column key is its own _olake_id, which a record has with normalization on or off
+	ids, err := column(constants.OlakeID)
+	if err != nil {
+		return err
+	}
+	ops, err := column(constants.OpType)
+	if err != nil {
+		return err
+	}
+	for i := range int(rec.NumRows()) {
+		w.pending = append(w.pending, ids.ValueStr(i)+"/"+ops.ValueStr(i))
+	}
 	return nil
 }
-func (w *commandTestWriter) Close(ctx context.Context, _ any) error {
-	select {
-	case <-ctx.Done():
-		return nil
-	default:
+func (w *commandTestWriter) EvolveSchema(_ context.Context, proposed *arrow.Schema) (*arrow.Schema, error) {
+	w.table.mu.Lock()
+	defer w.table.mu.Unlock()
+	w.table.schema = proposed
+	return proposed, nil
+}
+func (w *commandTestWriter) Commit(ctx context.Context, _ *types.MetadataState) error {
+	if err := ctx.Err(); err != nil {
+		return err
 	}
-	w.tables.mu.Lock()
-	defer w.tables.mu.Unlock()
-	for _, record := range w.pending {
-		w.tables.rows[w.streamID] = append(w.tables.rows[w.streamID], fmt.Sprintf("%v/%v", record.Data["id"], record.OlakeColumns[constants.OpType]))
-	}
+	tables := w.table.tables
+	tables.mu.Lock()
+	defer tables.mu.Unlock()
+	tables.rows[w.table.streamID] = append(tables.rows[w.table.streamID], w.pending...)
 	return nil
 }
-func (w *commandTestWriter) DropStreams(_ context.Context, streams []types.StreamInterface) error {
-	w.tables.mu.Lock()
-	defer w.tables.mu.Unlock()
-	for _, stream := range streams {
-		w.tables.dropped = append(w.tables.dropped, stream.ID())
-	}
-	return w.tables.dropErr
-}
+func (w *commandTestWriter) Abort(context.Context) error { return nil }
 
 // registerCommandTestDestination makes destination.json files of type commandTestDestination
 // write to tables for the rest of the test.
 func registerCommandTestDestination(t *testing.T, tables *commandTestTables) {
 	t.Helper()
 	tables.rows = map[string][]string{}
-	destination.RegisteredWriters[commandTestDestination] = func(any) (destination.Writer, func(context.Context), error) {
-		return &commandTestWriter{tables: tables}, nil, nil
+	destination.Registered[commandTestDestination] = func(any) (destination.Destination, error) {
+		return &commandTestDest{tables: tables}, nil
 	}
-	t.Cleanup(func() { delete(destination.RegisteredWriters, commandTestDestination) })
+	t.Cleanup(func() { delete(destination.Registered, commandTestDestination) })
 }
 
 // runCLI runs `olake <args>` like a driver's main, with dir as the config folder. The root hook may

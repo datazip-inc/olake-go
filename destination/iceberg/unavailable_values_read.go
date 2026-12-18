@@ -13,6 +13,7 @@ import (
 	"google.golang.org/grpc"
 
 	"github.com/datazip-inc/olake/constants"
+	"github.com/datazip-inc/olake/destination"
 	"github.com/datazip-inc/olake/destination/iceberg/proto"
 	"github.com/datazip-inc/olake/types"
 )
@@ -24,11 +25,18 @@ const firstReadRows = 64
 // unavailableJSON is the placeholder as the stored JSON row (normalization off) holds it.
 const unavailableJSON = `"` + constants.UnavailableValue + `"`
 
-// openFileWriter is a writer that holds data files open on the Go side.
-type openFileWriter interface {
-	// EnsureReadable closes any file in paths the writer still has open, without committing it, so its rows
-	// can be read (an open file has no footer).
-	EnsureReadable(ctx context.Context, paths []string) error
+// columnNames is what the resolver needs to know of the table's columns: whether the table holds
+// each row as one JSON column (normalization off), and the destination column of a source column.
+// columnNamesOf builds it from the table's settings.
+type columnNames struct {
+	raw     bool
+	resolve func(source string) string
+}
+
+// columnNamesOf takes columnNames from a table's settings. resolve is the stream's own rule, so a
+// column the source added after discover is read under the name convert wrote it with.
+func columnNamesOf(settings destination.TableSettings) columnNames {
+	return columnNames{raw: settings.Raw, resolve: settings.ResolveColumn}
 }
 
 // pendingRead is one stored row to read: the row it is the previous version of, where that version is
@@ -169,14 +177,14 @@ func (r *unavailableValuesResolver) readRequest(rows []*pendingRead, budget int6
 // readColumns lists what to read of one stored row: _op_type, which Java checks to send a soft-deleted row's
 // columns as NULL, then the columns holding the wanted values; without normalization, the one JSON column.
 func (r *unavailableValuesResolver) readColumns(columns []string) []string {
-	if !r.stream.NormalizationEnabled() {
+	if r.columns.raw {
 		return []string{constants.OpType, constants.StringifiedData}
 	}
 
 	read := make([]string, 0, len(columns)+1)
 	read = append(read, constants.OpType)
 	for _, column := range columns {
-		read = append(read, r.stream.ResolveColumnName(column))
+		read = append(read, r.columns.resolve(column))
 	}
 	return read
 }
@@ -185,9 +193,9 @@ func (r *unavailableValuesResolver) readColumns(columns []string) []string {
 // stays the placeholder: Postgres never leaves out a NULL, so a stored NULL means the value was never written.
 // Java sends NULL for a soft-deleted row and for a column the file lacks.
 func (r *unavailableValuesResolver) fetchRow(pending *pendingRead, stored map[string]*proto.IcebergPayload_IceRecord_FieldValue) error {
-	if r.stream.NormalizationEnabled() {
+	if !r.columns.raw {
 		for _, column := range pending.columns {
-			field, present := stored[r.stream.ResolveColumnName(column)]
+			field, present := stored[r.columns.resolve(column)]
 			if !present {
 				continue // in another part of the row
 			}
