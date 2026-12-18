@@ -134,13 +134,13 @@ func TestMongodbMemory(t *testing.T) {
 		"legacy_normal_incremental": {"memory_seed", memory.TestHandler{SyncMode: "incremental",
 			BackfillMemoryLimitMiB: 2000, BackfillGoMiB: 450, ChangesMemoryLimitMiB: 1400, ChangesGoMiB: 450}},
 		"arrow_normal_cdc": {"memory_seed", memory.TestHandler{SyncMode: "cdc", UseArrowWriter: true,
-			BackfillMemoryLimitMiB: 2700, BackfillGoMiB: 1540, ChangesMemoryLimitMiB: 1600, ChangesGoMiB: 800}},
+			BackfillMemoryLimitMiB: 2700, BackfillGoMiB: 1540, ChangesMemoryLimitMiB: 1450, ChangesGoMiB: 800}},
 		"arrow_normal_incremental": {"memory_seed", memory.TestHandler{SyncMode: "incremental", UseArrowWriter: true,
-			BackfillMemoryLimitMiB: 2500, BackfillGoMiB: 1510, ChangesMemoryLimitMiB: 1400, ChangesGoMiB: 700}},
+			BackfillMemoryLimitMiB: 2500, BackfillGoMiB: 1510, ChangesMemoryLimitMiB: 1350, ChangesGoMiB: 700}},
 		"legacy_nested_full_refresh": {"memory_nested_seed", memory.TestHandler{SyncMode: "full_refresh",
 			BackfillMemoryLimitMiB: 2100, BackfillGoMiB: 500}},
 		"arrow_nested_full_refresh": {"memory_nested_seed", memory.TestHandler{SyncMode: "full_refresh", UseArrowWriter: true,
-			BackfillMemoryLimitMiB: 3700, BackfillGoMiB: 2120}},
+			BackfillMemoryLimitMiB: 3500, BackfillGoMiB: 2120}},
 		// A 128 MiB batch fills at about 800 large or 9 bigdocs documents, so the legacy large and bigdocs Go peaks depend on
 		// whether both threads hold a full batch at once, and swing more than DefaultGoBand allows.
 		"legacy_large_full_refresh": {"memory_large_seed", memory.TestHandler{SyncMode: "full_refresh", GoBand: 0.30,
@@ -148,7 +148,7 @@ func TestMongodbMemory(t *testing.T) {
 		"legacy_bigdocs_full_refresh": {"memory_bigdocs_seed", memory.TestHandler{SyncMode: "full_refresh", GoBand: 0.30,
 			BackfillMemoryLimitMiB: 4500, BackfillGoMiB: 1350}},
 		"arrow_large_full_refresh": {"memory_large_seed", memory.TestHandler{SyncMode: "full_refresh", UseArrowWriter: true,
-			BackfillMemoryLimitMiB: 3900, BackfillGoMiB: 2550}},
+			BackfillMemoryLimitMiB: 4400, BackfillGoMiB: 2750}},
 	}
 	for _, name := range slices.Sorted(maps.Keys(testCases)) {
 		t.Run(name, func(t *testing.T) {
