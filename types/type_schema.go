@@ -131,6 +131,45 @@ func (t *TypeSchema) AddTypes(column string, isOlakeColumn bool, types ...DataTy
 	property.Type.Insert(types...)
 }
 
+// ValidateDestinationNames reports source columns that resolve to the same destination
+// column name under resolve. Two such columns cannot both reach the destination: the
+// parquet schema keeps only one of them and the Iceberg schema would carry the name
+// twice, so callers must fail instead of silently losing a column. Columns that
+// isSelected rejects never reach the destination and are skipped; a nil isSelected
+// selects everything. The error names every colliding group in sorted order so the
+// output is stable across runs.
+func (t *TypeSchema) ValidateDestinationNames(resolve func(string) string, isSelected func(string) bool) error {
+	if t == nil || resolve == nil {
+		return nil
+	}
+	byDestination := make(map[string][]string)
+	t.Properties.Range(func(key, value any) bool {
+		source := key.(string)
+		destination := resolve(source)
+		// System columns are written whether or not they are selected, so a source
+		// column resolving to a system name collides even when unselected.
+		if isSelected != nil && !value.(*Property).OlakeColumn && !isSelected(destination) {
+			return true
+		}
+		byDestination[destination] = append(byDestination[destination], source)
+		return true
+	})
+
+	var collisions []string
+	for destination, sources := range byDestination {
+		if len(sources) < 2 {
+			continue
+		}
+		slices.Sort(sources)
+		collisions = append(collisions, fmt.Sprintf("%s all map to %q", strings.Join(sources, ", "), destination))
+	}
+	if len(collisions) == 0 {
+		return nil
+	}
+	slices.Sort(collisions)
+	return fmt.Errorf("destination column name collision: %s; rename a source column or enable use_source_column_names", strings.Join(collisions, "; "))
+}
+
 func (t *TypeSchema) GetProperty(column string) (bool, *Property) {
 	p, found := t.Properties.Load(column)
 	if !found {
