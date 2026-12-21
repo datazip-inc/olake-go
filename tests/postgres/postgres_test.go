@@ -2,6 +2,7 @@ package postgres
 
 import (
 	"context"
+	"fmt"
 	"maps"
 	"slices"
 	"testing"
@@ -231,6 +232,32 @@ func TestPostgresIcebergPosIncremental(t *testing.T) {
 	cfg.TestIcebergPosIncremental(t)
 }
 
+// postgresParquetPartitionCase uses one of each kind of Parquet partition block: a value, timestamp
+// and date granularity, a null with a quoted default (col_cursor after the update), a column the
+// table never has, a column evolve-schema adds (its default before the update, its value after),
+// a decimal at the column's scale, text with a space, a bool and now(). The rows differ only in
+// col_cursor, so each lands in a folder of its own.
+var postgresParquetPartitionCase = func() integration.ParquetPartitionCase {
+	seed := func(cursor int) string {
+		return fmt.Sprintf("123/01/01/%d/123.4500/sample text/default_missing_col/default_includedcolumn/true/%s", cursor, integration.ParquetPartitionYear)
+	}
+	return integration.ParquetPartitionCase{
+		Regex:       "/{col_int,,}/{col_timestamp,,DD}/{col_date,,MM}/{col_cursor,'nocursor',}/{col_decimal,,}/{col_text,,}/{missing_col,,}/{includedcolumn,,}/{col_bool,,}/{now(),,YYYY}",
+		FullRefresh: []string{seed(1), seed(2), seed(3), seed(4), seed(5)},
+		Insert:      []string{seed(6)},
+		Update:      []string{"321/01/07/nocursor/12345678901234.5678/updated text/default_missing_col/202/false/" + integration.ParquetPartitionYear},
+		// A Postgres delete carries only the key, so the suite's filter drops it, as in the Parquet CDC suite.
+		Delete: nil,
+	}
+}()
+
+// TestPostgresParquetPartitionSync writes Parquet through a partition regex and checks every sync's
+// files land in the folders the rows' values name.
+func TestPostgresParquetPartitionSync(t *testing.T) {
+	t.Parallel()
+	postgresSyncConfig(t, setPostgresExpectedRows).TestParquetPartition(t, postgresParquetPartitionCase)
+}
+
 func TestPostgresPerformance(t *testing.T) {
 	cfg, err := testutils.NewTestConfig(t, constants.Postgres, "public", ExecuteQuery)
 	require.NoError(t, err, "failed to build the test config")
@@ -307,7 +334,20 @@ func TestPostgresMemory(t *testing.T) {
 func TestPostgresCompatibility(t *testing.T) {
 	t.Parallel()
 	// No column rules: postgres compares clean on every reachable baseline (COMPAT_RESULTS_v2.md).
-	testHandler := &compatibility.TestHandler{
+	postgresCompatibilityHandler().RunBackwardCompatibility(t)
+}
+
+// TestPostgresCompatibilityRollback is the way back: this build writes the initial load and the first
+// CDC or incremental sync, then the newest release (or OLAKE_COMPATIBILITY_TEST_BASELINE) continues
+// the same job and destination -- its first sync after a run of this build killed as it committed --
+// and must end where a run entirely on the release does. Not parallel: with the upgrade suite's six
+// pipelines it would put twelve on one docker host, so it runs first, alone.
+func TestPostgresCompatibilityRollback(t *testing.T) {
+	postgresCompatibilityHandler().RunRollbackCompatibility(t)
+}
+
+func postgresCompatibilityHandler() *compatibility.TestHandler {
+	return &compatibility.TestHandler{
 		NewConfig: func(t *testing.T, version string) *testutils.TestConfig {
 			cfg := postgresTestConfig(t, testutils.WithDriverVersion(version))
 			cfg.Tables = map[string]*testutils.TableSpec{postgresDefaultTableKey: {StreamSettings: postgresStreamSettings()}}
@@ -317,7 +357,6 @@ func TestPostgresCompatibility(t *testing.T) {
 		DestinationSchema: PostgresToDestinationSchema,
 		CDCColumnsSchema:  ExpectedPostgresDefaultCDCColumnsSchema,
 	}
-	testHandler.RunBackwardCompatibility(t)
 }
 
 // TestPostgresClearDestination runs clear-destination on three streams whose destination tables the suite writes

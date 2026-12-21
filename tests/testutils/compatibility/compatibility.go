@@ -67,9 +67,15 @@ type TestHandler struct {
 // the two destinations match. Both sides of all three writer groups (iceberg legacy, iceberg
 // arrow, parquet) run in parallel, six isolated pipelines at once.
 func (th *TestHandler) RunBackwardCompatibility(t *testing.T) {
+	th.runDirection(t, upgradeDirection, getCompatibilityBaselines)
+}
+
+// runDirection runs every baseline baselines names against the current build, the second side
+// moving the job between the two the way dir says.
+func (th *TestHandler) runDirection(t *testing.T, dir direction, baselines func(t *testing.T, driver string) ([]string, error)) {
 	currentConf := th.NewConfig(t, testutils.GetCurrentDriverVersion())
 	require.NoError(t, compatibilityRules.validateThresholds())
-	baselineVersions, err := getCompatibilityBaselines(t, currentConf.Driver)
+	baselineVersions, err := baselines(t, currentConf.Driver)
 	require.NoError(t, err)
 
 	for _, version := range baselineVersions {
@@ -94,7 +100,7 @@ func (th *TestHandler) RunBackwardCompatibility(t *testing.T) {
 
 		t.Run(version, func(t *testing.T) {
 			t.Parallel()
-			th.runCompatibilityBaseline(t, version, currentConf, ruleSpec)
+			th.runCompatibilityBaseline(t, version, currentConf, ruleSpec, dir)
 		})
 	}
 }
@@ -125,9 +131,10 @@ func baselineSkipReason(conf *testutils.TestConfig, baseline, spec string) (stri
 }
 
 // runCompatibilityBaseline runs every writer group's sync modes against one baseline: the reference
-// side on baseline's image throughout, the upgrade side handing its stateful syncs to upgrade's.
-// ruleSpec is the release the gates and rules read this baseline as (see RunBackwardCompatibility).
-func (th *TestHandler) runCompatibilityBaseline(t *testing.T, baselineVersion string, conf *testutils.TestConfig, ruleSpec string) {
+// side on baseline's image throughout, the second side moving between the baseline and the
+// candidate as dir says. ruleSpec is the release the gates and rules read this baseline as (see
+// RunBackwardCompatibility).
+func (th *TestHandler) runCompatibilityBaseline(t *testing.T, baselineVersion string, conf *testutils.TestConfig, ruleSpec string, dir direction) {
 	upgradedVersion, driver := conf.DriverVersion, conf.Driver
 
 	// Every rule resolves here, against the baseline's era, into the one policy set both sides
@@ -138,7 +145,7 @@ func (th *TestHandler) runCompatibilityBaseline(t *testing.T, baselineVersion st
 		t.Logf("compatibility: %s", note)
 	}
 
-	groups := compatibilitySyncModeGroups(driver)
+	groups := compatibilitySyncModeGroups(driver, ruleSpec)
 	require.NotEmpty(t, groups, "no compatibility scenarios for driver %s against this baseline", driver)
 	// Whichever side fails first stops every group at its next sync mode boundary: the comparison
 	// is skipped either way, so the remaining syncs would be minutes of output nothing reads.
@@ -147,7 +154,8 @@ func (th *TestHandler) runCompatibilityBaseline(t *testing.T, baselineVersion st
 
 	// Reports what every failed sync mode found once the parallel groups below finish; registered after
 	// the pre-checks so an early failure prints no empty report.
-	report := &failureReport{driver: driver, baselineVersion: baselineVersion, upgradedVersion: upgradedVersion}
+	report := &failureReport{driver: driver, baselineVersion: baselineVersion, upgradedVersion: upgradedVersion,
+		secondRun: dir.side + " run: " + dir.describe(baselineVersion, upgradedVersion)}
 	t.Cleanup(func() {
 		if t.Failed() {
 			t.Errorf("%s", testutils.Red(report.render()))
@@ -165,7 +173,7 @@ func (th *TestHandler) runCompatibilityBaseline(t *testing.T, baselineVersion st
 				}
 				diag := &diagnostics{}
 				ok := t.Run(v.name, func(t *testing.T) {
-					th.runSyncMode(t, conf, baselineVersion, ruleSpec, group, v, policies, diag)
+					th.runSyncMode(t, conf, baselineVersion, ruleSpec, group, v, policies, diag, dir)
 				})
 				if !ok {
 					report.add(group.name, v.name, diag)
@@ -178,22 +186,23 @@ func (th *TestHandler) runCompatibilityBaseline(t *testing.T, baselineVersion st
 	}
 }
 
-// runSyncMode runs one sync mode's reference and upgrade sides in parallel and compares the two
+// runSyncMode runs one sync mode's reference and second sides in parallel and compares the two
 // destinations after every case, holding both sides at the checkpoint until the comparison is done.
-func (th *TestHandler) runSyncMode(t *testing.T, conf *testutils.TestConfig, baselineVersion, ruleSpec string, group compatibilityGroup, v compatibilitySyncMode, policies *assertionPolicies, diag *diagnostics) {
+func (th *TestHandler) runSyncMode(t *testing.T, conf *testutils.TestConfig, baselineVersion, ruleSpec string, group compatibilityGroup, v compatibilitySyncMode, policies *assertionPolicies, diag *diagnostics, dir direction) {
 	upgradedVersion := conf.DriverVersion
 	cases := syncCasesForDriver(conf.Driver, v.kind)
 	checkpoint := newOutputComparisonCheckpoint()
-	var configs [2]*testutils.TestConfig // reference, upgraded
+	var configs [2]*testutils.TestConfig // reference, second side
 
-	// Each side runs every case on its own long-lived config, loading on the baseline and running its
-	// stateful syncs on statefulVersion: only the upgrade side hands off, to the candidate.
+	// Each side runs every case on its own long-lived config, the image of each case as versions
+	// names it: the reference stays on the baseline, the second side moves as dir says.
+	secondVersions := dir.versions(cases, baselineVersion, upgradedVersion)
 	sides := []struct {
-		name            string
-		statefulVersion string
+		name     string
+		versions []string
 	}{
-		{"ref", baselineVersion},
-		{"upg", upgradedVersion},
+		{"ref", slices.Repeat([]string{baselineVersion}, len(cases))},
+		{dir.side, secondVersions},
 	}
 	var sidesDone sync.WaitGroup
 	for i, side := range sides {
@@ -205,11 +214,14 @@ func (th *TestHandler) runSyncMode(t *testing.T, conf *testutils.TestConfig, bas
 				cfg.StreamsV1 = true
 				configs[i] = cfg
 				prepareSourceTable(t, cfg, group, v, policies)
-				for _, c := range cases {
-					if c.useState {
-						performOlakeVersionUpgrade(t, cfg, side.statefulVersion)
+				for ci, c := range cases {
+					version := side.versions[ci]
+					if dir.killBeforeRollback && ci > 0 && version == baselineVersion && side.versions[ci-1] != baselineVersion {
+						runKilledThenRecovered(t, cfg, group, c, baselineVersion)
+					} else {
+						performOlakeVersionUpgrade(t, cfg, version)
+						runSync(t, cfg, group, c)
 					}
-					runSync(t, cfg, group, c)
 					if !checkpoint.sideDone() {
 						t.Logf("stopping after case %q: the other side or the comparison failed", c.operation)
 						return
@@ -222,11 +234,13 @@ func (th *TestHandler) runSyncMode(t *testing.T, conf *testutils.TestConfig, bas
 	// Output comparison checkpoint after every case, once both sides have finished it.
 	t.Run("compare", func(t *testing.T) {
 		t.Cleanup(func() { checkpoint.stopIfFailed(t) })
-		for _, c := range cases {
+		diverged := false
+		for ci, c := range cases {
+			diverged = diverged || secondVersions[ci] != baselineVersion
 			if !checkpoint.bothDone() {
-				diag.fatalf(t, "a %s side never finished case %q, so the two destinations were never compared%s; the side's own subtest output has why", v.name, c.operation, testutils.Ternary(c.useState, "", "; both sides were still on "+baselineVersion+", before the upgrade, so no state version is implicated").(string))
+				diag.fatalf(t, "a %s side never finished case %q, so the two destinations were never compared%s; the side's own subtest output has why", v.name, c.operation, testutils.Ternary(diverged, "", "; both sides were still on "+baselineVersion+", before the switch, so no state version is implicated").(string))
 			}
-			compareSyncMode(t, diag, policies, configs[0], configs[1], group, v, ruleSpec)
+			compareSyncMode(t, diag, policies, configs[0], configs[1], group, v, ruleSpec, diverged)
 			checkpoint.release()
 		}
 	})

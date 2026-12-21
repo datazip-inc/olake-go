@@ -128,6 +128,11 @@ for each baseline in state-versions.json (applicable to this driver)
                     └───────── compare ───────────────┘
 ```
 
+Postgres also runs `cdc` on both Iceberg groups with `update_type` `pos` and
+`dv` (`cdc_pos`, `cdc_dv`), against baselines from v0.11.0 on. They test the
+destination, not the source, so one driver is enough. Its update case changes
+the row twice before the sync, so `eq` writes a position delete too.
+
 Each side's `streams.json` is what the baseline's `discover` writes for its
 freshly seeded table: a user upgrades with the catalog their older build
 discovered, so the candidate is tested on that catalog, never on the committed

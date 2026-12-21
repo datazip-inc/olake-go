@@ -8,6 +8,7 @@ import (
 	"strings"
 	"testing"
 
+	"github.com/apache/arrow-go/v18/arrow"
 	"github.com/datazip-inc/olake/destination"
 	"github.com/datazip-inc/olake/destination/destinationtest"
 	"github.com/datazip-inc/olake/types"
@@ -62,12 +63,13 @@ func startupWithReport(t *testing.T, report *errdetails.ErrorInfo) error {
 }
 
 // setupError is the error the shared writer JVM itself raises for a users table that edit made impossible.
-func setupError(t *testing.T, edit func(metadata *types.StreamMetadata)) error {
+func setupError(t *testing.T, edit func(settings *destination.TableSettings)) error {
 	t.Helper()
-	thread := destinationtest.NewIcebergTable(t, nil).Namespace
-	stream := usersStream(thread, true, usersColumns)
-	edit(&stream.StreamMetadata)
-	_, _, err := newIceberg(t, false).Setup(t.Context(), stream, nil, &destination.Options{ThreadID: thread})
+	namespace := destinationtest.NewIcebergTable(t, nil).Namespace
+	settings := testSettings(namespace, "users", types.UpdateTypeEquality,
+		arrow.Field{Name: "id", Type: arrow.PrimitiveTypes.Int64}, strCol("name"))
+	edit(&settings)
+	_, err := (&icebergDestination{cfg: &Config{}, java: sharedJVM(t)}).OpenTable(t.Context(), settings)
 	require.Error(t, err)
 	return err
 }
@@ -83,7 +85,9 @@ func TestClassifyJavaFailure(t *testing.T) {
 		// raised by the writer itself, so Java and Go agree on the name of each fact it sends
 		{
 			name: "a partition the column's type cannot have",
-			err:  setupError(t, func(metadata *types.StreamMetadata) { metadata.PartitionRegex = "/{id,year}" }),
+			err: setupError(t, func(settings *destination.TableSettings) {
+				settings.Partition = []destination.PartitionField{{Column: "id", Source: "id", Args: []string{"year"}}}
+			}),
 			expected: errs.Failure{
 				Category: errs.SchemaUnsupported, ClassifiedBy: errs.ClassifiedByVendor, Code: "ValidationException",
 				Origin: "PartitionSpec.checkCompatibility", Operation: "GET_OR_CREATE_TABLE",
@@ -92,7 +96,9 @@ func TestClassifyJavaFailure(t *testing.T) {
 		},
 		{
 			name: "a table name longer than storage allows",
-			err:  setupError(t, func(metadata *types.StreamMetadata) { metadata.DestinationTable = strings.Repeat("x", 300) }),
+			err: setupError(t, func(settings *destination.TableSettings) {
+				settings.Ref.DestinationTableName = strings.Repeat("x", 300)
+			}),
 			expected: errs.Failure{
 				Category: errs.Unclassified, ClassifiedBy: errs.ClassifiedByDefault, Code: "XMinioInvalidObjectName",
 				ErrorType: "software.amazon.awssdk.services.s3.model.S3Exception",

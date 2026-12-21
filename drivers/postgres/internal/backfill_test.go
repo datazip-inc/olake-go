@@ -12,24 +12,26 @@ import (
 
 	"github.com/datazip-inc/olake/constants"
 	"github.com/datazip-inc/olake/destination"
+	"github.com/datazip-inc/olake/pipeline"
 	"github.com/datazip-inc/olake/types"
 	"github.com/datazip-inc/olake/utils/testutils/testhandler"
 )
 
-// chunkTestDestination is the fake destination TestPostgresGetOrSplitChunks builds its WriterPool on.
+// chunkTestDestination is the fake destination TestPostgresGetOrSplitChunks builds its Pool on.
 const chunkTestDestination types.DestinationType = "postgres-chunk-test"
 
-// checkOnlyWriter passes the pool's destination check; chunking writes nothing.
-type checkOnlyWriter struct{ destination.Writer }
+// checkOnlyDestination passes the pool's destination check; chunking writes nothing.
+type checkOnlyDestination struct{ destination.Destination }
 
-func (checkOnlyWriter) Check(context.Context) error { return nil }
+func (checkOnlyDestination) Check(context.Context, []destination.TableSettings) error { return nil }
+func (checkOnlyDestination) Close(context.Context) error                              { return nil }
 
 func TestPostgresGetOrSplitChunks(t *testing.T) {
-	destination.RegisteredWriters[chunkTestDestination] = func(any) (destination.Writer, func(context.Context), error) {
-		return checkOnlyWriter{}, nil, nil
+	destination.Registered[chunkTestDestination] = func(any) (destination.Destination, error) {
+		return checkOnlyDestination{}, nil
 	}
-	t.Cleanup(func() { delete(destination.RegisteredWriters, chunkTestDestination) })
-	pool, err := destination.NewWriterPool(t.Context(), &types.WriterConfig{Type: chunkTestDestination}, nil, 1)
+	t.Cleanup(func() { delete(destination.Registered, chunkTestDestination) })
+	pool, err := pipeline.NewPool(t.Context(), &types.WriterConfig{Type: chunkTestDestination}, nil, 1)
 	require.NoError(t, err)
 	wholeTable := []types.Chunk{{Min: "'(0,0)'", Max: "'(4294967295,0)'"}}
 

@@ -10,8 +10,10 @@ type MetadataState struct {
 	ID                      any      `json:"id,omitempty"`
 	State                   any      `json:"state,omitempty"`
 	FullRefreshCommittedIDs []string `json:"full_refresh_committed_ids,omitempty"`
-	// nil/true = overlap window open -> inserts emit "i" (equality delete + write), prevents phantom reads
-	// false    = steady state -> inserts emit "c" (write only).
+	// The insert window after a backfill. Drivers send every CDC insert as "c"; the destination reads this:
+	// nil/true = window open -> an insert also replaces an earlier copy of its row, which prevents
+	//            phantom rows
+	// false    = steady state -> an insert is only written.
 	DedupInserts *bool `json:"dedup_inserts,omitempty"`
 }
 

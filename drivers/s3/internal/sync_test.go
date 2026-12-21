@@ -17,6 +17,7 @@ import (
 	"github.com/datazip-inc/olake/constants"
 	"github.com/datazip-inc/olake/destination"
 	"github.com/datazip-inc/olake/drivers/s3/internal/pkg/parser"
+	"github.com/datazip-inc/olake/pipeline"
 	"github.com/datazip-inc/olake/types"
 	"github.com/datazip-inc/olake/utils/testutils"
 )
@@ -724,21 +725,22 @@ func TestS3ChunkIterator(t *testing.T) {
 	}
 }
 
-// chunkTestDestination is the fake destination TestS3GetOrSplitChunks builds its WriterPool on.
+// chunkTestDestination is the fake destination TestS3GetOrSplitChunks builds its Pool on.
 const chunkTestDestination types.DestinationType = "s3-chunk-test"
 
-// checkOnlyWriter passes the pool's destination check; chunking writes nothing.
-type checkOnlyWriter struct{ destination.Writer }
+// checkOnlyDestination passes the pool's destination check; chunking writes nothing.
+type checkOnlyDestination struct{ destination.Destination }
 
-func (checkOnlyWriter) Check(context.Context) error { return nil }
+func (checkOnlyDestination) Check(context.Context, []destination.TableSettings) error { return nil }
+func (checkOnlyDestination) Close(context.Context) error                              { return nil }
 
 func TestS3GetOrSplitChunks(t *testing.T) {
-	destination.RegisteredWriters[chunkTestDestination] = func(any) (destination.Writer, func(context.Context), error) {
-		return checkOnlyWriter{}, nil, nil
+	destination.Registered[chunkTestDestination] = func(any) (destination.Destination, error) {
+		return checkOnlyDestination{}, nil
 	}
 	target := constants.EffectiveParquetSize
 	t.Cleanup(func() {
-		delete(destination.RegisteredWriters, chunkTestDestination)
+		delete(destination.Registered, chunkTestDestination)
 		constants.EffectiveParquetSize = target
 	})
 	constants.EffectiveParquetSize = 10
@@ -788,7 +790,7 @@ func TestS3GetOrSplitChunks(t *testing.T) {
 	}
 	for _, tc := range testCases {
 		t.Run(tc.name, func(t *testing.T) {
-			pool, err := destination.NewWriterPool(t.Context(), &types.WriterConfig{Type: chunkTestDestination}, nil, 1)
+			pool, err := pipeline.NewPool(t.Context(), &types.WriterConfig{Type: chunkTestDestination}, nil, 1)
 			require.NoError(t, err)
 			config, _ := sourceFolder(t, FormatCSV, tc.files)
 			s := &S3{config: config}

@@ -15,6 +15,7 @@ import (
 	"github.com/DATA-DOG/go-sqlmock"
 	"github.com/datazip-inc/olake/constants"
 	"github.com/datazip-inc/olake/destination"
+	"github.com/datazip-inc/olake/pipeline"
 	"github.com/datazip-inc/olake/pkg/jdbc"
 	"github.com/datazip-inc/olake/types"
 	"github.com/datazip-inc/olake/utils/testutils"
@@ -257,16 +258,17 @@ func TestCondenseStrings(t *testing.T) {
 // chunkTestDestination is registered only by TestMySQLGetOrSplitChunks, for a pool to count rows on.
 const chunkTestDestination types.DestinationType = "mysql-chunk-test"
 
-// checkOnlyWriter passes the pool's destination check; chunking never writes.
-type checkOnlyWriter struct{ destination.Writer }
+// checkOnlyDestination passes the pool's destination check; chunking never writes.
+type checkOnlyDestination struct{ destination.Destination }
 
-func (checkOnlyWriter) Check(context.Context) error { return nil }
+func (checkOnlyDestination) Check(context.Context, []destination.TableSettings) error { return nil }
+func (checkOnlyDestination) Close(context.Context) error                              { return nil }
 
 func TestMySQLGetOrSplitChunks(t *testing.T) {
-	destination.RegisteredWriters[chunkTestDestination] = func(any) (destination.Writer, func(context.Context), error) {
-		return checkOnlyWriter{}, nil, nil
+	destination.Registered[chunkTestDestination] = func(any) (destination.Destination, error) {
+		return checkOnlyDestination{}, nil
 	}
-	t.Cleanup(func() { delete(destination.RegisteredWriters, chunkTestDestination) })
+	t.Cleanup(func() { delete(destination.Registered, chunkTestDestination) })
 
 	// 60 rows share one 16 KB page, so chunks of 5462 bytes hold 20 of them and the table makes three
 	defaultBytes := constants.EffectiveParquetSize
@@ -561,7 +563,7 @@ func TestMySQLGetOrSplitChunks(t *testing.T) {
 					cancel()
 				}
 			}
-			pool, err := destination.NewWriterPool(t.Context(), &types.WriterConfig{Type: chunkTestDestination}, nil, 1)
+			pool, err := pipeline.NewPool(t.Context(), &types.WriterConfig{Type: chunkTestDestination}, nil, 1)
 			require.NoError(t, err)
 
 			chunks, err := m.GetOrSplitChunks(ctx, pool, stream)

@@ -192,7 +192,7 @@ func (x ArrowPayload_PayloadType) Number() protoreflect.EnumNumber {
 
 // Deprecated: Use ArrowPayload_PayloadType.Descriptor instead.
 func (ArrowPayload_PayloadType) EnumDescriptor() ([]byte, []int) {
-	return file_records_ingest_proto_rawDescGZIP(), []int{3, 0}
+	return file_records_ingest_proto_rawDescGZIP(), []int{8, 0}
 }
 
 type IcebergPayload struct {
@@ -270,6 +270,11 @@ type RecordIngestResponse struct {
 	// RECORDS: returned when rows are written, detailing where they landed so
 	// the sender can update its table index. Order matches the request records.
 	FilePositionMaps []*FilePositionMap `protobuf:"bytes,6,rep,name=file_position_maps,json=filePositionMaps,proto3" json:"file_position_maps,omitempty"`
+	// GET_OR_CREATE_TABLE with describe_table, EVOLVE_SCHEMA with schema_only: the table's
+	// current schema, with the field IDs the catalog assigned.
+	TableSchema *IcebergSchema `protobuf:"bytes,7,opt,name=table_schema,json=tableSchema,proto3" json:"table_schema,omitempty"`
+	// GET_OR_CREATE_TABLE with describe_table.
+	TableDescription *TableDescription `protobuf:"bytes,8,opt,name=table_description,json=tableDescription,proto3" json:"table_description,omitempty"`
 	unknownFields    protoimpl.UnknownFields
 	sizeCache        protoimpl.SizeCache
 }
@@ -346,6 +351,454 @@ func (x *RecordIngestResponse) GetFilePositionMaps() []*FilePositionMap {
 	return nil
 }
 
+func (x *RecordIngestResponse) GetTableSchema() *IcebergSchema {
+	if x != nil {
+		return x.TableSchema
+	}
+	return nil
+}
+
+func (x *RecordIngestResponse) GetTableDescription() *TableDescription {
+	if x != nil {
+		return x.TableDescription
+	}
+	return nil
+}
+
+// An Iceberg schema with its field IDs.
+type IcebergSchema struct {
+	state              protoimpl.MessageState `protogen:"open.v1"`
+	SchemaId           int32                  `protobuf:"varint,1,opt,name=schema_id,json=schemaId,proto3" json:"schema_id,omitempty"`
+	Fields             []*IcebergField        `protobuf:"bytes,2,rep,name=fields,proto3" json:"fields,omitempty"`
+	IdentifierFieldIds []int32                `protobuf:"varint,3,rep,packed,name=identifier_field_ids,json=identifierFieldIds,proto3" json:"identifier_field_ids,omitempty"`
+	unknownFields      protoimpl.UnknownFields
+	sizeCache          protoimpl.SizeCache
+}
+
+func (x *IcebergSchema) Reset() {
+	*x = IcebergSchema{}
+	mi := &file_records_ingest_proto_msgTypes[2]
+	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
+	ms.StoreMessageInfo(mi)
+}
+
+func (x *IcebergSchema) String() string {
+	return protoimpl.X.MessageStringOf(x)
+}
+
+func (*IcebergSchema) ProtoMessage() {}
+
+func (x *IcebergSchema) ProtoReflect() protoreflect.Message {
+	mi := &file_records_ingest_proto_msgTypes[2]
+	if x != nil {
+		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
+		if ms.LoadMessageInfo() == nil {
+			ms.StoreMessageInfo(mi)
+		}
+		return ms
+	}
+	return mi.MessageOf(x)
+}
+
+// Deprecated: Use IcebergSchema.ProtoReflect.Descriptor instead.
+func (*IcebergSchema) Descriptor() ([]byte, []int) {
+	return file_records_ingest_proto_rawDescGZIP(), []int{2}
+}
+
+func (x *IcebergSchema) GetSchemaId() int32 {
+	if x != nil {
+		return x.SchemaId
+	}
+	return 0
+}
+
+func (x *IcebergSchema) GetFields() []*IcebergField {
+	if x != nil {
+		return x.Fields
+	}
+	return nil
+}
+
+func (x *IcebergSchema) GetIdentifierFieldIds() []int32 {
+	if x != nil {
+		return x.IdentifierFieldIds
+	}
+	return nil
+}
+
+type IcebergField struct {
+	state protoimpl.MessageState `protogen:"open.v1"`
+	Id    int32                  `protobuf:"varint,1,opt,name=id,proto3" json:"id,omitempty"`
+	Name  string                 `protobuf:"bytes,2,opt,name=name,proto3" json:"name,omitempty"`
+	// A primitive type as Iceberg prints it: "boolean", "int", "long", "float", "double", "date",
+	// "time", "timestamp", "timestamptz", "string", "uuid", "binary", "fixed[16]",
+	// "decimal(10, 2)", ... A nested type is "struct", "list" or "map", and fields holds its
+	// children: a struct's fields, a list's element, a map's key then value.
+	Type          string          `protobuf:"bytes,3,opt,name=type,proto3" json:"type,omitempty"`
+	Required      bool            `protobuf:"varint,4,opt,name=required,proto3" json:"required,omitempty"`
+	Fields        []*IcebergField `protobuf:"bytes,5,rep,name=fields,proto3" json:"fields,omitempty"`
+	Doc           string          `protobuf:"bytes,6,opt,name=doc,proto3" json:"doc,omitempty"`
+	unknownFields protoimpl.UnknownFields
+	sizeCache     protoimpl.SizeCache
+}
+
+func (x *IcebergField) Reset() {
+	*x = IcebergField{}
+	mi := &file_records_ingest_proto_msgTypes[3]
+	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
+	ms.StoreMessageInfo(mi)
+}
+
+func (x *IcebergField) String() string {
+	return protoimpl.X.MessageStringOf(x)
+}
+
+func (*IcebergField) ProtoMessage() {}
+
+func (x *IcebergField) ProtoReflect() protoreflect.Message {
+	mi := &file_records_ingest_proto_msgTypes[3]
+	if x != nil {
+		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
+		if ms.LoadMessageInfo() == nil {
+			ms.StoreMessageInfo(mi)
+		}
+		return ms
+	}
+	return mi.MessageOf(x)
+}
+
+// Deprecated: Use IcebergField.ProtoReflect.Descriptor instead.
+func (*IcebergField) Descriptor() ([]byte, []int) {
+	return file_records_ingest_proto_rawDescGZIP(), []int{3}
+}
+
+func (x *IcebergField) GetId() int32 {
+	if x != nil {
+		return x.Id
+	}
+	return 0
+}
+
+func (x *IcebergField) GetName() string {
+	if x != nil {
+		return x.Name
+	}
+	return ""
+}
+
+func (x *IcebergField) GetType() string {
+	if x != nil {
+		return x.Type
+	}
+	return ""
+}
+
+func (x *IcebergField) GetRequired() bool {
+	if x != nil {
+		return x.Required
+	}
+	return false
+}
+
+func (x *IcebergField) GetFields() []*IcebergField {
+	if x != nil {
+		return x.Fields
+	}
+	return nil
+}
+
+func (x *IcebergField) GetDoc() string {
+	if x != nil {
+		return x.Doc
+	}
+	return ""
+}
+
+// What a file written for a table must follow.
+type TableDescription struct {
+	state         protoimpl.MessageState `protogen:"open.v1"`
+	FormatVersion int32                  `protobuf:"varint,1,opt,name=format_version,json=formatVersion,proto3" json:"format_version,omitempty"`
+	// Whether the schema declares identifier fields. Equality deletes need them.
+	HasIdentifierFields bool  `protobuf:"varint,2,opt,name=has_identifier_fields,json=hasIdentifierFields,proto3" json:"has_identifier_fields,omitempty"`
+	PartitionSpecId     int32 `protobuf:"varint,3,opt,name=partition_spec_id,json=partitionSpecId,proto3" json:"partition_spec_id,omitempty"`
+	// The table's current partition spec, in order. Empty when the table is unpartitioned.
+	PartitionFields []*PartitionSpecField `protobuf:"bytes,4,rep,name=partition_fields,json=partitionFields,proto3" json:"partition_fields,omitempty"`
+	WriteProperties *TableWriteProperties `protobuf:"bytes,5,opt,name=write_properties,json=writeProperties,proto3" json:"write_properties,omitempty"`
+	unknownFields   protoimpl.UnknownFields
+	sizeCache       protoimpl.SizeCache
+}
+
+func (x *TableDescription) Reset() {
+	*x = TableDescription{}
+	mi := &file_records_ingest_proto_msgTypes[4]
+	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
+	ms.StoreMessageInfo(mi)
+}
+
+func (x *TableDescription) String() string {
+	return protoimpl.X.MessageStringOf(x)
+}
+
+func (*TableDescription) ProtoMessage() {}
+
+func (x *TableDescription) ProtoReflect() protoreflect.Message {
+	mi := &file_records_ingest_proto_msgTypes[4]
+	if x != nil {
+		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
+		if ms.LoadMessageInfo() == nil {
+			ms.StoreMessageInfo(mi)
+		}
+		return ms
+	}
+	return mi.MessageOf(x)
+}
+
+// Deprecated: Use TableDescription.ProtoReflect.Descriptor instead.
+func (*TableDescription) Descriptor() ([]byte, []int) {
+	return file_records_ingest_proto_rawDescGZIP(), []int{4}
+}
+
+func (x *TableDescription) GetFormatVersion() int32 {
+	if x != nil {
+		return x.FormatVersion
+	}
+	return 0
+}
+
+func (x *TableDescription) GetHasIdentifierFields() bool {
+	if x != nil {
+		return x.HasIdentifierFields
+	}
+	return false
+}
+
+func (x *TableDescription) GetPartitionSpecId() int32 {
+	if x != nil {
+		return x.PartitionSpecId
+	}
+	return 0
+}
+
+func (x *TableDescription) GetPartitionFields() []*PartitionSpecField {
+	if x != nil {
+		return x.PartitionFields
+	}
+	return nil
+}
+
+func (x *TableDescription) GetWriteProperties() *TableWriteProperties {
+	if x != nil {
+		return x.WriteProperties
+	}
+	return nil
+}
+
+type PartitionSpecField struct {
+	state protoimpl.MessageState `protogen:"open.v1"`
+	// The source column's name in the current schema (dotted when nested); empty when the
+	// column no longer exists.
+	SourceColumn string `protobuf:"bytes,1,opt,name=source_column,json=sourceColumn,proto3" json:"source_column,omitempty"`
+	SourceId     int32  `protobuf:"varint,2,opt,name=source_id,json=sourceId,proto3" json:"source_id,omitempty"`
+	// As Iceberg prints it: "identity", "year", "month", "day", "hour", "bucket[16]",
+	// "truncate[10]" or "void".
+	Transform     string `protobuf:"bytes,3,opt,name=transform,proto3" json:"transform,omitempty"`
+	FieldId       int32  `protobuf:"varint,4,opt,name=field_id,json=fieldId,proto3" json:"field_id,omitempty"`
+	Name          string `protobuf:"bytes,5,opt,name=name,proto3" json:"name,omitempty"`
+	unknownFields protoimpl.UnknownFields
+	sizeCache     protoimpl.SizeCache
+}
+
+func (x *PartitionSpecField) Reset() {
+	*x = PartitionSpecField{}
+	mi := &file_records_ingest_proto_msgTypes[5]
+	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
+	ms.StoreMessageInfo(mi)
+}
+
+func (x *PartitionSpecField) String() string {
+	return protoimpl.X.MessageStringOf(x)
+}
+
+func (*PartitionSpecField) ProtoMessage() {}
+
+func (x *PartitionSpecField) ProtoReflect() protoreflect.Message {
+	mi := &file_records_ingest_proto_msgTypes[5]
+	if x != nil {
+		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
+		if ms.LoadMessageInfo() == nil {
+			ms.StoreMessageInfo(mi)
+		}
+		return ms
+	}
+	return mi.MessageOf(x)
+}
+
+// Deprecated: Use PartitionSpecField.ProtoReflect.Descriptor instead.
+func (*PartitionSpecField) Descriptor() ([]byte, []int) {
+	return file_records_ingest_proto_rawDescGZIP(), []int{5}
+}
+
+func (x *PartitionSpecField) GetSourceColumn() string {
+	if x != nil {
+		return x.SourceColumn
+	}
+	return ""
+}
+
+func (x *PartitionSpecField) GetSourceId() int32 {
+	if x != nil {
+		return x.SourceId
+	}
+	return 0
+}
+
+func (x *PartitionSpecField) GetTransform() string {
+	if x != nil {
+		return x.Transform
+	}
+	return ""
+}
+
+func (x *PartitionSpecField) GetFieldId() int32 {
+	if x != nil {
+		return x.FieldId
+	}
+	return 0
+}
+
+func (x *PartitionSpecField) GetName() string {
+	if x != nil {
+		return x.Name
+	}
+	return ""
+}
+
+// The table's write properties. Each optional field is set only when the table sets the
+// property; unset, the writer applies its own default.
+type TableWriteProperties struct {
+	state                          protoimpl.MessageState `protogen:"open.v1"`
+	TargetFileSizeBytes            *int64                 `protobuf:"varint,1,opt,name=target_file_size_bytes,json=targetFileSizeBytes,proto3,oneof" json:"target_file_size_bytes,omitempty"`                                      // write.target-file-size-bytes
+	DeleteTargetFileSizeBytes      *int64                 `protobuf:"varint,2,opt,name=delete_target_file_size_bytes,json=deleteTargetFileSizeBytes,proto3,oneof" json:"delete_target_file_size_bytes,omitempty"`                  // write.delete.target-file-size-bytes
+	ParquetCompressionCodec        *string                `protobuf:"bytes,3,opt,name=parquet_compression_codec,json=parquetCompressionCodec,proto3,oneof" json:"parquet_compression_codec,omitempty"`                             // write.parquet.compression-codec
+	ParquetCompressionLevel        *int32                 `protobuf:"varint,4,opt,name=parquet_compression_level,json=parquetCompressionLevel,proto3,oneof" json:"parquet_compression_level,omitempty"`                            // write.parquet.compression-level
+	DeleteParquetCompressionCodec  *string                `protobuf:"bytes,5,opt,name=delete_parquet_compression_codec,json=deleteParquetCompressionCodec,proto3,oneof" json:"delete_parquet_compression_codec,omitempty"`         // write.delete.parquet.compression-codec
+	DeleteParquetCompressionLevel  *int32                 `protobuf:"varint,6,opt,name=delete_parquet_compression_level,json=deleteParquetCompressionLevel,proto3,oneof" json:"delete_parquet_compression_level,omitempty"`        // write.delete.parquet.compression-level
+	ParquetRowGroupSizeBytes       *int64                 `protobuf:"varint,7,opt,name=parquet_row_group_size_bytes,json=parquetRowGroupSizeBytes,proto3,oneof" json:"parquet_row_group_size_bytes,omitempty"`                     // write.parquet.row-group-size-bytes
+	DeleteParquetRowGroupSizeBytes *int64                 `protobuf:"varint,8,opt,name=delete_parquet_row_group_size_bytes,json=deleteParquetRowGroupSizeBytes,proto3,oneof" json:"delete_parquet_row_group_size_bytes,omitempty"` // write.delete.parquet.row-group-size-bytes
+	ParquetPageSizeBytes           *int64                 `protobuf:"varint,9,opt,name=parquet_page_size_bytes,json=parquetPageSizeBytes,proto3,oneof" json:"parquet_page_size_bytes,omitempty"`                                   // write.parquet.page-size-bytes
+	ParquetPageRowLimit            *int32                 `protobuf:"varint,10,opt,name=parquet_page_row_limit,json=parquetPageRowLimit,proto3,oneof" json:"parquet_page_row_limit,omitempty"`                                     // write.parquet.page-row-limit
+	ParquetDictSizeBytes           *int64                 `protobuf:"varint,11,opt,name=parquet_dict_size_bytes,json=parquetDictSizeBytes,proto3,oneof" json:"parquet_dict_size_bytes,omitempty"`                                  // write.parquet.dict-size-bytes
+	unknownFields                  protoimpl.UnknownFields
+	sizeCache                      protoimpl.SizeCache
+}
+
+func (x *TableWriteProperties) Reset() {
+	*x = TableWriteProperties{}
+	mi := &file_records_ingest_proto_msgTypes[6]
+	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
+	ms.StoreMessageInfo(mi)
+}
+
+func (x *TableWriteProperties) String() string {
+	return protoimpl.X.MessageStringOf(x)
+}
+
+func (*TableWriteProperties) ProtoMessage() {}
+
+func (x *TableWriteProperties) ProtoReflect() protoreflect.Message {
+	mi := &file_records_ingest_proto_msgTypes[6]
+	if x != nil {
+		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
+		if ms.LoadMessageInfo() == nil {
+			ms.StoreMessageInfo(mi)
+		}
+		return ms
+	}
+	return mi.MessageOf(x)
+}
+
+// Deprecated: Use TableWriteProperties.ProtoReflect.Descriptor instead.
+func (*TableWriteProperties) Descriptor() ([]byte, []int) {
+	return file_records_ingest_proto_rawDescGZIP(), []int{6}
+}
+
+func (x *TableWriteProperties) GetTargetFileSizeBytes() int64 {
+	if x != nil && x.TargetFileSizeBytes != nil {
+		return *x.TargetFileSizeBytes
+	}
+	return 0
+}
+
+func (x *TableWriteProperties) GetDeleteTargetFileSizeBytes() int64 {
+	if x != nil && x.DeleteTargetFileSizeBytes != nil {
+		return *x.DeleteTargetFileSizeBytes
+	}
+	return 0
+}
+
+func (x *TableWriteProperties) GetParquetCompressionCodec() string {
+	if x != nil && x.ParquetCompressionCodec != nil {
+		return *x.ParquetCompressionCodec
+	}
+	return ""
+}
+
+func (x *TableWriteProperties) GetParquetCompressionLevel() int32 {
+	if x != nil && x.ParquetCompressionLevel != nil {
+		return *x.ParquetCompressionLevel
+	}
+	return 0
+}
+
+func (x *TableWriteProperties) GetDeleteParquetCompressionCodec() string {
+	if x != nil && x.DeleteParquetCompressionCodec != nil {
+		return *x.DeleteParquetCompressionCodec
+	}
+	return ""
+}
+
+func (x *TableWriteProperties) GetDeleteParquetCompressionLevel() int32 {
+	if x != nil && x.DeleteParquetCompressionLevel != nil {
+		return *x.DeleteParquetCompressionLevel
+	}
+	return 0
+}
+
+func (x *TableWriteProperties) GetParquetRowGroupSizeBytes() int64 {
+	if x != nil && x.ParquetRowGroupSizeBytes != nil {
+		return *x.ParquetRowGroupSizeBytes
+	}
+	return 0
+}
+
+func (x *TableWriteProperties) GetDeleteParquetRowGroupSizeBytes() int64 {
+	if x != nil && x.DeleteParquetRowGroupSizeBytes != nil {
+		return *x.DeleteParquetRowGroupSizeBytes
+	}
+	return 0
+}
+
+func (x *TableWriteProperties) GetParquetPageSizeBytes() int64 {
+	if x != nil && x.ParquetPageSizeBytes != nil {
+		return *x.ParquetPageSizeBytes
+	}
+	return 0
+}
+
+func (x *TableWriteProperties) GetParquetPageRowLimit() int32 {
+	if x != nil && x.ParquetPageRowLimit != nil {
+		return *x.ParquetPageRowLimit
+	}
+	return 0
+}
+
+func (x *TableWriteProperties) GetParquetDictSizeBytes() int64 {
+	if x != nil && x.ParquetDictSizeBytes != nil {
+		return *x.ParquetDictSizeBytes
+	}
+	return 0
+}
+
 // FilePositionMap describes row ranges written to a single data file.
 // Multiple contiguous ranges within a single batch land under the same file_path.
 // example:
@@ -377,7 +830,7 @@ type FilePositionMap struct {
 
 func (x *FilePositionMap) Reset() {
 	*x = FilePositionMap{}
-	mi := &file_records_ingest_proto_msgTypes[2]
+	mi := &file_records_ingest_proto_msgTypes[7]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -389,7 +842,7 @@ func (x *FilePositionMap) String() string {
 func (*FilePositionMap) ProtoMessage() {}
 
 func (x *FilePositionMap) ProtoReflect() protoreflect.Message {
-	mi := &file_records_ingest_proto_msgTypes[2]
+	mi := &file_records_ingest_proto_msgTypes[7]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -402,7 +855,7 @@ func (x *FilePositionMap) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use FilePositionMap.ProtoReflect.Descriptor instead.
 func (*FilePositionMap) Descriptor() ([]byte, []int) {
-	return file_records_ingest_proto_rawDescGZIP(), []int{2}
+	return file_records_ingest_proto_rawDescGZIP(), []int{7}
 }
 
 func (x *FilePositionMap) GetFilePath() string {
@@ -429,7 +882,7 @@ type ArrowPayload struct {
 
 func (x *ArrowPayload) Reset() {
 	*x = ArrowPayload{}
-	mi := &file_records_ingest_proto_msgTypes[3]
+	mi := &file_records_ingest_proto_msgTypes[8]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -441,7 +894,7 @@ func (x *ArrowPayload) String() string {
 func (*ArrowPayload) ProtoMessage() {}
 
 func (x *ArrowPayload) ProtoReflect() protoreflect.Message {
-	mi := &file_records_ingest_proto_msgTypes[3]
+	mi := &file_records_ingest_proto_msgTypes[8]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -454,7 +907,7 @@ func (x *ArrowPayload) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use ArrowPayload.ProtoReflect.Descriptor instead.
 func (*ArrowPayload) Descriptor() ([]byte, []int) {
-	return file_records_ingest_proto_rawDescGZIP(), []int{3}
+	return file_records_ingest_proto_rawDescGZIP(), []int{8}
 }
 
 func (x *ArrowPayload) GetType() ArrowPayload_PayloadType {
@@ -484,7 +937,7 @@ type ArrowIngestResponse struct {
 
 func (x *ArrowIngestResponse) Reset() {
 	*x = ArrowIngestResponse{}
-	mi := &file_records_ingest_proto_msgTypes[4]
+	mi := &file_records_ingest_proto_msgTypes[9]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -496,7 +949,7 @@ func (x *ArrowIngestResponse) String() string {
 func (*ArrowIngestResponse) ProtoMessage() {}
 
 func (x *ArrowIngestResponse) ProtoReflect() protoreflect.Message {
-	mi := &file_records_ingest_proto_msgTypes[4]
+	mi := &file_records_ingest_proto_msgTypes[9]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -509,7 +962,7 @@ func (x *ArrowIngestResponse) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use ArrowIngestResponse.ProtoReflect.Descriptor instead.
 func (*ArrowIngestResponse) Descriptor() ([]byte, []int) {
-	return file_records_ingest_proto_rawDescGZIP(), []int{4}
+	return file_records_ingest_proto_rawDescGZIP(), []int{9}
 }
 
 func (x *ArrowIngestResponse) GetResult() string {
@@ -544,7 +997,7 @@ type TableIndexScanRequest struct {
 
 func (x *TableIndexScanRequest) Reset() {
 	*x = TableIndexScanRequest{}
-	mi := &file_records_ingest_proto_msgTypes[5]
+	mi := &file_records_ingest_proto_msgTypes[10]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -556,7 +1009,7 @@ func (x *TableIndexScanRequest) String() string {
 func (*TableIndexScanRequest) ProtoMessage() {}
 
 func (x *TableIndexScanRequest) ProtoReflect() protoreflect.Message {
-	mi := &file_records_ingest_proto_msgTypes[5]
+	mi := &file_records_ingest_proto_msgTypes[10]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -569,7 +1022,7 @@ func (x *TableIndexScanRequest) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use TableIndexScanRequest.ProtoReflect.Descriptor instead.
 func (*TableIndexScanRequest) Descriptor() ([]byte, []int) {
-	return file_records_ingest_proto_rawDescGZIP(), []int{5}
+	return file_records_ingest_proto_rawDescGZIP(), []int{10}
 }
 
 func (x *TableIndexScanRequest) GetThreadId() string {
@@ -598,7 +1051,7 @@ type TableIndexScanBatch struct {
 
 func (x *TableIndexScanBatch) Reset() {
 	*x = TableIndexScanBatch{}
-	mi := &file_records_ingest_proto_msgTypes[6]
+	mi := &file_records_ingest_proto_msgTypes[11]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -610,7 +1063,7 @@ func (x *TableIndexScanBatch) String() string {
 func (*TableIndexScanBatch) ProtoMessage() {}
 
 func (x *TableIndexScanBatch) ProtoReflect() protoreflect.Message {
-	mi := &file_records_ingest_proto_msgTypes[6]
+	mi := &file_records_ingest_proto_msgTypes[11]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -623,7 +1076,7 @@ func (x *TableIndexScanBatch) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use TableIndexScanBatch.ProtoReflect.Descriptor instead.
 func (*TableIndexScanBatch) Descriptor() ([]byte, []int) {
-	return file_records_ingest_proto_rawDescGZIP(), []int{6}
+	return file_records_ingest_proto_rawDescGZIP(), []int{11}
 }
 
 func (x *TableIndexScanBatch) GetEntries() []*TableIndexScanBatch_Entry {
@@ -653,7 +1106,7 @@ type MigrateEqualityDeletesRequest struct {
 
 func (x *MigrateEqualityDeletesRequest) Reset() {
 	*x = MigrateEqualityDeletesRequest{}
-	mi := &file_records_ingest_proto_msgTypes[7]
+	mi := &file_records_ingest_proto_msgTypes[12]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -665,7 +1118,7 @@ func (x *MigrateEqualityDeletesRequest) String() string {
 func (*MigrateEqualityDeletesRequest) ProtoMessage() {}
 
 func (x *MigrateEqualityDeletesRequest) ProtoReflect() protoreflect.Message {
-	mi := &file_records_ingest_proto_msgTypes[7]
+	mi := &file_records_ingest_proto_msgTypes[12]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -678,7 +1131,7 @@ func (x *MigrateEqualityDeletesRequest) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use MigrateEqualityDeletesRequest.ProtoReflect.Descriptor instead.
 func (*MigrateEqualityDeletesRequest) Descriptor() ([]byte, []int) {
-	return file_records_ingest_proto_rawDescGZIP(), []int{7}
+	return file_records_ingest_proto_rawDescGZIP(), []int{12}
 }
 
 func (x *MigrateEqualityDeletesRequest) GetThreadId() string {
@@ -708,7 +1161,7 @@ type MigrateEqualityDeletesResponse struct {
 
 func (x *MigrateEqualityDeletesResponse) Reset() {
 	*x = MigrateEqualityDeletesResponse{}
-	mi := &file_records_ingest_proto_msgTypes[8]
+	mi := &file_records_ingest_proto_msgTypes[13]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -720,7 +1173,7 @@ func (x *MigrateEqualityDeletesResponse) String() string {
 func (*MigrateEqualityDeletesResponse) ProtoMessage() {}
 
 func (x *MigrateEqualityDeletesResponse) ProtoReflect() protoreflect.Message {
-	mi := &file_records_ingest_proto_msgTypes[8]
+	mi := &file_records_ingest_proto_msgTypes[13]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -733,7 +1186,7 @@ func (x *MigrateEqualityDeletesResponse) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use MigrateEqualityDeletesResponse.ProtoReflect.Descriptor instead.
 func (*MigrateEqualityDeletesResponse) Descriptor() ([]byte, []int) {
-	return file_records_ingest_proto_rawDescGZIP(), []int{8}
+	return file_records_ingest_proto_rawDescGZIP(), []int{13}
 }
 
 func (x *MigrateEqualityDeletesResponse) GetSnapshotId() int64 {
@@ -770,7 +1223,7 @@ type ReadRowsRequest struct {
 
 func (x *ReadRowsRequest) Reset() {
 	*x = ReadRowsRequest{}
-	mi := &file_records_ingest_proto_msgTypes[9]
+	mi := &file_records_ingest_proto_msgTypes[14]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -782,7 +1235,7 @@ func (x *ReadRowsRequest) String() string {
 func (*ReadRowsRequest) ProtoMessage() {}
 
 func (x *ReadRowsRequest) ProtoReflect() protoreflect.Message {
-	mi := &file_records_ingest_proto_msgTypes[9]
+	mi := &file_records_ingest_proto_msgTypes[14]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -795,7 +1248,7 @@ func (x *ReadRowsRequest) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use ReadRowsRequest.ProtoReflect.Descriptor instead.
 func (*ReadRowsRequest) Descriptor() ([]byte, []int) {
-	return file_records_ingest_proto_rawDescGZIP(), []int{9}
+	return file_records_ingest_proto_rawDescGZIP(), []int{14}
 }
 
 func (x *ReadRowsRequest) GetThreadId() string {
@@ -828,7 +1281,7 @@ type ReadRowsBatch struct {
 
 func (x *ReadRowsBatch) Reset() {
 	*x = ReadRowsBatch{}
-	mi := &file_records_ingest_proto_msgTypes[10]
+	mi := &file_records_ingest_proto_msgTypes[15]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -840,7 +1293,7 @@ func (x *ReadRowsBatch) String() string {
 func (*ReadRowsBatch) ProtoMessage() {}
 
 func (x *ReadRowsBatch) ProtoReflect() protoreflect.Message {
-	mi := &file_records_ingest_proto_msgTypes[10]
+	mi := &file_records_ingest_proto_msgTypes[15]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -853,7 +1306,7 @@ func (x *ReadRowsBatch) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use ReadRowsBatch.ProtoReflect.Descriptor instead.
 func (*ReadRowsBatch) Descriptor() ([]byte, []int) {
-	return file_records_ingest_proto_rawDescGZIP(), []int{10}
+	return file_records_ingest_proto_rawDescGZIP(), []int{15}
 }
 
 func (x *ReadRowsBatch) GetRows() []*ReadRowsBatch_Row {
@@ -884,13 +1337,22 @@ type IcebergPayload_Metadata struct {
 	DeleteMode IcebergPayload_DeleteMode `protobuf:"varint,11,opt,name=delete_mode,json=deleteMode,proto3,enum=io.olake.iceberg.rpc.IcebergPayload_DeleteMode" json:"delete_mode,omitempty"`
 	// Whether the catalog allows declaring identifier_field on the table; only equality deletes need it declared.
 	DeclareIdentifierFields bool `protobuf:"varint,12,opt,name=declare_identifier_fields,json=declareIdentifierFields,proto3" json:"declare_identifier_fields,omitempty"`
-	unknownFields           protoimpl.UnknownFields
-	sizeCache               protoimpl.SizeCache
+	// EVOLVE_SCHEMA from a caller that writes the files itself: change the table's schema and
+	// nothing else. schema lists only the new or wider columns. No writer is completed,
+	// identifier fields are left as they are, and a commit that loses to a concurrent one is
+	// retried on the refreshed table. The answer carries the resulting schema, with field IDs, in
+	// table_schema. Unset: the legacy EVOLVE_SCHEMA.
+	SchemaOnly bool `protobuf:"varint,13,opt,name=schema_only,json=schemaOnly,proto3" json:"schema_only,omitempty"`
+	// GET_OR_CREATE_TABLE: also answer with the table's schema with field IDs
+	// (table_schema) and what a file written for it must follow (table_description).
+	DescribeTable bool `protobuf:"varint,14,opt,name=describe_table,json=describeTable,proto3" json:"describe_table,omitempty"`
+	unknownFields protoimpl.UnknownFields
+	sizeCache     protoimpl.SizeCache
 }
 
 func (x *IcebergPayload_Metadata) Reset() {
 	*x = IcebergPayload_Metadata{}
-	mi := &file_records_ingest_proto_msgTypes[11]
+	mi := &file_records_ingest_proto_msgTypes[16]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -902,7 +1364,7 @@ func (x *IcebergPayload_Metadata) String() string {
 func (*IcebergPayload_Metadata) ProtoMessage() {}
 
 func (x *IcebergPayload_Metadata) ProtoReflect() protoreflect.Message {
-	mi := &file_records_ingest_proto_msgTypes[11]
+	mi := &file_records_ingest_proto_msgTypes[16]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -995,6 +1457,20 @@ func (x *IcebergPayload_Metadata) GetDeclareIdentifierFields() bool {
 	return false
 }
 
+func (x *IcebergPayload_Metadata) GetSchemaOnly() bool {
+	if x != nil {
+		return x.SchemaOnly
+	}
+	return false
+}
+
+func (x *IcebergPayload_Metadata) GetDescribeTable() bool {
+	if x != nil {
+		return x.DescribeTable
+	}
+	return false
+}
+
 type IcebergPayload_SchemaField struct {
 	state         protoimpl.MessageState `protogen:"open.v1"`
 	IceType       string                 `protobuf:"bytes,1,opt,name=ice_type,json=iceType,proto3" json:"ice_type,omitempty"`
@@ -1005,7 +1481,7 @@ type IcebergPayload_SchemaField struct {
 
 func (x *IcebergPayload_SchemaField) Reset() {
 	*x = IcebergPayload_SchemaField{}
-	mi := &file_records_ingest_proto_msgTypes[12]
+	mi := &file_records_ingest_proto_msgTypes[17]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -1017,7 +1493,7 @@ func (x *IcebergPayload_SchemaField) String() string {
 func (*IcebergPayload_SchemaField) ProtoMessage() {}
 
 func (x *IcebergPayload_SchemaField) ProtoReflect() protoreflect.Message {
-	mi := &file_records_ingest_proto_msgTypes[12]
+	mi := &file_records_ingest_proto_msgTypes[17]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -1057,7 +1533,7 @@ type IcebergPayload_PartitionField struct {
 
 func (x *IcebergPayload_PartitionField) Reset() {
 	*x = IcebergPayload_PartitionField{}
-	mi := &file_records_ingest_proto_msgTypes[13]
+	mi := &file_records_ingest_proto_msgTypes[18]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -1069,7 +1545,7 @@ func (x *IcebergPayload_PartitionField) String() string {
 func (*IcebergPayload_PartitionField) ProtoMessage() {}
 
 func (x *IcebergPayload_PartitionField) ProtoReflect() protoreflect.Message {
-	mi := &file_records_ingest_proto_msgTypes[13]
+	mi := &file_records_ingest_proto_msgTypes[18]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -1115,7 +1591,7 @@ type IcebergPayload_IceRecord struct {
 
 func (x *IcebergPayload_IceRecord) Reset() {
 	*x = IcebergPayload_IceRecord{}
-	mi := &file_records_ingest_proto_msgTypes[14]
+	mi := &file_records_ingest_proto_msgTypes[19]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -1127,7 +1603,7 @@ func (x *IcebergPayload_IceRecord) String() string {
 func (*IcebergPayload_IceRecord) ProtoMessage() {}
 
 func (x *IcebergPayload_IceRecord) ProtoReflect() protoreflect.Message {
-	mi := &file_records_ingest_proto_msgTypes[14]
+	mi := &file_records_ingest_proto_msgTypes[19]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -1190,7 +1666,7 @@ type IcebergPayload_IceRecord_FieldValue struct {
 
 func (x *IcebergPayload_IceRecord_FieldValue) Reset() {
 	*x = IcebergPayload_IceRecord_FieldValue{}
-	mi := &file_records_ingest_proto_msgTypes[15]
+	mi := &file_records_ingest_proto_msgTypes[20]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -1202,7 +1678,7 @@ func (x *IcebergPayload_IceRecord_FieldValue) String() string {
 func (*IcebergPayload_IceRecord_FieldValue) ProtoMessage() {}
 
 func (x *IcebergPayload_IceRecord_FieldValue) ProtoReflect() protoreflect.Message {
-	mi := &file_records_ingest_proto_msgTypes[15]
+	mi := &file_records_ingest_proto_msgTypes[20]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -1349,7 +1825,7 @@ type FilePositionMap_Range struct {
 
 func (x *FilePositionMap_Range) Reset() {
 	*x = FilePositionMap_Range{}
-	mi := &file_records_ingest_proto_msgTypes[16]
+	mi := &file_records_ingest_proto_msgTypes[21]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -1361,7 +1837,7 @@ func (x *FilePositionMap_Range) String() string {
 func (*FilePositionMap_Range) ProtoMessage() {}
 
 func (x *FilePositionMap_Range) ProtoReflect() protoreflect.Message {
-	mi := &file_records_ingest_proto_msgTypes[16]
+	mi := &file_records_ingest_proto_msgTypes[21]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -1374,7 +1850,7 @@ func (x *FilePositionMap_Range) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use FilePositionMap_Range.ProtoReflect.Descriptor instead.
 func (*FilePositionMap_Range) Descriptor() ([]byte, []int) {
-	return file_records_ingest_proto_rawDescGZIP(), []int{2, 0}
+	return file_records_ingest_proto_rawDescGZIP(), []int{7, 0}
 }
 
 func (x *FilePositionMap_Range) GetBatchStartIdx() int32 {
@@ -1404,13 +1880,16 @@ type ArrowPayload_FileMetadata struct {
 	FilePath        string                                      `protobuf:"bytes,2,opt,name=file_path,json=filePath,proto3" json:"file_path,omitempty"`
 	RecordCount     int64                                       `protobuf:"varint,3,opt,name=record_count,json=recordCount,proto3" json:"record_count,omitempty"`
 	PartitionValues []*ArrowPayload_FileMetadata_PartitionValue `protobuf:"bytes,5,rep,name=partition_values,json=partitionValues,proto3" json:"partition_values,omitempty"`
-	unknownFields   protoimpl.UnknownFields
-	sizeCache       protoimpl.SizeCache
+	// Data files: the NaN values of each float and double column, by field ID, zeros included. The
+	// Parquet footer has no NaN count, and its min/max leave NaN out.
+	NanValueCounts map[int32]int64 `protobuf:"bytes,6,rep,name=nan_value_counts,json=nanValueCounts,proto3" json:"nan_value_counts,omitempty" protobuf_key:"varint,1,opt,name=key" protobuf_val:"varint,2,opt,name=value"`
+	unknownFields  protoimpl.UnknownFields
+	sizeCache      protoimpl.SizeCache
 }
 
 func (x *ArrowPayload_FileMetadata) Reset() {
 	*x = ArrowPayload_FileMetadata{}
-	mi := &file_records_ingest_proto_msgTypes[17]
+	mi := &file_records_ingest_proto_msgTypes[22]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -1422,7 +1901,7 @@ func (x *ArrowPayload_FileMetadata) String() string {
 func (*ArrowPayload_FileMetadata) ProtoMessage() {}
 
 func (x *ArrowPayload_FileMetadata) ProtoReflect() protoreflect.Message {
-	mi := &file_records_ingest_proto_msgTypes[17]
+	mi := &file_records_ingest_proto_msgTypes[22]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -1435,7 +1914,7 @@ func (x *ArrowPayload_FileMetadata) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use ArrowPayload_FileMetadata.ProtoReflect.Descriptor instead.
 func (*ArrowPayload_FileMetadata) Descriptor() ([]byte, []int) {
-	return file_records_ingest_proto_rawDescGZIP(), []int{3, 0}
+	return file_records_ingest_proto_rawDescGZIP(), []int{8, 0}
 }
 
 func (x *ArrowPayload_FileMetadata) GetFileType() string {
@@ -1466,6 +1945,13 @@ func (x *ArrowPayload_FileMetadata) GetPartitionValues() []*ArrowPayload_FileMet
 	return nil
 }
 
+func (x *ArrowPayload_FileMetadata) GetNanValueCounts() map[int32]int64 {
+	if x != nil {
+		return x.NanValueCounts
+	}
+	return nil
+}
+
 type ArrowPayload_FileUploadRequest struct {
 	state         protoimpl.MessageState `protogen:"open.v1"`
 	FileData      []byte                 `protobuf:"bytes,1,opt,name=file_data,json=fileData,proto3" json:"file_data,omitempty"`
@@ -1476,7 +1962,7 @@ type ArrowPayload_FileUploadRequest struct {
 
 func (x *ArrowPayload_FileUploadRequest) Reset() {
 	*x = ArrowPayload_FileUploadRequest{}
-	mi := &file_records_ingest_proto_msgTypes[18]
+	mi := &file_records_ingest_proto_msgTypes[23]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -1488,7 +1974,7 @@ func (x *ArrowPayload_FileUploadRequest) String() string {
 func (*ArrowPayload_FileUploadRequest) ProtoMessage() {}
 
 func (x *ArrowPayload_FileUploadRequest) ProtoReflect() protoreflect.Message {
-	mi := &file_records_ingest_proto_msgTypes[18]
+	mi := &file_records_ingest_proto_msgTypes[23]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -1501,7 +1987,7 @@ func (x *ArrowPayload_FileUploadRequest) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use ArrowPayload_FileUploadRequest.ProtoReflect.Descriptor instead.
 func (*ArrowPayload_FileUploadRequest) Descriptor() ([]byte, []int) {
-	return file_records_ingest_proto_rawDescGZIP(), []int{3, 1}
+	return file_records_ingest_proto_rawDescGZIP(), []int{8, 1}
 }
 
 func (x *ArrowPayload_FileUploadRequest) GetFileData() []byte {
@@ -1531,7 +2017,7 @@ type ArrowPayload_DeletionVectorBatch struct {
 
 func (x *ArrowPayload_DeletionVectorBatch) Reset() {
 	*x = ArrowPayload_DeletionVectorBatch{}
-	mi := &file_records_ingest_proto_msgTypes[19]
+	mi := &file_records_ingest_proto_msgTypes[24]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -1543,7 +2029,7 @@ func (x *ArrowPayload_DeletionVectorBatch) String() string {
 func (*ArrowPayload_DeletionVectorBatch) ProtoMessage() {}
 
 func (x *ArrowPayload_DeletionVectorBatch) ProtoReflect() protoreflect.Message {
-	mi := &file_records_ingest_proto_msgTypes[19]
+	mi := &file_records_ingest_proto_msgTypes[24]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -1556,7 +2042,7 @@ func (x *ArrowPayload_DeletionVectorBatch) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use ArrowPayload_DeletionVectorBatch.ProtoReflect.Descriptor instead.
 func (*ArrowPayload_DeletionVectorBatch) Descriptor() ([]byte, []int) {
-	return file_records_ingest_proto_rawDescGZIP(), []int{3, 2}
+	return file_records_ingest_proto_rawDescGZIP(), []int{8, 2}
 }
 
 func (x *ArrowPayload_DeletionVectorBatch) GetEntries() []*ArrowPayload_DeletionVectorBatch_Entry {
@@ -1584,7 +2070,7 @@ type ArrowPayload_Metadata struct {
 
 func (x *ArrowPayload_Metadata) Reset() {
 	*x = ArrowPayload_Metadata{}
-	mi := &file_records_ingest_proto_msgTypes[20]
+	mi := &file_records_ingest_proto_msgTypes[25]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -1596,7 +2082,7 @@ func (x *ArrowPayload_Metadata) String() string {
 func (*ArrowPayload_Metadata) ProtoMessage() {}
 
 func (x *ArrowPayload_Metadata) ProtoReflect() protoreflect.Message {
-	mi := &file_records_ingest_proto_msgTypes[20]
+	mi := &file_records_ingest_proto_msgTypes[25]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -1609,7 +2095,7 @@ func (x *ArrowPayload_Metadata) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use ArrowPayload_Metadata.ProtoReflect.Descriptor instead.
 func (*ArrowPayload_Metadata) Descriptor() ([]byte, []int) {
-	return file_records_ingest_proto_rawDescGZIP(), []int{3, 3}
+	return file_records_ingest_proto_rawDescGZIP(), []int{8, 3}
 }
 
 func (x *ArrowPayload_Metadata) GetDestTableName() string {
@@ -1680,7 +2166,7 @@ type ArrowPayload_FileMetadata_PartitionValue struct {
 
 func (x *ArrowPayload_FileMetadata_PartitionValue) Reset() {
 	*x = ArrowPayload_FileMetadata_PartitionValue{}
-	mi := &file_records_ingest_proto_msgTypes[21]
+	mi := &file_records_ingest_proto_msgTypes[26]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -1692,7 +2178,7 @@ func (x *ArrowPayload_FileMetadata_PartitionValue) String() string {
 func (*ArrowPayload_FileMetadata_PartitionValue) ProtoMessage() {}
 
 func (x *ArrowPayload_FileMetadata_PartitionValue) ProtoReflect() protoreflect.Message {
-	mi := &file_records_ingest_proto_msgTypes[21]
+	mi := &file_records_ingest_proto_msgTypes[26]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -1705,7 +2191,7 @@ func (x *ArrowPayload_FileMetadata_PartitionValue) ProtoReflect() protoreflect.M
 
 // Deprecated: Use ArrowPayload_FileMetadata_PartitionValue.ProtoReflect.Descriptor instead.
 func (*ArrowPayload_FileMetadata_PartitionValue) Descriptor() ([]byte, []int) {
-	return file_records_ingest_proto_rawDescGZIP(), []int{3, 0, 0}
+	return file_records_ingest_proto_rawDescGZIP(), []int{8, 0, 0}
 }
 
 func (x *ArrowPayload_FileMetadata_PartitionValue) GetValue() isArrowPayload_FileMetadata_PartitionValue_Value {
@@ -1863,7 +2349,7 @@ type ArrowPayload_DeletionVectorBatch_Entry struct {
 
 func (x *ArrowPayload_DeletionVectorBatch_Entry) Reset() {
 	*x = ArrowPayload_DeletionVectorBatch_Entry{}
-	mi := &file_records_ingest_proto_msgTypes[22]
+	mi := &file_records_ingest_proto_msgTypes[28]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -1875,7 +2361,7 @@ func (x *ArrowPayload_DeletionVectorBatch_Entry) String() string {
 func (*ArrowPayload_DeletionVectorBatch_Entry) ProtoMessage() {}
 
 func (x *ArrowPayload_DeletionVectorBatch_Entry) ProtoReflect() protoreflect.Message {
-	mi := &file_records_ingest_proto_msgTypes[22]
+	mi := &file_records_ingest_proto_msgTypes[28]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -1888,7 +2374,7 @@ func (x *ArrowPayload_DeletionVectorBatch_Entry) ProtoReflect() protoreflect.Mes
 
 // Deprecated: Use ArrowPayload_DeletionVectorBatch_Entry.ProtoReflect.Descriptor instead.
 func (*ArrowPayload_DeletionVectorBatch_Entry) Descriptor() ([]byte, []int) {
-	return file_records_ingest_proto_rawDescGZIP(), []int{3, 2, 0}
+	return file_records_ingest_proto_rawDescGZIP(), []int{8, 2, 0}
 }
 
 func (x *ArrowPayload_DeletionVectorBatch_Entry) GetDataFilePath() string {
@@ -1923,7 +2409,7 @@ type TableIndexScanBatch_Entry struct {
 
 func (x *TableIndexScanBatch_Entry) Reset() {
 	*x = TableIndexScanBatch_Entry{}
-	mi := &file_records_ingest_proto_msgTypes[24]
+	mi := &file_records_ingest_proto_msgTypes[30]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -1935,7 +2421,7 @@ func (x *TableIndexScanBatch_Entry) String() string {
 func (*TableIndexScanBatch_Entry) ProtoMessage() {}
 
 func (x *TableIndexScanBatch_Entry) ProtoReflect() protoreflect.Message {
-	mi := &file_records_ingest_proto_msgTypes[24]
+	mi := &file_records_ingest_proto_msgTypes[30]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -1948,7 +2434,7 @@ func (x *TableIndexScanBatch_Entry) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use TableIndexScanBatch_Entry.ProtoReflect.Descriptor instead.
 func (*TableIndexScanBatch_Entry) Descriptor() ([]byte, []int) {
-	return file_records_ingest_proto_rawDescGZIP(), []int{6, 0}
+	return file_records_ingest_proto_rawDescGZIP(), []int{11, 0}
 }
 
 func (x *TableIndexScanBatch_Entry) GetOlakeId() string {
@@ -1983,7 +2469,7 @@ type ReadRowsRequest_Row struct {
 
 func (x *ReadRowsRequest_Row) Reset() {
 	*x = ReadRowsRequest_Row{}
-	mi := &file_records_ingest_proto_msgTypes[25]
+	mi := &file_records_ingest_proto_msgTypes[31]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -1995,7 +2481,7 @@ func (x *ReadRowsRequest_Row) String() string {
 func (*ReadRowsRequest_Row) ProtoMessage() {}
 
 func (x *ReadRowsRequest_Row) ProtoReflect() protoreflect.Message {
-	mi := &file_records_ingest_proto_msgTypes[25]
+	mi := &file_records_ingest_proto_msgTypes[31]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -2008,7 +2494,7 @@ func (x *ReadRowsRequest_Row) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use ReadRowsRequest_Row.ProtoReflect.Descriptor instead.
 func (*ReadRowsRequest_Row) Descriptor() ([]byte, []int) {
-	return file_records_ingest_proto_rawDescGZIP(), []int{9, 0}
+	return file_records_ingest_proto_rawDescGZIP(), []int{14, 0}
 }
 
 func (x *ReadRowsRequest_Row) GetPosition() int64 {
@@ -2036,7 +2522,7 @@ type ReadRowsRequest_FileRows struct {
 
 func (x *ReadRowsRequest_FileRows) Reset() {
 	*x = ReadRowsRequest_FileRows{}
-	mi := &file_records_ingest_proto_msgTypes[26]
+	mi := &file_records_ingest_proto_msgTypes[32]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -2048,7 +2534,7 @@ func (x *ReadRowsRequest_FileRows) String() string {
 func (*ReadRowsRequest_FileRows) ProtoMessage() {}
 
 func (x *ReadRowsRequest_FileRows) ProtoReflect() protoreflect.Message {
-	mi := &file_records_ingest_proto_msgTypes[26]
+	mi := &file_records_ingest_proto_msgTypes[32]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -2061,7 +2547,7 @@ func (x *ReadRowsRequest_FileRows) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use ReadRowsRequest_FileRows.ProtoReflect.Descriptor instead.
 func (*ReadRowsRequest_FileRows) Descriptor() ([]byte, []int) {
-	return file_records_ingest_proto_rawDescGZIP(), []int{9, 1}
+	return file_records_ingest_proto_rawDescGZIP(), []int{14, 1}
 }
 
 func (x *ReadRowsRequest_FileRows) GetFilePath() string {
@@ -2092,7 +2578,7 @@ type ReadRowsBatch_Row struct {
 
 func (x *ReadRowsBatch_Row) Reset() {
 	*x = ReadRowsBatch_Row{}
-	mi := &file_records_ingest_proto_msgTypes[27]
+	mi := &file_records_ingest_proto_msgTypes[33]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -2104,7 +2590,7 @@ func (x *ReadRowsBatch_Row) String() string {
 func (*ReadRowsBatch_Row) ProtoMessage() {}
 
 func (x *ReadRowsBatch_Row) ProtoReflect() protoreflect.Message {
-	mi := &file_records_ingest_proto_msgTypes[27]
+	mi := &file_records_ingest_proto_msgTypes[33]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -2117,7 +2603,7 @@ func (x *ReadRowsBatch_Row) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use ReadRowsBatch_Row.ProtoReflect.Descriptor instead.
 func (*ReadRowsBatch_Row) Descriptor() ([]byte, []int) {
-	return file_records_ingest_proto_rawDescGZIP(), []int{10, 0}
+	return file_records_ingest_proto_rawDescGZIP(), []int{15, 0}
 }
 
 func (x *ReadRowsBatch_Row) GetFilePath() string {
@@ -2145,11 +2631,11 @@ var File_records_ingest_proto protoreflect.FileDescriptor
 
 const file_records_ingest_proto_rawDesc = "" +
 	"\n" +
-	"\x14records_ingest.proto\x12\x14io.olake.iceberg.rpc\"\xf3\r\n" +
+	"\x14records_ingest.proto\x12\x14io.olake.iceberg.rpc\"\xbb\x0e\n" +
 	"\x0eIcebergPayload\x12D\n" +
 	"\x04type\x18\x01 \x01(\x0e20.io.olake.iceberg.rpc.IcebergPayload.PayloadTypeR\x04type\x12I\n" +
 	"\bmetadata\x18\x02 \x01(\v2-.io.olake.iceberg.rpc.IcebergPayload.MetadataR\bmetadata\x12H\n" +
-	"\arecords\x18\x03 \x03(\v2..io.olake.iceberg.rpc.IcebergPayload.IceRecordR\arecords\x1a\xe0\x04\n" +
+	"\arecords\x18\x03 \x03(\v2..io.olake.iceberg.rpc.IcebergPayload.IceRecordR\arecords\x1a\xa8\x05\n" +
 	"\bMetadata\x12&\n" +
 	"\x0fdest_table_name\x18\x01 \x01(\tR\rdestTableName\x12\x1b\n" +
 	"\tthread_id\x18\x02 \x01(\tR\bthreadId\x12.\n" +
@@ -2163,7 +2649,10 @@ const file_records_ingest_proto_rawDesc = "" +
 	" \x01(\x03H\x01R\x0ebaseSnapshotId\x88\x01\x01\x12P\n" +
 	"\vdelete_mode\x18\v \x01(\x0e2/.io.olake.iceberg.rpc.IcebergPayload.DeleteModeR\n" +
 	"deleteMode\x12:\n" +
-	"\x19declare_identifier_fields\x18\f \x01(\bR\x17declareIdentifierFieldsB\x13\n" +
+	"\x19declare_identifier_fields\x18\f \x01(\bR\x17declareIdentifierFields\x12\x1f\n" +
+	"\vschema_only\x18\r \x01(\bR\n" +
+	"schemaOnly\x12%\n" +
+	"\x0edescribe_table\x18\x0e \x01(\bR\rdescribeTableB\x13\n" +
 	"\x11_identifier_fieldB\x13\n" +
 	"\x11_base_snapshot_id\x1a:\n" +
 	"\vSchemaField\x12\x19\n" +
@@ -2209,7 +2698,7 @@ const file_records_ingest_proto_rawDesc = "" +
 	"\x17DELETE_MODE_UNSPECIFIED\x10\x00\x12\x18\n" +
 	"\x14DELETE_MODE_EQUALITY\x10\x01\x12\x18\n" +
 	"\x14DELETE_MODE_POSITION\x10\x02\x12\x1f\n" +
-	"\x1bDELETE_MODE_DELETION_VECTOR\x10\x03\"\x98\x02\n" +
+	"\x1bDELETE_MODE_DELETION_VECTOR\x10\x03\"\xb5\x03\n" +
 	"\x14RecordIngestResponse\x12\x16\n" +
 	"\x06result\x18\x01 \x01(\tR\x06result\x12\x18\n" +
 	"\asuccess\x18\x02 \x01(\bR\asuccess\x12&\n" +
@@ -2217,22 +2706,73 @@ const file_records_ingest_proto_rawDesc = "" +
 	"\vsnapshot_id\x18\x04 \x01(\x03R\n" +
 	"snapshotId\x120\n" +
 	"\x14has_equality_deletes\x18\x05 \x01(\bR\x12hasEqualityDeletes\x12S\n" +
-	"\x12file_position_maps\x18\x06 \x03(\v2%.io.olake.iceberg.rpc.FilePositionMapR\x10filePositionMaps\"\xe1\x01\n" +
+	"\x12file_position_maps\x18\x06 \x03(\v2%.io.olake.iceberg.rpc.FilePositionMapR\x10filePositionMaps\x12F\n" +
+	"\ftable_schema\x18\a \x01(\v2#.io.olake.iceberg.rpc.IcebergSchemaR\vtableSchema\x12S\n" +
+	"\x11table_description\x18\b \x01(\v2&.io.olake.iceberg.rpc.TableDescriptionR\x10tableDescription\"\x9a\x01\n" +
+	"\rIcebergSchema\x12\x1b\n" +
+	"\tschema_id\x18\x01 \x01(\x05R\bschemaId\x12:\n" +
+	"\x06fields\x18\x02 \x03(\v2\".io.olake.iceberg.rpc.IcebergFieldR\x06fields\x120\n" +
+	"\x14identifier_field_ids\x18\x03 \x03(\x05R\x12identifierFieldIds\"\xb0\x01\n" +
+	"\fIcebergField\x12\x0e\n" +
+	"\x02id\x18\x01 \x01(\x05R\x02id\x12\x12\n" +
+	"\x04name\x18\x02 \x01(\tR\x04name\x12\x12\n" +
+	"\x04type\x18\x03 \x01(\tR\x04type\x12\x1a\n" +
+	"\brequired\x18\x04 \x01(\bR\brequired\x12:\n" +
+	"\x06fields\x18\x05 \x03(\v2\".io.olake.iceberg.rpc.IcebergFieldR\x06fields\x12\x10\n" +
+	"\x03doc\x18\x06 \x01(\tR\x03doc\"\xc5\x02\n" +
+	"\x10TableDescription\x12%\n" +
+	"\x0eformat_version\x18\x01 \x01(\x05R\rformatVersion\x122\n" +
+	"\x15has_identifier_fields\x18\x02 \x01(\bR\x13hasIdentifierFields\x12*\n" +
+	"\x11partition_spec_id\x18\x03 \x01(\x05R\x0fpartitionSpecId\x12S\n" +
+	"\x10partition_fields\x18\x04 \x03(\v2(.io.olake.iceberg.rpc.PartitionSpecFieldR\x0fpartitionFields\x12U\n" +
+	"\x10write_properties\x18\x05 \x01(\v2*.io.olake.iceberg.rpc.TableWritePropertiesR\x0fwriteProperties\"\xa3\x01\n" +
+	"\x12PartitionSpecField\x12#\n" +
+	"\rsource_column\x18\x01 \x01(\tR\fsourceColumn\x12\x1b\n" +
+	"\tsource_id\x18\x02 \x01(\x05R\bsourceId\x12\x1c\n" +
+	"\ttransform\x18\x03 \x01(\tR\ttransform\x12\x19\n" +
+	"\bfield_id\x18\x04 \x01(\x05R\afieldId\x12\x12\n" +
+	"\x04name\x18\x05 \x01(\tR\x04name\"\xdd\b\n" +
+	"\x14TableWriteProperties\x128\n" +
+	"\x16target_file_size_bytes\x18\x01 \x01(\x03H\x00R\x13targetFileSizeBytes\x88\x01\x01\x12E\n" +
+	"\x1ddelete_target_file_size_bytes\x18\x02 \x01(\x03H\x01R\x19deleteTargetFileSizeBytes\x88\x01\x01\x12?\n" +
+	"\x19parquet_compression_codec\x18\x03 \x01(\tH\x02R\x17parquetCompressionCodec\x88\x01\x01\x12?\n" +
+	"\x19parquet_compression_level\x18\x04 \x01(\x05H\x03R\x17parquetCompressionLevel\x88\x01\x01\x12L\n" +
+	" delete_parquet_compression_codec\x18\x05 \x01(\tH\x04R\x1ddeleteParquetCompressionCodec\x88\x01\x01\x12L\n" +
+	" delete_parquet_compression_level\x18\x06 \x01(\x05H\x05R\x1ddeleteParquetCompressionLevel\x88\x01\x01\x12C\n" +
+	"\x1cparquet_row_group_size_bytes\x18\a \x01(\x03H\x06R\x18parquetRowGroupSizeBytes\x88\x01\x01\x12P\n" +
+	"#delete_parquet_row_group_size_bytes\x18\b \x01(\x03H\aR\x1edeleteParquetRowGroupSizeBytes\x88\x01\x01\x12:\n" +
+	"\x17parquet_page_size_bytes\x18\t \x01(\x03H\bR\x14parquetPageSizeBytes\x88\x01\x01\x128\n" +
+	"\x16parquet_page_row_limit\x18\n" +
+	" \x01(\x05H\tR\x13parquetPageRowLimit\x88\x01\x01\x12:\n" +
+	"\x17parquet_dict_size_bytes\x18\v \x01(\x03H\n" +
+	"R\x14parquetDictSizeBytes\x88\x01\x01B\x19\n" +
+	"\x17_target_file_size_bytesB \n" +
+	"\x1e_delete_target_file_size_bytesB\x1c\n" +
+	"\x1a_parquet_compression_codecB\x1c\n" +
+	"\x1a_parquet_compression_levelB#\n" +
+	"!_delete_parquet_compression_codecB#\n" +
+	"!_delete_parquet_compression_levelB\x1f\n" +
+	"\x1d_parquet_row_group_size_bytesB&\n" +
+	"$_delete_parquet_row_group_size_bytesB\x1a\n" +
+	"\x18_parquet_page_size_bytesB\x19\n" +
+	"\x17_parquet_page_row_limitB\x1a\n" +
+	"\x18_parquet_dict_size_bytes\"\xe1\x01\n" +
 	"\x0fFilePositionMap\x12\x1b\n" +
 	"\tfile_path\x18\x01 \x01(\tR\bfilePath\x12C\n" +
 	"\x06ranges\x18\x02 \x03(\v2+.io.olake.iceberg.rpc.FilePositionMap.RangeR\x06ranges\x1al\n" +
 	"\x05Range\x12&\n" +
 	"\x0fbatch_start_idx\x18\x01 \x01(\x05R\rbatchStartIdx\x12%\n" +
 	"\x0estart_position\x18\x02 \x01(\x03R\rstartPosition\x12\x14\n" +
-	"\x05count\x18\x03 \x01(\x05R\x05count\"\xfc\f\n" +
+	"\x05count\x18\x03 \x01(\x05R\x05count\"\xae\x0e\n" +
 	"\fArrowPayload\x12B\n" +
 	"\x04type\x18\x01 \x01(\x0e2..io.olake.iceberg.rpc.ArrowPayload.PayloadTypeR\x04type\x12G\n" +
-	"\bmetadata\x18\x02 \x01(\v2+.io.olake.iceberg.rpc.ArrowPayload.MetadataR\bmetadata\x1a\x8a\x04\n" +
+	"\bmetadata\x18\x02 \x01(\v2+.io.olake.iceberg.rpc.ArrowPayload.MetadataR\bmetadata\x1a\xbc\x05\n" +
 	"\fFileMetadata\x12\x1b\n" +
 	"\tfile_type\x18\x01 \x01(\tR\bfileType\x12\x1b\n" +
 	"\tfile_path\x18\x02 \x01(\tR\bfilePath\x12!\n" +
 	"\frecord_count\x18\x03 \x01(\x03R\vrecordCount\x12i\n" +
-	"\x10partition_values\x18\x05 \x03(\v2>.io.olake.iceberg.rpc.ArrowPayload.FileMetadata.PartitionValueR\x0fpartitionValues\x1a\xb1\x02\n" +
+	"\x10partition_values\x18\x05 \x03(\v2>.io.olake.iceberg.rpc.ArrowPayload.FileMetadata.PartitionValueR\x0fpartitionValues\x12m\n" +
+	"\x10nan_value_counts\x18\x06 \x03(\v2C.io.olake.iceberg.rpc.ArrowPayload.FileMetadata.NanValueCountsEntryR\x0enanValueCounts\x1a\xb1\x02\n" +
 	"\x0ePartitionValue\x12\x1d\n" +
 	"\tint_value\x18\x01 \x01(\x05H\x00R\bintValue\x12\x1f\n" +
 	"\n" +
@@ -2246,7 +2786,10 @@ const file_records_ingest_proto_rawDesc = "" +
 	"\vbytes_value\x18\a \x01(\fH\x00R\n" +
 	"bytesValue\x12%\n" +
 	"\rdecimal_value\x18\b \x01(\tH\x00R\fdecimalValueB\a\n" +
-	"\x05value\x1aM\n" +
+	"\x05value\x1aA\n" +
+	"\x13NanValueCountsEntry\x12\x10\n" +
+	"\x03key\x18\x01 \x01(\x05R\x03key\x12\x14\n" +
+	"\x05value\x18\x02 \x01(\x03R\x05value:\x028\x01\x1aM\n" +
 	"\x11FileUploadRequest\x12\x1b\n" +
 	"\tfile_data\x18\x01 \x01(\fR\bfileData\x12\x1b\n" +
 	"\tfile_path\x18\x02 \x01(\tR\bfilePath\x1a\xa6\x02\n" +
@@ -2347,82 +2890,95 @@ func file_records_ingest_proto_rawDescGZIP() []byte {
 }
 
 var file_records_ingest_proto_enumTypes = make([]protoimpl.EnumInfo, 3)
-var file_records_ingest_proto_msgTypes = make([]protoimpl.MessageInfo, 29)
+var file_records_ingest_proto_msgTypes = make([]protoimpl.MessageInfo, 35)
 var file_records_ingest_proto_goTypes = []any{
 	(IcebergPayload_PayloadType)(0),                  // 0: io.olake.iceberg.rpc.IcebergPayload.PayloadType
 	(IcebergPayload_DeleteMode)(0),                   // 1: io.olake.iceberg.rpc.IcebergPayload.DeleteMode
 	(ArrowPayload_PayloadType)(0),                    // 2: io.olake.iceberg.rpc.ArrowPayload.PayloadType
 	(*IcebergPayload)(nil),                           // 3: io.olake.iceberg.rpc.IcebergPayload
 	(*RecordIngestResponse)(nil),                     // 4: io.olake.iceberg.rpc.RecordIngestResponse
-	(*FilePositionMap)(nil),                          // 5: io.olake.iceberg.rpc.FilePositionMap
-	(*ArrowPayload)(nil),                             // 6: io.olake.iceberg.rpc.ArrowPayload
-	(*ArrowIngestResponse)(nil),                      // 7: io.olake.iceberg.rpc.ArrowIngestResponse
-	(*TableIndexScanRequest)(nil),                    // 8: io.olake.iceberg.rpc.TableIndexScanRequest
-	(*TableIndexScanBatch)(nil),                      // 9: io.olake.iceberg.rpc.TableIndexScanBatch
-	(*MigrateEqualityDeletesRequest)(nil),            // 10: io.olake.iceberg.rpc.MigrateEqualityDeletesRequest
-	(*MigrateEqualityDeletesResponse)(nil),           // 11: io.olake.iceberg.rpc.MigrateEqualityDeletesResponse
-	(*ReadRowsRequest)(nil),                          // 12: io.olake.iceberg.rpc.ReadRowsRequest
-	(*ReadRowsBatch)(nil),                            // 13: io.olake.iceberg.rpc.ReadRowsBatch
-	(*IcebergPayload_Metadata)(nil),                  // 14: io.olake.iceberg.rpc.IcebergPayload.Metadata
-	(*IcebergPayload_SchemaField)(nil),               // 15: io.olake.iceberg.rpc.IcebergPayload.SchemaField
-	(*IcebergPayload_PartitionField)(nil),            // 16: io.olake.iceberg.rpc.IcebergPayload.PartitionField
-	(*IcebergPayload_IceRecord)(nil),                 // 17: io.olake.iceberg.rpc.IcebergPayload.IceRecord
-	(*IcebergPayload_IceRecord_FieldValue)(nil),      // 18: io.olake.iceberg.rpc.IcebergPayload.IceRecord.FieldValue
-	(*FilePositionMap_Range)(nil),                    // 19: io.olake.iceberg.rpc.FilePositionMap.Range
-	(*ArrowPayload_FileMetadata)(nil),                // 20: io.olake.iceberg.rpc.ArrowPayload.FileMetadata
-	(*ArrowPayload_FileUploadRequest)(nil),           // 21: io.olake.iceberg.rpc.ArrowPayload.FileUploadRequest
-	(*ArrowPayload_DeletionVectorBatch)(nil),         // 22: io.olake.iceberg.rpc.ArrowPayload.DeletionVectorBatch
-	(*ArrowPayload_Metadata)(nil),                    // 23: io.olake.iceberg.rpc.ArrowPayload.Metadata
-	(*ArrowPayload_FileMetadata_PartitionValue)(nil), // 24: io.olake.iceberg.rpc.ArrowPayload.FileMetadata.PartitionValue
-	(*ArrowPayload_DeletionVectorBatch_Entry)(nil),   // 25: io.olake.iceberg.rpc.ArrowPayload.DeletionVectorBatch.Entry
-	nil,                               // 26: io.olake.iceberg.rpc.ArrowIngestResponse.IcebergSchemasEntry
-	(*TableIndexScanBatch_Entry)(nil), // 27: io.olake.iceberg.rpc.TableIndexScanBatch.Entry
-	(*ReadRowsRequest_Row)(nil),       // 28: io.olake.iceberg.rpc.ReadRowsRequest.Row
-	(*ReadRowsRequest_FileRows)(nil),  // 29: io.olake.iceberg.rpc.ReadRowsRequest.FileRows
-	(*ReadRowsBatch_Row)(nil),         // 30: io.olake.iceberg.rpc.ReadRowsBatch.Row
-	nil,                               // 31: io.olake.iceberg.rpc.ReadRowsBatch.Row.ValuesEntry
+	(*IcebergSchema)(nil),                            // 5: io.olake.iceberg.rpc.IcebergSchema
+	(*IcebergField)(nil),                             // 6: io.olake.iceberg.rpc.IcebergField
+	(*TableDescription)(nil),                         // 7: io.olake.iceberg.rpc.TableDescription
+	(*PartitionSpecField)(nil),                       // 8: io.olake.iceberg.rpc.PartitionSpecField
+	(*TableWriteProperties)(nil),                     // 9: io.olake.iceberg.rpc.TableWriteProperties
+	(*FilePositionMap)(nil),                          // 10: io.olake.iceberg.rpc.FilePositionMap
+	(*ArrowPayload)(nil),                             // 11: io.olake.iceberg.rpc.ArrowPayload
+	(*ArrowIngestResponse)(nil),                      // 12: io.olake.iceberg.rpc.ArrowIngestResponse
+	(*TableIndexScanRequest)(nil),                    // 13: io.olake.iceberg.rpc.TableIndexScanRequest
+	(*TableIndexScanBatch)(nil),                      // 14: io.olake.iceberg.rpc.TableIndexScanBatch
+	(*MigrateEqualityDeletesRequest)(nil),            // 15: io.olake.iceberg.rpc.MigrateEqualityDeletesRequest
+	(*MigrateEqualityDeletesResponse)(nil),           // 16: io.olake.iceberg.rpc.MigrateEqualityDeletesResponse
+	(*ReadRowsRequest)(nil),                          // 17: io.olake.iceberg.rpc.ReadRowsRequest
+	(*ReadRowsBatch)(nil),                            // 18: io.olake.iceberg.rpc.ReadRowsBatch
+	(*IcebergPayload_Metadata)(nil),                  // 19: io.olake.iceberg.rpc.IcebergPayload.Metadata
+	(*IcebergPayload_SchemaField)(nil),               // 20: io.olake.iceberg.rpc.IcebergPayload.SchemaField
+	(*IcebergPayload_PartitionField)(nil),            // 21: io.olake.iceberg.rpc.IcebergPayload.PartitionField
+	(*IcebergPayload_IceRecord)(nil),                 // 22: io.olake.iceberg.rpc.IcebergPayload.IceRecord
+	(*IcebergPayload_IceRecord_FieldValue)(nil),      // 23: io.olake.iceberg.rpc.IcebergPayload.IceRecord.FieldValue
+	(*FilePositionMap_Range)(nil),                    // 24: io.olake.iceberg.rpc.FilePositionMap.Range
+	(*ArrowPayload_FileMetadata)(nil),                // 25: io.olake.iceberg.rpc.ArrowPayload.FileMetadata
+	(*ArrowPayload_FileUploadRequest)(nil),           // 26: io.olake.iceberg.rpc.ArrowPayload.FileUploadRequest
+	(*ArrowPayload_DeletionVectorBatch)(nil),         // 27: io.olake.iceberg.rpc.ArrowPayload.DeletionVectorBatch
+	(*ArrowPayload_Metadata)(nil),                    // 28: io.olake.iceberg.rpc.ArrowPayload.Metadata
+	(*ArrowPayload_FileMetadata_PartitionValue)(nil), // 29: io.olake.iceberg.rpc.ArrowPayload.FileMetadata.PartitionValue
+	nil, // 30: io.olake.iceberg.rpc.ArrowPayload.FileMetadata.NanValueCountsEntry
+	(*ArrowPayload_DeletionVectorBatch_Entry)(nil), // 31: io.olake.iceberg.rpc.ArrowPayload.DeletionVectorBatch.Entry
+	nil,                               // 32: io.olake.iceberg.rpc.ArrowIngestResponse.IcebergSchemasEntry
+	(*TableIndexScanBatch_Entry)(nil), // 33: io.olake.iceberg.rpc.TableIndexScanBatch.Entry
+	(*ReadRowsRequest_Row)(nil),       // 34: io.olake.iceberg.rpc.ReadRowsRequest.Row
+	(*ReadRowsRequest_FileRows)(nil),  // 35: io.olake.iceberg.rpc.ReadRowsRequest.FileRows
+	(*ReadRowsBatch_Row)(nil),         // 36: io.olake.iceberg.rpc.ReadRowsBatch.Row
+	nil,                               // 37: io.olake.iceberg.rpc.ReadRowsBatch.Row.ValuesEntry
 }
 var file_records_ingest_proto_depIdxs = []int32{
 	0,  // 0: io.olake.iceberg.rpc.IcebergPayload.type:type_name -> io.olake.iceberg.rpc.IcebergPayload.PayloadType
-	14, // 1: io.olake.iceberg.rpc.IcebergPayload.metadata:type_name -> io.olake.iceberg.rpc.IcebergPayload.Metadata
-	17, // 2: io.olake.iceberg.rpc.IcebergPayload.records:type_name -> io.olake.iceberg.rpc.IcebergPayload.IceRecord
-	5,  // 3: io.olake.iceberg.rpc.RecordIngestResponse.file_position_maps:type_name -> io.olake.iceberg.rpc.FilePositionMap
-	19, // 4: io.olake.iceberg.rpc.FilePositionMap.ranges:type_name -> io.olake.iceberg.rpc.FilePositionMap.Range
-	2,  // 5: io.olake.iceberg.rpc.ArrowPayload.type:type_name -> io.olake.iceberg.rpc.ArrowPayload.PayloadType
-	23, // 6: io.olake.iceberg.rpc.ArrowPayload.metadata:type_name -> io.olake.iceberg.rpc.ArrowPayload.Metadata
-	26, // 7: io.olake.iceberg.rpc.ArrowIngestResponse.icebergSchemas:type_name -> io.olake.iceberg.rpc.ArrowIngestResponse.IcebergSchemasEntry
-	27, // 8: io.olake.iceberg.rpc.TableIndexScanBatch.entries:type_name -> io.olake.iceberg.rpc.TableIndexScanBatch.Entry
-	1,  // 9: io.olake.iceberg.rpc.MigrateEqualityDeletesRequest.target_mode:type_name -> io.olake.iceberg.rpc.IcebergPayload.DeleteMode
-	29, // 10: io.olake.iceberg.rpc.ReadRowsRequest.files:type_name -> io.olake.iceberg.rpc.ReadRowsRequest.FileRows
-	30, // 11: io.olake.iceberg.rpc.ReadRowsBatch.rows:type_name -> io.olake.iceberg.rpc.ReadRowsBatch.Row
-	15, // 12: io.olake.iceberg.rpc.IcebergPayload.Metadata.schema:type_name -> io.olake.iceberg.rpc.IcebergPayload.SchemaField
-	16, // 13: io.olake.iceberg.rpc.IcebergPayload.Metadata.partition_fields:type_name -> io.olake.iceberg.rpc.IcebergPayload.PartitionField
-	1,  // 14: io.olake.iceberg.rpc.IcebergPayload.Metadata.delete_mode:type_name -> io.olake.iceberg.rpc.IcebergPayload.DeleteMode
-	18, // 15: io.olake.iceberg.rpc.IcebergPayload.IceRecord.fields:type_name -> io.olake.iceberg.rpc.IcebergPayload.IceRecord.FieldValue
-	24, // 16: io.olake.iceberg.rpc.ArrowPayload.FileMetadata.partition_values:type_name -> io.olake.iceberg.rpc.ArrowPayload.FileMetadata.PartitionValue
-	25, // 17: io.olake.iceberg.rpc.ArrowPayload.DeletionVectorBatch.entries:type_name -> io.olake.iceberg.rpc.ArrowPayload.DeletionVectorBatch.Entry
-	20, // 18: io.olake.iceberg.rpc.ArrowPayload.Metadata.file_metadata:type_name -> io.olake.iceberg.rpc.ArrowPayload.FileMetadata
-	21, // 19: io.olake.iceberg.rpc.ArrowPayload.Metadata.file_upload:type_name -> io.olake.iceberg.rpc.ArrowPayload.FileUploadRequest
-	22, // 20: io.olake.iceberg.rpc.ArrowPayload.Metadata.deletion_vectors:type_name -> io.olake.iceberg.rpc.ArrowPayload.DeletionVectorBatch
-	24, // 21: io.olake.iceberg.rpc.ArrowPayload.DeletionVectorBatch.Entry.partition_values:type_name -> io.olake.iceberg.rpc.ArrowPayload.FileMetadata.PartitionValue
-	28, // 22: io.olake.iceberg.rpc.ReadRowsRequest.FileRows.rows:type_name -> io.olake.iceberg.rpc.ReadRowsRequest.Row
-	31, // 23: io.olake.iceberg.rpc.ReadRowsBatch.Row.values:type_name -> io.olake.iceberg.rpc.ReadRowsBatch.Row.ValuesEntry
-	18, // 24: io.olake.iceberg.rpc.ReadRowsBatch.Row.ValuesEntry.value:type_name -> io.olake.iceberg.rpc.IcebergPayload.IceRecord.FieldValue
-	3,  // 25: io.olake.iceberg.rpc.RecordIngestService.SendRecords:input_type -> io.olake.iceberg.rpc.IcebergPayload
-	6,  // 26: io.olake.iceberg.rpc.ArrowIngestService.IcebergAPI:input_type -> io.olake.iceberg.rpc.ArrowPayload
-	8,  // 27: io.olake.iceberg.rpc.TableIndexService.ScanTableForIndexing:input_type -> io.olake.iceberg.rpc.TableIndexScanRequest
-	10, // 28: io.olake.iceberg.rpc.TableIndexService.MigrateEqualityDeletes:input_type -> io.olake.iceberg.rpc.MigrateEqualityDeletesRequest
-	12, // 29: io.olake.iceberg.rpc.TableIndexService.ReadRows:input_type -> io.olake.iceberg.rpc.ReadRowsRequest
-	4,  // 30: io.olake.iceberg.rpc.RecordIngestService.SendRecords:output_type -> io.olake.iceberg.rpc.RecordIngestResponse
-	7,  // 31: io.olake.iceberg.rpc.ArrowIngestService.IcebergAPI:output_type -> io.olake.iceberg.rpc.ArrowIngestResponse
-	9,  // 32: io.olake.iceberg.rpc.TableIndexService.ScanTableForIndexing:output_type -> io.olake.iceberg.rpc.TableIndexScanBatch
-	11, // 33: io.olake.iceberg.rpc.TableIndexService.MigrateEqualityDeletes:output_type -> io.olake.iceberg.rpc.MigrateEqualityDeletesResponse
-	13, // 34: io.olake.iceberg.rpc.TableIndexService.ReadRows:output_type -> io.olake.iceberg.rpc.ReadRowsBatch
-	30, // [30:35] is the sub-list for method output_type
-	25, // [25:30] is the sub-list for method input_type
-	25, // [25:25] is the sub-list for extension type_name
-	25, // [25:25] is the sub-list for extension extendee
-	0,  // [0:25] is the sub-list for field type_name
+	19, // 1: io.olake.iceberg.rpc.IcebergPayload.metadata:type_name -> io.olake.iceberg.rpc.IcebergPayload.Metadata
+	22, // 2: io.olake.iceberg.rpc.IcebergPayload.records:type_name -> io.olake.iceberg.rpc.IcebergPayload.IceRecord
+	10, // 3: io.olake.iceberg.rpc.RecordIngestResponse.file_position_maps:type_name -> io.olake.iceberg.rpc.FilePositionMap
+	5,  // 4: io.olake.iceberg.rpc.RecordIngestResponse.table_schema:type_name -> io.olake.iceberg.rpc.IcebergSchema
+	7,  // 5: io.olake.iceberg.rpc.RecordIngestResponse.table_description:type_name -> io.olake.iceberg.rpc.TableDescription
+	6,  // 6: io.olake.iceberg.rpc.IcebergSchema.fields:type_name -> io.olake.iceberg.rpc.IcebergField
+	6,  // 7: io.olake.iceberg.rpc.IcebergField.fields:type_name -> io.olake.iceberg.rpc.IcebergField
+	8,  // 8: io.olake.iceberg.rpc.TableDescription.partition_fields:type_name -> io.olake.iceberg.rpc.PartitionSpecField
+	9,  // 9: io.olake.iceberg.rpc.TableDescription.write_properties:type_name -> io.olake.iceberg.rpc.TableWriteProperties
+	24, // 10: io.olake.iceberg.rpc.FilePositionMap.ranges:type_name -> io.olake.iceberg.rpc.FilePositionMap.Range
+	2,  // 11: io.olake.iceberg.rpc.ArrowPayload.type:type_name -> io.olake.iceberg.rpc.ArrowPayload.PayloadType
+	28, // 12: io.olake.iceberg.rpc.ArrowPayload.metadata:type_name -> io.olake.iceberg.rpc.ArrowPayload.Metadata
+	32, // 13: io.olake.iceberg.rpc.ArrowIngestResponse.icebergSchemas:type_name -> io.olake.iceberg.rpc.ArrowIngestResponse.IcebergSchemasEntry
+	33, // 14: io.olake.iceberg.rpc.TableIndexScanBatch.entries:type_name -> io.olake.iceberg.rpc.TableIndexScanBatch.Entry
+	1,  // 15: io.olake.iceberg.rpc.MigrateEqualityDeletesRequest.target_mode:type_name -> io.olake.iceberg.rpc.IcebergPayload.DeleteMode
+	35, // 16: io.olake.iceberg.rpc.ReadRowsRequest.files:type_name -> io.olake.iceberg.rpc.ReadRowsRequest.FileRows
+	36, // 17: io.olake.iceberg.rpc.ReadRowsBatch.rows:type_name -> io.olake.iceberg.rpc.ReadRowsBatch.Row
+	20, // 18: io.olake.iceberg.rpc.IcebergPayload.Metadata.schema:type_name -> io.olake.iceberg.rpc.IcebergPayload.SchemaField
+	21, // 19: io.olake.iceberg.rpc.IcebergPayload.Metadata.partition_fields:type_name -> io.olake.iceberg.rpc.IcebergPayload.PartitionField
+	1,  // 20: io.olake.iceberg.rpc.IcebergPayload.Metadata.delete_mode:type_name -> io.olake.iceberg.rpc.IcebergPayload.DeleteMode
+	23, // 21: io.olake.iceberg.rpc.IcebergPayload.IceRecord.fields:type_name -> io.olake.iceberg.rpc.IcebergPayload.IceRecord.FieldValue
+	29, // 22: io.olake.iceberg.rpc.ArrowPayload.FileMetadata.partition_values:type_name -> io.olake.iceberg.rpc.ArrowPayload.FileMetadata.PartitionValue
+	30, // 23: io.olake.iceberg.rpc.ArrowPayload.FileMetadata.nan_value_counts:type_name -> io.olake.iceberg.rpc.ArrowPayload.FileMetadata.NanValueCountsEntry
+	31, // 24: io.olake.iceberg.rpc.ArrowPayload.DeletionVectorBatch.entries:type_name -> io.olake.iceberg.rpc.ArrowPayload.DeletionVectorBatch.Entry
+	25, // 25: io.olake.iceberg.rpc.ArrowPayload.Metadata.file_metadata:type_name -> io.olake.iceberg.rpc.ArrowPayload.FileMetadata
+	26, // 26: io.olake.iceberg.rpc.ArrowPayload.Metadata.file_upload:type_name -> io.olake.iceberg.rpc.ArrowPayload.FileUploadRequest
+	27, // 27: io.olake.iceberg.rpc.ArrowPayload.Metadata.deletion_vectors:type_name -> io.olake.iceberg.rpc.ArrowPayload.DeletionVectorBatch
+	29, // 28: io.olake.iceberg.rpc.ArrowPayload.DeletionVectorBatch.Entry.partition_values:type_name -> io.olake.iceberg.rpc.ArrowPayload.FileMetadata.PartitionValue
+	34, // 29: io.olake.iceberg.rpc.ReadRowsRequest.FileRows.rows:type_name -> io.olake.iceberg.rpc.ReadRowsRequest.Row
+	37, // 30: io.olake.iceberg.rpc.ReadRowsBatch.Row.values:type_name -> io.olake.iceberg.rpc.ReadRowsBatch.Row.ValuesEntry
+	23, // 31: io.olake.iceberg.rpc.ReadRowsBatch.Row.ValuesEntry.value:type_name -> io.olake.iceberg.rpc.IcebergPayload.IceRecord.FieldValue
+	3,  // 32: io.olake.iceberg.rpc.RecordIngestService.SendRecords:input_type -> io.olake.iceberg.rpc.IcebergPayload
+	11, // 33: io.olake.iceberg.rpc.ArrowIngestService.IcebergAPI:input_type -> io.olake.iceberg.rpc.ArrowPayload
+	13, // 34: io.olake.iceberg.rpc.TableIndexService.ScanTableForIndexing:input_type -> io.olake.iceberg.rpc.TableIndexScanRequest
+	15, // 35: io.olake.iceberg.rpc.TableIndexService.MigrateEqualityDeletes:input_type -> io.olake.iceberg.rpc.MigrateEqualityDeletesRequest
+	17, // 36: io.olake.iceberg.rpc.TableIndexService.ReadRows:input_type -> io.olake.iceberg.rpc.ReadRowsRequest
+	4,  // 37: io.olake.iceberg.rpc.RecordIngestService.SendRecords:output_type -> io.olake.iceberg.rpc.RecordIngestResponse
+	12, // 38: io.olake.iceberg.rpc.ArrowIngestService.IcebergAPI:output_type -> io.olake.iceberg.rpc.ArrowIngestResponse
+	14, // 39: io.olake.iceberg.rpc.TableIndexService.ScanTableForIndexing:output_type -> io.olake.iceberg.rpc.TableIndexScanBatch
+	16, // 40: io.olake.iceberg.rpc.TableIndexService.MigrateEqualityDeletes:output_type -> io.olake.iceberg.rpc.MigrateEqualityDeletesResponse
+	18, // 41: io.olake.iceberg.rpc.TableIndexService.ReadRows:output_type -> io.olake.iceberg.rpc.ReadRowsBatch
+	37, // [37:42] is the sub-list for method output_type
+	32, // [32:37] is the sub-list for method input_type
+	32, // [32:32] is the sub-list for extension type_name
+	32, // [32:32] is the sub-list for extension extendee
+	0,  // [0:32] is the sub-list for field type_name
 }
 
 func init() { file_records_ingest_proto_init() }
@@ -2430,11 +2986,12 @@ func file_records_ingest_proto_init() {
 	if File_records_ingest_proto != nil {
 		return
 	}
-	file_records_ingest_proto_msgTypes[4].OneofWrappers = []any{}
-	file_records_ingest_proto_msgTypes[5].OneofWrappers = []any{}
-	file_records_ingest_proto_msgTypes[11].OneofWrappers = []any{}
-	file_records_ingest_proto_msgTypes[14].OneofWrappers = []any{}
-	file_records_ingest_proto_msgTypes[15].OneofWrappers = []any{
+	file_records_ingest_proto_msgTypes[6].OneofWrappers = []any{}
+	file_records_ingest_proto_msgTypes[9].OneofWrappers = []any{}
+	file_records_ingest_proto_msgTypes[10].OneofWrappers = []any{}
+	file_records_ingest_proto_msgTypes[16].OneofWrappers = []any{}
+	file_records_ingest_proto_msgTypes[19].OneofWrappers = []any{}
+	file_records_ingest_proto_msgTypes[20].OneofWrappers = []any{
 		(*IcebergPayload_IceRecord_FieldValue_StringValue)(nil),
 		(*IcebergPayload_IceRecord_FieldValue_IntValue)(nil),
 		(*IcebergPayload_IceRecord_FieldValue_LongValue)(nil),
@@ -2443,8 +3000,8 @@ func file_records_ingest_proto_init() {
 		(*IcebergPayload_IceRecord_FieldValue_BoolValue)(nil),
 		(*IcebergPayload_IceRecord_FieldValue_BytesValue)(nil),
 	}
-	file_records_ingest_proto_msgTypes[20].OneofWrappers = []any{}
-	file_records_ingest_proto_msgTypes[21].OneofWrappers = []any{
+	file_records_ingest_proto_msgTypes[25].OneofWrappers = []any{}
+	file_records_ingest_proto_msgTypes[26].OneofWrappers = []any{
 		(*ArrowPayload_FileMetadata_PartitionValue_IntValue)(nil),
 		(*ArrowPayload_FileMetadata_PartitionValue_LongValue)(nil),
 		(*ArrowPayload_FileMetadata_PartitionValue_StringValue)(nil),
@@ -2460,7 +3017,7 @@ func file_records_ingest_proto_init() {
 			GoPackagePath: reflect.TypeOf(x{}).PkgPath(),
 			RawDescriptor: unsafe.Slice(unsafe.StringData(file_records_ingest_proto_rawDesc), len(file_records_ingest_proto_rawDesc)),
 			NumEnums:      3,
-			NumMessages:   29,
+			NumMessages:   35,
 			NumExtensions: 0,
 			NumServices:   3,
 		},

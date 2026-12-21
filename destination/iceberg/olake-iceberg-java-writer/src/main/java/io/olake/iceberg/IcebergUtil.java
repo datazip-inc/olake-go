@@ -53,19 +53,29 @@ public class IcebergUtil {
 
 
   /** Creates the namespace if it does not already exist, ignoring transient catalog conflicts. */
-  private static void ensureNamespace(Catalog icebergCatalog, TableIdentifier tableIdentifier) {
-    if (((SupportsNamespaces) icebergCatalog).namespaceExists(tableIdentifier.namespace())) {
+  static void ensureNamespace(Catalog icebergCatalog, TableIdentifier tableIdentifier) {
+    SupportsNamespaces namespaces = (SupportsNamespaces) icebergCatalog;
+    if (namespaces.namespaceExists(tableIdentifier.namespace())) {
       return;
     }
     // multiple threads can try to create the namespace concurrently;
     // AlreadyExists means another thread won the race, which is fine.
     try {
-      ((SupportsNamespaces) icebergCatalog).createNamespace(tableIdentifier.namespace());
+      namespaces.createNamespace(tableIdentifier.namespace());
       LOGGER.warn("Created namespace:'{}'", tableIdentifier.namespace());
     } catch (AlreadyExistsException e) {
       LOGGER.debug("Namespace '{}' already exists", tableIdentifier.namespace());
     } catch (software.amazon.awssdk.services.glue.model.ConcurrentModificationException e) {
       LOGGER.debug("Namespace '{}' is being created concurrently, proceeding", tableIdentifier.namespace());
+    } catch (RuntimeException e) {
+      // Catalogs report a lost race in their own way: the JDBC catalog throws
+      // UncheckedSQLException for the unique key on iceberg_namespace_properties.
+      // The race is lost, not the work, when the namespace exists now.
+      if (!namespaces.namespaceExists(tableIdentifier.namespace())) {
+        throw e;
+      }
+      LOGGER.debug("Namespace '{}' was created concurrently ({}), proceeding",
+          tableIdentifier.namespace(), e.getMessage());
     }
   }
 

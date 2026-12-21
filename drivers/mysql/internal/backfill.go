@@ -13,8 +13,8 @@ import (
 	"unicode/utf8"
 
 	"github.com/datazip-inc/olake/constants"
-	"github.com/datazip-inc/olake/destination"
 	"github.com/datazip-inc/olake/drivers/abstract"
+	"github.com/datazip-inc/olake/pipeline"
 	"github.com/datazip-inc/olake/pkg/jdbc"
 	"github.com/datazip-inc/olake/types"
 	"github.com/datazip-inc/olake/utils"
@@ -83,7 +83,7 @@ func (m *MySQL) ChunkIterator(ctx context.Context, stream types.StreamInterface,
 	})
 }
 
-func (m *MySQL) GetOrSplitChunks(ctx context.Context, pool *destination.WriterPool, stream types.StreamInterface) (*types.Set[types.Chunk], error) {
+func (m *MySQL) GetOrSplitChunks(ctx context.Context, pool *pipeline.Pool, stream types.StreamInterface) (*types.Set[types.Chunk], error) {
 	var (
 		approxRowCount      int64
 		avgRowSize          any

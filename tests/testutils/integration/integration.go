@@ -175,7 +175,7 @@ func (th *TestHandler) catalogTablesWithSettings(destinationType string) []testu
 func (th *TestHandler) catalogTableList(withSettings bool, destinationType string) []testutils.CatalogTable {
 	var list []testutils.CatalogTable
 	for _, spec := range th.TableSpecs() {
-		table := testutils.CatalogTable{Key: spec.TableKey}
+		table := testutils.CatalogTable{Key: spec.TableKey, ExtraColumns: spec.ExtraCatalogColumns}
 		if withSettings {
 			settings := spec.StreamSettings
 			normalized, upsert := settings.NormalizationEnabled(), false

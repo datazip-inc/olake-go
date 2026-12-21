@@ -28,6 +28,28 @@ func Concurrent[T any](ctx context.Context, array []T, concurrency int, execute 
 	return executor.Wait()
 }
 
+// ConcurrentN runs fn(i) for every i in [0, n) at once and waits for all of them. i = 0 runs on
+// the calling goroutine. It returns the first error in index order, so the result doesn't depend
+// on timing. fn must recover its own panics.
+func ConcurrentN(n int, fn func(i int) error) error {
+	if n <= 0 {
+		return nil
+	}
+	errs := make([]error, n)
+	var wg sync.WaitGroup
+	for i := 1; i < n; i++ {
+		wg.Go(func() { errs[i] = fn(i) })
+	}
+	errs[0] = fn(0)
+	wg.Wait()
+	for _, err := range errs {
+		if err != nil {
+			return err
+		}
+	}
+	return nil
+}
+
 // ConcurrentAll runs execute for every element of array, at most concurrency at once (one at a time
 // when concurrency < 1). Unlike Concurrent it does not fail fast: a failed execution neither cancels
 // nor skips the others, every element runs, and the errors of all failed ones are returned joined with

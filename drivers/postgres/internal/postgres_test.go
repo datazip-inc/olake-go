@@ -281,7 +281,7 @@ func TestPostgresSetup(t *testing.T) {
 			configure: func(config *Config) {
 				config.UpdateMethod = map[string]any{"replication_slot": config.Database, "initial_wait_time": "soon"}
 			},
-			wantErr: "CDC.InitialWaitTime",
+			wantErr: "cannot unmarshal string into Go struct field CDC.initial_wait_time",
 		},
 		{
 			name: "selecting cdc on a replication slot that does not exist fails",

@@ -20,6 +20,7 @@ import io.olake.iceberg.SchemaConvertor;
 import io.olake.iceberg.tableIndex.EqualityDeleteMigrator;
 import io.olake.iceberg.rpc.RecordIngest.IcebergPayload;
 import io.olake.iceberg.tableoperator.DeleteMode;
+import io.olake.iceberg.tableoperator.IcebergTableOperator;
 import io.olake.iceberg.tableoperator.RecordWrapper;
 import io.grpc.stub.StreamObserver;
 
@@ -160,6 +161,16 @@ public class OlakeRowsIngester extends RecordIngestServiceGrpc.RecordIngestServi
                     break;
 
                 case EVOLVE_SCHEMA:
+                    if (metadata.getSchemaOnly()) {
+                        // the Go writer writes the files: the schema changes, nothing else does
+                        Schema evolved = IcebergTableOperator.evolveSchema(session.icebergTable, metadata.getSchemaList());
+                        sendResponse(responseObserver, RecordIngest.RecordIngestResponse.newBuilder()
+                                .setResult(evolved.toString())
+                                .setTableSchema(TableDescriptions.schema(evolved))
+                                .build());
+                        LOGGER.info("{} Successfully applied schema evolution for thread: {}", requestId, threadId);
+                        break;
+                    }
                     SchemaConvertor convertor = new SchemaConvertor(session.createIdentifierFields() ? session.identifierField : "", metadata.getSchemaList());
                     session.op.applyFieldAddition(session.icebergTable, convertor.convertToIcebergSchema(), session.createIdentifierFields());
                     session.icebergTable.refresh();
@@ -180,7 +191,7 @@ public class OlakeRowsIngester extends RecordIngestServiceGrpc.RecordIngestServi
                     session.icebergTable.refresh();
                     String commitState = session.op.getCommitState(session.icebergTable);
                     sendTableResponse(responseObserver, session.icebergTable.schema().toString(),
-                            commitState != null ? commitState : "", session);
+                            commitState != null ? commitState : "", session, metadata.getDescribeTable());
                     break;
 
                 case RECORDS:
@@ -230,10 +241,11 @@ public class OlakeRowsIngester extends RecordIngestServiceGrpc.RecordIngestServi
 
     /**
      * Answers the GET_OR_CREATE_TABLE handshake with the table's current snapshot
-     * and whether it still carries equality deletes.
+     * and whether it still carries equality deletes; with describeTable (the Go writer),
+     * also with the schema and what a file written for the table must follow.
      */
     private void sendTableResponse(StreamObserver<RecordIngest.RecordIngestResponse> responseObserver,
-            String message, String olake2pcState, IcebergSession session) throws Exception {
+            String message, String olake2pcState, IcebergSession session, boolean describeTable) throws Exception {
         RecordIngest.RecordIngestResponse.Builder builder = RecordIngest.RecordIngestResponse.newBuilder()
                 .setResult(message)
                 .setOlake2PcState(olake2pcState);
@@ -245,6 +257,10 @@ public class OlakeRowsIngester extends RecordIngestServiceGrpc.RecordIngestServi
             if (session.deleteMode.addressesPositions()) {
                 builder.setHasEqualityDeletes(EqualityDeleteMigrator.hasEqualityDeletes(table));
             }
+        }
+        if (describeTable) {
+            builder.setTableSchema(TableDescriptions.schema(table.schema()))
+                    .setTableDescription(TableDescriptions.describe(table));
         }
 
         responseObserver.onNext(builder.build());
