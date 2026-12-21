@@ -324,7 +324,7 @@ func TestMySQLGetOrSplitChunks(t *testing.T) {
 		mock.ExpectQuery(regexp.QuoteMeta(jdbc.MySQLTableStatsQuery())).WithArgs("orders").
 			WillReturnRows(sqlmock.NewRows([]string{"TABLE_ROWS", "avg_row_bytes", "DATA_LENGTH"}).AddRow(1000, []byte("100"), 3*constants.EffectiveParquetSize))
 		mock.ExpectQuery(regexp.QuoteMeta(jdbc.MySQLIndexColumnsQuery())).WithArgs("shop", "orders").
-			WillReturnRows(sqlmock.NewRows([]string{"INDEX_NAME", "COLUMN_NAME"}).AddRow("PRIMARY", "code"))
+			WillReturnRows(sqlmock.NewRows([]string{"INDEX_NAME", "COLUMN_NAME", "PREFIX", "COLLATION"}).AddRow("PRIMARY", "code", false, "A"))
 		mock.ExpectQuery(regexp.QuoteMeta(jdbc.MinMaxQueryMySQL(codes, []string{"code"}))).
 			WillReturnRows(sqlmock.NewRows([]string{"min_value", "max_value"}).AddRow("aa", "az"))
 		return mock.ExpectQuery(regexp.QuoteMeta(jdbc.MySQLColumnStatsQuery())).WithArgs("orders", "code")
@@ -1037,6 +1037,27 @@ func TestMySQLChunkIterator(t *testing.T) {
 			if tc.wantValues != nil {
 				require.Equal(t, tc.wantValues, gotValues)
 			}
+		})
+	}
+}
+
+func TestIndexOrderGap(t *testing.T) {
+	tests := []struct {
+		name       string
+		hasPrefix  bool
+		directions []string
+		wantGap    bool
+	}{
+		{"all ascending", false, []string{"A", "A"}, false},
+		{"all descending is read backward", false, []string{"D", "D"}, false},
+		{"single part", false, []string{"A"}, false},
+		{"mixed directions", false, []string{"A", "D"}, true},
+		{"prefix part", true, []string{"A", "A"}, true},
+		{"prefix part and mixed directions", true, []string{"D", "A"}, true},
+	}
+	for _, tc := range tests {
+		t.Run(tc.name, func(t *testing.T) {
+			assert.Equal(t, tc.wantGap, indexOrderGap(tc.hasPrefix, tc.directions) != "")
 		})
 	}
 }

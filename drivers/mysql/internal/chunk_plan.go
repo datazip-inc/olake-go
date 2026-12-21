@@ -38,6 +38,8 @@ func chunkKey(stream types.StreamInterface) []string {
 // optimizer can walk the index instead of sorting or scanning the table. No index hint is sent: the optimizer
 // still chooses, an index whose direction or prefix parts the queries cannot follow only costs a sort, and an
 // index dropped during the backfill only slows the reads. Without such an index the columns keep their order.
+// When the index cannot give that order, because a part indexes only a prefix of its column or the parts mix
+// directions, the plan still follows the index and a warning says the queries may sort.
 func (m *MySQL) planChunks(ctx context.Context, stream types.StreamInterface, columns []string) (chunkPlan, error) {
 	if len(columns) == 0 {
 		return chunkPlan{}, nil
@@ -48,18 +50,27 @@ func (m *MySQL) planChunks(ctx context.Context, stream types.StreamInterface, co
 	}
 	defer rows.Close()
 	var index string
-	var indexColumns []string
+	var indexColumns, directions []string
+	var hasPrefix bool
 	for rows.Next() {
-		var name, column string
-		if err := rows.Scan(&name, &column); err != nil {
+		var name, column, direction string
+		var prefix bool
+		if err := rows.Scan(&name, &column, &prefix, &direction); err != nil {
 			return chunkPlan{}, fmt.Errorf("failed to scan an index of stream %s: %w", stream.ID(), err)
 		}
 		if name != index {
-			index, indexColumns = name, nil
+			index, indexColumns, directions, hasPrefix = name, nil, nil, false
 		}
 		indexColumns = append(indexColumns, column)
+		directions = append(directions, direction)
+		hasPrefix = hasPrefix || prefix
 		if sameColumns(indexColumns, columns) {
-			logger.Infof("stream %s: chunking on %v in the order of index %s", stream.ID(), indexColumns, index)
+			if gap := indexOrderGap(hasPrefix, directions); gap != "" {
+				logger.Warnf("stream %s: no index orders %v (index %s %s), so MySQL may sort the table for every chunk boundary",
+					stream.ID(), indexColumns, index, gap)
+			} else {
+				logger.Infof("stream %s: chunking on %v in the order of index %s", stream.ID(), indexColumns, index)
+			}
 			return chunkPlan{Columns: indexColumns}, nil
 		}
 	}
@@ -95,6 +106,19 @@ func (m *MySQL) chunkPlanForRead(stream types.StreamInterface) chunkPlan {
 		}
 	}
 	return chunkPlan{Columns: chunkKey(stream)}
+}
+
+// indexOrderGap says why an index cannot return its rows in the order of all its parts, or "" when it can: a part
+// that indexes only a prefix of its column, or parts that mix ascending and descending (all descending is read
+// backward).
+func indexOrderGap(hasPrefix bool, directions []string) string {
+	switch {
+	case hasPrefix:
+		return "has a part on a column prefix"
+	case slices.Contains(directions, "A") && slices.Contains(directions, "D"):
+		return "mixes ascending and descending parts"
+	}
+	return ""
 }
 
 // sameColumns reports whether both lists hold the same columns, in any order.
