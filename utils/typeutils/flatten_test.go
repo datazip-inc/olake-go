@@ -30,6 +30,12 @@ func TestFlatten(t *testing.T) {
 		expected     types.Record
 		expectError  bool
 	}{
+		// a nil record (a Mongo update without its document) becomes an empty one, which olake columns are added to
+		{
+			name:     "nil record",
+			input:    nil,
+			expected: types.Record{},
+		},
 		// empty record, nothing to flatten
 		{
 			name:        "empty record",

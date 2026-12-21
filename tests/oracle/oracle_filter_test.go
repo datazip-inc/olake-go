@@ -29,7 +29,7 @@ import (
 //     syncs the other tables, and the table never reaches the destination (testutils.TableSpec.ExpectSkipped).
 //
 // The suite runs Iceberg on the arrow writer only: the legacy writer goes through the same filter code (the
-// destination filters the records before the writer is chosen, destination/iceberg/iceberg.go:422).
+// destination filters the records before the writer is chosen, destination/iceberg/iceberg.go:413).
 //
 // Oracle folds unquoted names to capitals, so the filters name the columns in capitals. An ISO time without a time
 // zone fails on Oracle (ORA-01843), so no table compares a timestamp with one.

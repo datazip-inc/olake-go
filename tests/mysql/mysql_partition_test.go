@@ -134,7 +134,7 @@ var mysqlPartitionCases = []mysqlPartitionCase{
 		// and on a decimal, void, now() and use_source_column_names. KNOWN BUG: the spec check expects
 		// identity for void, and no row checks the void column. Its Parquet regex is one group with fewer than three
 		// parts and no leading "/": the groups leave nothing, so the result is empty and the files land in the table
-		// folder (parquet.go:736). use_source_column_names is tested on excludedColumn, the one column whose name has
+		// folder (parquet.go:724). use_source_column_names is tested on excludedColumn, the one column whose name has
 		// a capital letter: with the setting on, the Iceberg field keeps the name as the source spells it
 		// (types/stream_configured.go:132), and the spec check compares it as written, so a broken setting
 		// (excludedcolumn) fails the test. excludedColumn is not excluded in this table.

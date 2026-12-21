@@ -4,6 +4,7 @@ import (
 	"net/http"
 	"sync"
 	"sync/atomic"
+	"time"
 
 	"github.com/datazip-inc/olake/types"
 	"github.com/twmb/franz-go/pkg/kadm"
@@ -24,6 +25,21 @@ type ReaderConfig struct {
 	ConsumerGroupID             string
 	Dialer                      []kgo.Opt
 	AdminClient                 *kadm.Client
+	Membership                  GroupMembership
+}
+
+// GroupMembership controls how readers join the consumer group. The zero value keeps the default behavior.
+// mo-olake: only MO's pod mode sets it: the master joins one static member per pod, and each pod rejoins its member.
+type GroupMembership struct {
+	// mo-olake: static instance id per reader; nil uses group_<ULID>
+	InstanceID func(readerIndex int) string
+	// mo-olake: 0 uses the franz-go default (45s); the broker's group.max.session.timeout.ms must allow it
+	SessionTimeout time.Duration
+	// mo-olake: skip removing existing group members before joining; requires InstanceID, so readers rejoin those members
+	KeepMembers bool
+	// mo-olake: close readers after assignment; static members stay until the session timeout. This process must not
+	// read after the join: its readers are nil, and another process rejoins each static member
+	ReleaseAfterJoin bool
 }
 
 type kafkaReader struct {

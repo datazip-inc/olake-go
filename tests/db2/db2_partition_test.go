@@ -123,7 +123,7 @@ var db2PartitionCases = []db2PartitionCase{
 		// column name in capitals, so with it on every column would come back as COL_... and the verify, which reads
 		// the reformatted names, would not find them. Its Parquet regex is one group with fewer than three parts and
 		// no leading "/": the groups leave nothing, so the result is empty and the files land in the table folder
-		// (parquet.go:736).
+		// (parquet.go:724).
 		key: "t3",
 		icebergRegex: "/{col_timestamp,identity}" +
 			"/{col_dec31_0,identity}/{col_null_date,void}/{now(),day}",

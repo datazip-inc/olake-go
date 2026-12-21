@@ -4,6 +4,9 @@ import (
 	"bytes"
 	"cmp"
 	"context"
+	"errors"
+	"fmt"
+	"io"
 	"maps"
 	"math"
 	"slices"
@@ -342,7 +345,7 @@ func commitUsers(t *testing.T, arrow bool, stream *types.ConfiguredStream, optio
 	i := newIceberg(t, arrow)
 	_, _, err := i.Setup(t.Context(), stream, nil, options)
 	require.NoError(t, err)
-	_, records, _, err := i.FlattenAndCleanData(t.Context(), testCopyRecords(changes))
+	_, records, _, err := i.FilterAndDetectSchemaChange(t.Context(), testCopyRecords(changes))
 	require.NoError(t, err)
 	require.NoError(t, i.Write(t.Context(), records))
 	require.NoError(t, i.Close(t.Context(), nil))
@@ -537,7 +540,7 @@ func TestIcebergSetup(t *testing.T) {
 	}
 }
 
-func TestIcebergFlattenAndCleanData(t *testing.T) {
+func TestIcebergFilterAndDetectSchemaChange(t *testing.T) {
 	testCases := []struct {
 		name          string
 		normalization bool
@@ -646,7 +649,7 @@ func TestIcebergFlattenAndCleanData(t *testing.T) {
 			wantSchema: map[string]string{"v": "double"},
 		},
 		{
-			name:          "nested values become JSON text under the destination column name",
+			name:          "a nested value flattened to JSON text is a string column under the destination column name",
 			normalization: true,
 			schema:        map[string]string{},
 			records: []types.RawRecord{
@@ -773,7 +776,13 @@ func TestIcebergFlattenAndCleanData(t *testing.T) {
 				partitionInfo: tc.partitionInfo,
 			}
 
-			change, records, schema, err := i.FlattenAndCleanData(t.Context(), tc.records)
+			records := tc.records
+			if tc.normalization {
+				for idx := range records {
+					records[idx] = testFlattened(t, stream, records[idx]) // as the writer thread hands them over
+				}
+			}
+			change, records, schema, err := i.FilterAndDetectSchemaChange(t.Context(), records)
 			if tc.wantErr != "" {
 				require.ErrorContains(t, err, tc.wantErr)
 				return
@@ -1106,7 +1115,7 @@ func TestIcebergClose(t *testing.T) {
 				stream := usersStream(table.Namespace, true, usersColumns)
 				thread := table.Namespace + "_writer"
 				i, schema, _ := openUsersTable(t, arrow, stream, thread)
-				_, records, _, err := i.FlattenAndCleanData(t.Context(), []types.RawRecord{userChange(1, "r")})
+				_, records, _, err := i.FilterAndDetectSchemaChange(t.Context(), []types.RawRecord{userChange(1, "r")})
 				require.NoError(t, err)
 				require.NoError(t, i.Write(t.Context(), records))
 				ctx, cancel := context.WithCancel(t.Context())
@@ -1276,7 +1285,7 @@ func TestIcebergWrite(t *testing.T) {
 				schema, _, err := i.Setup(t.Context(), stream, nil, options)
 				require.NoError(t, err)
 				index.Failing = tc.failing
-				evolution, records, batchSchema, err := i.FlattenAndCleanData(t.Context(), testCopyRecords(tc.changes))
+				evolution, records, batchSchema, err := i.FilterAndDetectSchemaChange(t.Context(), testCopyRecords(tc.changes))
 				require.NoError(t, err)
 				if evolution {
 					_, err = i.EvolveSchema(t.Context(), schema, batchSchema)
@@ -1386,7 +1395,7 @@ func TestIcebergRecoverUnavailableValues(t *testing.T) {
 				_, _, err := i.Setup(t.Context(), stream, nil, options)
 				require.NoError(t, err)
 				t.Cleanup(func() { _ = i.Close(context.Background(), nil) })
-				_, written, _, err := i.FlattenAndCleanData(t.Context(), testCopyRecords(tc.written))
+				_, written, _, err := i.FilterAndDetectSchemaChange(t.Context(), testCopyRecords(tc.written))
 				require.NoError(t, err)
 				require.NoError(t, i.Write(t.Context(), written))
 
@@ -1436,4 +1445,101 @@ func TestIcebergSpec(t *testing.T) {
 			require.Equal(t, tc.want, (&Iceberg{}).Spec())
 		})
 	}
+}
+
+// sharedJVMIceberg is an Iceberg destination on the shared writer JVM. Check is a no-op: the real one writes a
+// test table into a namespace every test shares.
+type sharedJVMIceberg struct{ *Iceberg }
+
+func (sharedJVMIceberg) Check(context.Context) error { return nil }
+
+// TestIcebergWriterThread pushes records through a real backfill writer thread on the shared JVM, which flattens
+// them, and reads the committed rows back.
+func TestIcebergWriterThread(t *testing.T) {
+	const sharedJVMDestination types.DestinationType = "iceberg-shared-jvm"
+	dest := testhandler.New(t).Destination(destinationtest.IcebergJVM)
+	server := sharedJVM(t)
+	// The test must not run in parallel: it writes the global map NewWriterPool reads.
+	destination.RegisteredWriters[sharedJVMDestination] = func(any) (destination.Writer, func(context.Context), error) {
+		return sharedJVMIceberg{&Iceberg{config: &Config{}, server: server}}, nil, nil
+	}
+	t.Cleanup(func() { delete(destination.RegisteredWriters, sharedJVMDestination) })
+
+	stream := types.NewStream("users", "public", nil)
+	stream.UpsertField("id", types.Int64, false, false)
+	stream.UpsertField("name", types.String, true, false)
+	stream.UpsertField(constants.OlakeID, types.String, false, true)
+	stream.UpsertField(constants.OpType, types.String, false, true)
+	stream.UpsertField(constants.OlakeTimestamp, types.TimestampMicro, false, true)
+	configured := stream.Wrap(0)
+	configured.StreamMetadata.DestinationDatabase = dest.Database
+	configured.StreamMetadata.Normalization = new(true)
+
+	// Two records a batch: the thread flushes twice and Close flushes the last record.
+	pool, err := destination.NewWriterPool(t.Context(), &types.WriterConfig{Type: sharedJVMDestination}, []types.StreamInterface{configured}, 2)
+	require.NoError(t, err)
+	thread, _, err := pool.NewWriter(t.Context(), configured, destination.WithThreadID(dest.Database), destination.WithBackfill(true))
+	require.NoError(t, err)
+	sent := []map[string]any{
+		{"id": int64(1), "name": "ada", "address": map[string]any{"city": "x", "zip": []any{1, 2}}},
+		{"id": int64(2), "name": "bo", "address": nil},
+		{"id": int64(3), "name": "cy", "Joined At": "2024"}, // a column the second batch adds to the table
+		{"id": int64(4), "address": map[string]any{"city": "y"}},
+		{"id": int64(5), "name": "eve"},
+	}
+	at := time.Date(2024, 1, 2, 3, 4, 5, 0, time.UTC)
+	for idx, data := range sent {
+		columns := map[string]any{constants.OlakeID: fmt.Sprint(idx + 1), constants.OpType: "r", constants.OlakeTimestamp: at}
+		require.NoError(t, thread.Push(t.Context(), types.CreateRawRecord(data, columns, nil), 0))
+	}
+	require.NoError(t, thread.Close(t.Context(), nil))
+
+	// A session of its own reads the committed rows back. ReadRows reads string columns only, so id is not read.
+	reader := &Iceberg{config: &Config{}, server: server}
+	readerOptions := &destination.Options{ThreadID: dest.Database + "_read", Backfill: true}
+	_, _, err = reader.Setup(t.Context(), configured, nil, readerOptions)
+	require.NoError(t, err)
+	scan, err := server.tableIndexClient.ScanTableForIndexing(t.Context(), &proto.TableIndexScanRequest{ThreadId: readerOptions.ThreadID})
+	require.NoError(t, err)
+	request := &proto.ReadRowsRequest{ThreadId: readerOptions.ThreadID}
+	for {
+		batch, err := scan.Recv()
+		if errors.Is(err, io.EOF) {
+			break
+		}
+		require.NoError(t, err)
+		for _, entry := range batch.GetEntries() {
+			row := &proto.ReadRowsRequest_Row{Position: entry.GetPosition(), Columns: []string{constants.OlakeID, "name", "address", "joined_at"}}
+			request.Files = append(request.Files, &proto.ReadRowsRequest_FileRows{FilePath: entry.GetFilePath(), Rows: []*proto.ReadRowsRequest_Row{row}})
+		}
+	}
+	require.Equal(t, len(sent), len(request.Files), "each pushed record is stored once")
+	rows, err := server.tableIndexClient.ReadRows(t.Context(), request)
+	require.NoError(t, err)
+	got := make(map[string]map[string]any)
+	for {
+		batch, err := rows.Recv()
+		if errors.Is(err, io.EOF) {
+			break
+		}
+		require.NoError(t, err)
+		for _, row := range batch.GetRows() {
+			values := make(map[string]any)
+			for column, value := range row.GetValues() {
+				if v := fieldValue(value); v != nil {
+					values[column] = v
+				}
+			}
+			got[fmt.Sprint(values[constants.OlakeID])] = values
+		}
+	}
+	require.NoError(t, reader.Close(t.Context(), nil))
+
+	assert.Equal(t, map[string]map[string]any{
+		"1": {constants.OlakeID: "1", "name": "ada", "address": `{"city":"x","zip":[1,2]}`},
+		"2": {constants.OlakeID: "2", "name": "bo"},
+		"3": {constants.OlakeID: "3", "name": "cy", "joined_at": "2024"},
+		"4": {constants.OlakeID: "4", "address": `{"city":"y"}`},
+		"5": {constants.OlakeID: "5", "name": "eve"},
+	}, got)
 }

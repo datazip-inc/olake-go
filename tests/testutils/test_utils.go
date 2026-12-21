@@ -23,8 +23,8 @@ import (
 // Each may be a product bug that gives users inconsistent data type mapping, wrong partition values or wrong data.
 // Once the product is fixed, remove the skips its ID marks and its entry here, so the tests cover the case again.
 //
-// KNOWN BUG: with normalization off, FlattenAndCleanData copies each partition column into the
-// record even when its value is nil (destination/iceberg/iceberg.go:400), and the legacy writer's toProtoFieldValue
+// KNOWN BUG: with normalization off, FilterAndDetectSchemaChange copies each partition column into the
+// record even when its value is nil (destination/iceberg/iceberg.go:391), and the legacy writer's toProtoFieldValue
 // (destination/iceberg/legacy-writer/writer.go:276) cannot convert nil: a NULL int (or long, double) partition value
 // fails the sync ("failed to reformat rawValue[<nil>] ... as int32 value", retried until it gives up), and a NULL
 // string one is written as the text "<nil>". The arrow writer and Parquet are correct. Skipped with ArrowOnly.
@@ -57,12 +57,12 @@ import (
 // NULL row, "= null" does the opposite. TestParseFilterValue expects the zero time. No suite filters on null.
 //
 // KNOWN BUG: a filter on a Kafka JSON timestamp field gives different rows on Iceberg and Parquet: the Iceberg writer
-// filters the raw record (destination/iceberg/iceberg.go:422), where the value is still a string, and Compare falls
+// filters the raw record (destination/iceberg/iceberg.go:413), where the value is still a string, and Compare falls
 // back to text (utils/typeutils/compare.go:104): "2026-03-22T14:30:00Z" against the filter time printed as
 // "2026-03-22 14:30:00 +0000 UTC". At the 11th character "T" sorts after the space, so a value on the same day as the
 // filter value always compares as greater: "=" keeps no row, and ">" or ">=" keeps every value of that day (">" a
 // 06:00 value against a 12:00 bound), while "<" and "<=" drop them. Parquet reformats the record first
-// (destination/parquet/parquet.go:630) and compares times. Real sync: "=" gave no row on Iceberg and 2 on Parquet,
+// (destination/parquet/parquet.go:618) and compares times. Real sync: "=" gave no row on Iceberg and 2 on Parquet,
 // ">" gave 3 on Iceberg and 2 on Parquet. No suite filters on a Kafka timestamp value on the same day as its bound.
 //
 // KNOWN BUG: a Kafka Avro map with one entry loses its key: ExtractAvroValue (utils/typeutils/avro.go:31) unwraps every
@@ -129,8 +129,8 @@ import (
 // (drivers/mongodb/internal/mon.go:387), while MySQL binary columns use the binary type. The MongoDB suites expect the
 // hex text.
 //
-// KNOWN BUG: with normalization off, a float column holding Infinity or NaN fails the sync: FlattenAndCleanData
-// json.Marshals the whole raw row (destination/iceberg/iceberg.go:385), and encoding/json cannot marshal +Inf, -Inf
+// KNOWN BUG: with normalization off, a float column holding Infinity or NaN fails the sync: FilterAndDetectSchemaChange
+// json.Marshals the whole raw row (destination/iceberg/iceberg.go:376), and encoding/json cannot marshal +Inf, -Inf
 // or NaN ("json: unsupported value: +Inf"), so the writer close fails and the sync retries until it gives up. The
 // normalized path writes each column through arrow/proto and is correct. The Postgres normalization off suite leaves
 // col_float_nan and col_float_inf out with ExcludedColumns.
@@ -165,8 +165,8 @@ import (
 // destination/iceberg/arrow-writer/writer.go:139).
 //
 // KNOWN BUG: a destination config that fails to load stays set, so a second call would return a writer instead of the
-// error: Iceberg's would have no server (destination/iceberg/iceberg.go:695) and Parquet's would use that config
-// (destination/parquet/parquet.go:823). No user can hit it: every command exits at the first failure.
+// error: Iceberg's would have no server (destination/iceberg/iceberg.go:686) and Parquet's would use that config
+// (destination/parquet/parquet.go:811). No user can hit it: every command exits at the first failure.
 //
 // KNOWN BUG: the Parquet S3 copy leaves a + in the source key as it is, and S3 reportedly reads it as a space, so
 // committing such a partition value may fail (Store.Copy, destination/parquet/s3/s3.go:194). MinIO keeps the +, so the
@@ -177,30 +177,30 @@ import (
 // destination/parquet/s3/s3.go:232).
 //
 // KNOWN BUG: the writer pool's thread count falls only when a Close commits, so a failed NewWriter or an aborted Close
-// stays counted as running (WriterPool.NewWriter, destination/writers.go:177).
+// stays counted as running (WriterPool.NewWriter, destination/writers.go:192).
 //
 // KNOWN BUG: a chunk_column that holds NULLs loses rows. DB2 (drivers/db2/internal/backfill.go:104) and MySQL
-// (drivers/mysql/internal/backfill.go:137) never read the rows where it is NULL, and SQL Server syncs no row of the
+// (drivers/mysql/internal/chunk_plan.go:28) never read the rows where it is NULL, and SQL Server syncs no row of the
 // table (drivers/mssql/internal/backfill.go:183).
 //
 // KNOWN BUG: a comma in a text key splits it, because chunk bounds join a key's parts with commas. The split can then
-// go on forever on DB2 (drivers/db2/internal/backfill.go:129), MySQL (drivers/mysql/internal/backfill.go:246) and SQL
+// go on forever on DB2 (drivers/db2/internal/backfill.go:129), MySQL (drivers/mysql/internal/backfill.go:242) and SQL
 // Server (drivers/mssql/internal/backfill.go:210), and the chunks fail or repeat rows, as they do for leading spaces,
-// which are trimmed (buildLexicographicChunkCondition, pkg/jdbc/jdbc.go:271; for DB2, DB2PKChunkScanQuery, :1856).
+// which are trimmed (buildLexicographicChunkCondition, pkg/jdbc/jdbc.go:274; for DB2, DB2PKChunkScanQuery, :1881).
 //
 // KNOWN BUG: a failed query for the next chunk bound passes for the end of the table, so the rest of the table becomes
 // one chunk and the error is lost: DB2 (drivers/db2/internal/backfill.go:140), SQL Server
-// (drivers/mssql/internal/backfill.go:224 and :272) and MySQL (drivers/mysql/internal/backfill.go:258).
+// (drivers/mssql/internal/backfill.go:224 and :272) and MySQL (drivers/mysql/internal/backfill.go:262).
 //
 // KNOWN BUG: chunk scans quote every bound as plain text, but SQL Server needs N'...' for nvarchar, and MySQL needs \
 // escaped and a BIT as a number. Such keys lose rows, repeat them or fail the sync (buildLexicographicChunkCondition,
-// pkg/jdbc/jdbc.go:260).
+// pkg/jdbc/jdbc.go:263).
 //
 // KNOWN BUG: a DB2 key of type date, time, timestamp or bit data fails the sync, as does a text key with a quote in it
-// (DB2PKChunkScanQuery, pkg/jdbc/jdbc.go:1856).
+// (DB2PKChunkScanQuery, pkg/jdbc/jdbc.go:1881).
 //
 // KNOWN BUG: SQL Server's row estimate adds the rows up once per allocation unit, so a table with a varchar(max) column
-// counts each row twice (MSSQLTableRowStatsQuery, pkg/jdbc/jdbc.go:1134).
+// counts each row twice (MSSQLTableRowStatsQuery, pkg/jdbc/jdbc.go:1159).
 //
 // KNOWN BUG: Reader.Capture returns from a failed scan without closing its rows (pkg/jdbc/reader.go:50). No user can
 // hit it: every caller rolls its transaction back, which closes them.
@@ -254,7 +254,7 @@ import (
 // TestMSSQLPrerequisites keeps a table captured.
 //
 // KNOWN BUG: MySQL string keys that mostly share a prefix keep doubling the split query, up to 49,152 subselects and
-// 2.4 GB on the server for a table of 60 rows (splitEvenlyForString, drivers/mysql/internal/backfill.go:385).
+// 2.4 GB on the server for a table of 60 rows (splitEvenlyForString, drivers/mysql/internal/backfill.go:389).
 //
 // KNOWN BUG: MySQL CDC drops the changes in a TransactionPayloadEvent (binlog_transaction_compression=ON,
 // drivers/mysql/internal/binlog/binlog.go:251), in a PARTIAL_UPDATE_ROWS_EVENT (binlog_row_value_options=PARTIAL_JSON)

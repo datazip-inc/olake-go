@@ -31,7 +31,7 @@ import (
 // The text and the refused filters run in the Parquet suite alone: the file format does not change the code they
 // reach (protocol/sync.go and the destination's text filter check). The suite runs Iceberg on the arrow writer only:
 // the legacy writer goes through the same filter code (the destination filters the records before the writer is
-// chosen, destination/iceberg/iceberg.go:417). The CSVSemicolon, JSONArray and ParquetInMemory variants are left out:
+// chosen, destination/iceberg/iceberg.go:408). The CSVSemicolon, JSONArray and ParquetInMemory variants are left out:
 // they change how the driver parses a file, not the values the filter sees.
 //
 // Verify requires exactly the expected rows: a row the filter should drop that reaches the destination, or a kept row

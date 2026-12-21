@@ -10,15 +10,15 @@ import (
 // The MSSQL normalization off suite syncs two tables with normalization off, one partitioned and one not, through the
 // common sync (full load, CDC and incremental, on both Iceberg writers and on Parquet). Off, the writer keeps each
 // row as JSON in one "data" column beside the olake columns, and Iceberg keeps the partition columns as columns too
-// (destination/iceberg/iceberg.go:85 and :382 to :402); the Parquet writer names the folders from the row itself
-// (destination/parquet/parquet.go:725). With normalization off a filter_config is not applied, so the filtered rows 6
+// (destination/iceberg/iceberg.go:85 and :373 to :393); the Parquet writer names the folders from the row itself
+// (destination/parquet/parquet.go:713). With normalization off a filter_config is not applied, so the filtered rows 6
 // and 8 are synced too.
 //
 // The Iceberg regex partitions on a string column that is NULL until the update sets it, an int column that is NULL
-// in every row, a timestamp and now() (skipped when the partition columns are copied, iceberg.go:397).
+// in every row, a timestamp and now() (skipped when the partition columns are copied, iceberg.go:388).
 //
 // Both regexes also partition on excludedColumn, which this table does not exclude: its capital letter changes when
-// reformatted, so the Parquet writer finds its value through the raw source name (parquet.go:727). It is in the
+// reformatted, so the Parquet writer finds its value through the raw source name (parquet.go:715). It is in the
 // Iceberg regex too because every Parquet column of a table is.
 
 // mssqlNormalizationOffCase is one table of the suite: its table key and its partition regexes, empty for the

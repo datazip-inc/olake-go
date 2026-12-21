@@ -121,12 +121,17 @@ func ParseFilterValue(dataType types.DataType, v any) (any, error) {
 		value, err := ReformatValue(dataType, v)
 		hexValue, isString := v.(string)
 		if _, isBinary := value.([]byte); isBinary && isString && utils.IsBinarySupported() {
-			if value, err = hex.DecodeString(hexValue); err != nil {
+			if value, err = DecodeBinary(hexValue); err != nil {
 				return nil, fmt.Errorf("binary filter value[%s] is not hex: %w", hexValue, err)
 			}
 		}
 		return value, err
 	}
+}
+
+// DecodeBinary returns the bytes behind the hex a binary value is kept as in state
+func DecodeBinary(value string) ([]byte, error) {
+	return hex.DecodeString(value)
 }
 
 // reformatWallClock reads v as a Date or a DateTime, keeping the wall clock it shows.

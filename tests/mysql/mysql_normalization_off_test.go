@@ -10,18 +10,18 @@ import (
 // The MySQL normalization off suite syncs two tables with normalization off, one partitioned and one not, through the
 // common sync (full load, CDC and incremental, on both Iceberg writers and on Parquet). Off, the writer keeps each
 // row as JSON in one "data" column beside the olake columns, and Iceberg keeps the partition columns as columns too
-// (destination/iceberg/iceberg.go:85 and :382 to :402); the Parquet writer names the folders from the row itself
-// (destination/parquet/parquet.go:725). With normalization off a filter_config is not applied, so the filtered rows
+// (destination/iceberg/iceberg.go:85 and :373 to :393); the Parquet writer names the folders from the row itself
+// (destination/parquet/parquet.go:713). With normalization off a filter_config is not applied, so the filtered rows
 // 998 and 999 are synced too.
 //
 // The Iceberg regex partitions on a string column, a string column and an int column that are NULL in every row, a
-// timestamp and now() (skipped when the partition columns are copied, iceberg.go:397). The arrow writer and Parquet
+// timestamp and now() (skipped when the partition columns are copied, iceberg.go:388). The arrow writer and Parquet
 // are correct.
 //
 // Both regexes partition on excludedColumn, which this table does not exclude: its name changes when reformatted
 // (excludedcolumn), and with normalization off the row keeps the source name. Iceberg copies the value by that source
-// name and writes it under the reformatted one (iceberg.go:400); the Parquet writer finds it through the raw-name
-// lookup (parquet.go:727).
+// name and writes it under the reformatted one (iceberg.go:391); the Parquet writer finds it through the raw-name
+// lookup (parquet.go:715).
 
 // mysqlNormalizationOffCase is one table of the suite: its table key and its partition regexes, empty for the
 // unpartitioned table.

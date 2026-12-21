@@ -21,8 +21,8 @@ import (
 // sync. It writes three destination tables itself, one row each, with the names the catalog gives the suite's three
 // streams, and a state file that holds every stream. Then it clears the first stream, and after that all three:
 //
-//   - the destination: a cleared stream's table is gone (Iceberg drops it, destination/iceberg/iceberg.go:577;
-//     Parquet deletes its folder, destination/parquet/parquet.go:743), and a stream that is not cleared keeps its
+//   - the destination: a cleared stream's table is gone (Iceberg drops it, destination/iceberg/iceberg.go:568;
+//     Parquet deletes its folder, destination/parquet/parquet.go:731), and a stream that is not cleared keeps its
 //     table, which still answers a query with its one row.
 //   - the state, which the command rewrites (drivers/abstract/abstract.go ClearState): a cleared stream leaves the
 //     global streams list and loses its stream entry. The global state value (the LSN, the binlog position, the

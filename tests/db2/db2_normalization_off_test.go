@@ -10,18 +10,18 @@ import (
 // The DB2 normalization off suite syncs two tables with normalization off, one partitioned and one not, through the
 // common sync (full load and incremental, on both Iceberg writers and on Parquet; DB2 has no CDC). Off, the writer
 // keeps each row as JSON in one "data" column beside the olake columns, and Iceberg keeps the partition columns as
-// columns too (destination/iceberg/iceberg.go:85 and :382 to :402); the Parquet writer names the folders from the row
-// itself (destination/parquet/parquet.go:725). With normalization off a filter_config is not applied, so the filtered
+// columns too (destination/iceberg/iceberg.go:85 and :373 to :393); the Parquet writer names the folders from the row
+// itself (destination/parquet/parquet.go:713). With normalization off a filter_config is not applied, so the filtered
 // rows 6 and 8 are synced too.
 //
 // The Iceberg regex partitions on a string column, a string column NULL in every row but the updated row 1, an int
-// column NULL in every row, a timestamp and now() (skipped when the partition columns are copied, iceberg.go:397).
+// column NULL in every row, a timestamp and now() (skipped when the partition columns are copied, iceberg.go:388).
 //
 //
 // DB2 stores every column name in capitals, and with normalization off the row keeps the source names, so both
-// regexes name the columns in capitals: Iceberg copies a partition value by the name as written (iceberg.go:400) and
+// regexes name the columns in capitals: Iceberg copies a partition value by the name as written (iceberg.go:391) and
 // names the field with the reformatted one, and the Parquet writer looks up the reformatted name first and the name
-// as written second (parquet.go:727), which finds it.
+// as written second (parquet.go:715), which finds it.
 
 // db2NormalizationOffCase is one table of the suite: its table key and its partition regexes, empty for the
 // unpartitioned table.

@@ -57,13 +57,30 @@ func newParquet(t *testing.T, dir string, stream *types.ConfiguredStream, maxByt
 	return p
 }
 
-// writeBatch drives the writer the way WriterThread does: flatten, evolve, then write.
+// flattenRecords flattens the records of a normalized stream, as the writer thread does.
+func flattenRecords(t *testing.T, p *Parquet, records []types.RawRecord) []types.RawRecord {
+	t.Helper()
+	if !p.stream.NormalizationEnabled() {
+		return records
+	}
+	flattener := typeutils.NewFlattener(p.stream.ResolveColumnName)
+	for idx := range records {
+		data, err := flattener.Flatten(records[idx].Data)
+		if err != nil {
+			t.Fatalf("Flatten: %v", err)
+		}
+		records[idx].Data = data
+	}
+	return records
+}
+
+// writeBatch drives the writer the way WriterThread does: flatten, filter and detect schema change, evolve, then write.
 func writeBatch(t *testing.T, p *Parquet, records []types.RawRecord) {
 	t.Helper()
 	ctx := context.Background()
-	evolution, buf, _, err := p.FlattenAndCleanData(ctx, records)
+	evolution, buf, _, err := p.FilterAndDetectSchemaChange(ctx, flattenRecords(t, p, records))
 	if err != nil {
-		t.Fatalf("FlattenAndCleanData: %v", err)
+		t.Fatalf("FilterAndDetectSchemaChange: %v", err)
 	}
 	if evolution {
 		if _, err := p.EvolveSchema(ctx, nil, nil); err != nil {
@@ -592,7 +609,7 @@ func writePartitions(t *testing.T, dir string, normalized bool, partitionRegex s
 	for idx, values := range extra {
 		records = append(records, rec(int64(idx), values))
 	}
-	evolution, flattened, _, err := p.FlattenAndCleanData(t.Context(), records)
+	evolution, flattened, _, err := p.FilterAndDetectSchemaChange(t.Context(), flattenRecords(t, p, records))
 	require.NoError(t, err)
 	if evolution {
 		_, err := p.EvolveSchema(t.Context(), nil, nil)
@@ -733,16 +750,15 @@ func TestWriteDateAndDateTime(t *testing.T) {
 	}
 }
 
-// TestFlattenAndCleanData checks when a decimal value evolves its column, after a first batch that
-// adds the olake columns.
-func TestFlattenAndCleanData(t *testing.T) {
+// TestFilterAndDetectSchemaChange checks when a value evolves the schema and which records the stream's filter keeps,
+// after a first batch that adds the olake columns, and that the olake columns keep their value when a source column
+// (_OP_TYPE) resolves to their name.
+func TestFilterAndDetectSchemaChange(t *testing.T) {
 	column := types.DecimalOf(10, 2)
 	testCases := []struct {
-		name      string
-		valueType types.DataType
-		text      string
-		// empty sends an empty batch instead of the record of text.
-		empty bool
+		name    string
+		records []types.RawRecord // the second batch
+		column  string            // checked after the second batch
 		// filter is the stream's filter on the second batch, and wantKept counts the records it keeps;
 		// legacyFilter is the filter text older catalogs hold.
 		filter       *types.FilterConfig
@@ -754,34 +770,41 @@ func TestFlattenAndCleanData(t *testing.T) {
 	}{
 		{
 			name:      "a decimal of the column's type changes no schema",
-			valueType: column,
-			text:      "2.50",
+			records:   decimalRecords(t, column, "2.50"),
+			column:    "price",
 			evolution: false,
 			want:      column,
 		},
 		{
 			name:      "a wider decimal widens the column",
-			valueType: types.DecimalOf(12, 2),
-			text:      "1234567890.12",
+			records:   decimalRecords(t, types.DecimalOf(12, 2), "1234567890.12"),
+			column:    "price",
 			evolution: true,
 			want:      types.DecimalOf(12, 2),
 		},
 		{
 			name:      "decimals of two scales meet at the decimal holding both",
-			valueType: types.DecimalOf(10, 4),
-			text:      "1.2345",
+			records:   decimalRecords(t, types.DecimalOf(10, 4), "1.2345"),
+			column:    "price",
 			evolution: true,
 			want:      types.DecimalOf(12, 4),
 		},
 		{
-			name:  "an empty batch changes nothing",
-			empty: true,
-			want:  column,
+			name:      "a column the table lacks is added under its resolved name",
+			records:   []types.RawRecord{rec(1, map[string]any{"Joined At": "soon", "_OP_TYPE": "x"})},
+			column:    "joined_at",
+			evolution: true,
+			want:      types.String,
 		},
 		{
-			name:      "the stream's filter drops the records it does not match",
-			valueType: column,
-			text:      "2.50",
+			name:   "an empty batch changes nothing",
+			column: "price",
+			want:   column,
+		},
+		{
+			name:    "the stream's filter drops the records it does not match",
+			records: decimalRecords(t, column, "2.50"),
+			column:  "price",
 			filter: &types.FilterConfig{
 				Conditions: []types.FilterCondition{
 					{
@@ -795,15 +818,13 @@ func TestFlattenAndCleanData(t *testing.T) {
 		},
 		{
 			name:         "a filter that does not parse fails",
-			valueType:    column,
-			text:         "2.50",
+			records:      decimalRecords(t, column, "2.50"),
 			legacyFilter: "price >",
 			wantErr:      "failed to parse stream filter",
 		},
 		{
-			name:      "a filter on a column the stream does not have fails",
-			valueType: column,
-			text:      "2.50",
+			name:    "a filter on a column the stream does not have fails",
+			records: decimalRecords(t, column, "2.50"),
 			filter: &types.FilterConfig{
 				Conditions: []types.FilterCondition{
 					{
@@ -821,31 +842,33 @@ func TestFlattenAndCleanData(t *testing.T) {
 		t.Run(tc.name, func(t *testing.T) {
 			stream := newStream(true, "", map[string]types.DataType{"id": types.Int64, "name": types.String, "price": column})
 			p := newParquet(t, t.TempDir(), stream, 0, 0)
-			if _, _, _, err := p.FlattenAndCleanData(context.Background(), decimalRecords(t, column, "1.50")); err != nil {
+			if _, _, _, err := p.FilterAndDetectSchemaChange(context.Background(), flattenRecords(t, p, decimalRecords(t, column, "1.50"))); err != nil {
 				t.Fatalf("first batch: %v", err)
 			}
 			stream.StreamMetadata.FilterConfig = tc.filter
 			stream.StreamMetadata.Filter = tc.legacyFilter
 			p.options.ApplyFilter = tc.filter != nil || tc.legacyFilter != ""
-			records := []types.RawRecord{}
-			if !tc.empty {
-				records = decimalRecords(t, tc.valueType, tc.text)
-			}
-			evolution, kept, _, err := p.FlattenAndCleanData(context.Background(), records)
+			evolution, kept, _, err := p.FilterAndDetectSchemaChange(context.Background(), flattenRecords(t, p, tc.records))
 			if tc.wantErr != "" {
 				if err == nil || !strings.Contains(err.Error(), tc.wantErr) {
-					t.Fatalf("FlattenAndCleanData error = %v, want %q", err, tc.wantErr)
+					t.Fatalf("FilterAndDetectSchemaChange error = %v, want %q", err, tc.wantErr)
 				}
 				return
 			}
 			if err != nil {
-				t.Fatalf("FlattenAndCleanData: %v", err)
+				t.Fatalf("FilterAndDetectSchemaChange: %v", err)
 			}
 			if tc.filter != nil && len(kept) != tc.wantKept {
 				t.Fatalf("kept %d records, want %d", len(kept), tc.wantKept)
 			}
-			if evolution != tc.evolution || p.schema["price"].Type() != tc.want {
-				t.Fatalf("evolution=%v type=%s, want evolution=%v type=%s", evolution, p.schema["price"].Type(), tc.evolution, tc.want)
+			field, found := p.schema[tc.column]
+			if evolution != tc.evolution || !found || field.Type() != tc.want {
+				t.Fatalf("evolution=%v schema=%v, want evolution=%v %s=%s", evolution, p.schema, tc.evolution, tc.column, tc.want)
+			}
+			for _, record := range kept {
+				if record.Data[constants.OpType] != "i" || record.Data[constants.OlakeID] != record.OlakeColumns[constants.OlakeID] {
+					t.Fatalf("data = %v, want the olake columns %v", record.Data, record.OlakeColumns)
+				}
 			}
 		})
 	}
@@ -856,9 +879,9 @@ func TestFlattenAndCleanData(t *testing.T) {
 func TestWriteRejectsWrongFixedBinaryWidth(t *testing.T) {
 	stream := newStream(true, "", map[string]types.DataType{"id": types.Int64, "name": types.String, "code": types.FixedBinaryOf(8)})
 	p := newParquet(t, t.TempDir(), stream, 0, 0)
-	_, buf, _, err := p.FlattenAndCleanData(context.Background(), []types.RawRecord{rec(1, map[string]any{"code": make([]byte, 16)})})
+	_, buf, _, err := p.FilterAndDetectSchemaChange(context.Background(), flattenRecords(t, p, []types.RawRecord{rec(1, map[string]any{"code": make([]byte, 16)})}))
 	if err != nil {
-		t.Fatalf("FlattenAndCleanData: %v", err)
+		t.Fatalf("FilterAndDetectSchemaChange: %v", err)
 	}
 	want := "field[code]: fixed_binary(8) holds exactly 8 bytes, got 16"
 	if err := p.Write(context.Background(), buf); err == nil || !strings.Contains(err.Error(), want) {
@@ -1363,7 +1386,7 @@ func TestParquetEvolveSchema(t *testing.T) {
 			dir := t.TempDir()
 			p := newParquet(t, dir, newStream(tc.normalization, "", map[string]types.DataType{"id": types.Int64, "name": types.String}), 0, 0)
 			writeBatch(t, p, []types.RawRecord{rec(1, nil)})
-			_, records, _, err := p.FlattenAndCleanData(t.Context(), []types.RawRecord{rec(2, map[string]any{"email": "b@example.com"})})
+			_, records, _, err := p.FilterAndDetectSchemaChange(t.Context(), flattenRecords(t, p, []types.RawRecord{rec(2, map[string]any{"email": "b@example.com"})}))
 			require.NoError(t, err)
 			if tc.readOnly {
 				table := filepath.Dir(parquetFiles(t, dir)[0])

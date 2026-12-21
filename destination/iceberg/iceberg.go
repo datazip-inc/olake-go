@@ -284,8 +284,7 @@ func (i *Iceberg) Check(ctx context.Context) error {
 	return nil
 }
 
-// validate schema change & evolution and removes null records
-func (i *Iceberg) FlattenAndCleanData(ctx context.Context, records []types.RawRecord) (bool, []types.RawRecord, any, error) {
+func (i *Iceberg) FilterAndDetectSchemaChange(ctx context.Context, records []types.RawRecord) (bool, []types.RawRecord, any, error) {
 	// extractSchemaFromRecords detects difference in current thread schema and the batch that being received
 	// Also extracts current batch schema
 	extractSchemaFromRecords := func(ctx context.Context, records []types.RawRecord) (bool, map[string]string, error) {
@@ -337,17 +336,9 @@ func (i *Iceberg) FlattenAndCleanData(ctx context.Context, records []types.RawRe
 			return false, nil
 		}
 
-		// parallel flatten data and detect schema difference
-		// One flattener per batch: the internal cache amortizes resolve calls
-		// across all records so each column name is resolved only once.
-		batchFlattener := typeutils.NewFlattener(i.stream.ResolveColumnName)
+		// detect schema difference in parallel
 		diffThreadSchema := atomic.Bool{}
 		err := utils.Concurrent(ctx, records, runtime.GOMAXPROCS(0)*16, func(_ context.Context, record types.RawRecord, idx int) error {
-			flattenRecord, err := batchFlattener.Flatten(record.Data)
-			if err != nil {
-				return fmt.Errorf("failed to flatten record, iceberg writer: %w", err)
-			}
-			records[idx].Data = flattenRecord
 			maps.Copy(records[idx].Data, record.OlakeColumns)
 			// if schema difference is not detected, detect schema difference
 			if !diffThreadSchema.Load() {
@@ -362,7 +353,7 @@ func (i *Iceberg) FlattenAndCleanData(ctx context.Context, records []types.RawRe
 			return nil
 		})
 		if err != nil {
-			return false, nil, fmt.Errorf("failed to flatten schema concurrently and detect change in records: %w", err)
+			return false, nil, fmt.Errorf("failed to detect schema change in records: %w", err)
 		}
 
 		// if schema difference is detected, update schemaMap with the new schema

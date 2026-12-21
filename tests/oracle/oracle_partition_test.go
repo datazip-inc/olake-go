@@ -118,7 +118,7 @@ var oraclePartitionCases = []oraclePartitionCase{
 		// identity for void, and no row checks the void column. No use_source_column_names: Oracle's column names are
 		// capitals, which the checks would then read back as COL_... (verify.go reads them as stored). Its Parquet
 		// regex is one group with fewer than three parts and no leading "/": the groups leave nothing, so the result
-		// is empty and the files land in the table folder (parquet.go:736).
+		// is empty and the files land in the table folder (parquet.go:724).
 		key: "t3",
 		icebergRegex: "/{col_timestamp,identity}/{col_tstz_offset,identity}" +
 			"/{col_number_rounded,identity}/{col_null_date,void}/{now(),day}",

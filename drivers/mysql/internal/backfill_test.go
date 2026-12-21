@@ -3,13 +3,19 @@ package driver
 import (
 	"context"
 	"database/sql"
+	"encoding/json"
 	"errors"
 	"fmt"
+	"maps"
 	"math"
 	"reflect"
 	"regexp"
+	"slices"
+	"sort"
+	"strings"
 	"sync"
 	"testing"
+	"time"
 
 	"github.com/DATA-DOG/go-sqlmock"
 	"github.com/datazip-inc/olake/constants"
@@ -17,6 +23,7 @@ import (
 	"github.com/datazip-inc/olake/pkg/jdbc"
 	"github.com/datazip-inc/olake/types"
 	"github.com/datazip-inc/olake/utils/testutils"
+	"github.com/datazip-inc/olake/utils/typeutils"
 	"github.com/jmoiron/sqlx"
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
@@ -253,13 +260,31 @@ func TestCondenseStrings(t *testing.T) {
 	}
 }
 
-// chunkTestDestination is registered only by TestMySQLGetOrSplitChunks, for a pool to count rows on.
+// chunkTestDestination is registered by TestMySQLGetOrSplitChunks and TestMySQLBackfillMatchesSource, for a pool to count rows on.
 const chunkTestDestination types.DestinationType = "mysql-chunk-test"
 
 // checkOnlyWriter passes the pool's destination check; chunking never writes.
 type checkOnlyWriter struct{ destination.Writer }
 
 func (checkOnlyWriter) Check(context.Context) error { return nil }
+
+// indexReads returns how many rows the server has fetched from a table through each index, "" for a table scan.
+func indexReads(t *testing.T, m *MySQL, table string) map[string]int {
+	t.Helper()
+	rows, err := m.client.QueryContext(t.Context(), "SELECT COALESCE(INDEX_NAME, ''), COUNT_READ FROM performance_schema.table_io_waits_summary_by_index_usage "+
+		"WHERE OBJECT_SCHEMA = DATABASE() AND OBJECT_NAME = ? AND COUNT_READ > 0", table)
+	require.NoError(t, err)
+	defer rows.Close()
+	reads := map[string]int{}
+	for rows.Next() {
+		var index string
+		var count int
+		require.NoError(t, rows.Scan(&index, &count))
+		reads[index] = count
+	}
+	require.NoError(t, rows.Err())
+	return reads
+}
 
 func TestMySQLGetOrSplitChunks(t *testing.T) {
 	destination.RegisteredWriters[chunkTestDestination] = func(any) (destination.Writer, func(context.Context), error) {
@@ -298,6 +323,8 @@ func TestMySQLGetOrSplitChunks(t *testing.T) {
 	expectKey := func(mock sqlmock.Sqlmock) *sqlmock.ExpectedQuery {
 		mock.ExpectQuery(regexp.QuoteMeta(jdbc.MySQLTableStatsQuery())).WithArgs("orders").
 			WillReturnRows(sqlmock.NewRows([]string{"TABLE_ROWS", "avg_row_bytes", "DATA_LENGTH"}).AddRow(1000, []byte("100"), 3*constants.EffectiveParquetSize))
+		mock.ExpectQuery(regexp.QuoteMeta(jdbc.MySQLIndexColumnsQuery())).WithArgs("shop", "orders").
+			WillReturnRows(sqlmock.NewRows([]string{"INDEX_NAME", "COLUMN_NAME", "PREFIX", "COLLATION"}).AddRow("PRIMARY", "code", false, "A"))
 		mock.ExpectQuery(regexp.QuoteMeta(jdbc.MinMaxQueryMySQL(codes, []string{"code"}))).
 			WillReturnRows(sqlmock.NewRows([]string{"min_value", "max_value"}).AddRow("aa", "az"))
 		return mock.ExpectQuery(regexp.QuoteMeta(jdbc.MySQLColumnStatsQuery())).WithArgs("orders", "code")
@@ -326,54 +353,76 @@ func TestMySQLGetOrSplitChunks(t *testing.T) {
 		canceled bool
 		// expect scripts a mock server instead, for a connection lost partway
 		expect func(mock sqlmock.Sqlmock)
-		// want lists the chunks when the rows fix their boundaries; otherwise wantCount is how many there are
-		want       []types.Chunk
-		wantCount  int
-		wantToSync int64
-		wantErr    string
+		// stateVersion is the version an older job is pinned at; zero means the latest
+		stateVersion int
+		filter       string
+		want         []types.Chunk
+		wantToSync   int64
+		// wantRows is how many rows the filter keeps
+		wantRows int64
+		// wantIndex is the index that serves every query on the table, when the key has one
+		wantIndex string
+		// wantReadIndex is the index the chunk reads use when it is not wantIndex: a filter's own index
+		wantReadIndex string
+		wantErr       string
 	}{
 		{
 			name:       "an evenly spread integer key splits into ranges of one chunk's rows",
 			statements: orders("id int PRIMARY KEY", "n"),
 			want:       splitAt("1", "21", "41"),
 			wantToSync: 60,
+			wantIndex:  "PRIMARY",
 		},
 		{
 			name:       "an integer key spread too thin walks the key one chunk's rows at a time",
 			statements: orders("id bigint PRIMARY KEY", "n * n * n * 1000"),
 			want:       splitAt("1000", "10648000", "79507000"),
 			wantToSync: 60,
+			wantIndex:  "PRIMARY",
 		},
 		{
 			name:       "ranges past the largest bigint fall back to walking the key",
 			statements: orders("id bigint PRIMARY KEY", "9223372036854775807 - (60 - n) * 17"),
 			want:       splitAt("9223372036854774804", "9223372036854775161", "9223372036854775518"),
 			wantToSync: 60,
+			wantIndex:  "PRIMARY",
 		},
 		{
 			name:       "a string key splits on the boundaries mysql aligns",
 			statements: orders("id varchar(3) PRIMARY KEY", "CONCAT('c', LPAD(n, 2, '0'))"),
 			want:       splitAt("c01", "c31", "c60"),
 			wantToSync: 60,
+			wantIndex:  "PRIMARY",
 		},
 		{
 			name:       "a string key with a quote splits on boundaries that keep it",
 			statements: orders("id varchar(7) COLLATE utf8mb4_bin PRIMARY KEY", "CONCAT('it''s ', LPAD(n, 2, '0'))"),
 			want:       splitAt("it's 01", "it's 31", "it's 60"),
 			wantToSync: 60,
+			wantIndex:  "PRIMARY",
 		},
 		{
 			name:       "a string key outside the split's character set walks the key",
 			statements: orders("id varchar(12) CHARACTER SET latin1 PRIMARY KEY", "CONCAT('é', LPAD(n, 2, '0'))"),
 			want:       splitAt("é01", "é22", "é43"),
 			wantToSync: 60,
+			wantIndex:  "PRIMARY",
 		},
 		{
-			// key columns order by name, so (order_id, line) walks as (line, order_id)
+			// key columns keep the PRIMARY index order, so (order_id, line) walks as it is stored, with no sort
 			name:       "a composite primary key walks its key tuples column by column",
 			statements: orders("order_id int, line int, PRIMARY KEY (order_id, line)", "n, n % 2"),
-			want:       splitAt("0,2", "0,44", "1,25"),
+			want:       splitAt("1,1", "22,0", "43,1"),
 			wantToSync: 60,
+			wantIndex:  "PRIMARY",
+		},
+		{
+			// before the fix the columns sorted by name, (line, order_id), and every boundary sorted the table
+			name:       "a composite primary key out of name order walks in index order",
+			statements: orders("zone int, area int, PRIMARY KEY (zone, area)", "n, 61 - n"),
+			want:       splitAt("1,60", "22,39", "43,18"),
+			wantToSync: 60,
+			wantIndex:  "PRIMARY",
 		},
 		{
 			name:        "a chunk column splits the table in place of its primary key",
@@ -387,24 +436,45 @@ func TestMySQLGetOrSplitChunks(t *testing.T) {
 			statements: orders("id decimal(10, 2) PRIMARY KEY", "n * 1.25 - 20"),
 			want:       splitAt("-18.75", "7.50", "33.75"),
 			wantToSync: 60,
+			wantIndex:  "PRIMARY",
 		},
 		{
 			name:       "a double key bounds its chunks with every digit of its numbers",
 			statements: orders("id double PRIMARY KEY", "SQRT(n)"),
 			want:       splitAt("1", "4.69041575982343", "6.557438524302"),
 			wantToSync: 60,
+			wantIndex:  "PRIMARY",
 		},
 		{
 			name:       "a datetime key bounds its chunks at the microsecond",
 			statements: orders("id datetime(6) PRIMARY KEY", "'2024-01-01 08:30:00' + INTERVAL n * 333333 MICROSECOND"),
 			want:       splitAt("2024-01-01 08:30:00.333333", "2024-01-01 08:30:07.333326", "2024-01-01 08:30:14.333319"),
 			wantToSync: 60,
+			wantIndex:  "PRIMARY",
 		},
 		{
-			name:       "a binary key bounds its chunks with its bytes",
-			statements: orders("id binary(16) PRIMARY KEY", "UNHEX(MD5(n))"),
-			wantCount:  4,
+			// every key starts with a byte that is not UTF-8, a comma and a backslash
+			name:       "a binary key bounds its chunks with the hex of its bytes",
+			statements: orders("id binary(4) PRIMARY KEY", "UNHEX(CONCAT('FF2C5C', LPAD(HEX(n), 2, '0')))"),
+			want:       splitAt("FF2C5C01", "FF2C5C16", "FF2C5C2B"),
 			wantToSync: 60,
+			wantIndex:  "PRIMARY",
+		},
+		{
+			// an id spans up to 30 rows, so the walk has to continue inside one
+			name:       "a composite key bounds its chunks with hex for its binary column only",
+			statements: orders("id binary(4), line int, PRIMARY KEY (id, line)", "UNHEX(CONCAT('FF2C5C', LPAD(HEX(n DIV 30), 2, '0'))), n"),
+			want:       splitAt("FF2C5C00,1", "FF2C5C00,22", "FF2C5C01,43"),
+			wantToSync: 60,
+			wantIndex:  "PRIMARY",
+		},
+		{
+			name:         "a binary key bounds its chunks with text before state version 8",
+			statements:   orders("id binary(4) PRIMARY KEY", "CONCAT('a', LPAD(n, 3, '0'))"),
+			stateVersion: 7,
+			want:         splitAt("a001", "a022", "a043"),
+			wantToSync:   60,
+			wantIndex:    "PRIMARY",
 		},
 		{
 			name:       "a table without a key splits into row offsets",
@@ -445,6 +515,45 @@ func TestMySQLGetOrSplitChunks(t *testing.T) {
 			chunkColumn: "missing",
 			wantToSync:  60,
 			wantErr:     "Failed to get table extremes",
+		},
+		{
+			name:        "an indexed chunk column walks its own index",
+			statements:  orders("id int PRIMARY KEY, made datetime NOT NULL, KEY made (made)", "n, '2024-01-01' + INTERVAL (n * 7) % 61 DAY"),
+			chunkColumn: "made",
+			want:        splitAt("2024-01-02 00:00:00", "2024-01-23 00:00:00", "2024-02-13 00:00:00"),
+			wantToSync:  60,
+			wantIndex:   "made",
+		},
+		{
+			name:          "a filter on an indexed column reads through the index mysql picks for it",
+			statements:    orders("id int PRIMARY KEY, st int NOT NULL, KEY st (st)", "n, n % 20"),
+			filter:        "st = 1",
+			want:          splitAt("1", "21", "41"),
+			wantToSync:    60,
+			wantRows:      3,
+			wantIndex:     "PRIMARY",
+			wantReadIndex: "st",
+		},
+		{
+			// a mixed direction key still splits: MySQL ranges on its leading part and sorts the descending one
+			name:       "a primary key with a descending part splits in index order",
+			statements: orders("zone int, area int, PRIMARY KEY (zone, area DESC)", "n DIV 2, 61 - n"),
+			want:       splitAt("0,60", "11,38", "21,19"),
+			wantToSync: 60,
+		},
+		{
+			// a prefix part cannot order the full column, so its boundaries sort, but the chunks still cover the table
+			name:       "a primary key with a prefix part splits in index order",
+			statements: orders("tenant int, path varchar(30), PRIMARY KEY (tenant, path(4))", "n DIV 10, CONCAT(LPAD(n, 3, '0'), 'xxxxxxxxxx')"),
+			want:       splitAt("0,001xxxxxxxxxx", "2,022xxxxxxxxxx", "4,043xxxxxxxxxx"),
+			wantToSync: 60,
+		},
+		{
+			name:       "a unique key out of name order walks in index order",
+			statements: orders("zone int NOT NULL, area int NOT NULL, UNIQUE KEY zone_area (zone, area)", "n, 61 - n"),
+			want:       splitAt("1,60", "22,39", "43,18"),
+			wantToSync: 60,
+			wantIndex:  "zone_area",
 		},
 		{
 			name:       "a table dropped after discovery fails",
@@ -510,8 +619,13 @@ func TestMySQLGetOrSplitChunks(t *testing.T) {
 	}
 	for _, tc := range testCases {
 		t.Run(tc.name, func(t *testing.T) {
-			ctx, cancel := context.WithCancel(t.Context())
+			// a walk that never ends fails its own case instead of hanging the package
+			ctx, cancel := context.WithTimeout(t.Context(), time.Minute)
 			defer cancel()
+			if tc.stateVersion != 0 {
+				constants.LoadedStateVersion = tc.stateVersion
+				t.Cleanup(func() { constants.LoadedStateVersion = constants.LatestStateVersion })
+			}
 			var m *MySQL
 			stream := codes
 			if tc.expect != nil {
@@ -521,7 +635,7 @@ func TestMySQLGetOrSplitChunks(t *testing.T) {
 					assert.NoError(t, mock.ExpectationsWereMet())
 					_ = db.Close()
 				})
-				m = &MySQL{client: sqlx.NewDb(db, "sqlmock"), typeMapping: mysqlTypeToDataTypes()}
+				m = &MySQL{client: sqlx.NewDb(db, "sqlmock"), typeMapping: mysqlTypeToDataTypes(), chunkPlans: &sync.Map{}}
 				tc.expect(mock)
 			} else {
 				m = standardSource(t, tc.statements...)
@@ -529,6 +643,7 @@ func TestMySQLGetOrSplitChunks(t *testing.T) {
 				require.NoError(t, err)
 				stream = discovered.Wrap(0)
 				stream.StreamMetadata.ChunkColumn = tc.chunkColumn
+				stream.StreamMetadata.Filter = tc.filter
 				if tc.grant != "" {
 					m = connectAs(t, m.config, tc.grant)
 				}
@@ -551,14 +666,23 @@ func TestMySQLGetOrSplitChunks(t *testing.T) {
 				return
 			}
 			require.NoError(t, err)
-			if tc.want != nil {
-				assert.ElementsMatch(t, tc.want, chunks.Array())
-			} else {
-				assert.Equal(t, tc.wantCount, chunks.Len())
-			}
+			assert.ElementsMatch(t, tc.want, chunks.Array())
 			if tc.expect != nil {
 				return // a mock server holds no rows to read
 			}
+			// planning fetches each row about once: a scan or a sort per boundary would fetch the table once per chunk
+			// the counts add up over the test, so the chunk read step sees the planning reads too
+			assertIndex := func(step string, indexes []string, maxReads int) {
+				if tc.wantIndex == "" {
+					return
+				}
+				fetched := indexReads(t, m, "orders")
+				assert.Equal(t, indexes, slices.Sorted(maps.Keys(fetched)), "indexes used by the %s queries", step)
+				for _, index := range indexes {
+					assert.LessOrEqual(t, fetched[index], maxReads, "rows fetched through %s by the %s queries", index, step)
+				}
+			}
+			assertIndex("planning", []string{tc.wantIndex}, 2*int(tc.wantToSync))
 			reads := map[string]int{}
 			for _, chunk := range chunks.Array() {
 				err := m.ChunkIterator(t.Context(), stream, chunk, func(_ context.Context, record map[string]any, _ int64) error {
@@ -570,9 +694,145 @@ func TestMySQLGetOrSplitChunks(t *testing.T) {
 			for row, count := range reads {
 				assert.Equal(t, 1, count, "row %s read by more than one chunk", row)
 			}
-			assert.EqualValues(t, tc.wantToSync, len(reads), "distinct rows read")
+			if tc.filter == "" {
+				tc.wantRows = tc.wantToSync
+			}
+			assert.EqualValues(t, tc.wantRows, len(reads), "distinct rows read")
+			readIndexes := []string{tc.wantIndex}
+			if tc.wantReadIndex != "" {
+				readIndexes = slices.Sorted(slices.Values([]string{tc.wantIndex, tc.wantReadIndex}))
+			}
+			assertIndex("chunk read", readIndexes, 4*int(tc.wantToSync))
 		})
 	}
+}
+
+// TestMySQLBackfillMatchesSource splits a table whose composite primary key is not in name order, reads every
+// chunk, and compares each row it read, column by column, with the rows the source returns for a plain SELECT.
+// It checks the plan on the way: the key in PRIMARY index order, saved in the state for a resume.
+func TestMySQLBackfillMatchesSource(t *testing.T) {
+	testutils.UseStateFile(t)
+	destination.RegisteredWriters[chunkTestDestination] = func(any) (destination.Writer, func(context.Context), error) {
+		return checkOnlyWriter{}, nil, nil
+	}
+	t.Cleanup(func() { delete(destination.RegisteredWriters, chunkTestDestination) })
+	// small chunks, so the 300 rows split into several
+	defaultBytes := constants.EffectiveParquetSize
+	constants.EffectiveParquetSize = 4096
+	t.Cleanup(func() { constants.EffectiveParquetSize = defaultBytes })
+
+	// the customer's layout in small: the key starts with `month`, but `date` sorts first by name
+	statements := []string{
+		"CREATE TABLE points (`month` date NOT NULL, `date` date NOT NULL, store_code varchar(20) NOT NULL, " +
+			"`role` varchar(10) NOT NULL, points decimal(10,2) NOT NULL, note varchar(10) NULL, " +
+			"PRIMARY KEY (`month`, `date`, store_code, `role`), KEY `date` (`date`))",
+		"INSERT INTO points WITH RECURSIVE seq (n) AS (SELECT 0 UNION ALL SELECT n + 1 FROM seq WHERE n < 299) " +
+			"SELECT DATE_FORMAT('2024-01-01' + INTERVAL (n % 90) DAY, '%Y-%m-01'), '2024-01-01' + INTERVAL (n % 90) DAY, " +
+			"CONCAT('ST', LPAD(n % 7, 2, '0')), ELT(1 + n % 4, 'biller', 'manager', 'optom', 'staff'), (n % 100) * 1.25, " +
+			"IF(n % 5 = 0, NULL, CONCAT('n', n)) FROM seq",
+		"ANALYZE TABLE points",
+	}
+	// sourceRows reads the table with SQL: one line per row, columns in name order, as formatRecord prints them
+	sourceRows := func(t *testing.T, m *MySQL) []string {
+		rows, err := m.client.QueryContext(t.Context(), "SELECT DATE_FORMAT(`date`, '%Y-%m-%d'), DATE_FORMAT(`month`, '%Y-%m-%d'), "+
+			"IFNULL(note, 'NULL'), CAST(points AS CHAR), `role`, store_code FROM points")
+		require.NoError(t, err)
+		defer rows.Close()
+		var lines []string
+		for rows.Next() {
+			values := make([]string, 6)
+			pointers := make([]any, len(values))
+			for i := range values {
+				pointers[i] = &values[i]
+			}
+			require.NoError(t, rows.Scan(pointers...))
+			lines = append(lines, strings.Join(values, "|"))
+		}
+		require.NoError(t, rows.Err())
+		sort.Strings(lines)
+		return lines
+	}
+	// readAll reads every chunk and returns the rows, formatted like sourceRows
+	readAll := func(t *testing.T, m *MySQL, stream types.StreamInterface, chunks []types.Chunk) []string {
+		var lines []string
+		for _, chunk := range chunks {
+			err := m.ChunkIterator(t.Context(), stream, chunk, func(_ context.Context, record map[string]any, _ int64) error {
+				lines = append(lines, formatRecord(record, "date", "month", "note", "points", "role", "store_code"))
+				return nil
+			})
+			require.NoError(t, err, "chunk %v", chunk)
+		}
+		sort.Strings(lines)
+		return lines
+	}
+
+	testCases := []struct {
+		name string
+		// resumed reads the chunks from a new source that knows only the state the split saved
+		resumed bool
+	}{
+		{name: "the rows read in the sync that split the table match the source"},
+		{name: "the rows read after a restart, from the plan saved in the state, match the source", resumed: true},
+	}
+	for _, tc := range testCases {
+		t.Run(tc.name, func(t *testing.T) {
+			m := standardSource(t, statements...)
+			discovered, err := m.ProduceSchema(t.Context(), types.StreamID{Namespace: m.config.Database, Name: "points"})
+			require.NoError(t, err)
+			stream := discovered.Wrap(0)
+			// a mode that saves its chunks, and so its plan, in the state
+			stream.StreamMetadata.SyncMode = types.CDC
+			state := &types.State{RWMutex: &sync.RWMutex{}, Type: types.StreamType}
+			m.SetupState(state)
+			pool, err := destination.NewWriterPool(t.Context(), &types.WriterConfig{Type: chunkTestDestination}, nil, 1)
+			require.NoError(t, err)
+
+			chunks, err := m.GetOrSplitChunks(t.Context(), pool, stream)
+			require.NoError(t, err)
+			require.Greater(t, chunks.Len(), 2, "the table splits into several chunks")
+			wantColumns := []string{"month", "date", "store_code", "role"}
+			assert.Equal(t, wantColumns, m.state.GetCursor(stream.Self(), chunkColumnsKey), "the plan is the PRIMARY index order")
+
+			reader := m
+			if tc.resumed {
+				// what a restart keeps: the state file, reloaded from JSON, and no plan in memory
+				data, err := json.Marshal(state)
+				require.NoError(t, err)
+				reloaded := &types.State{RWMutex: &sync.RWMutex{}}
+				require.NoError(t, json.Unmarshal(data, reloaded))
+				reader = &MySQL{client: m.client, config: m.config, typeMapping: m.typeMapping, chunkPlans: &sync.Map{}}
+				reader.SetupState(reloaded)
+				assert.Equal(t, chunkPlan{Columns: wantColumns}, reader.chunkPlanForRead(stream))
+			}
+
+			want := sourceRows(t, m)
+			require.Len(t, want, 300)
+			assert.Equal(t, want, readAll(t, reader, stream, chunks.Array()), "every source row read once, with the same values")
+		})
+	}
+}
+
+// formatRecord prints the columns of a record like the SQL in TestMySQLBackfillMatchesSource: dates as
+// YYYY-MM-DD, decimals as their exact text (typeutils.Decimal), floats with 2 decimals, a missing value as NULL.
+func formatRecord(record map[string]any, columns ...string) string {
+	values := make([]string, len(columns))
+	for i, column := range columns {
+		switch value := record[column].(type) {
+		case nil:
+			values[i] = "NULL"
+		case typeutils.Date:
+			values[i] = value.Format("2006-01-02")
+		case time.Time:
+			values[i] = value.UTC().Format("2006-01-02")
+		case float64:
+			values[i] = fmt.Sprintf("%.2f", value)
+		case float32:
+			values[i] = fmt.Sprintf("%.2f", value)
+		default:
+			values[i] = fmt.Sprint(value)
+		}
+	}
+	return strings.Join(values, "|")
 }
 
 func assertChunksEqual(t *testing.T, chunks *types.Set[types.Chunk], expected []types.Chunk) {
@@ -777,6 +1037,27 @@ func TestMySQLChunkIterator(t *testing.T) {
 			if tc.wantValues != nil {
 				require.Equal(t, tc.wantValues, gotValues)
 			}
+		})
+	}
+}
+
+func TestIndexOrderGap(t *testing.T) {
+	tests := []struct {
+		name       string
+		hasPrefix  bool
+		directions []string
+		wantGap    bool
+	}{
+		{"all ascending", false, []string{"A", "A"}, false},
+		{"all descending is read backward", false, []string{"D", "D"}, false},
+		{"single part", false, []string{"A"}, false},
+		{"mixed directions", false, []string{"A", "D"}, true},
+		{"prefix part", true, []string{"A", "A"}, true},
+		{"prefix part and mixed directions", true, []string{"D", "A"}, true},
+	}
+	for _, tc := range tests {
+		t.Run(tc.name, func(t *testing.T) {
+			assert.Equal(t, tc.wantGap, indexOrderGap(tc.hasPrefix, tc.directions) != "")
 		})
 	}
 }

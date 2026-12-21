@@ -10,18 +10,18 @@ import (
 // The Oracle normalization off suite syncs two tables with normalization off, one partitioned and one not, through
 // the common sync (full load and incremental, on both Iceberg writers and on Parquet; Oracle has no CDC). Off, the
 // writer keeps each row as JSON in one "data" column beside the olake columns, and Iceberg keeps the partition
-// columns as columns too (destination/iceberg/iceberg.go:85 and :382 to :402); the Parquet writer names the folders
-// from the row itself (destination/parquet/parquet.go:725). With normalization off a filter_config is not applied, so
+// columns as columns too (destination/iceberg/iceberg.go:85 and :373 to :393); the Parquet writer names the folders
+// from the row itself (destination/parquet/parquet.go:713). With normalization off a filter_config is not applied, so
 // the filtered rows 6 and 8 are synced too.
 //
 // The Iceberg regex partitions on a string column, a string column that is NULL in every row but the updated row 1,
 // an int column that is NULL in every row, a timestamp and now() (skipped when the partition columns are copied,
-// iceberg.go:397).
+// iceberg.go:388).
 //
 // Oracle stores unquoted names in capitals, and with normalization off the row keeps them (COL_VARCHAR2), so both
-// regexes name the columns in capitals: Iceberg copies a partition value by the name the regex gives (iceberg.go:400)
+// regexes name the columns in capitals: Iceberg copies a partition value by the name the regex gives (iceberg.go:391)
 // and names its column in lower case, and the Parquet writer finds no lower-case key and takes the raw name
-// (parquet.go:728).
+// (parquet.go:716).
 
 // oracleNormalizationOffCase is one table of the suite: its table key and its partition regexes, empty for the
 // unpartitioned table.

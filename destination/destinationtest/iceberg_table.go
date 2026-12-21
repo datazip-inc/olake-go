@@ -67,7 +67,7 @@ func IcebergRow(id, op string, data map[string]any) map[string]any {
 	return row
 }
 
-// IcebergChange is the record of a users row, shaped as FlattenAndCleanData hands it to a writer.
+// IcebergChange is the record of a users row, shaped as FilterAndDetectSchemaChange hands it to a writer.
 func IcebergChange(id, op string, data map[string]any) types.RawRecord {
 	return types.RawRecord{
 		Data: IcebergRow(id, op, data),

@@ -98,7 +98,7 @@ The root `go.work` links the root module and each driver module. `tests/` has it
      `PreCDC` initializes state, and `PostCDC` saves the position.
    - **Every record carries OLake columns:** `_olake_id` (a hash of the PK), `_op_type` (`r` backfill, `c`/`i` insert, `u` update, `d` delete), `_olake_timestamp` and, in CDC mode, `_cdc_timestamp`.
 3. **write**: `WriterPool.NewWriter` creates a WriterThread per chunk or CDC reader.
-   - Records are flattened (`FlattenAndCleanData`) and the schema is evolved if needed (`EvolveSchema`).
+   - A normalized stream's records are flattened as they are pushed (`WriterThread.Push`). At flush, `FilterAndDetectSchemaChange` adds the OLake columns, applies the stream filter and detects schema changes, and the schema is evolved if needed (`EvolveSchema`).
    - Batches are written and `Close` commits them.
    - **Two-phase commit:** the commit stores `olake_2pc` metadata (latest thread ID, `full_refresh_committed_ids`, CDC positions, `dedup_inserts`) **atomically with the data**. For Iceberg it's the `olake_2pc` table property, set in the same transaction as the data files (`IcebergTableOperator.java`). For Parquet it's the `_olake_2pc/` marker files. On retry or resume, `NewWriter` returns that metadata, so chunks that are already committed are skipped and CDC resumes from the committed position.
 4. **Deletes and updates (Iceberg):** `update_type` sets how they're written:
@@ -139,6 +139,15 @@ make iceberg.jar                       # rebuild the Java writer
 ```
 
 Integration tests need Docker. `make olake.<driver>.up` / `olake.destination.all.up` start the source and destination stacks (MinIO, Iceberg catalogs).
+
+## Agent notes
+
+`agent-notes/` holds short notes that AI agents read when they help OLake users: known limitations and by-design decisions.
+The format is in `agent-notes/example.md`.
+
+- A change users can see, or a decision that looks wrong on purpose, gets a note in the same PR.
+- A PR that fixes a noted limitation sets `fixed_in` on that note.
+- Before you flag behaviour as a bug or suggest a workaround, check `agent-notes/`.
 
 ## Workflow
 
