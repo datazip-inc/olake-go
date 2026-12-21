@@ -57,6 +57,9 @@ func (s *commandTestSource) SetupState(*types.State)     {}
 func (s *commandTestSource) MaxConnections() int         { return 1 }
 func (s *commandTestSource) MaxRetries() int             { return 0 }
 func (s *commandTestSource) CDCSupported() bool          { return false }
+func (s *commandTestSource) CDCMetadataColumns() map[string]types.DataType {
+	return nil
+}
 func (s *commandTestSource) ChangeStreamConfig() (bool, bool, bool) {
 	return false, false, false
 }
