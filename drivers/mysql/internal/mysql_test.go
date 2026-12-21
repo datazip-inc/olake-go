@@ -2,6 +2,7 @@ package driver
 
 import (
 	"context"
+	"database/sql/driver"
 	"encoding/binary"
 	"errors"
 	"maps"
@@ -20,6 +21,7 @@ import (
 	"github.com/datazip-inc/olake/pkg/jdbc"
 	"github.com/datazip-inc/olake/types"
 	"github.com/datazip-inc/olake/utils"
+	"github.com/datazip-inc/olake/utils/errs"
 	"github.com/datazip-inc/olake/utils/testutils"
 	"github.com/datazip-inc/olake/utils/testutils/sshtest"
 	"github.com/datazip-inc/olake/utils/testutils/testhandler"
@@ -568,6 +570,128 @@ func TestBinlogTimeZone(t *testing.T) {
 					sqlmock.NewRows([]string{"session", "global", "system"}).AddRow(tc.serverZone, "SYSTEM", "UTC"))
 			}
 			require.Equal(t, tc.want, m.binlogTimeZone(t.Context(), client).String())
+		})
+	}
+}
+
+// TestMySQLSetupUTCSession checks that from state version 10 every connection the pool opens runs in a UTC
+// session, even when jdbc_url_params set the zone in a way the DSN filter does not catch.
+func TestMySQLSetupUTCSession(t *testing.T) {
+	t.Cleanup(func() { constants.LoadedStateVersion = constants.LatestStateVersion })
+	testCases := []struct {
+		name string
+		// stateVersion overrides constants.LoadedStateVersion; nil means the latest.
+		stateVersion *int
+		params       map[string]string
+		expected     string
+	}{
+		{name: "no parameters run in utc", expected: "+00:00"},
+		// the DSN filter drops this key in any case
+		{name: "an upper-case TIME_ZONE is dropped", params: map[string]string{"TIME_ZONE": "'+05:30'"}, expected: "+00:00"},
+		// the cases below pass the DSN filter; the driver joins every parameter into one SET in map order, so their
+		// zone can run after the UTC one
+		{name: "@@session.time_zone is overridden", params: map[string]string{"@@session.time_zone": "'+05:30'"}, expected: "+00:00"},
+		{name: "@@SESSION.TIME_ZONE is overridden", params: map[string]string{"@@SESSION.TIME_ZONE": "'+05:30'"}, expected: "+00:00"},
+		{name: "@@time_zone is overridden", params: map[string]string{"@@time_zone": "'+05:30'"}, expected: "+00:00"},
+		{name: "@@local.time_zone is overridden", params: map[string]string{"@@local.time_zone": "'+05:30'"}, expected: "+00:00"},
+		{name: "SESSION time_zone is overridden", params: map[string]string{"SESSION time_zone": "'+05:30'"}, expected: "+00:00"},
+		{name: "a time_zone inside another parameter's value is overridden", params: map[string]string{"wait_timeout": "28800, time_zone = '+05:30'"}, expected: "+00:00"},
+		{name: "an @@session.time_zone inside another parameter's value is overridden", params: map[string]string{"net_read_timeout": "30, @@session.time_zone = '+05:30'"}, expected: "+00:00"},
+		{name: "a SYSTEM session zone is overridden", params: map[string]string{"@@session.time_zone": "'SYSTEM'"}, expected: "+00:00"},
+		{name: "a named zone is overridden", params: map[string]string{"@@session.time_zone": "'Asia/Kolkata'"}, expected: "+00:00"},
+		// UTC under a name is still set to the offset, so every session reads the same way
+		{name: "a session named UTC is set to +00:00", params: map[string]string{"@@session.time_zone": "'UTC'"}, expected: "+00:00"},
+		{name: "several zones at once are overridden", params: map[string]string{
+			"@@session.time_zone": "'+05:30'",
+			"wait_timeout":        "28800, time_zone = '-08:00'",
+			"TIME_ZONE":           "'+09:00'",
+		}, expected: "+00:00"},
+		{name: "version 9 keeps the configured zone", stateVersion: new(9), params: map[string]string{"time_zone": "'+05:30'"}, expected: "+05:30"},
+	}
+	// one database for every case: only the connection params differ
+	baseConfig := *testConfig(testhandler.New(t))
+	for _, tc := range testCases {
+		t.Run(tc.name, func(t *testing.T) {
+			constants.LoadedStateVersion = constants.LatestStateVersion
+			if tc.stateVersion != nil {
+				constants.LoadedStateVersion = *tc.stateVersion
+			}
+			config := baseConfig
+			config.JDBCURLParams = tc.params
+			m := &MySQL{config: &config}
+			require.NoError(t, m.Setup(t.Context()))
+			t.Cleanup(func() { _ = m.Close() })
+			// no idle connections, so each query runs on a new connection
+			m.client.SetMaxIdleConns(0)
+			// replicates the behavior of setting up 20 connections using the same setup
+			for range 20 {
+				var zone string
+				require.NoError(t, m.client.QueryRowContext(t.Context(), jdbc.MySQLSessionTimeZoneQuery()).Scan(&zone))
+				require.Equal(t, tc.expected, zone)
+			}
+		})
+	}
+}
+
+// mockMySQLConnector stands in for the MySQL connector: it hands out one sqlmock connection, so a test can drive
+// utcSessionConnector without a server.
+type mockMySQLConnector struct {
+	driver.Connector
+	conn driver.Conn
+}
+
+func (m mockMySQLConnector) Connect(context.Context) (driver.Conn, error) {
+	return m.conn, nil
+}
+
+// TestUTCSessionConnector pins how a new connection's session zone is checked: left alone when UTC, set to UTC
+// otherwise, and refused and closed when the server keeps another zone.
+func TestUTCSessionConnector(t *testing.T) {
+	zoneRow := func(zone string) *sqlmock.Rows {
+		return sqlmock.NewRows([]string{"@@session.time_zone"}).AddRow([]byte(zone))
+	}
+	testCases := []struct {
+		name string
+		// zone is the session zone the new connection reports
+		zone string
+		// zoneAfterSet is the zone it reports after OLake sets UTC; empty when no SET is expected
+		zoneAfterSet string
+		wantErr      string
+	}{
+		{name: "a utc session is left alone", zone: "+00:00"},
+		{name: "another zone is set to utc", zone: "+05:30", zoneAfterSet: "+00:00"},
+		{name: "a named zone is set to utc", zone: "Asia/Kolkata", zoneAfterSet: "+00:00"},
+		{name: "a session named UTC is set to +00:00", zone: "UTC", zoneAfterSet: "+00:00"},
+		{name: "a zone that stays after the set fails", zone: "+05:30", zoneAfterSet: "+05:30", wantErr: "session time_zone: OLake supports only +00:00, got +05:30"},
+	}
+	for _, tc := range testCases {
+		t.Run(tc.name, func(t *testing.T) {
+			// a DSN of its own, since sqlmock refuses one already registered when the test runs again
+			dsn := utils.ULID()
+			db, mock, err := sqlmock.NewWithDSN(dsn, sqlmock.QueryMatcherOption(sqlmock.QueryMatcherEqual))
+			require.NoError(t, err)
+			t.Cleanup(func() { _ = db.Close() })
+			conn, err := db.Driver().Open(dsn)
+			require.NoError(t, err)
+			mock.ExpectQuery(jdbc.MySQLSessionTimeZoneQuery()).WillReturnRows(zoneRow(tc.zone))
+			if tc.zoneAfterSet != "" {
+				mock.ExpectExec("SET time_zone = '+00:00'").WillReturnResult(sqlmock.NewResult(0, 0))
+				mock.ExpectQuery(jdbc.MySQLSessionTimeZoneQuery()).WillReturnRows(zoneRow(tc.zoneAfterSet))
+			}
+			if tc.wantErr != "" {
+				mock.ExpectClose()
+			}
+
+			got, err := utcSessionConnector{mockMySQLConnector{conn: conn}}.Connect(t.Context())
+			if tc.wantErr != "" {
+				require.EqualError(t, err, tc.wantErr)
+				require.Equal(t, codeSessionTimeZoneNotUTC, errs.From(err).Code)
+				require.Nil(t, got)
+			} else {
+				require.NoError(t, err)
+				require.Same(t, conn, got)
+			}
+			require.NoError(t, mock.ExpectationsWereMet())
 		})
 	}
 }

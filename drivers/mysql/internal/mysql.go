@@ -3,6 +3,7 @@ package driver
 import (
 	"context"
 	"database/sql"
+	"database/sql/driver"
 	"fmt"
 	"math"
 	"net"
@@ -17,6 +18,7 @@ import (
 	"github.com/datazip-inc/olake/pkg/jdbc"
 	"github.com/datazip-inc/olake/types"
 	"github.com/datazip-inc/olake/utils"
+	"github.com/datazip-inc/olake/utils/errs"
 	"github.com/datazip-inc/olake/utils/logger"
 	"github.com/datazip-inc/olake/utils/typeutils"
 	"github.com/jmoiron/sqlx"
@@ -32,6 +34,9 @@ const (
 
 	// minCDCInitialWaitTime is the minimum wait time in seconds for CDC sync.
 	minCDCInitialWaitTime = 120
+
+	// utcSessionZone is the session time_zone TIMESTAMP values are read in from state version 10.
+	utcSessionZone = "+00:00"
 )
 
 // MySQL represents the MySQL database driver
@@ -111,7 +116,7 @@ func (m *MySQL) Setup(ctx context.Context) error {
 			return m.sshClient.Dial("tcp", addr)
 		})
 
-		client, err = sqlx.Open("mysql", cfg.FormatDSN())
+		client, err = openClient(cfg.FormatDSN())
 		if err != nil {
 			return fmt.Errorf("failed to open tunneled database connection: %w", err)
 		}
@@ -121,7 +126,7 @@ func (m *MySQL) Setup(ctx context.Context) error {
 			return fmt.Errorf("failed to setup config uri: %w", err)
 		}
 
-		client, err = sqlx.Open("mysql", uri)
+		client, err = openClient(uri)
 		if err != nil {
 			return fmt.Errorf("failed to open database connection: %w", err)
 		}
@@ -330,6 +335,68 @@ func (m *MySQL) Close() error {
 		}
 	}
 	return nil
+}
+
+// openClient opens the connection pool on dsn. From state version 10 every connection it opens runs in a UTC session.
+func openClient(dsn string) (*sqlx.DB, error) {
+	connector, err := mysql.MySQLDriver{}.OpenConnector(dsn)
+	if err != nil {
+		return nil, err
+	}
+	if utils.IsFixedTimeSupported() {
+		connector = utcSessionConnector{connector}
+	}
+	return sqlx.NewDb(sql.OpenDB(connector), "mysql"), nil
+}
+
+// utcSessionConnector checks each new connection's session time_zone before the pool hands it out. The DSN asks
+// for a UTC session, but jdbc_url_params can still set the zone under another spelling or inside another
+// parameter's value, and the driver sends them all in one SET in no fixed order.
+type utcSessionConnector struct {
+	driver.Connector
+}
+
+// Connect sets the session time_zone of a new connection to UTC when it is anything else, and closes and refuses
+// the connection if the server keeps another zone.
+func (c utcSessionConnector) Connect(ctx context.Context) (driver.Conn, error) {
+	conn, err := c.Connector.Connect(ctx)
+	if err != nil {
+		return nil, err
+	}
+
+	// sessionTimeZone reads the session time_zone on the raw connection, before the pool hands it out
+	sessionTimeZone := func() (string, error) {
+		rows, err := conn.(driver.QueryerContext).QueryContext(ctx, jdbc.MySQLSessionTimeZoneQuery(), nil)
+		if err != nil {
+			return "", fmt.Errorf("failed to query session time_zone: %w", err)
+		}
+		defer rows.Close()
+		row := make([]driver.Value, 1)
+		if err := rows.Next(row); err != nil {
+			return "", fmt.Errorf("failed to fetch session time_zone row: %w", err)
+		}
+		zone, _ := row[0].([]byte)
+		return string(zone), nil
+	}
+
+	zone, err := sessionTimeZone()
+	if err == nil && zone != utcSessionZone {
+		logger.Warnf("mysql session time_zone is %s; setting it to %s, as from state version 10 OLake reads TIMESTAMP in a UTC session", zone, utcSessionZone)
+		// the if sets UTC; when that SET succeeds, the else if reads the zone again: MySQL applies a SET that
+		// succeeds, but a proxy in front of it can accept the SET without applying it, and the session would then
+		// read TIMESTAMP in the wrong zone
+		if _, err = conn.(driver.ExecerContext).ExecContext(ctx, "SET time_zone = '"+utcSessionZone+"'", nil); err != nil {
+			err = fmt.Errorf("failed to set session time_zone: %w", err)
+		} else if zone, err = sessionTimeZone(); err == nil && zone != utcSessionZone {
+			err = errs.Precondition(errs.ConfigInvalid, codeSessionTimeZoneNotUTC,
+				fmt.Errorf("session time_zone: OLake supports only %s, got %s", utcSessionZone, zone))
+		}
+	}
+	if err != nil {
+		_ = conn.Close()
+		return nil, err
+	}
+	return conn, nil
 }
 
 // binlogTimeZone is the zone binlog TIMESTAMP values are formatted in: UTC from state version 10, matching

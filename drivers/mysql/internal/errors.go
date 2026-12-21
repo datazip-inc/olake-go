@@ -21,6 +21,7 @@ const (
 	codeUsernameMissing        = "mysql.username_missing"
 	codePasswordMissing        = "mysql.password_missing"
 	codeConfigValidationFailed = "mysql.config_validation_failed"
+	codeSessionTimeZoneNotUTC  = "mysql.session_time_zone_not_utc"
 )
 
 // errnoCategories maps a MySQL server error number to a failure category. Numbers are stable
