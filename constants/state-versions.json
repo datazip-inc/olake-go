@@ -69,7 +69,7 @@
     },
     {
       "state_version": 11,
-      "release_tag": "v1.4.0",
+      "release_tag": "v1.3.2",
       "drivers": "*",
       "note": "CDC metadata columns (_cdc_timestamp and each driver's source-log coordinates) are written only for cdc and strict_cdc streams: discover leaves them out of the catalog and sync adds them to cdc streams; older state keeps writing them for every sync mode, and _cdc_timestamp into every parquet file, so an existing destination does not lose columns on upgrade"
     }
