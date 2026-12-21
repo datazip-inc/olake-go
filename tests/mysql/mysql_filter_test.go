@@ -28,7 +28,7 @@ import (
 //     syncs the other tables, and the table never reaches the destination (testutils.TableSpec.ExpectSkipped).
 //
 // Iceberg runs on the arrow writer only: the legacy writer goes through the same filter code (the destination filters
-// the records before the writer is chosen, destination/iceberg/iceberg.go:422).
+// the records before the writer is chosen, destination/iceberg/iceberg.go:413).
 //
 // Verify requires exactly the expected rows: a row the filter should drop that reaches the destination, or a kept row
 // that does not, fails it. The delete step accepts zero or one delete row (integration.CDCSteps), so it cannot tell a

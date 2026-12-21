@@ -12,15 +12,15 @@ import (
 // The Postgres normalization off suite syncs two tables with normalization off, one partitioned and one not, through
 // the common sync (full load, CDC and incremental, on both Iceberg writers and on Parquet). Off, the writer keeps
 // each row as JSON in one "data" column beside the olake columns, and Iceberg keeps the partition columns as columns
-// too (destination/iceberg/iceberg.go:85 and :382 to :402); the Parquet writer names the folders from the row itself
-// (destination/parquet/parquet.go:725). With normalization off a filter_config is not applied, so the filtered rows 6
+// too (destination/iceberg/iceberg.go:85 and :373 to :393); the Parquet writer names the folders from the row itself
+// (destination/parquet/parquet.go:713). With normalization off a filter_config is not applied, so the filtered rows 6
 // and 8 are synced too.
 //
 // The Iceberg regex partitions on a string column and an int column that are NULL in every row, a timestamp and now()
-// (skipped when the partition columns are copied, iceberg.go:397).
+// (skipped when the partition columns are copied, iceberg.go:388).
 //
 // Postgres folds unquoted names to lower case, so no column name changes when reformatted, and the Parquet raw-name
-// lookup (parquet.go:727) is entered by the other drivers' normalization off suites, not this one.
+// lookup (parquet.go:715) is entered by the other drivers' normalization off suites, not this one.
 
 // postgresNormalizationOffCase is one table of the suite: its table key and its partition regexes, empty for the
 // unpartitioned table.

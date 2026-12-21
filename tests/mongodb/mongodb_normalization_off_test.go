@@ -45,7 +45,7 @@ type mongodbNormalizationOffCase struct {
 var mongodbNormalizationOffCases = []mongodbNormalizationOffCase{
 	{
 		// Iceberg keeps _id, id_val_to_null, id_val_to_null_string and excludedColumn as columns beside "data",
-		// because the partition spec names them (destination/iceberg/iceberg.go, Setup and FlattenAndCleanData), and
+		// because the partition spec names them (destination/iceberg/iceberg.go, Setup and FilterAndDetectSchemaChange), and
 		// partitions on the sync time too (now(), the column _olake_timestamp, which the olake columns already hold).
 		// id_val_to_null is a non-string field under identity: null in document 1 after the update, and missing from
 		// document 7. id_val_to_null_string is its string twin. excludedColumn is not excluded here, and its capital

@@ -143,7 +143,7 @@ var s3PartitionCases = map[string][]s3PartitionCase{
 			// identity on timestamps and on a 38 digit decimal, void and now(). use_source_column_names is not tested
 			// here: every column name is lower case, so the setting would give the same names as off. Its Parquet
 			// regex is one group with fewer than three parts and no leading "/": the groups leave nothing, so the
-			// result is empty and the files land in the table folder (parquet.go:736).
+			// result is empty and the files land in the table folder (parquet.go:724).
 			key:          "t3",
 			icebergRegex: "/{ts_col,identity}/{dec38_col,identity}/{val_to_null_col,void}/{now(),day}",
 			parquetRegex: "{str_col,x}",

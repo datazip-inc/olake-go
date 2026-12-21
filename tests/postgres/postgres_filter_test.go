@@ -26,7 +26,7 @@ import (
 //
 // The suite runs the CDC steps only, and Iceberg on the arrow writer only: the legacy writer and the incremental run
 // go through the same filter code (the destination filters the records before the writer is chosen,
-// destination/iceberg/iceberg.go:422, and incremental applies it as CDC does, drivers/abstract/incremental.go:80).
+// destination/iceberg/iceberg.go:413, and incremental applies it as CDC does, drivers/abstract/incremental.go:80).
 //
 // Verify requires exactly the expected rows: a row the filter should drop that reaches the destination, or a kept row
 // that does not, fails it. The delete step accepts zero or one delete row (integration.CDCSteps), so it cannot tell a

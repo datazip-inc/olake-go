@@ -1,14 +1,17 @@
 package destination
 
 import (
+	"cmp"
 	"context"
 	"errors"
 	"fmt"
+	"maps"
 	"os"
 	"path/filepath"
 	"strings"
 	"sync"
 	"testing"
+	"testing/synctest"
 	"time"
 
 	"github.com/stretchr/testify/assert"
@@ -18,19 +21,22 @@ import (
 	"github.com/datazip-inc/olake/pkg/indexdb"
 	"github.com/datazip-inc/olake/types"
 	"github.com/datazip-inc/olake/utils/errs"
+	"github.com/datazip-inc/olake/utils/typeutils"
 )
 
-// prefixWriter writes what it is given and logs each call flush makes, with the ids it was given.
-// Flattening drops the records whose id is in filter. The embedded interface supplies the calls
-// flush never makes.
+// prefixWriter logs each Write, with the ids it was given, and Close. FilterAndDetectSchemaChange drops the records
+// whose id is in filter. The embedded interface supplies the calls these tests never make.
 type prefixWriter struct {
 	Writer
-	filter   map[int]bool
-	writeErr error
-	calls    []string
+	filter      map[int]bool
+	writeErr    error
+	writeDelay  time.Duration // slows each Write, so a Close that does not wait for its flushes is caught
+	calls       []string
+	written     []types.RawRecord // every record Write got
+	closeCtxErr error             // the error of the context Close got; a canceled one tells the writer not to commit
 }
 
-func (w *prefixWriter) FlattenAndCleanData(_ context.Context, records []types.RawRecord) (bool, []types.RawRecord, any, error) {
+func (w *prefixWriter) FilterAndDetectSchemaChange(_ context.Context, records []types.RawRecord) (bool, []types.RawRecord, any, error) {
 	kept := make([]types.RawRecord, 0, len(records))
 	for _, record := range records {
 		if !w.filter[record.Data["id"].(int)] {
@@ -41,8 +47,22 @@ func (w *prefixWriter) FlattenAndCleanData(_ context.Context, records []types.Ra
 }
 
 func (w *prefixWriter) Write(_ context.Context, records []types.RawRecord) error {
+	time.Sleep(w.writeDelay)
 	w.calls = append(w.calls, fmt.Sprintf("write %v", ids(records)))
+	w.written = append(w.written, records...)
 	return w.writeErr
+}
+
+// Setup gives NewWriter no schema and no state.
+func (w *prefixWriter) Setup(context.Context, types.StreamInterface, any, *Options) (any, *types.MetadataState, error) {
+	return nil, nil, nil
+}
+
+// Close logs the close, so a test can check that no flush runs after it, and keeps its context's error.
+func (w *prefixWriter) Close(ctx context.Context, _ any) error {
+	w.calls = append(w.calls, "close")
+	w.closeCtxErr = ctx.Err()
+	return nil
 }
 
 // recoveringWriter hands the batch over prefix records at a time, as a writer that recovers
@@ -66,10 +86,35 @@ func ids(records []types.RawRecord) []int {
 	return list
 }
 
+// failingValue is a value the flattener JSON-encodes, as it does every type it does not know: encoding it
+// panics when panics is set, and fails otherwise.
+type failingValue struct{ panics bool }
+
+func (v failingValue) MarshalJSON() ([]byte, error) {
+	if v.panics {
+		panic("bad value")
+	}
+	return nil, errors.New("bad value")
+}
+
+// newTestThread is a writer thread NewWriter starts for a stream, normalized or not.
+func newTestThread(t *testing.T, writer Writer, batchSize int64, normalized, sourceColumnNames bool) *WriterThread {
+	t.Helper()
+	pool := &WriterPool{stats: &Stats{}, batchSize: batchSize, initWriter: func(any) (Writer, func(context.Context), error) { return writer, nil, nil }}
+	stream := types.NewStream("users", "public", nil).Wrap(0)
+	stream.StreamMetadata.Normalization = &normalized
+	stream.StreamMetadata.UseSourceColumnNames = sourceColumnNames
+	pool.writerSchema.Store(stream.ID(), &writerSchema{})
+	thread, _, err := pool.NewWriter(t.Context(), stream, WithThreadID("test-thread"))
+	require.NoError(t, err)
+	return thread
+}
+
 func TestFlushWritesRecoveredPrefixesInOrder(t *testing.T) {
 	testCases := []struct {
 		name             string
-		prefix           int // records each RecoverUnavailableValues hands over; 0 for a writer that recovers nothing
+		canceled         bool // an earlier flush of the thread failed
+		prefix           int  // records each RecoverUnavailableValues hands over; 0 for a writer that recovers nothing
 		recoverErr       error
 		writeErr         error
 		filter           map[int]bool
@@ -119,6 +164,11 @@ func TestFlushWritesRecoveredPrefixesInOrder(t *testing.T) {
 			expectedCalls: []string{"recover [0 1 2 3 4]", "write [0 1]"},
 			expectedErr:   "failed to write records: upload failed",
 		},
+		{
+			name:        "a flush queued behind a failed one writes nothing",
+			canceled:    true,
+			expectedErr: "context canceled",
+		},
 	}
 
 	for _, tc := range testCases {
@@ -134,7 +184,12 @@ func TestFlushWritesRecoveredPrefixesInOrder(t *testing.T) {
 				buf = append(buf, types.RawRecord{Data: map[string]any{"id": id}})
 			}
 
-			err := thread.flush(context.Background(), buf)
+			ctx, cancel := context.WithCancel(t.Context())
+			defer cancel()
+			if tc.canceled {
+				cancel()
+			}
+			err := thread.flush(ctx, buf)
 
 			assert.Equal(t, tc.expectedCalls, base.calls)
 			for idx, record := range buf {
@@ -276,9 +331,10 @@ type poolTestWriter struct {
 	Writer
 	events     *poolTestEvents
 	setupErr   error
-	flattenErr error
+	filterErr  error
 	evolve     bool
 	evolveErr  error
+	writeDelay time.Duration // slows each Write, so a Close that does not wait for its flushes is caught
 	writeErr   error
 	panicWrite bool
 	closeErr   error
@@ -294,8 +350,8 @@ func (w *poolTestWriter) Setup(_ context.Context, stream types.StreamInterface, 
 	return "table schema", &types.MetadataState{ID: "thread-1"}, nil
 }
 
-func (w *poolTestWriter) FlattenAndCleanData(_ context.Context, records []types.RawRecord) (bool, []types.RawRecord, any, error) {
-	return w.evolve, records, "record schema", w.flattenErr
+func (w *poolTestWriter) FilterAndDetectSchemaChange(_ context.Context, records []types.RawRecord) (bool, []types.RawRecord, any, error) {
+	return w.evolve, records, "record schema", w.filterErr
 }
 
 func (w *poolTestWriter) EvolveSchema(_ context.Context, tableSchema, recordSchema any) (any, error) {
@@ -310,6 +366,7 @@ func (w *poolTestWriter) Write(_ context.Context, records []types.RawRecord) err
 	if w.panicWrite {
 		panic("encoder bug")
 	}
+	time.Sleep(w.writeDelay)
 	w.events.add("write %v", ids(records))
 	return w.writeErr
 }
@@ -529,94 +586,209 @@ func TestWriterPoolNewWriter(t *testing.T) {
 }
 
 func TestWriterThreadPush(t *testing.T) {
-	diskFull := errors.New("disk full")
+	batches := []string{"write [0 1]", "write [2 3]", "write [4]", "close"} // the last part batch is written at close
 	testCases := []struct {
-		name        string
-		batchSize   int64
-		records     int
-		sourceBytes int64
-		canceled    bool
-		writeErr    error
-		wantWrites  []string
-		wantRead    int64
-		wantBytes   int64
-		wantErr     string
+		name              string
+		normalized        bool // the thread flattens
+		sourceColumnNames bool
+		batchSize         int64
+		sourceBytes       int64          // each record's source size
+		data              map[string]any // each record's columns beside its id
+		expectedData      map[string]any
 	}{
 		{
-			name:        "a full batch is written while reading goes on, the rest at close",
-			batchSize:   2,
-			records:     3,
-			sourceBytes: 10,
-			wantWrites:  []string{"write [1 2]", "write [3]"},
-			wantRead:    3,
-			wantBytes:   30,
+			name:         "writes records as pushed when the stream is not normalized",
+			batchSize:    2,
+			data:         map[string]any{"Doc": map[string]any{"a": 1}},
+			expectedData: map[string]any{"Doc": map[string]any{"a": 1}},
 		},
 		{
-			name:      "a canceled read pushes nothing",
-			batchSize: 2,
-			records:   1,
-			canceled:  true,
-			wantErr:   context.Canceled.Error(),
+			name:         "writes records flattened under destination names when the stream is normalized",
+			normalized:   true,
+			batchSize:    2,
+			data:         map[string]any{"Doc": map[string]any{"a": 1}},
+			expectedData: map[string]any{"doc": `{"a":1}`},
 		},
 		{
-			name:      "a failed batch write stops the pushes after it",
-			batchSize: 1,
-			records:   100,
-			writeErr:  diskFull,
-			wantErr:   "failed to write records: disk full",
+			name:              "keeps source names when a normalized stream uses them",
+			normalized:        true,
+			sourceColumnNames: true,
+			batchSize:         2,
+			data:              map[string]any{"Doc": map[string]any{"a": 1}},
+			expectedData:      map[string]any{"Doc": `{"a":1}`},
+		},
+		{
+			name:        "flushes flattened records whose source bytes fill a batch",
+			normalized:  true,
+			batchSize:   10,
+			sourceBytes: constants.MaxDestinationBatchBytes / 2,
 		},
 	}
 
 	for _, tc := range testCases {
 		t.Run(tc.name, func(t *testing.T) {
-			writer := &poolTestWriter{events: &poolTestEvents{}, writeErr: tc.writeErr}
-			servePoolTestWriter(t, poolTestDestination, writer, nil, nil)
-			pool, err := NewWriterPool(t.Context(), &types.WriterConfig{Type: poolTestDestination, WriterConfig: map[string]any{}}, []types.StreamInterface{poolTestStreams()}, tc.batchSize)
-			require.NoError(t, err)
-			thread, _, err := pool.NewWriter(t.Context(), poolTestStreams())
-			require.NoError(t, err)
-			ctx, cancel := context.WithCancel(t.Context())
-			defer cancel()
-			if tc.canceled {
-				cancel()
-			}
+			base := &prefixWriter{}
+			thread := newTestThread(t, base, tc.batchSize, tc.normalized, tc.sourceColumnNames)
 
-			// a failed write cancels the flush group in the background, so pushes go on until one sees it
-			for id := 1; id <= tc.records && err == nil; id++ {
-				err = thread.Push(ctx, poolTestRecord(id), tc.sourceBytes)
-				if err == nil && tc.writeErr != nil {
-					time.Sleep(time.Millisecond)
-				}
+			var expected []types.RawRecord
+			for id := range 5 {
+				data, expectedData := map[string]any{"id": id}, map[string]any{"id": id}
+				maps.Copy(data, tc.data)
+				maps.Copy(expectedData, tc.expectedData)
+				olakeColumns := map[string]any{constants.OlakeID: fmt.Sprint(id)}
+				require.NoError(t, thread.Push(t.Context(), types.CreateRawRecord(data, olakeColumns, []string{"Body"}), tc.sourceBytes))
+				// olake and unavailable columns reach the writer as pushed: the resolver names unavailable columns
+				expected = append(expected, types.CreateRawRecord(expectedData, olakeColumns, []string{"Body"}))
 			}
-
-			if tc.wantErr != "" {
-				require.EqualError(t, err, tc.wantErr)
-				return
-			}
-			require.NoError(t, err)
 			require.NoError(t, thread.Close(t.Context(), nil))
-			var writes []string
-			for _, event := range writer.events.list() {
-				if strings.HasPrefix(event, "write") {
-					writes = append(writes, event)
-				}
-			}
-			assert.Equal(t, tc.wantWrites, writes)
-			assert.Equal(t, tc.wantRead, pool.GetStats().ReadCount.Load())
-			assert.Equal(t, tc.wantBytes, pool.GetStats().BytesRead.Load())
+
+			assert.Equal(t, batches, base.calls)
+			assert.Equal(t, expected, base.written)
+			assert.Equal(t, int64(5), thread.stats.ReadCount.Load())
+			assert.Equal(t, 5*tc.sourceBytes, thread.stats.BytesRead.Load())
 		})
 	}
 }
 
+// TestWriterThreadPushCanceled checks that a canceled read pushes nothing, also when Push waits for a slow write to
+// free the flatten queue.
+func TestWriterThreadPushCanceled(t *testing.T) {
+	testCases := []struct {
+		name          string
+		normalized    bool
+		canceledFirst bool // the read is canceled before the first push
+	}{
+		{
+			name:          "a canceled read pushes nothing",
+			canceledFirst: true,
+		},
+		{
+			name:       "canceling a read releases a Push that waits for a slow write",
+			normalized: true,
+		},
+	}
+
+	for _, tc := range testCases {
+		t.Run(tc.name, func(t *testing.T) {
+			synctest.Test(t, func(t *testing.T) {
+				thread := newTestThread(t, &prefixWriter{writeDelay: time.Hour}, 1, tc.normalized, false)
+				ctx, cancel := context.WithCancel(t.Context())
+				if tc.canceledFirst {
+					cancel()
+				}
+				var pushErr error
+				go func() {
+					for id := 0; pushErr == nil; id++ {
+						pushErr = thread.Push(ctx, types.RawRecord{Data: map[string]any{"id": id}}, 0)
+					}
+				}()
+				synctest.Wait() // the writer holds the first record, so the queue fills and Push waits
+				cancel()
+				synctest.Wait()
+
+				require.ErrorIs(t, pushErr, context.Canceled)
+				require.NoError(t, thread.Close(ctx, nil))
+				assert.Zero(t, thread.stats.ReadCount.Load(), "an aborted thread's stats are rolled back")
+			})
+		})
+	}
+}
+
+func TestWriterThreadPushErrors(t *testing.T) {
+	// the flattener's own error for the bad value, so the test does not pin the JSON encoder's message
+	_, flattenErr := typeutils.NewFlattener(func(key string) string { return key }).Flatten(types.Record{"value": failingValue{}})
+	require.Error(t, flattenErr)
+
+	testCases := []struct {
+		name             string
+		normalized       bool // the thread flattens
+		value            any  // record 2 carries it
+		records          int  // pushed until a push fails, or this many (1000 if 0)
+		writeErr         error
+		expectedErr      string // returned by the push that fails (none if empty), and wrapped by Close
+		expectedCloseErr string
+	}{
+		{
+			name:             "a failed flatten fails a later push and the close",
+			normalized:       true,
+			value:            failingValue{},
+			expectedErr:      "failed to flatten record: " + flattenErr.Error(),
+			expectedCloseErr: "failed to flush data while closing: failed to flatten record: " + flattenErr.Error(),
+		},
+		{
+			name:             "a panicking flatten fails a later push and the close",
+			normalized:       true,
+			value:            failingValue{panics: true},
+			expectedErr:      "panic recovered in flatten: bad value",
+			expectedCloseErr: "failed to flush data while closing: panic recovered in flatten: bad value",
+		},
+		{
+			name:             "a failed flatten of the last record fails the close",
+			normalized:       true,
+			value:            failingValue{},
+			records:          3,
+			expectedCloseErr: "failed to flush data while closing: failed to flatten record: " + flattenErr.Error(),
+		},
+		{
+			name:             "a failed flush fails a later push and the close",
+			normalized:       true,
+			writeErr:         errors.New("upload failed"),
+			expectedErr:      "failed to write records: upload failed",
+			expectedCloseErr: "failed to flush data while closing: failed to write records: upload failed",
+		},
+		{
+			name:             "a failed flush of a thread that does not flatten fails a later push and the close",
+			writeErr:         errors.New("upload failed"),
+			expectedErr:      "failed to write records: upload failed",
+			expectedCloseErr: "failed to flush data while closing: failed to write records: upload failed",
+		},
+	}
+
+	for _, tc := range testCases {
+		t.Run(tc.name, func(t *testing.T) {
+			base := &prefixWriter{writeErr: tc.writeErr, writeDelay: 10 * time.Millisecond}
+			thread := newTestThread(t, base, 1, tc.normalized, false)
+
+			var err error
+			for id := 0; err == nil && id < cmp.Or(tc.records, 1000); id++ {
+				data := map[string]any{"id": id}
+				if id == 2 && tc.value != nil {
+					data["value"] = tc.value
+				}
+				err = thread.Push(t.Context(), types.RawRecord{Data: data}, 0)
+			}
+			if tc.expectedErr != "" {
+				require.EqualError(t, err, tc.expectedErr)
+			} else {
+				require.NoError(t, err)
+			}
+			require.EqualError(t, thread.Close(t.Context(), nil), tc.expectedCloseErr)
+			_ = thread.group.Block() // lets a flush Close left running finish, to be caught below
+
+			assert.Equal(t, "close", base.calls[len(base.calls)-1], "no flush runs after the writer is closed")
+			assert.ErrorIs(t, base.closeCtxErr, context.Canceled, "a failed thread's writer closes without committing")
+			assert.Zero(t, thread.stats.ReadCount.Load(), "a failed thread's stats are rolled back")
+		})
+	}
+}
+
+// TestWriterThreadClose checks what a thread writes and commits when it closes, which schema the stream keeps for its
+// next thread, and that a failed or aborted thread commits nothing, waits for its flushes and the flatten goroutine,
+// and rolls its stats back.
 func TestWriterThreadClose(t *testing.T) {
 	badRecord := errors.New("bad record")
 	columnClash := errors.New("column type clash")
 	commitRefused := errors.New("commit refused")
+	uploadFailed := errors.New("upload failed")
 	testCases := []struct {
 		name       string
 		writer     *poolTestWriter
+		normalized bool  // the thread flattens
+		batchSize  int64 // 10 if 0
+		pushes     int
 		aborted    bool
 		wantErr    string
+		// wantEvents are every call the destination gets, the next thread's setup last; unchecked when nil
 		wantEvents []string
 		// wantRead is the read count left once the thread closed: it drops what never committed
 		wantRead int64
@@ -624,6 +796,7 @@ func TestWriterThreadClose(t *testing.T) {
 		{
 			name:   "writes what is left, then commits",
 			writer: &poolTestWriter{},
+			pushes: 2,
 			wantEvents: []string{
 				"setup shop.orders schema=<nil> indexed=false", "write [1 2]", "close canceled=false",
 				"setup shop.orders schema=table schema indexed=false",
@@ -633,6 +806,7 @@ func TestWriterThreadClose(t *testing.T) {
 		{
 			name:   "a schema change is evolved into the stream's schema before the write",
 			writer: &poolTestWriter{evolve: true},
+			pushes: 2,
 			wantEvents: []string{
 				"setup shop.orders schema=<nil> indexed=false", "evolve table schema with record schema", "write [1 2]", "close canceled=false",
 				"setup shop.orders schema=evolved schema indexed=false",
@@ -640,9 +814,10 @@ func TestWriterThreadClose(t *testing.T) {
 			wantRead: 2,
 		},
 		{
-			name:    "records the writer cannot flatten fail the close and are not counted",
-			writer:  &poolTestWriter{flattenErr: badRecord},
-			wantErr: "failed to flush data while closing: failed to flatten and clean data: bad record",
+			name:    "records the writer cannot filter fail the close and are not counted",
+			writer:  &poolTestWriter{filterErr: badRecord},
+			pushes:  2,
+			wantErr: "failed to flush data while closing: failed to filter records and detect schema change: bad record",
 			wantEvents: []string{
 				"setup shop.orders schema=<nil> indexed=false", "close canceled=true",
 				"setup shop.orders schema=table schema indexed=false",
@@ -651,6 +826,7 @@ func TestWriterThreadClose(t *testing.T) {
 		{
 			name:    "a schema change that cannot be evolved fails the close",
 			writer:  &poolTestWriter{evolve: true, evolveErr: columnClash},
+			pushes:  2,
 			wantErr: "failed to flush data while closing: failed to evolve schema: column type clash",
 			wantEvents: []string{
 				"setup shop.orders schema=<nil> indexed=false", "evolve table schema with record schema", "close canceled=true",
@@ -660,6 +836,7 @@ func TestWriterThreadClose(t *testing.T) {
 		{
 			name:    "a writer that panics fails the close instead of the process",
 			writer:  &poolTestWriter{panicWrite: true},
+			pushes:  2,
 			wantErr: "failed to flush data while closing: panic recovered in flush: encoder bug",
 			wantEvents: []string{
 				"setup shop.orders schema=<nil> indexed=false", "close canceled=true",
@@ -667,8 +844,62 @@ func TestWriterThreadClose(t *testing.T) {
 			},
 		},
 		{
+			name:    "a failing last part batch fails the close",
+			writer:  &poolTestWriter{writeErr: uploadFailed},
+			pushes:  1,
+			wantErr: "failed to flush data while closing: failed to write records: upload failed",
+			wantEvents: []string{
+				"setup shop.orders schema=<nil> indexed=false", "write [1]", "close canceled=true",
+				"setup shop.orders schema=table schema indexed=false",
+			},
+		},
+		{
+			name:       "a failing last part batch of a normalized thread fails the close",
+			writer:     &poolTestWriter{writeErr: uploadFailed},
+			normalized: true,
+			pushes:     1,
+			wantErr:    "failed to flush data while closing: failed to write records: upload failed",
+			wantEvents: []string{
+				"setup shop.orders schema=<nil> indexed=false", "write [1]", "close canceled=true",
+				"setup shop.orders schema=table schema indexed=false",
+			},
+		},
+		{
+			name:      "a flush failing after the last push fails the close",
+			writer:    &poolTestWriter{writeErr: uploadFailed, writeDelay: time.Millisecond},
+			batchSize: 1,
+			pushes:    1,
+			wantErr:   "failed to flush data while closing: failed to write records: upload failed",
+			wantEvents: []string{
+				"setup shop.orders schema=<nil> indexed=false", "write [1]", "close canceled=true",
+				"setup shop.orders schema=table schema indexed=false",
+			},
+		},
+		{
+			name:       "a flush failing after the last push to a normalized thread fails the close",
+			writer:     &poolTestWriter{writeErr: uploadFailed, writeDelay: time.Millisecond},
+			normalized: true,
+			batchSize:  1,
+			pushes:     1,
+			wantErr:    "failed to flush data while closing: failed to write records: upload failed",
+			wantEvents: []string{
+				"setup shop.orders schema=<nil> indexed=false", "write [1]", "close canceled=true",
+				"setup shop.orders schema=table schema indexed=false",
+			},
+		},
+		{
+			name:       "an idle normalized thread closes without writing",
+			writer:     &poolTestWriter{},
+			normalized: true,
+			wantEvents: []string{
+				"setup shop.orders schema=<nil> indexed=false", "close canceled=false",
+				"setup shop.orders schema=table schema indexed=false",
+			},
+		},
+		{
 			name:    "an aborted close releases the writer without writing or committing",
 			writer:  &poolTestWriter{closeErr: commitRefused},
+			pushes:  2,
 			aborted: true,
 			wantErr: "failed to close writer: commit refused",
 			wantEvents: []string{
@@ -676,17 +907,27 @@ func TestWriterThreadClose(t *testing.T) {
 				"setup shop.orders schema=table schema indexed=false",
 			},
 		},
+		{
+			name:       "an aborted close waits for the flatten goroutine",
+			writer:     &poolTestWriter{writeDelay: time.Millisecond},
+			normalized: true,
+			batchSize:  1,
+			pushes:     50,
+			aborted:    true,
+		},
 	}
 
 	for _, tc := range testCases {
 		t.Run(tc.name, func(t *testing.T) {
 			tc.writer.events = &poolTestEvents{}
 			servePoolTestWriter(t, poolTestDestination, tc.writer, nil, nil)
-			pool, err := NewWriterPool(t.Context(), &types.WriterConfig{Type: poolTestDestination, WriterConfig: map[string]any{}}, []types.StreamInterface{poolTestStreams()}, 10)
+			pool, err := NewWriterPool(t.Context(), &types.WriterConfig{Type: poolTestDestination, WriterConfig: map[string]any{}}, []types.StreamInterface{poolTestStreams()}, cmp.Or(tc.batchSize, 10))
 			require.NoError(t, err)
-			thread, _, err := pool.NewWriter(t.Context(), poolTestStreams())
+			stream := poolTestStreams()
+			stream.StreamMetadata.Normalization = &tc.normalized
+			thread, _, err := pool.NewWriter(t.Context(), stream)
 			require.NoError(t, err)
-			for id := 1; id <= 2; id++ {
+			for id := 1; id <= tc.pushes; id++ {
 				require.NoError(t, thread.Push(t.Context(), poolTestRecord(id), 0))
 			}
 			closeCtx, cancel := context.WithCancel(t.Context())
@@ -696,11 +937,16 @@ func TestWriterThreadClose(t *testing.T) {
 			}
 
 			err = thread.Close(closeCtx, nil)
+			_ = thread.group.Block() // lets a flush Close left running finish, to be caught below
 			// the next thread shows which schema the stream kept
 			_, _, nextErr := pool.NewWriter(t.Context(), poolTestStreams())
 			require.NoError(t, nextErr)
 
-			assert.Equal(t, tc.wantEvents, tc.writer.events.list())
+			events := tc.writer.events.list()
+			assert.True(t, strings.HasPrefix(events[len(events)-2], "close"), "no flush runs after the writer is closed: %v", events)
+			if tc.wantEvents != nil {
+				assert.Equal(t, tc.wantEvents, events)
+			}
 			assert.Equal(t, tc.wantRead, pool.GetStats().ReadCount.Load())
 			if tc.wantErr != "" {
 				require.EqualError(t, err, tc.wantErr)

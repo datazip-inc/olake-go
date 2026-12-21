@@ -135,7 +135,7 @@ func (w *commandTestWriter) Setup(_ context.Context, stream types.StreamInterfac
 	w.streamID = stream.ID()
 	return nil, nil, nil
 }
-func (w *commandTestWriter) FlattenAndCleanData(_ context.Context, records []types.RawRecord) (bool, []types.RawRecord, any, error) {
+func (w *commandTestWriter) FilterAndDetectSchemaChange(_ context.Context, records []types.RawRecord) (bool, []types.RawRecord, any, error) {
 	return false, records, nil, nil
 }
 func (w *commandTestWriter) Write(_ context.Context, records []types.RawRecord) error {

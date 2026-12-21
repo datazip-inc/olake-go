@@ -188,7 +188,7 @@ func DecodeCursorValue(cursorField string, cursorType types.DataType, stateValue
 	if !isString || cursorType != types.Binary {
 		return stateValue, nil
 	}
-	decoded, err := hex.DecodeString(encoded)
+	decoded, err := typeutils.DecodeBinary(encoded)
 	if err != nil {
 		return nil, fmt.Errorf("failed to decode the state value of binary cursor[%s]: %w", cursorField, err)
 	}

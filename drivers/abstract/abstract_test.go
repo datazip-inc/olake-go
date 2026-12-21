@@ -984,7 +984,7 @@ func (w *closeTestWriter) Setup(_ context.Context, stream types.StreamInterface,
 	w.streamID = stream.ID()
 	return nil, nil, nil
 }
-func (w *closeTestWriter) FlattenAndCleanData(_ context.Context, records []types.RawRecord) (bool, []types.RawRecord, any, error) {
+func (w *closeTestWriter) FilterAndDetectSchemaChange(_ context.Context, records []types.RawRecord) (bool, []types.RawRecord, any, error) {
 	return false, records, nil, nil
 }
 func (w *closeTestWriter) EvolveSchema(context.Context, any, any) (any, error) {
@@ -1005,7 +1005,9 @@ func newCloseTestPool(ctx context.Context, t *testing.T, rec *closeRecorder, n i
 
 	streams := make([]types.StreamInterface, n)
 	for i := range n {
-		streams[i] = types.NewStream(fmt.Sprintf("s%d", i), "db", nil).Wrap(0)
+		stream := types.NewStream(fmt.Sprintf("s%d", i), "db", nil).Wrap(0)
+		stream.StreamMetadata.Normalization = new(true) // CDC writers of normalized streams flatten
+		streams[i] = stream
 	}
 	pool, err := destination.NewWriterPool(ctx, &types.WriterConfig{Type: closeTestDestination}, streams, 1000)
 	require.NoError(t, err)
@@ -1112,17 +1114,23 @@ func TestHandleWriterCleanupMetadataFailureIsScopedToItsWriter(t *testing.T) {
 	assert.Equal(t, []string{ids[1]}, rec.rolled)
 }
 
-// ackingDriver streams nothing and acks in PostCDC unless the context is done, as Postgres does.
+// ackingDriver sends one insert per stream and acks in PostCDC unless the context is done, as Postgres does.
 type ackingDriver struct {
 	stubDriver
-	state any
+	state   any
+	streams []types.StreamInterface // each gets one change
 
 	mu    sync.Mutex
 	acked bool
 }
 
 func (d *ackingDriver) MaxConnections() int { return 3 }
-func (d *ackingDriver) StreamChanges(context.Context, int, map[string]any, CDCMsgFn) (any, error) {
+func (d *ackingDriver) StreamChanges(ctx context.Context, _ int, _ map[string]any, onChange CDCMsgFn) (any, error) {
+	for _, stream := range d.streams {
+		if err := onChange(ctx, CDCChange{Stream: stream, Kind: "insert", Data: map[string]any{"ID": 1}}); err != nil {
+			return nil, err
+		}
+	}
 	return d.state, nil
 }
 func (d *ackingDriver) PostCDC(ctx context.Context, _ int) error {
@@ -1169,7 +1177,7 @@ func TestStreamChangesAcksOnlyWhenAllWritersCommit(t *testing.T) {
 			if tc.badState {
 				state[ids[1]] = make(chan int)
 			}
-			drv := &ackingDriver{stubDriver: stubDriver{typ: "postgres"}, state: state}
+			drv := &ackingDriver{stubDriver: stubDriver{typ: "postgres"}, state: state, streams: streams}
 			a := NewAbstractDriver(ctx, drv)
 
 			var err error
@@ -1285,7 +1293,7 @@ func (w *syncTestWriter) Setup(_ context.Context, stream types.StreamInterface, 
 	w.streamID, w.opts = stream.ID(), opts
 	return nil, w.tables.metadataOf(w.streamID), nil
 }
-func (w *syncTestWriter) FlattenAndCleanData(_ context.Context, records []types.RawRecord) (bool, []types.RawRecord, any, error) {
+func (w *syncTestWriter) FilterAndDetectSchemaChange(_ context.Context, records []types.RawRecord) (bool, []types.RawRecord, any, error) {
 	return false, records, nil, nil
 }
 func (w *syncTestWriter) Write(_ context.Context, records []types.RawRecord) error {

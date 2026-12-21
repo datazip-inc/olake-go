@@ -36,7 +36,7 @@ import (
 // A table has one of three kinds of filter:
 //
 //   - a structured filter (filter_config): applied in the destination to every message. Iceberg filters the records as
-//     the driver read them (iceberg.go:422), so a JSON number is a json.Number and a JSON timestamp is still text;
+//     the driver read them (iceberg.go:413), so a JSON number is a json.Number and a JSON timestamp is still text;
 //     Parquet filters them after ReformatRecord, on typed values. The two writers disagree on JSON timestamps (KNOWN
 //     BUG, JSON table t4).
 //   - a text filter (the selected stream's "filter" field): Kafka has no pushdown and the destination skips every
@@ -46,7 +46,7 @@ import (
 //     suite, as the format does not change protocol/sync.go, apart from the Avro t6 table, the one bad bytes value).
 //
 // The suite runs Iceberg on the arrow writer only: the legacy writer gets the records after the filter, which runs
-// before the writer is chosen (destination/iceberg/iceberg.go:422).
+// before the writer is chosen (destination/iceberg/iceberg.go:413).
 //
 // The Avro suite also holds an Avro bytes field: goavro decodes bytes to
 // []byte, which the catalog types as binary, so a filter value on it is hex, a value that is not hex skips the

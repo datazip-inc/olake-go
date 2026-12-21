@@ -125,7 +125,7 @@ var postgresPartitionCases = []postgresPartitionCase{
 		// MSSQL, MongoDB and Kafka test it). KNOWN BUG: the spec check expects identity for void, and
 		// no row checks the void column. Its Parquet regex is one group with fewer than three parts and no leading
 		// "/": the groups leave nothing, so the result is empty and the files land in the table folder
-		// (parquet.go:736).
+		// (parquet.go:724).
 		key: "t3",
 		icebergRegex: "/{col_timestamp,identity}/{col_tstz_offset,identity}" +
 			"/{col_numeric_38,identity}/{col_null_date,void}/{now(),day}",

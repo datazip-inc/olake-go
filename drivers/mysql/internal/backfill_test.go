@@ -340,11 +340,11 @@ func TestMySQLGetOrSplitChunks(t *testing.T) {
 		canceled bool
 		// expect scripts a mock server instead, for a connection lost partway
 		expect func(mock sqlmock.Sqlmock)
-		// want lists the chunks when the rows fix their boundaries; otherwise wantCount is how many there are
-		want       []types.Chunk
-		wantCount  int
-		wantToSync int64
-		wantErr    string
+		// stateVersion is the version an older job is pinned at; zero means the latest
+		stateVersion int
+		want         []types.Chunk
+		wantToSync   int64
+		wantErr      string
 	}{
 		{
 			name:       "an evenly spread integer key splits into ranges of one chunk's rows",
@@ -422,10 +422,25 @@ func TestMySQLGetOrSplitChunks(t *testing.T) {
 			wantToSync: 60,
 		},
 		{
-			name:       "a binary key bounds its chunks with its bytes",
-			statements: orders("id binary(16) PRIMARY KEY", "UNHEX(MD5(n))"),
-			wantCount:  4,
+			// every key starts with a byte that is not UTF-8, a comma and a backslash
+			name:       "a binary key bounds its chunks with the hex of its bytes",
+			statements: orders("id binary(4) PRIMARY KEY", "UNHEX(CONCAT('FF2C5C', LPAD(HEX(n), 2, '0')))"),
+			want:       splitAt("FF2C5C01", "FF2C5C16", "FF2C5C2B"),
 			wantToSync: 60,
+		},
+		{
+			// an id spans up to 30 rows, so the walk has to continue inside one
+			name:       "a composite key bounds its chunks with hex for its binary column only",
+			statements: orders("id binary(4), line int, PRIMARY KEY (id, line)", "UNHEX(CONCAT('FF2C5C', LPAD(HEX(n DIV 30), 2, '0'))), n"),
+			want:       splitAt("FF2C5C00,1", "FF2C5C00,22", "FF2C5C01,43"),
+			wantToSync: 60,
+		},
+		{
+			name:         "a binary key bounds its chunks with text before state version 8",
+			statements:   orders("id binary(4) PRIMARY KEY", "CONCAT('a', LPAD(n, 3, '0'))"),
+			stateVersion: 7,
+			want:         splitAt("a001", "a022", "a043"),
+			wantToSync:   60,
 		},
 		{
 			name:       "a table without a key splits into row offsets",
@@ -532,8 +547,13 @@ func TestMySQLGetOrSplitChunks(t *testing.T) {
 	}
 	for _, tc := range testCases {
 		t.Run(tc.name, func(t *testing.T) {
-			ctx, cancel := context.WithCancel(t.Context())
+			// a walk that never ends fails its own case instead of hanging the package
+			ctx, cancel := context.WithTimeout(t.Context(), time.Minute)
 			defer cancel()
+			if tc.stateVersion != 0 {
+				constants.LoadedStateVersion = tc.stateVersion
+				t.Cleanup(func() { constants.LoadedStateVersion = constants.LatestStateVersion })
+			}
 			var m *MySQL
 			stream := codes
 			if tc.expect != nil {
@@ -573,11 +593,7 @@ func TestMySQLGetOrSplitChunks(t *testing.T) {
 				return
 			}
 			require.NoError(t, err)
-			if tc.want != nil {
-				assert.ElementsMatch(t, tc.want, chunks.Array())
-			} else {
-				assert.Equal(t, tc.wantCount, chunks.Len())
-			}
+			assert.ElementsMatch(t, tc.want, chunks.Array())
 			if tc.expect != nil {
 				return // a mock server holds no rows to read
 			}

@@ -31,7 +31,7 @@ import (
 //     syncs the other tables, and the table never reaches the destination (testutils.TableSpec.ExpectSkipped).
 //
 // The suite runs Iceberg on the arrow writer only: the legacy writer goes through the same filter code (the
-// destination filters the records before the writer is chosen, destination/iceberg/iceberg.go:422).
+// destination filters the records before the writer is chosen, destination/iceberg/iceberg.go:413).
 //
 // t4's catalog stream has no primary key (db2FilterDropPrimaryKeys), so its full load reads RID chunks with the
 // filter (jdbc.DB2RidChunkScanQuery): the DB2 full load chunks by the catalog's key

@@ -16,21 +16,21 @@ import (
 // The Kafka normalization off suite syncs two topics per message format with normalization off, one partitioned and
 // one not, through the common sync (strict CDC, on both Iceberg writers and on Parquet). Off, the writer keeps each
 // message as JSON in one "data" column beside the olake columns, and Iceberg keeps the partition fields as columns
-// too (destination/iceberg/iceberg.go:85 and :382 to :402); the Parquet writer names the folders from the message
-// itself (destination/parquet/parquet.go:725). The Kafka columns (_kafka_key, _kafka_offset, _kafka_partition,
+// too (destination/iceberg/iceberg.go:85 and :373 to :393); the Parquet writer names the folders from the message
+// itself (destination/parquet/parquet.go:713). The Kafka columns (_kafka_key, _kafka_offset, _kafka_partition,
 // _kafka_timestamp) are part of the message's data (drivers/kafka/internal/cdc.go), so with normalization off they
 // sit in the "data" JSON too: the rows are keyed by the _kafka_key read from it, and only the olake columns are
 // checked as columns (kafkaNormalizationOffCDCColumnsSchema).
 //
 // The Iceberg regex partitions on Status, a string field and an int field that are NULL in some message, a timestamp
-// and now() (skipped when the partition fields are copied, iceberg.go:397). The JSON topic also has a message without
-// the string and int fields, which iceberg.go:400 leaves out (its else); an Avro message has every field of its
+// and now() (skipped when the partition fields are copied, iceberg.go:388). The JSON topic also has a message without
+// the string and int fields, which iceberg.go:391 leaves out (its else); an Avro message has every field of its
 // schema, so the Avro topic cannot send one.
 //
 // Both regexes partition on Status, a field of this suite's messages only, whose name changes when reformatted
 // (status). With normalization off the message keeps the source name: Iceberg copies the value by the name as the
-// regex spells it (iceberg.go:400) into the column status, and the Parquet writer finds it through the raw-name
-// lookup (parquet.go:727).
+// regex spells it (iceberg.go:391) into the column status, and the Parquet writer finds it through the raw-name
+// lookup (parquet.go:715).
 
 // The suite's own operations: the seed, the message the update step writes, and the rows an Iceberg table holds
 // after it (strict CDC keeps the table between steps and writes every message as "c").

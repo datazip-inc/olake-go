@@ -262,7 +262,7 @@ var kafkaJSONPartitionCases = []kafkaPartitionCase{
 		// field and column Status as they are (kafkaStatusField). KNOWN BUG: the spec check expects
 		// identity for void, and no row checks the void column. Its Parquet regex is one group with fewer than three
 		// parts and no leading "/": the groups leave nothing, so the result is empty and the files land in the table
-		// folder (parquet.go:736).
+		// folder (parquet.go:724).
 		key: "t3",
 		icebergRegex: "/{ts_offset,identity}/{timestamp_micro_value,identity}/{Status,identity}" +
 			"/{bool_val_to_null,void}/{now(),day}",

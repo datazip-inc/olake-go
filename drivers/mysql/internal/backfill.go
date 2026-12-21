@@ -246,7 +246,11 @@ func (m *MySQL) splitViaPrimaryKey(ctx context.Context, stream types.StreamInter
 			for columnIndex := 0; columnIndex < len(pkColumns); columnIndex++ {
 				// For each column combination in the WHERE clause, we need to add the necessary parts
 				for partIndex := 0; partIndex <= columnIndex && partIndex < len(columns); partIndex++ {
-					args = append(args, columns[partIndex])
+					value, err := jdbc.DecodeChunkValue(stream, pkColumns[partIndex], columns[partIndex])
+					if err != nil {
+						return err
+					}
+					args = append(args, value)
 				}
 			}
 
