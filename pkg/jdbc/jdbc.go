@@ -691,6 +691,11 @@ func MySQLTimeZoneQuery() string {
 	return "SELECT @@session.time_zone, @@global.time_zone, @@system_time_zone"
 }
 
+// MySQLSessionTimeZoneQuery returns the query to fetch the time_zone of the current MySQL session
+func MySQLSessionTimeZoneQuery() string {
+	return "SELECT @@session.time_zone"
+}
+
 // MySQLVersion returns the version of the MySQL server
 // It returns the flavor, major and minor version of the MySQL server
 func MySQLVersion(ctx context.Context, client sqlx.QueryerContext) (string, int, int, error) {

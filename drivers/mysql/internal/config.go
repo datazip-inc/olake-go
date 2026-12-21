@@ -93,7 +93,7 @@ func (c *Config) URI() (string, error) {
 		if cfg.Params == nil {
 			cfg.Params = make(map[string]string)
 		}
-		cfg.Params["time_zone"] = "'+00:00'"
+		cfg.Params["time_zone"] = "'" + utcSessionZone + "'"
 	}
 
 	return cfg.FormatDSN(), nil
