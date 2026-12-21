@@ -6,9 +6,11 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"maps"
 	"math"
 	"reflect"
 	"regexp"
+	"slices"
 	"sort"
 	"strings"
 	"sync"
@@ -266,6 +268,24 @@ type checkOnlyWriter struct{ destination.Writer }
 
 func (checkOnlyWriter) Check(context.Context) error { return nil }
 
+// indexReads returns how many rows the server has fetched from a table through each index, "" for a table scan.
+func indexReads(t *testing.T, m *MySQL, table string) map[string]int {
+	t.Helper()
+	rows, err := m.client.QueryContext(t.Context(), "SELECT COALESCE(INDEX_NAME, ''), COUNT_READ FROM performance_schema.table_io_waits_summary_by_index_usage "+
+		"WHERE OBJECT_SCHEMA = DATABASE() AND OBJECT_NAME = ? AND COUNT_READ > 0", table)
+	require.NoError(t, err)
+	defer rows.Close()
+	reads := map[string]int{}
+	for rows.Next() {
+		var index string
+		var count int
+		require.NoError(t, rows.Scan(&index, &count))
+		reads[index] = count
+	}
+	require.NoError(t, rows.Err())
+	return reads
+}
+
 func TestMySQLGetOrSplitChunks(t *testing.T) {
 	destination.RegisteredWriters[chunkTestDestination] = func(any) (destination.Writer, func(context.Context), error) {
 		return checkOnlyWriter{}, nil, nil
@@ -300,18 +320,12 @@ func TestMySQLGetOrSplitChunks(t *testing.T) {
 	// the boundaries and the chunk size are computed inside, so those queries match by their heads
 	alignQuery := regexp.QuoteMeta("SELECT DISTINCT actual_pk COLLATE utf8mb4_bin AS val")
 	chunkEndQuery := regexp.QuoteMeta("SELECT CONCAT_WS(',', `code`) AS key_str")
-	// expectPlan answers the EXPLAIN of the first boundary with a range read on the primary key
-	expectPlan := func(mock sqlmock.Sqlmock) {
-		mock.ExpectQuery(regexp.QuoteMeta("EXPLAIN SELECT CONCAT_WS(',', `code`) AS key_str")).WithArgs("aa").
-			WillReturnRows(sqlmock.NewRows([]string{"id", "table", "type", "Extra"}).
-				AddRow("1", "<derived2>", "system", "").AddRow("2", "orders", "range", "Using where; Using index"))
-	}
 	expectKey := func(mock sqlmock.Sqlmock) *sqlmock.ExpectedQuery {
 		mock.ExpectQuery(regexp.QuoteMeta(jdbc.MySQLTableStatsQuery())).WithArgs("orders").
 			WillReturnRows(sqlmock.NewRows([]string{"TABLE_ROWS", "avg_row_bytes", "DATA_LENGTH"}).AddRow(1000, []byte("100"), 3*constants.EffectiveParquetSize))
-		mock.ExpectQuery(regexp.QuoteMeta(jdbc.MySQLPrimaryKeyOrderQuery())).WithArgs("shop", "orders").
-			WillReturnRows(sqlmock.NewRows([]string{"COLUMN_NAME"}).AddRow("code"))
-		mock.ExpectQuery(regexp.QuoteMeta(jdbc.MinMaxQueryMySQL(codes, []string{"code"}, true))).
+		mock.ExpectQuery(regexp.QuoteMeta(jdbc.MySQLIndexColumnsQuery())).WithArgs("shop", "orders").
+			WillReturnRows(sqlmock.NewRows([]string{"INDEX_NAME", "COLUMN_NAME"}).AddRow("PRIMARY", "code"))
+		mock.ExpectQuery(regexp.QuoteMeta(jdbc.MinMaxQueryMySQL(codes, []string{"code"}))).
 			WillReturnRows(sqlmock.NewRows([]string{"min_value", "max_value"}).AddRow("aa", "az"))
 		return mock.ExpectQuery(regexp.QuoteMeta(jdbc.MySQLColumnStatsQuery())).WithArgs("orders", "code")
 	}
@@ -322,7 +336,6 @@ func TestMySQLGetOrSplitChunks(t *testing.T) {
 	}
 	expectKeyWalk := func(mock sqlmock.Sqlmock) {
 		mock.ExpectBegin()
-		expectPlan(mock)
 		mock.ExpectQuery(chunkEndQuery).WithArgs("aa").WillReturnRows(sqlmock.NewRows([]string{"key_str"}).AddRow("am"))
 		mock.ExpectQuery(chunkEndQuery).WithArgs("am").WillReturnRows(sqlmock.NewRows([]string{"key_str"}))
 		mock.ExpectCommit()
@@ -342,45 +355,58 @@ func TestMySQLGetOrSplitChunks(t *testing.T) {
 		expect func(mock sqlmock.Sqlmock)
 		// stateVersion is the version an older job is pinned at; zero means the latest
 		stateVersion int
+		filter       string
 		want         []types.Chunk
 		wantToSync   int64
-		wantErr      string
+		// wantRows is how many rows the filter keeps
+		wantRows int64
+		// wantIndex is the index that serves every query on the table, when the key has one
+		wantIndex string
+		// wantReadIndex is the index the chunk reads use when it is not wantIndex: a filter's own index
+		wantReadIndex string
+		wantErr       string
 	}{
 		{
 			name:       "an evenly spread integer key splits into ranges of one chunk's rows",
 			statements: orders("id int PRIMARY KEY", "n"),
 			want:       splitAt("1", "21", "41"),
 			wantToSync: 60,
+			wantIndex:  "PRIMARY",
 		},
 		{
 			name:       "an integer key spread too thin walks the key one chunk's rows at a time",
 			statements: orders("id bigint PRIMARY KEY", "n * n * n * 1000"),
 			want:       splitAt("1000", "10648000", "79507000"),
 			wantToSync: 60,
+			wantIndex:  "PRIMARY",
 		},
 		{
 			name:       "ranges past the largest bigint fall back to walking the key",
 			statements: orders("id bigint PRIMARY KEY", "9223372036854775807 - (60 - n) * 17"),
 			want:       splitAt("9223372036854774804", "9223372036854775161", "9223372036854775518"),
 			wantToSync: 60,
+			wantIndex:  "PRIMARY",
 		},
 		{
 			name:       "a string key splits on the boundaries mysql aligns",
 			statements: orders("id varchar(3) PRIMARY KEY", "CONCAT('c', LPAD(n, 2, '0'))"),
 			want:       splitAt("c01", "c31", "c60"),
 			wantToSync: 60,
+			wantIndex:  "PRIMARY",
 		},
 		{
 			name:       "a string key with a quote splits on boundaries that keep it",
 			statements: orders("id varchar(7) COLLATE utf8mb4_bin PRIMARY KEY", "CONCAT('it''s ', LPAD(n, 2, '0'))"),
 			want:       splitAt("it's 01", "it's 31", "it's 60"),
 			wantToSync: 60,
+			wantIndex:  "PRIMARY",
 		},
 		{
 			name:       "a string key outside the split's character set walks the key",
 			statements: orders("id varchar(12) CHARACTER SET latin1 PRIMARY KEY", "CONCAT('é', LPAD(n, 2, '0'))"),
 			want:       splitAt("é01", "é22", "é43"),
 			wantToSync: 60,
+			wantIndex:  "PRIMARY",
 		},
 		{
 			// key columns keep the PRIMARY index order, so (order_id, line) walks as it is stored, with no sort
@@ -388,6 +414,7 @@ func TestMySQLGetOrSplitChunks(t *testing.T) {
 			statements: orders("order_id int, line int, PRIMARY KEY (order_id, line)", "n, n % 2"),
 			want:       splitAt("1,1", "22,0", "43,1"),
 			wantToSync: 60,
+			wantIndex:  "PRIMARY",
 		},
 		{
 			// before the fix the columns sorted by name, (line, order_id), and every boundary sorted the table
@@ -395,6 +422,7 @@ func TestMySQLGetOrSplitChunks(t *testing.T) {
 			statements: orders("zone int, area int, PRIMARY KEY (zone, area)", "n, 61 - n"),
 			want:       splitAt("1,60", "22,39", "43,18"),
 			wantToSync: 60,
+			wantIndex:  "PRIMARY",
 		},
 		{
 			name:        "a chunk column splits the table in place of its primary key",
@@ -408,18 +436,21 @@ func TestMySQLGetOrSplitChunks(t *testing.T) {
 			statements: orders("id decimal(10, 2) PRIMARY KEY", "n * 1.25 - 20"),
 			want:       splitAt("-18.75", "7.50", "33.75"),
 			wantToSync: 60,
+			wantIndex:  "PRIMARY",
 		},
 		{
 			name:       "a double key bounds its chunks with every digit of its numbers",
 			statements: orders("id double PRIMARY KEY", "SQRT(n)"),
 			want:       splitAt("1", "4.69041575982343", "6.557438524302"),
 			wantToSync: 60,
+			wantIndex:  "PRIMARY",
 		},
 		{
 			name:       "a datetime key bounds its chunks at the microsecond",
 			statements: orders("id datetime(6) PRIMARY KEY", "'2024-01-01 08:30:00' + INTERVAL n * 333333 MICROSECOND"),
 			want:       splitAt("2024-01-01 08:30:00.333333", "2024-01-01 08:30:07.333326", "2024-01-01 08:30:14.333319"),
 			wantToSync: 60,
+			wantIndex:  "PRIMARY",
 		},
 		{
 			// every key starts with a byte that is not UTF-8, a comma and a backslash
@@ -427,6 +458,7 @@ func TestMySQLGetOrSplitChunks(t *testing.T) {
 			statements: orders("id binary(4) PRIMARY KEY", "UNHEX(CONCAT('FF2C5C', LPAD(HEX(n), 2, '0')))"),
 			want:       splitAt("FF2C5C01", "FF2C5C16", "FF2C5C2B"),
 			wantToSync: 60,
+			wantIndex:  "PRIMARY",
 		},
 		{
 			// an id spans up to 30 rows, so the walk has to continue inside one
@@ -434,6 +466,7 @@ func TestMySQLGetOrSplitChunks(t *testing.T) {
 			statements: orders("id binary(4), line int, PRIMARY KEY (id, line)", "UNHEX(CONCAT('FF2C5C', LPAD(HEX(n DIV 30), 2, '0'))), n"),
 			want:       splitAt("FF2C5C00,1", "FF2C5C00,22", "FF2C5C01,43"),
 			wantToSync: 60,
+			wantIndex:  "PRIMARY",
 		},
 		{
 			name:         "a binary key bounds its chunks with text before state version 8",
@@ -441,6 +474,7 @@ func TestMySQLGetOrSplitChunks(t *testing.T) {
 			stateVersion: 7,
 			want:         splitAt("a001", "a022", "a043"),
 			wantToSync:   60,
+			wantIndex:    "PRIMARY",
 		},
 		{
 			name:       "a table without a key splits into row offsets",
@@ -481,6 +515,45 @@ func TestMySQLGetOrSplitChunks(t *testing.T) {
 			chunkColumn: "missing",
 			wantToSync:  60,
 			wantErr:     "Failed to get table extremes",
+		},
+		{
+			name:        "an indexed chunk column walks its own index",
+			statements:  orders("id int PRIMARY KEY, made datetime NOT NULL, KEY made (made)", "n, '2024-01-01' + INTERVAL (n * 7) % 61 DAY"),
+			chunkColumn: "made",
+			want:        splitAt("2024-01-02 00:00:00", "2024-01-23 00:00:00", "2024-02-13 00:00:00"),
+			wantToSync:  60,
+			wantIndex:   "made",
+		},
+		{
+			name:          "a filter on an indexed column reads through the index mysql picks for it",
+			statements:    orders("id int PRIMARY KEY, st int NOT NULL, KEY st (st)", "n, n % 20"),
+			filter:        "st = 1",
+			want:          splitAt("1", "21", "41"),
+			wantToSync:    60,
+			wantRows:      3,
+			wantIndex:     "PRIMARY",
+			wantReadIndex: "st",
+		},
+		{
+			// a mixed direction key still splits: MySQL ranges on its leading part and sorts the descending one
+			name:       "a primary key with a descending part splits in index order",
+			statements: orders("zone int, area int, PRIMARY KEY (zone, area DESC)", "n DIV 2, 61 - n"),
+			want:       splitAt("0,60", "11,38", "21,19"),
+			wantToSync: 60,
+		},
+		{
+			// a prefix part cannot order the full column, so its boundaries sort, but the chunks still cover the table
+			name:       "a primary key with a prefix part splits in index order",
+			statements: orders("tenant int, path varchar(30), PRIMARY KEY (tenant, path(4))", "n DIV 10, CONCAT(LPAD(n, 3, '0'), 'xxxxxxxxxx')"),
+			want:       splitAt("0,001xxxxxxxxxx", "2,022xxxxxxxxxx", "4,043xxxxxxxxxx"),
+			wantToSync: 60,
+		},
+		{
+			name:       "a unique key out of name order walks in index order",
+			statements: orders("zone int NOT NULL, area int NOT NULL, UNIQUE KEY zone_area (zone, area)", "n, 61 - n"),
+			want:       splitAt("1,60", "22,39", "43,18"),
+			wantToSync: 60,
+			wantIndex:  "zone_area",
 		},
 		{
 			name:       "a table dropped after discovery fails",
@@ -537,7 +610,6 @@ func TestMySQLGetOrSplitChunks(t *testing.T) {
 			expect: func(mock sqlmock.Sqlmock) {
 				expectKey(mock).WillReturnRows(sqlmock.NewRows([]string{"DATA_TYPE", "CHARACTER_MAXIMUM_LENGTH", "COLLATION_NAME"}).AddRow("text", 65535, "utf8mb4_bin"))
 				mock.ExpectBegin()
-				expectPlan(mock)
 				mock.ExpectQuery(chunkEndQuery).WithArgs("aa").WillReturnError(connectionLost)
 				mock.ExpectCommit().WillReturnError(connectionLost)
 			},
@@ -563,7 +635,7 @@ func TestMySQLGetOrSplitChunks(t *testing.T) {
 					assert.NoError(t, mock.ExpectationsWereMet())
 					_ = db.Close()
 				})
-				m = &MySQL{client: sqlx.NewDb(db, "sqlmock"), typeMapping: mysqlTypeToDataTypes()}
+				m = &MySQL{client: sqlx.NewDb(db, "sqlmock"), typeMapping: mysqlTypeToDataTypes(), chunkPlans: &sync.Map{}}
 				tc.expect(mock)
 			} else {
 				m = standardSource(t, tc.statements...)
@@ -571,6 +643,7 @@ func TestMySQLGetOrSplitChunks(t *testing.T) {
 				require.NoError(t, err)
 				stream = discovered.Wrap(0)
 				stream.StreamMetadata.ChunkColumn = tc.chunkColumn
+				stream.StreamMetadata.Filter = tc.filter
 				if tc.grant != "" {
 					m = connectAs(t, m.config, tc.grant)
 				}
@@ -597,6 +670,19 @@ func TestMySQLGetOrSplitChunks(t *testing.T) {
 			if tc.expect != nil {
 				return // a mock server holds no rows to read
 			}
+			// planning fetches each row about once: a scan or a sort per boundary would fetch the table once per chunk
+			// the counts add up over the test, so the chunk read step sees the planning reads too
+			assertIndex := func(step string, indexes []string, maxReads int) {
+				if tc.wantIndex == "" {
+					return
+				}
+				fetched := indexReads(t, m, "orders")
+				assert.Equal(t, indexes, slices.Sorted(maps.Keys(fetched)), "indexes used by the %s queries", step)
+				for _, index := range indexes {
+					assert.LessOrEqual(t, fetched[index], maxReads, "rows fetched through %s by the %s queries", index, step)
+				}
+			}
+			assertIndex("planning", []string{tc.wantIndex}, 2*int(tc.wantToSync))
 			reads := map[string]int{}
 			for _, chunk := range chunks.Array() {
 				err := m.ChunkIterator(t.Context(), stream, chunk, func(_ context.Context, record map[string]any, _ int64) error {
@@ -608,14 +694,22 @@ func TestMySQLGetOrSplitChunks(t *testing.T) {
 			for row, count := range reads {
 				assert.Equal(t, 1, count, "row %s read by more than one chunk", row)
 			}
-			assert.EqualValues(t, tc.wantToSync, len(reads), "distinct rows read")
+			if tc.filter == "" {
+				tc.wantRows = tc.wantToSync
+			}
+			assert.EqualValues(t, tc.wantRows, len(reads), "distinct rows read")
+			readIndexes := []string{tc.wantIndex}
+			if tc.wantReadIndex != "" {
+				readIndexes = slices.Sorted(slices.Values([]string{tc.wantIndex, tc.wantReadIndex}))
+			}
+			assertIndex("chunk read", readIndexes, 4*int(tc.wantToSync))
 		})
 	}
 }
 
 // TestMySQLBackfillMatchesSource splits a table whose composite primary key is not in name order, reads every
 // chunk, and compares each row it read, column by column, with the rows the source returns for a plain SELECT.
-// It checks the plan on the way: the key in PRIMARY index order with FORCE INDEX, saved in the state for a resume.
+// It checks the plan on the way: the key in PRIMARY index order, saved in the state for a resume.
 func TestMySQLBackfillMatchesSource(t *testing.T) {
 	testutils.UseStateFile(t)
 	destination.RegisteredWriters[chunkTestDestination] = func(any) (destination.Writer, func(context.Context), error) {
@@ -698,7 +792,6 @@ func TestMySQLBackfillMatchesSource(t *testing.T) {
 			require.Greater(t, chunks.Len(), 2, "the table splits into several chunks")
 			wantColumns := []string{"month", "date", "store_code", "role"}
 			assert.Equal(t, wantColumns, m.state.GetCursor(stream.Self(), chunkColumnsKey), "the plan is the PRIMARY index order")
-			assert.Equal(t, true, m.state.GetCursor(stream.Self(), chunkForcePrimaryKey))
 
 			reader := m
 			if tc.resumed {
@@ -709,7 +802,7 @@ func TestMySQLBackfillMatchesSource(t *testing.T) {
 				require.NoError(t, json.Unmarshal(data, reloaded))
 				reader = &MySQL{client: m.client, config: m.config, typeMapping: m.typeMapping, chunkPlans: &sync.Map{}}
 				reader.SetupState(reloaded)
-				assert.Equal(t, chunkPlan{Columns: wantColumns, ForcePrimary: true}, reader.chunkPlanForRead(stream))
+				assert.Equal(t, chunkPlan{Columns: wantColumns}, reader.chunkPlanForRead(stream))
 			}
 
 			want := sourceRows(t, m)

@@ -180,7 +180,7 @@ import (
 // stays counted as running (WriterPool.NewWriter, destination/writers.go:192).
 //
 // KNOWN BUG: a chunk_column that holds NULLs loses rows. DB2 (drivers/db2/internal/backfill.go:104) and MySQL
-// (drivers/mysql/internal/chunk_plan.go:38) never read the rows where it is NULL, and SQL Server syncs no row of the
+// (drivers/mysql/internal/chunk_plan.go:28) never read the rows where it is NULL, and SQL Server syncs no row of the
 // table (drivers/mssql/internal/backfill.go:183).
 //
 // KNOWN BUG: a comma in a text key splits it, because chunk bounds join a key's parts with commas. The split can then
