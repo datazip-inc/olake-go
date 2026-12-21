@@ -166,7 +166,7 @@ func (a *AbstractDriver) Incremental(mainCtx context.Context, pool *destination.
 					constants.OlakeTimestamp: time.Now().UTC(),
 				}
 				filteredData := filterDataBySelectedColumnsFn(record)
-				return inserter.Push(ctx, types.CreateRawRecord(filteredData, olakeColumns), sourceBytes)
+				return inserter.Push(ctx, types.CreateRawRecord(filteredData, olakeColumns, nil), sourceBytes)
 			})
 		})
 		return nil
@@ -215,7 +215,7 @@ func DecodeCursorValue(cursorField string, cursorType types.DataType, stateValue
 	if !isString || cursorType != types.Binary {
 		return stateValue, nil
 	}
-	decoded, err := hex.DecodeString(encoded)
+	decoded, err := typeutils.DecodeBinary(encoded)
 	if err != nil {
 		return nil, fmt.Errorf("failed to decode the state value of binary cursor[%s]: %w", cursorField, err)
 	}
@@ -260,8 +260,15 @@ func (a *AbstractDriver) FormatCursorValue(cursorValue any) any {
 			return v.Format(constants.DB2StateTimestampFormat)
 		}
 		return v.UTC().Format(constants.DefaultStateTimestampFormat)
+	case typeutils.Date:
+		return v.Format(constants.StateDateFormat)
+	case typeutils.DateTime:
+		return v.Format(constants.StateDateTimeFormat)
 	case primitive.ObjectID:
 		return v.Hex()
+	case typeutils.Decimal:
+		// exact text: a JSON number reads back from state as a float64, rounding the cursor
+		return v.String()
 	case []byte:
 		switch {
 		case !utils.IsBinarySupported():

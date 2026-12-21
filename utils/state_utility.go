@@ -10,3 +10,23 @@ const binarySupportStateVersion = 8
 func IsBinarySupported() bool {
 	return constants.LoadedStateVersion >= binarySupportStateVersion
 }
+
+// decimalSupportStateVersion is the first state version that maps exact decimal columns to decimal(p,s).
+// Older state keeps them as double so an existing destination column does not change type on upgrade.
+const decimalSupportStateVersion = 9
+
+// IsDecimalSupported reports whether the loaded state (version 9 on) maps exact decimal columns to decimal(p,s) rather than double
+func IsDecimalSupported() bool {
+	return constants.LoadedStateVersion >= decimalSupportStateVersion
+}
+
+// fixedTimeSupportStateVersion is the first state version that reads MySQL TIMESTAMP as its UTC instant, keeps
+// DATE and DATETIME zoneless, and counts day and hour partitions as Iceberg does for every driver.
+const fixedTimeSupportStateVersion = 10
+
+// IsFixedTimeSupported reports whether the loaded state (version 10 on) reads MySQL TIMESTAMP in UTC, maps
+// DATE and DATETIME to date and timestamp without zone, and, for every driver, counts the arrow writer's day and
+// hour partitions of a timestamptz as Iceberg does.
+func IsFixedTimeSupported() bool {
+	return constants.LoadedStateVersion >= fixedTimeSupportStateVersion
+}

@@ -54,7 +54,8 @@ func (k *Kafka) PreCDC(ctx context.Context, streams []types.StreamInterface) err
 	}
 
 	// generate a new consumer group id if not present in state or config
-	groupID = utils.Ternary(groupID == "", utils.Ternary(k.config.ConsumerGroupID != "", k.config.ConsumerGroupID, fmt.Sprintf("olake-consumer-group-%d", time.Now().Unix())), groupID).(string)
+	// a ULID, not a timestamp: two jobs that start in the same second must not share a consumer group
+	groupID = utils.Ternary(groupID == "", utils.Ternary(k.config.ConsumerGroupID != "", k.config.ConsumerGroupID, fmt.Sprintf("olake-consumer-group-%s", utils.ULID())), groupID).(string)
 	k.consumerGroupID = groupID
 	logger.Infof("configured consumer group id: %s", k.consumerGroupID)
 
@@ -65,11 +66,15 @@ func (k *Kafka) PreCDC(ctx context.Context, streams []types.StreamInterface) err
 		Dialer:                      k.dialer,
 		AdminClient:                 k.adminClient,
 		ThreadsEqualTotalPartitions: k.config.ThreadsEqualTotalPartitions,
+		Membership:                  k.membership,
 	})
 
 	// remove stale consumers before creating new readers
-	if err := k.readerManager.RemoveExistingConsumers(ctx, k.client); err != nil {
-		return fmt.Errorf("failed to remove existing consumers: %w", err)
+	// mo-olake: unless existing static members must stay in the group (MO's pod mode)
+	if !k.membership.KeepMembers {
+		if err := k.readerManager.RemoveExistingConsumers(ctx, k.client); err != nil {
+			return fmt.Errorf("failed to remove existing consumers: %w", err)
+		}
 	}
 
 	// create new readers and wait for partition assignment
@@ -131,7 +136,7 @@ func (k *Kafka) StreamChanges(ctx context.Context, readerID int, metadataStates 
 		if !stream.ResolveUpsertOp() {
 			//append only
 			if record.Data != nil {
-				if err := processFn(ctx, abstract.NewCDCChange(stream, record.Message.Timestamp, "create", record.Data, nil, bytesRead)); err != nil {
+				if err := processFn(ctx, abstract.NewCDCChange(stream, record.Message.Timestamp, "create", record.Data, nil, bytesRead, nil)); err != nil {
 					return false, err
 				}
 			}
@@ -167,7 +172,7 @@ func (k *Kafka) StreamChanges(ctx context.Context, readerID int, metadataStates 
 					constants.OlakeID: olakeID,
 				}
 				logger.Warnf("encountered either missing or null value for kafka key, appending with OlakeID(offset/partition) for topic=%s partition=%d offset=%d", record.Message.Topic, record.Message.Partition, record.Message.Offset)
-				return processFn(ctx, abstract.NewCDCChange(stream, record.Message.Timestamp, "create", data, extraColumns, bytesRead))
+				return processFn(ctx, abstract.NewCDCChange(stream, record.Message.Timestamp, "create", data, extraColumns, bytesRead, nil))
 			}
 
 			if record.Message.Value == nil {
@@ -179,7 +184,7 @@ func (k *Kafka) StreamChanges(ctx context.Context, readerID int, metadataStates 
 						extraColumns := map[string]any{
 							constants.OlakeID: generateOlakeIDFromExistingKeys(dedupKeys, data),
 						}
-						if err := processFn(ctx, abstract.NewCDCChange(stream, record.Message.Timestamp, "delete", data, extraColumns, bytesRead)); err != nil {
+						if err := processFn(ctx, abstract.NewCDCChange(stream, record.Message.Timestamp, "delete", data, extraColumns, bytesRead, nil)); err != nil {
 							return false, err
 						}
 					}
@@ -195,7 +200,7 @@ func (k *Kafka) StreamChanges(ctx context.Context, readerID int, metadataStates 
 					extraColumns := map[string]any{
 						constants.OlakeID: kafkaKey,
 					}
-					if err := processFn(ctx, abstract.NewCDCChange(stream, record.Message.Timestamp, "create", data, extraColumns, bytesRead)); err != nil {
+					if err := processFn(ctx, abstract.NewCDCChange(stream, record.Message.Timestamp, "create", data, extraColumns, bytesRead, nil)); err != nil {
 						return false, err
 					}
 				}
@@ -220,7 +225,7 @@ func (k *Kafka) StreamChanges(ctx context.Context, readerID int, metadataStates 
 					extraColumns := map[string]any{
 						constants.OlakeID: generateOlakeIDFromExistingKeys(dedupKeys, data),
 					}
-					if err := processFn(ctx, abstract.NewCDCChange(stream, record.Message.Timestamp, "update", data, extraColumns, bytesRead)); err != nil {
+					if err := processFn(ctx, abstract.NewCDCChange(stream, record.Message.Timestamp, "update", data, extraColumns, bytesRead, nil)); err != nil {
 						return false, err
 					}
 				}

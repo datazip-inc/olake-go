@@ -54,6 +54,10 @@ func (m *MySQL) ChunkIterator(ctx context.Context, stream types.StreamInterface,
 	if err != nil {
 		return fmt.Errorf("failed to parse filter during chunk iteration: %w", err)
 	}
+	unsignedDecimals, err := m.unsignedDecimals(ctx, stream)
+	if err != nil {
+		return err
+	}
 	// Begin transaction with repeatable read isolation
 	return jdbc.WithIsolation(ctx, m.client, true, func(tx *sql.Tx) error {
 		// Build query for the chunk
@@ -75,7 +79,7 @@ func (m *MySQL) ChunkIterator(ctx context.Context, stream types.StreamInterface,
 		setter := jdbc.NewReader(ctx, stmt, func(ctx context.Context, query string, _ ...any) (*sql.Rows, error) {
 			return tx.QueryContext(ctx, query, args...)
 		})
-		return jdbc.MapScanConcurrent(setter, m.dataTypeConverter, OnMessage, mysqlColumnSizer)
+		return jdbc.MapScanConcurrent(setter, m.dataTypeConverter, OnMessage, mysqlColumnSizer, mysqlColumnTypeName(unsignedDecimals))
 	})
 }
 
@@ -246,7 +250,11 @@ func (m *MySQL) splitViaPrimaryKey(ctx context.Context, stream types.StreamInter
 			for columnIndex := 0; columnIndex < len(pkColumns); columnIndex++ {
 				// For each column combination in the WHERE clause, we need to add the necessary parts
 				for partIndex := 0; partIndex <= columnIndex && partIndex < len(columns); partIndex++ {
-					args = append(args, columns[partIndex])
+					value, err := jdbc.DecodeChunkValue(stream, pkColumns[partIndex], columns[partIndex])
+					if err != nil {
+						return err
+					}
+					args = append(args, value)
 				}
 			}
 
@@ -386,17 +394,21 @@ func (m *MySQL) splitEvenlyForString(ctx context.Context, stream types.StreamInt
 			break
 		}
 		rangeSlice = rangeSlice[:0]
-		for rows.Next() {
-			var val string
-			if err := rows.Scan(&val); err != nil {
-				rows.Close()
-				return nil, fmt.Errorf("failed to scan row: %w", err)
+		if err := func() error {
+			defer rows.Close()
+			for rows.Next() {
+				var val string
+				if err := rows.Scan(&val); err != nil {
+					return fmt.Errorf("failed to scan row: %w", err)
+				}
+				rangeSlice = append(rangeSlice, val)
 			}
-			rangeSlice = append(rangeSlice, val)
-		}
-
-		if err := rows.Err(); err != nil {
-			return nil, fmt.Errorf("row iteration error during distinct boundaries iteration: %w", err)
+			if err := rows.Err(); err != nil {
+				return fmt.Errorf("row iteration error during distinct boundaries iteration: %w", err)
+			}
+			return nil
+		}(); err != nil {
+			return nil, err
 		}
 		if len(rangeSlice) > len(chunkBoundaries) {
 			chunkBoundaries = slices.Clone(rangeSlice)

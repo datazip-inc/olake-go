@@ -271,6 +271,7 @@ Supported Sync Mode: Streaming (in CDC format).
 - To perform a **full load**, use a new consumer group ID that has never been used for the selected topics. This ensures that all data from the beginning of the topic is synced.
 - If a `consumer_group_id` is provided in the configuration, it will be used for the sync process. Otherwise, OLake will automatically create a consumer group and manage the sync progress using it.
 - The `threads_equal_total_partitions` mode, when enabled, ensures that the number of Kafka readers matches the total number of partitions in the topic. This configuration also ensures that the number of writers matches the number of readers, optimizing the sync process for parallelism and performance. In this, `max_threads` provided will be ignored.
+- Readers that join with static group membership and a longer session timeout (used by OLake's managed offering, 30 minutes) need the broker's `group.max.session.timeout.ms` to allow it. Apache Kafka's default (30 minutes) does; some brokers, such as Redpanda, default lower and refuse the join.
 
 ```bash
 ./build.sh driver-kafka sync --config /Kafka/examples/source.json --catalog /Kafka/examples/streams.json --destination /Kafka/examples/destination.json
@@ -291,7 +292,7 @@ You can save the state in a `state.json` file using the following format:
     "type": "STREAM",
     "global": {
         "state": {
-            "consumer_group_id": "olake-consumer-group-{timestamp}"
+            "consumer_group_id": "olake-consumer-group-{ulid}"
         },
         "streams": [
             "topics.Test-Topic1",

@@ -66,6 +66,9 @@ func TestTypeFromValue(t *testing.T) {
 		{name: "float64_positive", input: float64(2.718281828), expected: types.Float64},
 		{name: "float64_zero", input: float64(0), expected: types.Float64},
 
+		{name: "date_value", input: NewDate(time.Now()), expected: types.Date},
+		{name: "datetime_value", input: NewDateTime(time.Now()), expected: types.DateTime},
+
 		{name: "string_regular", input: "hello world", expected: types.String},
 		{name: "string_empty", input: "", expected: types.String},
 		{name: "string_date", input: "2024-12-18", expected: types.Timestamp},
@@ -101,6 +104,8 @@ func TestTypeFromValue(t *testing.T) {
 		{name: "custom_struct", input: sampleStruct{Name: "test"}, expected: types.Unknown},
 		{name: "channel", input: make(chan int), expected: types.Unknown},
 		{name: "function", input: func() {}, expected: types.Unknown},
+
+		{name: "decimal_carries_its_type", input: newDecimal(types.DecimalOf(10, 2), "12345"), expected: types.DecimalOf(10, 2)},
 
 		{name: "json_number_integer", input: json.Number("42"), expected: types.Int64},
 		{name: "json_number_float", input: json.Number("42.5"), expected: types.Float64},
@@ -168,6 +173,8 @@ func TestMaximumOnDataTypeTimestamp(t *testing.T) {
 		{name: "date_vs_millisecond_datetime_right_is_max", leftArgument: "2024-12-18", rightArgument: "2024-12-18T00:00:00.001Z", expected: "2024-12-18T00:00:00.001Z"},
 		{name: "millisecond_datetime_vs_date_left_is_max", leftArgument: "2024-12-18T23:59:59.999Z", rightArgument: "2024-12-18", expected: "2024-12-18T23:59:59.999Z"},
 		{name: "equal_timestamps_return_left_value", leftArgument: &leftPointer, rightArgument: &rightPointer, expected: &leftPointer},
+		// the same instant written in two zones is still a tie, so the left value wins
+		{name: "equal_instants_across_zones_return_left", leftArgument: "2024-12-18T10:30:00+05:30", rightArgument: "2024-12-18T05:00:00Z", expected: "2024-12-18T10:30:00+05:30"},
 		{name: "invalid_left_value", leftArgument: "invalid-date", rightArgument: "2024-12-18", expectError: true},
 		{name: "invalid_right_value", leftArgument: "2024-12-18", rightArgument: "invalid-date", expectError: true},
 		{name: "nil_left_time_pointer_returns_error_and_left", leftArgument: nilLeftPointer, rightArgument: &rightValue, expectError: true},
@@ -301,9 +308,10 @@ func TestExtractAndMapColumnType(t *testing.T) {
 	}
 
 	testCases := []struct {
-		name       string
-		columnType string
-		expected   types.DataType
+		name         string
+		columnType   string
+		stateVersion *int
+		expected     types.DataType
 	}{
 		{name: "empty_string", columnType: "", expected: types.DataType("")},
 		{name: "only_spaces", columnType: "   ", expected: types.DataType("")},
@@ -315,11 +323,106 @@ func TestExtractAndMapColumnType(t *testing.T) {
 		{name: "unknown", columnType: "unknown", expected: types.Unknown},
 		{name: "varbinary_with_size", columnType: "varbinary(64)", expected: types.Binary},
 		{name: "unmapped_type", columnType: "varchar(255)", expected: types.DataType("")},
+		{
+			name:       "a decimal a double cannot hold",
+			columnType: "decimal(18,4)",
+			expected:   types.DataType("decimal(18,4)"),
+		},
+		{
+			name:       "a decimal a double could hold stays a decimal",
+			columnType: "decimal(15,2)",
+			expected:   types.DataType("decimal(15,2)"),
+		},
+		{
+			name:       "a decimal past 38 digits maps by its base type",
+			columnType: "decimal(39,2)",
+			expected:   types.DataType(""),
+		},
+		{
+			name:         "a decimal in state before version 9 stays a double",
+			columnType:   "decimal(18,4)",
+			stateVersion: new(8),
+			expected:     types.Float64,
+		},
 	}
+
+	old := constants.LoadedStateVersion
+	t.Cleanup(func() { constants.LoadedStateVersion = old })
 
 	for _, tc := range testCases {
 		t.Run(tc.name, func(t *testing.T) {
+			constants.LoadedStateVersion = constants.LatestStateVersion
+			if tc.stateVersion != nil {
+				constants.LoadedStateVersion = *tc.stateVersion
+			}
 			assert.Equal(t, tc.expected, ExtractAndMapColumnType(tc.columnType, typeMapping))
+		})
+	}
+}
+
+func TestDecimalColumnType(t *testing.T) {
+	testCases := []struct {
+		name             string
+		typeName         string
+		precision, scale int64
+		stateVersion     *int
+		want             string
+	}{
+		{
+			name:      "a decimal a double cannot hold is named by its precision and scale",
+			typeName:  "DECIMAL",
+			precision: 18,
+			scale:     4,
+			want:      "decimal(18,4)",
+		},
+		{
+			name:      "a decimal a double could hold is named by its precision and scale",
+			typeName:  "NUMERIC",
+			precision: 15,
+			scale:     2,
+			want:      "decimal(15,2)",
+		},
+		{
+			name:      "an unconstrained postgres numeric keeps its name",
+			typeName:  "NUMERIC",
+			precision: 65535,
+			scale:     65531,
+			want:      "NUMERIC",
+		},
+		{
+			name:      "a negative scale names a decimal of whole numbers",
+			typeName:  "NUMBER",
+			precision: 20,
+			scale:     -2,
+			want:      "decimal(22,0)",
+		},
+		{
+			name:      "a negative scale past 38 digits keeps its name",
+			typeName:  "NUMBER",
+			precision: 38,
+			scale:     -1,
+			want:      "NUMBER",
+		},
+		{
+			name:         "a decimal in state before version 9 keeps its name",
+			typeName:     "DECIMAL",
+			precision:    18,
+			scale:        4,
+			stateVersion: new(8),
+			want:         "DECIMAL",
+		},
+	}
+
+	old := constants.LoadedStateVersion
+	t.Cleanup(func() { constants.LoadedStateVersion = old })
+
+	for _, tc := range testCases {
+		t.Run(tc.name, func(t *testing.T) {
+			constants.LoadedStateVersion = constants.LatestStateVersion
+			if tc.stateVersion != nil {
+				constants.LoadedStateVersion = *tc.stateVersion
+			}
+			assert.Equal(t, tc.want, DecimalColumnType(tc.typeName, tc.precision, tc.scale))
 		})
 	}
 }

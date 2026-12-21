@@ -109,7 +109,7 @@ func (f ChangeFilter) FilterRowsEvent(ctx context.Context, e *replication.RowsEv
 				CDCBinlogFileName: pos.Name,
 				CDCBinlogFilePos:  pos.Pos, // Use the event position
 			},
-			mysqlCDCRowBytes(row, view.types))
+			mysqlCDCRowBytes(row, view.types), nil)
 		if err := callback(ctx, change); err != nil {
 			return err
 		}
@@ -184,8 +184,12 @@ func (f ChangeFilter) resolveColumns(ctx context.Context, e *replication.RowsEve
 			isUnsigned = meta.Columns[i].Unsigned
 		}
 		view.types[i] = mysqlTypeName(tableMap.ColumnType[i], isUnsigned)
-		if tableMap.ColumnType[i] == mysql.MYSQL_TYPE_STRING && !tableMap.IsEnumColumn(i) && !tableMap.IsSetColumn(i) {
+		switch {
+		case tableMap.ColumnType[i] == mysql.MYSQL_TYPE_STRING && !tableMap.IsEnumColumn(i) && !tableMap.IsSetColumn(i):
 			view.widths[i] = fixedWidth(tableMap.ColumnMeta[i])
+		case tableMap.ColumnType[i] == mysql.MYSQL_TYPE_NEWDECIMAL:
+			// a DECIMAL's meta is its precision<<8 | scale
+			view.types[i] = typeutils.DecimalColumnType(view.types[i], int64(tableMap.ColumnMeta[i]>>8), int64(tableMap.ColumnMeta[i]&0xff))
 		}
 	}
 
@@ -478,7 +482,7 @@ func decodeRawString(b []byte) (string, error) {
 // five with U+FFFD, which is not reversible.
 var mysqlLatin1Decode = func() (t [256]rune) {
 	for i := range t {
-		t[i] = charmap.Windows1252.DecodeByte(byte(i)) //nolint:gosec // i < 256
+		t[i] = charmap.Windows1252.DecodeByte(byte(i))
 	}
 	t[0x81], t[0x8D], t[0x8F], t[0x90], t[0x9D] = 0x81, 0x8D, 0x8F, 0x90, 0x9D
 	return t
@@ -512,7 +516,7 @@ func isBinaryCollation(collationID uint64) bool {
 	if collationID > math.MaxInt32 {
 		return false
 	}
-	coll, _ := charset.GetCollationByID(int(collationID)) //nolint:gosec // bounds checked above
+	coll, _ := charset.GetCollationByID(int(collationID))
 	return coll != nil && coll.CharsetName == charset.CharsetBin
 }
 
@@ -581,7 +585,7 @@ func decodeBytesToString(b []byte, collationID uint64) (string, error) {
 	if collationID > math.MaxInt32 {
 		return string(b), nil
 	}
-	coll, _ := charset.GetCollationByID(int(collationID)) //nolint:gosec // bounds checked above
+	coll, _ := charset.GetCollationByID(int(collationID))
 	if coll == nil {
 		return string(b), nil
 	}
