@@ -111,6 +111,8 @@ func (m *MySQL) chunkPlanForRead(stream types.StreamInterface) chunkPlan {
 // indexOrderGap says why an index cannot return its rows in the order of all its parts, or "" when it can: a part
 // that indexes only a prefix of its column, or parts that mix ascending and descending (all descending is read
 // backward).
+// TODO: plan around these gaps instead of only warning: cut boundaries on the leading parts the index can order
+// (up to the first prefix part, or the first part whose direction differs), so no chunk query sorts.
 func indexOrderGap(hasPrefix bool, directions []string) string {
 	switch {
 	case hasPrefix:
