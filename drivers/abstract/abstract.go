@@ -303,6 +303,14 @@ func (a *AbstractDriver) Read(ctx context.Context, pool *destination.WriterPool,
 		a.GlobalConnGroup = utils.NewCGroupWithLimit(ctx, a.driver.MaxConnections())
 	}
 
+	// State older than version 11 wrote the CDC metadata columns for every stream of a CDC-enabled
+	// source, whatever its sync mode. A resumed sync keeps doing so: its destination must not lose
+	// columns on upgrade.
+	if !utils.IsCDCColumnsScoped() && a.driver.CDCSupported() {
+		injectCDCColumns(a.driver, backfillStreams)
+		injectCDCColumns(a.driver, incrementalStreams)
+	}
+
 	// run cdc sync
 	if len(cdcStreams) > 0 {
 		if a.driver.CDCSupported() {
@@ -344,8 +352,9 @@ func (a *AbstractDriver) Read(ctx context.Context, pool *destination.WriterPool,
 }
 
 // injectCDCColumns adds _cdc_timestamp and the driver's own CDC metadata columns to the stream
-// schema at sync time. Discover omits them so they never reach streams.json for non-CDC modes;
-// they are marked as olake columns, which ToParquet and ToIceberg keep regardless of the user's
+// schema at sync time. Discover omits them so they never reach streams.json; Read adds them to
+// the cdc and strict_cdc streams, and to every stream when the state predates version 11. They
+// are marked as olake columns, which ToParquet and ToIceberg keep regardless of the user's
 // column selection.
 func injectCDCColumns(driver DriverInterface, streams []types.StreamInterface) {
 	driverColumns := driver.CDCMetadataColumns()

@@ -572,6 +572,13 @@ func TestBinlogTimeZone(t *testing.T) {
 	}
 }
 
+func TestMySQLCDCMetadataColumns(t *testing.T) {
+	require.Equal(t, map[string]types.DataType{
+		binlog.CDCBinlogFileName: types.String,
+		binlog.CDCBinlogFilePos:  types.Int64,
+	}, (&MySQL{}).CDCMetadataColumns())
+}
+
 func TestMySQLProduceSchema(t *testing.T) {
 	testCases := []struct {
 		name       string
@@ -670,16 +677,15 @@ func TestMySQLProduceSchema(t *testing.T) {
 			wantSyncModes:    []types.SyncMode{types.FULLREFRESH, types.INCREMENTAL},
 		},
 		{
-			name: "a cdc source adds the binlog position columns and the cdc sync modes",
+			// the binlog position columns are not part of the discovered schema: a sync adds them to its cdc streams
+			name: "a cdc source adds the cdc sync modes",
 			statements: []string{
 				`CREATE TABLE events (id bigint PRIMARY KEY)`,
 			},
 			table: "events",
 			cdc:   true,
 			wantColumns: map[string][]types.DataType{
-				"id":                     {types.Int64},
-				binlog.CDCBinlogFileName: {types.String, types.Null},
-				binlog.CDCBinlogFilePos:  {types.Int64, types.Null},
+				"id": {types.Int64},
 			},
 			wantPrimaryKey:   []string{"id"},
 			wantCursorFields: []string{"id"},

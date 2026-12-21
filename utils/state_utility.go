@@ -30,3 +30,14 @@ const fixedTimeSupportStateVersion = 10
 func IsFixedTimeSupported() bool {
 	return constants.LoadedStateVersion >= fixedTimeSupportStateVersion
 }
+
+// scopedCDCColumnsStateVersion is the first state version that writes the CDC metadata columns (_cdc_timestamp
+// and each driver's source-log coordinates) only for cdc and strict_cdc streams. Older state keeps writing them
+// for every sync mode so an existing destination does not lose columns on upgrade.
+const scopedCDCColumnsStateVersion = 11
+
+// IsCDCColumnsScoped reports whether the loaded state (version 11 on) writes the CDC metadata columns only for
+// cdc and strict_cdc streams rather than for every sync mode
+func IsCDCColumnsScoped() bool {
+	return constants.LoadedStateVersion >= scopedCDCColumnsStateVersion
+}

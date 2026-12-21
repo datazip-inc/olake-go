@@ -351,6 +351,53 @@ func TestInjectCDCColumns(t *testing.T) {
 	}
 }
 
+// A stream read in full refresh or incremental mode carries the CDC metadata columns only when the
+// sync resumes from a state older than version 11, which wrote them for every stream of a
+// CDC-enabled source.
+func TestReadCDCColumnsByStateVersion(t *testing.T) {
+	const cdcLSN = "_cdc_lsn"
+
+	testCases := []struct {
+		name         string
+		stateVersion int
+		cdcSupported bool
+		wantColumns  bool
+	}{
+		{name: "state version 11 leaves them out", stateVersion: 11, cdcSupported: true, wantColumns: false},
+		{name: "state version 10 keeps them on a cdc-enabled source", stateVersion: 10, cdcSupported: true, wantColumns: true},
+		// discover never added them for a source without cdc, so there is nothing to keep
+		{name: "state version 10 adds none on a source without cdc", stateVersion: 10, cdcSupported: false, wantColumns: false},
+	}
+
+	for _, tc := range testCases {
+		t.Run(tc.name, func(t *testing.T) {
+			old := constants.LoadedStateVersion
+			t.Cleanup(func() { constants.LoadedStateVersion = old })
+			constants.LoadedStateVersion = tc.stateVersion
+
+			fullRefresh := syncTestStream("full_refresh", types.FULLREFRESH)
+			incremental := syncTestStream("incremental", types.INCREMENTAL)
+			pool := newSyncTestPool(t, newSyncTestTables(), fullRefresh, incremental)
+
+			driver := NewAbstractDriver(t.Context(), stubDriver{
+				typ:          "postgres",
+				cdcSupported: tc.cdcSupported,
+				cdcColumns:   map[string]types.DataType{cdcLSN: types.String},
+			})
+			driver.SetupState(newSyncTestState(t, ""))
+
+			require.NoError(t, driver.Read(t.Context(), pool, []types.StreamInterface{fullRefresh}, nil, []types.StreamInterface{incremental}))
+
+			for _, stream := range []*types.ConfiguredStream{fullRefresh, incremental} {
+				for _, column := range []string{constants.CdcTimestamp, cdcLSN} {
+					found, _ := stream.Schema().GetProperty(column)
+					assert.Equalf(t, tc.wantColumns, found, "%s in the schema of the %s stream", column, stream.Name())
+				}
+			}
+		})
+	}
+}
+
 func TestReadCDCNotConfigured(t *testing.T) {
 	testCases := []struct {
 		name             string

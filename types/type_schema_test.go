@@ -491,6 +491,27 @@ func TestTypeSchemaHasDestinationColumnName(t *testing.T) {
 	require.True(t, schema.HasDestinationColumnName())
 }
 
+// State older than version 11 wrote _cdc_timestamp into every parquet file. From version 11 it is a
+// column of the cdc streams alone, which carry it in their schema.
+func TestTypeSchemaToParquetCDCTimestampByStateVersion(t *testing.T) {
+	old := constants.LoadedStateVersion
+	t.Cleanup(func() { constants.LoadedStateVersion = old })
+
+	schema := NewTypeSchema()
+	schema.AddTypes("id", false, Int64)
+	stream := &ConfiguredStream{Stream: &Stream{Name: "test_stream", Schema: schema}}
+
+	for _, defaultColumns := range []bool{false, true} {
+		constants.LoadedStateVersion = 10
+		require.Contains(t, parquetFieldNames(schema.ToParquet(defaultColumns, stream)), constants.CdcTimestamp,
+			"state version 10, default columns %t", defaultColumns)
+
+		constants.LoadedStateVersion = 11
+		require.NotContains(t, parquetFieldNames(schema.ToParquet(defaultColumns, stream)), constants.CdcTimestamp,
+			"state version 11, default columns %t", defaultColumns)
+	}
+}
+
 func TestTypeSchemaOverride(t *testing.T) {
 	schema := NewTypeSchema()
 	schema.AddTypes("nullable_col", false, Int64, Null)

@@ -155,15 +155,15 @@ func TestMongoProduceSampledSchema(t *testing.T) {
 			wantSyncModes: []types.SyncMode{types.FULLREFRESH, types.INCREMENTAL},
 		},
 		{
-			name: "a cdc source adds the resume token column and the cdc sync modes",
+			// the resume token column is not part of the discovered schema: a sync adds it to its cdc streams
+			name: "a cdc source adds the cdc sync modes",
 			docs: []any{
 				bson.D{{Key: "_id", Value: int32(1)}},
 			},
 			limit: 10,
 			cdc:   true,
 			wantColumns: map[string][]types.DataType{
-				"_id":          {types.Int32},
-				CDCResumeToken: {types.String, types.Null},
+				"_id": {types.Int32},
 			},
 			wantSyncModes: []types.SyncMode{types.FULLREFRESH, types.INCREMENTAL, types.CDC, types.STRICTCDC},
 		},
@@ -242,14 +242,15 @@ func TestMongoProduceSampledSchema(t *testing.T) {
 				require.ElementsMatch(t, want, property.Type.Array(), "column %s", column)
 			}
 			require.ElementsMatch(t, []string{constants.MongoPrimaryID}, stream.SourceDefinedPrimaryKey.Array())
-			// Every sampled field can be a cursor; the resume token column is not sampled.
-			wantCursorFields := slices.DeleteFunc(slices.Collect(maps.Keys(tc.wantColumns)), func(column string) bool {
-				return column == CDCResumeToken
-			})
-			require.ElementsMatch(t, wantCursorFields, stream.AvailableCursorFields.Array())
+			// Every sampled field can be a cursor.
+			require.ElementsMatch(t, slices.Collect(maps.Keys(tc.wantColumns)), stream.AvailableCursorFields.Array())
 			require.ElementsMatch(t, tc.wantSyncModes, stream.SupportedSyncModes.Array())
 		})
 	}
+}
+
+func TestMongoCDCMetadataColumns(t *testing.T) {
+	require.Equal(t, map[string]types.DataType{CDCResumeToken: types.String}, (&Mongo{}).CDCMetadataColumns())
 }
 
 func TestMongoSetup(t *testing.T) {

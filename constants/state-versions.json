@@ -1,5 +1,5 @@
 {
-  "latest_state_version": 10,
+  "latest_state_version": 11,
   "baselines": [
     {
       "state_version": 0,
@@ -66,6 +66,12 @@
       "release_tag": "v1.3.0",
       "drivers": "*",
       "note": "mysql TIMESTAMP is read as its UTC instant on every path (session time_zone '+00:00', binlog formatted in UTC; jdbc_url_params time_zone and loc are ignored); mysql DATE maps to date and DATETIME to timestamp without zone instead of timestamptz; every driver: arrow-writer day/hour partition values of timestamptz round down before 1970 and no longer saturate outside 1677-2262"
+    },
+    {
+      "state_version": 11,
+      "release_tag": "v1.4.0",
+      "drivers": "*",
+      "note": "CDC metadata columns (_cdc_timestamp and each driver's source-log coordinates) are written only for cdc and strict_cdc streams: discover leaves them out of the catalog and sync adds them to cdc streams; older state keeps writing them for every sync mode, and _cdc_timestamp into every parquet file, so an existing destination does not lose columns on upgrade"
     }
   ]
 }

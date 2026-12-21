@@ -147,6 +147,11 @@ func (t *TypeSchema) ToParquet(defaultColumns bool, stream StreamInterface) *par
 		constants.OlakeTimestamp: parquet.Timestamp(parquet.Microsecond),
 		constants.OpType:         parquet.String(),
 	}
+	// state older than version 11 wrote _cdc_timestamp into every parquet file, whatever the sync mode;
+	// from version 11 it is written only for cdc streams, whose schema carries it (abstract.injectCDCColumns)
+	if !utils.IsCDCColumnsScoped() {
+		groupNode[constants.CdcTimestamp] = parquet.Optional(parquet.Timestamp(parquet.Microsecond))
+	}
 	isSelected := stream.IsSelectedColumn()
 	// in normalized mode t is built from the types detected in the records (typeutils.Fields),
 	// which carries no olake flag, so fall back to the catalog schema to identify olake columns.
