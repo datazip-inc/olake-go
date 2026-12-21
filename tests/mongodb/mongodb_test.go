@@ -141,8 +141,9 @@ func TestMongodbMemory(t *testing.T) {
 			BackfillMemoryLimitMiB: 2100, BackfillGoMiB: 500}},
 		"arrow_nested_full_refresh": {"memory_nested_seed", memory.TestHandler{SyncMode: "full_refresh", UseArrowWriter: true,
 			BackfillMemoryLimitMiB: 3500, BackfillGoMiB: 2120}},
-		// A 128 MiB batch fills at about 800 large or 9 bigdocs documents, so the legacy large and bigdocs Go peaks depend on
-		// whether both threads hold a full batch at once, and swing more than DefaultGoBand allows.
+		// An 8 MiB batch fills at about 50 large documents, and one bigdocs document is a batch on its own, so the legacy
+		// large and bigdocs Go peaks depend on whether both threads hold a full batch at once, and swing more than
+		// DefaultGoBand allows.
 		"legacy_large_full_refresh": {"memory_large_seed", memory.TestHandler{SyncMode: "full_refresh", GoBand: 0.30,
 			BackfillMemoryLimitMiB: 3850, BackfillGoMiB: 1400}},
 		"legacy_bigdocs_full_refresh": {"memory_bigdocs_seed", memory.TestHandler{SyncMode: "full_refresh", GoBand: 0.30,
