@@ -373,7 +373,8 @@ jobs:
   performance-tests:
     name: Performance Test
     needs: approve
-    if: github.head_ref == 'staging' && github.base_ref == 'master'
+    # TEMP: also run for the 64 MB batch PR; revert before merge.
+    if: github.head_ref == 'feat/64mb-writer-batches' || (github.head_ref == 'staging' && github.base_ref == 'master')
     environment: Performance Testing
     permissions:
       actions: read
