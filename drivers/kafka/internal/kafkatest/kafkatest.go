@@ -61,15 +61,32 @@ func (kafkaSource) Drop(ctx context.Context, database string) error {
 		if err := topics[database].Err; err != nil && !errors.Is(err, kerr.UnknownTopicOrPartition) {
 			return err
 		}
-		groups, err := adm.DeleteGroups(ctx, database)
-		if err != nil {
-			return err
-		}
-		if err := groups[database].Err; err != nil && !errors.Is(err, kerr.GroupIDNotFound) {
+		if err := deleteGroup(ctx, adm, database); err != nil && !errors.Is(err, kerr.GroupIDNotFound) {
 			return err
 		}
 		return nil
 	})
+}
+
+// deleteGroup retries for up to 30 seconds while the group coordinator is unavailable, as on a fresh broker
+// until the offsets topic that its first group request asked for is online.
+func deleteGroup(ctx context.Context, adm *kadm.Client, group string) error {
+	ctx, cancel := context.WithTimeout(ctx, 30*time.Second)
+	defer cancel()
+	for {
+		groups, err := adm.DeleteGroups(ctx, group)
+		if err == nil {
+			err = groups[group].Err
+		}
+		if !kerr.IsRetriable(err) {
+			return err
+		}
+		select {
+		case <-ctx.Done():
+			return err
+		case <-time.After(100 * time.Millisecond):
+		}
+	}
 }
 
 // admin runs use with an admin client of the broker, closed when use returns.

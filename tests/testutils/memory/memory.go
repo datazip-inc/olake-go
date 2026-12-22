@@ -36,7 +36,6 @@ const (
 // the memory limits are measured at these. Each env var mirrors one of the *TestEnv constants in olake.
 var testSizesMB = map[string]int{
 	"OLAKE_TEST_EFFECTIVE_PARQUET_SIZE_MB":   256, // default 2 GB
-	"OLAKE_TEST_MAX_DESTINATION_BATCH_MB":    128, // default 1 GB
 	"OLAKE_TEST_ARROW_DATA_FILE_SIZE_MB":     64,  // default 512 MB
 	"OLAKE_TEST_ARROW_DELETE_FILE_SIZE_MB":   8,   // default 64 MB
 	"OLAKE_TEST_UNAVAILABLE_VALUES_CACHE_MB": 16,  // default 128 MB
