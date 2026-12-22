@@ -278,6 +278,14 @@ func TestTransformValue(t *testing.T) {
 			typed:     ts.UnixMicro(),
 		},
 		{
+			name:      "identity timestamptz path keeps micros",
+			transform: "identity",
+			colType:   "timestamptz",
+			value:     ts.Add(120 * time.Millisecond),
+			path:      "2017-11-16T22:31:08.12+00:00",
+			typed:     ts.Add(120 * time.Millisecond).UnixMicro(),
+		},
+		{
 			name:      "identity zero timestamptz is null",
 			transform: "identity",
 			colType:   "timestamptz",
