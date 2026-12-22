@@ -16,6 +16,7 @@ jobs:
     # A merge_group run has no PR title or branch; the skipped job reports success.
     if: github.event_name == 'pull_request'
     runs-on: ubuntu-latest
+    timeout-minutes: 5
     steps:
     - name: Validate Jira Ticket
       uses: actions/github-script@v9
