@@ -30,7 +30,7 @@ const openTablesAtOnce = 8
 // Limits are fixed: no CPU or memory budget, as today.
 type Limits struct {
 	BatchRecords int   // rows per batch: the --destination-buffer-size flag, 10,000 by default
-	BatchBytes   int64 // constants.MaxDestinationBatchBytes: 1 GB of source bytes
+	BatchBytes   int64 // constants.MaxDestinationBatchBytes: 256 MB of source bytes
 }
 
 // streamOutput is where one stream's rows go and how they get there. Built once per stream in
@@ -107,16 +107,23 @@ func NewPool(ctx context.Context, cfg *types.WriterConfig, streams []types.Strea
 	}
 
 	// 3. Open one Table per stream, a few at a time. A goroutine writes only its own output, and
-	//    no Thread exists yet, so no lock is needed.
+	//    no Thread exists yet, so no lock is needed. An open is retried as a unit of work is, so a
+	//    short outage of the catalog does not end the sync.
 	outs := slices.Collect(maps.Values(p.outputs))
 	err = utils.Concurrent(ctx, outs, openTablesAtOnce, func(ctx context.Context, out *streamOutput, _ int) error {
-		return recoverPanic("open table["+out.settings.Ref.Key+"]", func() error {
-			t, err := dest.OpenTable(ctx, out.settings)
-			if err != nil {
-				return fmt.Errorf("failed to open table for stream[%s]: %w", out.settings.Ref.Key, err)
-			}
-			out.table = t
-			return nil
+		return utils.RetryOnBackoff(ctx, constants.DefaultRetryCount, constants.RetryWait, func(ctx context.Context) error {
+			return recoverPanic("open table["+out.settings.Ref.Key+"]", func() error {
+				t, err := dest.OpenTable(ctx, out.settings)
+				if err != nil {
+					err = fmt.Errorf("failed to open table for stream[%s]: %w", out.settings.Ref.Key, err)
+					if errs.From(err).Category == errs.SchemaUnsupported { // the same on every attempt
+						err = fmt.Errorf("%w: %w", constants.ErrNonRetryable, err)
+					}
+					return err
+				}
+				out.table = t
+				return nil
+			})
 		})
 	})
 	if err != nil {

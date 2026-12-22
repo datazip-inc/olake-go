@@ -1,6 +1,7 @@
 package iceberg
 
 import (
+	"bytes"
 	"context"
 	"encoding/json"
 	"slices"
@@ -94,12 +95,16 @@ func TestWriterBackfillCommit(t *testing.T) {
 	rows, _ = committedFile(t, f, byPartition["y"])
 	assert.Equal(t, []string{"c"}, columnStrings(t, rows, constants.OpType))
 
-	// Every file went up whole, once, on the unit's session.
+	// Every file went up on the unit's session; its last part carries the footer it ends with.
 	uploads := f.uploads()
 	require.NotEmpty(t, uploads)
 	for _, u := range uploads {
 		assert.Equal(t, "chunk-1", u.GetMetadata().GetThreadId())
-		assert.Contains(t, f.stored(), u.GetMetadata().GetFileUpload().GetFilePath())
+		up := u.GetMetadata().GetFileUpload()
+		data := f.stored()[up.GetFilePath()]
+		require.NotZero(t, up.GetFileSize(), "small files go up in one part")
+		assert.Equal(t, int64(len(data)), up.GetFileSize())
+		assert.True(t, bytes.HasSuffix(data[:len(data)-8], up.GetFooter()))
 	}
 }
 

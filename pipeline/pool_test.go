@@ -6,10 +6,12 @@ import (
 	"slices"
 	"strings"
 	"testing"
+	"time"
 
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 
+	"github.com/datazip-inc/olake/constants"
 	"github.com/datazip-inc/olake/destination"
 	"github.com/datazip-inc/olake/types"
 	"github.com/datazip-inc/olake/utils/errs"
@@ -18,6 +20,14 @@ import (
 // newPool opens a Pool on e without the test cleanups: for the tests that expect NewPool to fail.
 func newPool(e *fakeEngine, streams ...types.StreamInterface) (*Pool, error) {
 	return NewPool(context.Background(), &types.WriterConfig{Type: fakeType, WriterConfig: e}, streams, 10)
+}
+
+// setRetryWait sets the wait before the first retry for one test.
+func setRetryWait(t *testing.T, wait time.Duration) {
+	t.Helper()
+	old := constants.RetryWait
+	constants.RetryWait = wait
+	t.Cleanup(func() { constants.RetryWait = old })
 }
 
 // assertClosedInOrder checks that every opened table closed before the destination, and the
@@ -97,15 +107,55 @@ func TestNewPoolChecksEverySettingOnceAndOpensEveryTable(t *testing.T) {
 }
 
 func TestNewPoolOpenTableErrorClosesWhatOpened(t *testing.T) {
+	setRetryWait(t, time.Millisecond)
 	streams := []types.StreamInterface{testStream("a", nil), testStream("b", nil), testStream("c", nil)}
 	e := &fakeEngine{openErr: map[string]error{"db.b": errBoom}}
 	_, err := newPool(e, streams...)
 	require.ErrorIs(t, err, errBoom)
 	assert.ErrorContains(t, err, "failed to open table for stream[db.b]")
+	assert.Equal(t, constants.DefaultRetryCount+1, e.opens["db.b"])
+	assertClosedInOrder(t, e.eventList())
+}
+
+// A short outage while the tables open costs a retry, not the sync. Only the table that failed is
+// opened again, and never by a Thread.
+func TestNewPoolRetriesOpenTable(t *testing.T) {
+	setRetryWait(t, time.Millisecond)
+	a, b := testStream("a", nil), testStream("b", nil)
+	e := &fakeEngine{openErr: map[string]error{b.ID(): errBoom}, openErrs: constants.DefaultRetryCount}
+	p, err := newPool(e, a, b)
+	require.NoError(t, err)
+	for range 2 {
+		th, _, err := p.NewThread(context.Background(), b)
+		require.NoError(t, err)
+		require.NoError(t, th.Close(context.Background(), nil))
+	}
+	assert.Equal(t, map[string]int{a.ID(): 1, b.ID(): constants.DefaultRetryCount + 1}, e.opens)
+	require.NoError(t, p.Close(context.Background()))
+	assertClosedInOrder(t, e.eventList())
+}
+
+func TestNewPoolUnsupportedSchemaIsNotRetried(t *testing.T) {
+	setRetryWait(t, time.Millisecond)
+	e := &fakeEngine{openErr: map[string]error{"db.b": errs.Precondition(errs.SchemaUnsupported, "test.nested", errBoom)}}
+	_, err := newPool(e, testStream("b", nil))
+	require.ErrorIs(t, err, errBoom)
+	assert.Equal(t, errs.SchemaUnsupported, errs.From(err).Category)
+	assert.Equal(t, 1, e.opens["db.b"])
+}
+
+func TestNewPoolStopEndsTheRetryWait(t *testing.T) {
+	setRetryWait(t, time.Hour)
+	ctx, cancel := context.WithTimeout(context.Background(), 50*time.Millisecond)
+	defer cancel()
+	e := &fakeEngine{openErr: map[string]error{"db.b": errBoom}}
+	_, err := NewPool(ctx, &types.WriterConfig{Type: fakeType, WriterConfig: e}, []types.StreamInterface{testStream("b", nil)}, 10)
+	require.ErrorIs(t, err, context.DeadlineExceeded)
 	assertClosedInOrder(t, e.eventList())
 }
 
 func TestNewPoolOpenTablePanicIsRecovered(t *testing.T) {
+	setRetryWait(t, time.Millisecond)
 	e := &fakeEngine{openPanic: "db.p"}
 	_, err := newPool(e, testStream("ok", nil), testStream("p", nil))
 	require.ErrorContains(t, err, "panic in open table[db.p]: open table exploded")

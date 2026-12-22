@@ -307,7 +307,8 @@ func promotes(from, to arrow.DataType) bool {
 // holds reports whether a column of type col takes a value of type v as it is, as convert's fits
 // decides by the OLake type tree (types.GetCommonAncestorType): bool < int < long < double <
 // string < binary; float and decimal < double; timestamps < string; fixed < binary. A fixed column
-// takes binary, a timestamp column any timestamp, a decimal column a decimal whose digits fit.
+// takes binary, a timestamp column any timestamp (without zone: only one without zone), a decimal
+// column a decimal whose digits fit.
 func holds(col, v arrow.DataType) bool {
 	switch col.ID() {
 	case arrow.BINARY:
@@ -317,7 +318,8 @@ func holds(col, v arrow.DataType) bool {
 	case arrow.FIXED_SIZE_BINARY:
 		return v.ID() == arrow.BINARY
 	case arrow.TIMESTAMP:
-		return v.ID() == arrow.TIMESTAMP
+		t, ok := v.(*arrow.TimestampType)
+		return ok && (t.TimeZone == "" || col.(*arrow.TimestampType).TimeZone != "")
 	case arrow.FLOAT64:
 		return v.ID() == arrow.FLOAT32 || v.ID() == arrow.DECIMAL128 || numRank(v) > 0
 	case arrow.INT64, arrow.INT32:

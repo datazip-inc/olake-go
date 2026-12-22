@@ -6,6 +6,8 @@ import static org.junit.jupiter.api.Assertions.assertNull;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 
 import java.io.File;
+import java.nio.ByteBuffer;
+import java.nio.ByteOrder;
 import java.nio.file.Files;
 import java.util.ArrayList;
 import java.util.Arrays;
@@ -139,16 +141,36 @@ final class FakeGoWriter {
                 .build()).getResult();
     }
 
-    /** UPLOAD_FILE: the whole file in one message, as the Go writer sends it. Returns the path. */
-    String upload(String threadId, String path, byte[] bytes) {
-        return arrow(ArrowPayload.newBuilder()
+    /** UPLOAD_FILE: a Parquet file in two parts, as the Go writer sends it. Returns the path. */
+    String upload(String threadId, String path, byte[] file) {
+        int half = file.length / 2;
+        arrow(part(threadId, path, ByteString.copyFrom(file, 0, half), 0, ByteString.EMPTY));
+        return arrow(lastPart(threadId, path, ByteString.copyFrom(file, half, file.length - half), file)).getResult();
+    }
+
+    /** The UPLOAD_FILE request that ends a Parquet file: its size and footer go with the data. */
+    static ArrowPayload lastPart(String threadId, String path, ByteString data, byte[] file) {
+        int end = file.length - 8; // the footer, its length (4 bytes) and "PAR1" end the file
+        int footer = ByteBuffer.wrap(file, end, 4).order(ByteOrder.LITTLE_ENDIAN).getInt();
+        return part(threadId, path, data, file.length, ByteString.copyFrom(file, end - footer, footer));
+    }
+
+    /** One UPLOAD_FILE request. The last part carries the whole file's size and its footer. */
+    static ArrowPayload part(String threadId, String path, ByteString data, long fileSize, ByteString footer) {
+        return ArrowPayload.newBuilder()
                 .setType(ArrowPayload.PayloadType.UPLOAD_FILE)
                 .setMetadata(ArrowPayload.Metadata.newBuilder()
                         .setThreadId(threadId)
                         .setFileUpload(ArrowPayload.FileUploadRequest.newBuilder()
-                                .setFileData(ByteString.copyFrom(bytes))
-                                .setFilePath(path)))
-                .build()).getResult();
+                                .setFileData(data).setFilePath(path).setFileSize(fileSize).setFooter(footer)))
+                .build();
+    }
+
+    void closeSession(String threadId) {
+        send(IcebergPayload.newBuilder()
+                .setType(IcebergPayload.PayloadType.CLOSE_SESSION)
+                .setMetadata(IcebergPayload.Metadata.newBuilder().setThreadId(threadId))
+                .build());
     }
 
     /**

@@ -4,6 +4,9 @@ import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertFalse;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 
+import java.nio.ByteBuffer;
+import java.nio.ByteOrder;
+import java.util.ArrayList;
 import java.util.List;
 import java.util.Map;
 import java.util.Set;
@@ -15,9 +18,20 @@ import org.apache.iceberg.Metrics;
 import org.apache.iceberg.MetricsConfig;
 import org.apache.iceberg.PartitionSpec;
 import org.apache.iceberg.Schema;
+import org.apache.iceberg.Table;
+import org.apache.iceberg.TableProperties;
+import org.apache.iceberg.catalog.Namespace;
+import org.apache.iceberg.catalog.TableIdentifier;
+import org.apache.iceberg.data.GenericRecord;
+import org.apache.iceberg.data.Record;
+import org.apache.iceberg.data.parquet.GenericParquetWriter;
 import org.apache.iceberg.expressions.Expressions;
 import org.apache.iceberg.expressions.InclusiveMetricsEvaluator;
 import org.apache.iceberg.expressions.StrictMetricsEvaluator;
+import org.apache.iceberg.inmemory.InMemoryCatalog;
+import org.apache.iceberg.inmemory.InMemoryOutputFile;
+import org.apache.iceberg.io.FileAppender;
+import org.apache.iceberg.parquet.Parquet;
 import org.apache.iceberg.types.Conversions;
 import org.apache.iceberg.types.Types;
 import org.apache.parquet.bytes.BytesUtils;
@@ -36,6 +50,8 @@ import org.apache.parquet.schema.PrimitiveType.PrimitiveTypeName;
 import org.apache.parquet.schema.Types.MessageTypeBuilder;
 import org.junit.jupiter.api.DisplayName;
 import org.junit.jupiter.api.Test;
+
+import com.google.protobuf.ByteString;
 
 /** File bounds must cover every row group, or readers skip files that hold matching rows. */
 class DataFileMetricsTest {
@@ -98,6 +114,50 @@ class DataFileMetricsTest {
 
         Metrics noNaN = DataFileMetrics.fromFooter(footer, MetricsConfig.getDefault(), Map.of(1, 0L));
         assertTrue(dropsWholeFile(noNaN), "every row matches");
+    }
+
+    @Test
+    @DisplayName("a wide table keeps metrics for every column, unless the table sets a limit")
+    void keepsMetricsOfEveryColumn() throws Exception {
+        List<Types.NestedField> columns = new ArrayList<>();
+        for (int id = 1; id <= 150; id++) { // over Iceberg's default limit of 100
+            columns.add(Types.NestedField.optional(id, "c" + id, Types.LongType.get()));
+        }
+        Schema schema = new Schema(columns);
+        ByteString footer = footerOfOneRow(schema);
+        try (InMemoryCatalog catalog = new InMemoryCatalog()) {
+            catalog.initialize("test", Map.of());
+            catalog.createNamespace(Namespace.of("db"));
+
+            Table wide = catalog.createTable(TableIdentifier.of("db", "wide"), schema);
+            Metrics metrics = DataFileMetrics.parse(footer, wide);
+            assertEquals(150, metrics.valueCounts().size());
+            assertEquals(150, metrics.nullValueCounts().size());
+            assertEquals(150, metrics.lowerBounds().size());
+            assertEquals(150, metrics.upperBounds().size());
+
+            wide.updateProperties().set(TableProperties.METRICS_MODE_COLUMN_CONF_PREFIX + "c150", "none").commit();
+            assertEquals(149, DataFileMetrics.parse(footer, wide).lowerBounds().size(), "a column's own mode is kept");
+
+            wide.updateProperties().set(TableProperties.METRICS_MAX_INFERRED_COLUMN_DEFAULTS, "20").commit();
+            assertEquals(20, DataFileMetrics.parse(footer, wide).lowerBounds().size(), "the table's own limit is kept");
+        }
+    }
+
+    /** The thrift footer of a file with one row, as Go sends it. */
+    private static ByteString footerOfOneRow(Schema schema) throws Exception {
+        InMemoryOutputFile out = new InMemoryOutputFile();
+        try (FileAppender<Record> writer = Parquet.write(out).schema(schema)
+                .createWriterFunc(GenericParquetWriter::create).build()) {
+            Record row = GenericRecord.create(schema);
+            for (int i = 0; i < schema.columns().size(); i++) {
+                row.set(i, (long) i);
+            }
+            writer.add(row);
+        }
+        byte[] file = out.toByteArray(); // ends with the footer, its length (4 bytes) and the magic (4 bytes)
+        int length = ByteBuffer.wrap(file, file.length - 8, 4).order(ByteOrder.LITTLE_ENDIAN).getInt();
+        return ByteString.copyFrom(file, file.length - 8 - length, length);
     }
 
     /** Whether DELETE WHERE f < 1000 may remove the file without reading it. */

@@ -16,6 +16,7 @@ import (
 	"errors"
 	"fmt"
 	"maps"
+	"runtime/debug"
 	"slices"
 	"strings"
 
@@ -25,6 +26,7 @@ import (
 	"github.com/apache/arrow-go/v18/arrow/memory"
 
 	"github.com/datazip-inc/olake/constants"
+	"github.com/datazip-inc/olake/utils"
 )
 
 // Kind is what a file holds.
@@ -60,8 +62,8 @@ type Spec struct {
 	Kind       Kind
 	Props      Props // codec, level, row-group size, dictionary policy, key-value metadata
 	TargetSize int64 // start a new file past this; 0 = the kind's default
-	// NewOutput names and opens a new file. Iceberg: Java names the file and Go sends the whole file
-	// to Java at close. Parquet: a local file in the unit's temp folder (or in place, in local mode).
+	// NewOutput names and opens a new file. Iceberg: Java names the file and gets it while Go writes
+	// it. Parquet: a local file in the unit's temp folder (or in place, in local mode).
 	NewOutput func(ctx context.Context, p Partition, k Kind) (path string, out Output, err error)
 	// PositionSchema: PositionDelete kind only. Iceberg's file_path (string) and pos (int64) with
 	// their reserved field IDs.
@@ -102,6 +104,10 @@ type Position struct {
 // row-group size. Open files have no limit: one per partition. A cap would roll files of a backfill
 // spread over many partitions again and again: thousands of tiny files.
 const bufferRowGroups = 4
+
+// closeAtOnce is how many files a FileWriter closes at the same time. A close waits until the upload
+// is stored, so one by one a unit spread over 2000 partitions waited 2000 times.
+const closeAtOnce = 8
 
 // positionBytes is the memory one buffered Position takes: a string header and an int64. The path
 // text is shared with the data file's Location.
@@ -176,7 +182,7 @@ func (w *FileWriter) Write(ctx context.Context, p Partition, rec arrow.RecordBat
 			defer proj.Release()
 			rec = proj
 		} else {
-			if err := w.closeFile(ctx, f); err != nil {
+			if err := w.closeFiles(ctx, f); err != nil {
 				return Location{}, err
 			}
 			f = nil
@@ -201,7 +207,7 @@ func (w *FileWriter) Write(ctx context.Context, p Partition, rec arrow.RecordBat
 
 	// 4. Roll at the target size; keep the buffers under this Writer's cap.
 	if f.file.Size() >= w.spec.TargetSize {
-		if err := w.closeFile(ctx, f); err != nil {
+		if err := w.closeFiles(ctx, f); err != nil {
 			return Location{}, err
 		}
 	}
@@ -261,11 +267,11 @@ func (w *FileWriter) WritePositions(ctx context.Context, p Partition, rows []Pos
 			return err
 		}
 	}
-	return nil
+	return w.closeAll(ctx)
 }
 
 // writeSorted writes one complete position-delete file: the buffer sorted by (Path, Pos), written
-// with spec.PositionSchema, and the file closed at once. The buffer leaves w.positions and
+// with spec.PositionSchema. The caller closes it (closeAll). The buffer leaves w.positions and
 // w.buffered. A failure loses its positions, so it fails the FileWriter.
 func (w *FileWriter) writeSorted(ctx context.Context, b *posBuffer) error {
 	delete(w.positions, b.part.Key)
@@ -300,7 +306,7 @@ func (w *FileWriter) writeSorted(ctx context.Context, b *posBuffer) error {
 			return err // keepUnderCap failed the FileWriter
 		}
 	}
-	return w.closeFile(ctx, f)
+	return nil
 }
 
 func checkPositionSchema(s *arrow.Schema) error {
@@ -339,14 +345,13 @@ func (w *FileWriter) Flush(ctx context.Context, paths []string) error {
 	if len(paths) == 0 {
 		return nil
 	}
+	var files []*openFile
 	for _, key := range sortedKeys(w.open) {
 		if f := w.open[key]; slices.Contains(paths, f.info.Path) {
-			if err := w.closeFile(ctx, f); err != nil {
-				return err
-			}
+			files = append(files, f)
 		}
 	}
-	return nil
+	return w.closeFiles(ctx, files...)
 }
 
 // Close writes every position buffer left (writeSorted), closes every open file (footers, uploads)
@@ -360,10 +365,8 @@ func (w *FileWriter) Close(ctx context.Context) ([]FileInfo, error) {
 			return nil, err
 		}
 	}
-	for _, key := range sortedKeys(w.open) {
-		if err := w.closeFile(ctx, w.open[key]); err != nil {
-			return nil, err
-		}
+	if err := w.closeAll(ctx); err != nil {
+		return nil, err
 	}
 	return slices.Clone(w.done), nil
 }
@@ -427,21 +430,43 @@ func (w *FileWriter) newFile(ctx context.Context, p Partition, s *arrow.Schema) 
 	return f, nil
 }
 
-// closeFile writes the footer, closes the output and moves the file's info to done. A file with no
-// rows is dropped instead: an empty file is neither uploaded nor listed.
-func (w *FileWriter) closeFile(ctx context.Context, f *openFile) error {
-	w.forget(f)
-	rows := f.file.Rows()
-	if rows == 0 {
-		f.file.Abort(context.WithoutCancel(ctx))
+// closeAll closes every open file.
+func (w *FileWriter) closeAll(ctx context.Context) error {
+	var files []*openFile
+	for _, key := range sortedKeys(w.open) {
+		files = append(files, w.open[key])
+	}
+	return w.closeFiles(ctx, files...)
+}
+
+// closeFiles writes the footers and closes the outputs, up to closeAtOnce files at a time, and moves
+// the closed files' infos to done in the given order. Files that did not close are aborted.
+func (w *FileWriter) closeFiles(ctx context.Context, files ...*openFile) error {
+	for _, f := range files {
+		w.forget(f)
+	}
+	err := utils.Concurrent(ctx, files, closeAtOnce, func(ctx context.Context, f *openFile, _ int) (err error) {
+		defer func() {
+			if r := recover(); r != nil { // the unit fails, not the process
+				f.file.Abort(ctx)
+				err = fmt.Errorf("panic while closing %s: %v\n%s", f.info.Path, r, debug.Stack())
+			}
+		}()
+		size, err := f.file.Close(ctx) // aborts its output on error
+		if err != nil {
+			return fmt.Errorf("failed to close %s file %s: %w", w.spec.Kind, f.info.Path, err)
+		}
+		f.info.Rows, f.info.Bytes, f.info.NaNs = f.file.Rows(), size, f.file.NaNCounts()
 		return nil
+	})
+	for _, f := range files {
+		if f.info.Bytes > 0 { // closed, also when another file failed: Parquet's Abort deletes it
+			w.done = append(w.done, f.info)
+		}
 	}
-	n, err := f.file.Close(ctx)
-	if err != nil { // the file's rows are lost
-		return w.fail(fmt.Errorf("failed to close %s file %s: %w", w.spec.Kind, f.info.Path, err))
+	if err != nil { // the rows of the files that did not close are lost
+		return w.fail(err)
 	}
-	f.info.Rows, f.info.Bytes, f.info.NaNs = rows, n, f.file.NaNCounts()
-	w.done = append(w.done, f.info)
 	return nil
 }
 

@@ -27,7 +27,6 @@ import org.apache.iceberg.FileContent;
 import org.apache.iceberg.FileFormat;
 import org.apache.iceberg.FileMetadata;
 import org.apache.iceberg.Metrics;
-import org.apache.iceberg.MetricsConfig;
 import org.apache.iceberg.PartitionData;
 import org.apache.iceberg.PartitionSpec;
 import org.apache.iceberg.RowDelta;
@@ -43,8 +42,6 @@ import org.apache.iceberg.exceptions.CommitStateUnknownException;
 import org.apache.iceberg.io.BaseTaskWriter;
 import org.apache.iceberg.io.CloseableIterable;
 import org.apache.iceberg.io.DeleteSchemaUtil;
-import org.apache.iceberg.io.FileIO;
-import org.apache.iceberg.io.InputFile;
 import org.apache.iceberg.io.WriteResult;
 import org.apache.iceberg.types.Type;
 import org.apache.iceberg.types.Types;
@@ -569,19 +566,13 @@ public class IcebergTableOperator {
     }
   }
 
-     public void registerDataFiles(String threadId, Table table, String filePath,
-               List<ArrowPayload.FileMetadata.PartitionValue> partitionValues, Map<Integer, Long> nanCounts) {
+     public void registerDataFiles(String threadId, Table table, String filePath, long fileSize, Metrics metrics,
+               List<ArrowPayload.FileMetadata.PartitionValue> partitionValues) {
           try {
-               FileIO fileIO = table.io();
-               MetricsConfig metricsConfig = MetricsConfig.forTable(table);
-
-               InputFile inputFile = fileIO.newInputFile(filePath);
-               Metrics metrics = DataFileMetrics.read(inputFile, metricsConfig, nanCounts);
-
                DataFiles.Builder dataFileBuilder = DataFiles.builder(table.spec())
                          .withPath(filePath)
                          .withFormat(FileFormat.PARQUET)
-                         .withFileSizeInBytes(inputFile.getLength())
+                         .withFileSizeInBytes(fileSize)
                          .withMetrics(metrics);
 
                if (partitionValues != null && !partitionValues.isEmpty()) {
@@ -609,18 +600,16 @@ public class IcebergTableOperator {
           }
      }
 
-     public void registerEqDeleteFiles(String threadId, Table table, String filePath, int equalityFieldId,
-               long recordCount, List<ArrowPayload.FileMetadata.PartitionValue> partitionValues) {
+     /** metrics: with the key's bounds, so readers skip the file for data files that hold none of its keys. */
+     public void registerEqDeleteFiles(String threadId, Table table, String filePath, long fileSize, int equalityFieldId,
+               Metrics metrics, long recordCount, List<ArrowPayload.FileMetadata.PartitionValue> partitionValues) {
           try {
-               FileIO fileIO = table.io();
-               InputFile inputFile = fileIO.newInputFile(filePath);
-               long fileSize = inputFile.getLength();
-
                FileMetadata.Builder deleteFileBuilder = FileMetadata.deleteFileBuilder(table.spec())
                          .ofEqualityDeletes(equalityFieldId)
                          .withPath(filePath)
                          .withFormat(FileFormat.PARQUET)
                          .withFileSizeInBytes(fileSize)
+                         .withMetrics(metrics)
                          .withRecordCount(recordCount);
 
                if (partitionValues != null && !partitionValues.isEmpty()) {
@@ -648,17 +637,10 @@ public class IcebergTableOperator {
           }
      }
 
-     public void registerPosDeleteFiles(String threadId, Table table, String filePath,
+     /** metrics: with full file_path bounds, so a delete file of one data file covers only that file. */
+     public void registerPosDeleteFiles(String threadId, Table table, String filePath, long fileSize, Metrics metrics,
                long recordCount, List<ArrowPayload.FileMetadata.PartitionValue> partitionValues) {
           try {
-               FileIO fileIO = table.io();
-               InputFile inputFile = fileIO.newInputFile(filePath);
-               long fileSize = inputFile.getLength();
-
-               // The file_path bounds: when both name the same data file, the delete covers only that
-               // file. Without them it covers the whole partition.
-               Metrics metrics = DataFileMetrics.read(inputFile, MetricsConfig.forPositionDelete(table), Map.of());
-
                FileMetadata.Builder deleteFileBuilder = FileMetadata.deleteFileBuilder(table.spec())
                          .ofPositionDeletes()
                          .withPath(filePath)

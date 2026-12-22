@@ -387,16 +387,9 @@ func appendValueToBuilder(builder array.Builder, val any) error {
 		}
 		builder.Append(unscaled)
 	case *array.StringBuilder:
-		// a map is JSON text, as convertRaw writes it
-		if mapVal, ok := val.(map[string]any); ok {
-			jsonBytes, err := json.Marshal(mapVal)
-			if err != nil {
-				return fmt.Errorf("failed to marshal map to JSON: %s", err)
-			}
-			builder.Append(string(jsonBytes))
-		} else {
-			builder.Append(utils.ConvertToString(val))
-		}
+		// anything but text as %v, as earlier versions wrote it: one text for a document,
+		// whatever map type holds it
+		builder.Append(utils.ConvertToString(val))
 	default:
 		return fmt.Errorf("unsupported builder type: %T", builder)
 	}

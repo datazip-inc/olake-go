@@ -1,6 +1,5 @@
 package io.olake.iceberg.rpc;
 
-import java.io.OutputStream;
 import java.util.Collections;
 import java.util.List;
 import java.util.Map;
@@ -11,14 +10,13 @@ import org.apache.iceberg.SchemaParser;
 import org.apache.iceberg.encryption.EncryptedOutputFile;
 import org.apache.iceberg.io.DeleteSchemaUtil;
 import org.apache.iceberg.io.DeleteWriteResult;
-import org.apache.iceberg.io.FileIO;
-import org.apache.iceberg.io.OutputFile;
 import org.apache.iceberg.types.Types.NestedField;
 import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
 
 import io.olake.iceberg.rpc.RecordIngest.ArrowPayload;
 import io.olake.iceberg.tableoperator.ArrowDeletionVectorWriter;
+import io.olake.iceberg.tableoperator.DataFileMetrics;
 import io.olake.iceberg.tableoperator.DeleteMode;
 import io.grpc.stub.StreamObserver;
 
@@ -107,22 +105,28 @@ public class OlakeArrowIngester extends ArrowIngestServiceGrpc.ArrowIngestServic
                         String fileType = fileMeta.getFileType();
                         String filePath = fileMeta.getFilePath();
                         long recordCount = fileMeta.getRecordCount();
+                        FileUpload upload = session.uploads.get(filePath);
+                        if (upload == null || upload.metrics() == null) {
+                            throw new IllegalStateException("the upload of " + filePath + " never finished");
+                        }
 
                         switch (fileType) {
                             case FILE_TYPE_EQUALITY_DELETE -> {
                                 NestedField olakeIdField = session.icebergTable.schema().findField("_olake_id");
-                                session.op.registerEqDeleteFiles(threadId, session.icebergTable, filePath,
-                                        olakeIdField.fieldId(), recordCount, fileMeta.getPartitionValuesList());
+                                session.op.registerEqDeleteFiles(threadId, session.icebergTable, filePath, upload.size(),
+                                        olakeIdField.fieldId(), upload.metrics(), recordCount,
+                                        fileMeta.getPartitionValuesList());
                                 eqDeleteFileCount++;
                             }
                             case FILE_TYPE_POSITIONAL_DELETE -> {
-                                session.op.registerPosDeleteFiles(threadId, session.icebergTable, filePath,
-                                        recordCount, fileMeta.getPartitionValuesList());
+                                session.op.registerPosDeleteFiles(threadId, session.icebergTable, filePath, upload.size(),
+                                        upload.metrics(), recordCount, fileMeta.getPartitionValuesList());
                                 posDeleteFileCount++;
                             }
                             case FILE_TYPE_DATA -> {
-                                session.op.registerDataFiles(threadId, session.icebergTable, filePath,
-                                        fileMeta.getPartitionValuesList(), fileMeta.getNanValueCountsMap());
+                                session.op.registerDataFiles(threadId, session.icebergTable, filePath, upload.size(),
+                                        DataFileMetrics.withNaNCounts(upload.metrics(), fileMeta.getNanValueCountsMap()),
+                                        fileMeta.getPartitionValuesList());
                                 dataFileCount++;
                             }
                             default -> LOGGER.warn("{} Unknown file type '{}' for path: {}", requestId, fileType, filePath);
@@ -174,15 +178,10 @@ public class OlakeArrowIngester extends ArrowIngestServiceGrpc.ArrowIngestServic
                 }
 
                 case UPLOAD_FILE -> {
-                    ArrowPayload.FileUploadRequest uploadReq = metadata.getFileUpload();
-                    FileIO fileIO = session.icebergTable.io();
-                    OutputFile outputFile = fileIO.newOutputFile(uploadReq.getFilePath());
-                    try (OutputStream out = outputFile.create()) {
-                        out.write(uploadReq.getFileData().toByteArray());
-                        out.flush();
-                    }
-                    LOGGER.info("{} Successfully uploaded file to: {}", requestId, uploadReq.getFilePath());
-                    sendResponse(responseObserver, uploadReq.getFilePath());
+                    ArrowPayload.FileUploadRequest part = metadata.getFileUpload();
+                    session.uploads.computeIfAbsent(part.getFilePath(),
+                            path -> new FileUpload(session.icebergTable, path)).append(part);
+                    sendResponse(responseObserver, part.getFilePath());
                 }
 
                 case FILEPATH -> {

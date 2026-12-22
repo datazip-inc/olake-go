@@ -318,11 +318,12 @@ func TestColumnsFits(t *testing.T) {
 		{"bin", types.Binary, true},
 		{"bin", types.String, true}, // a string's bytes (typeutils.ReformatBytes)
 		{"odd", types.String, false},
-		{"ts_ns", types.TimestampNano, true}, // every precision fits every timestamp column
-		{"ts_ns", types.Timestamp, true},
-		{"tstz_ns", types.TimestampNano, true},
+		{"tstz_ns", types.TimestampNano, true}, // every precision fits a column with zone
 		{"tstz_ns", types.TimestampMilli, true},
-		{"ts_local", types.TimestampNano, true},
+		{"ts_ns", types.TimestampNano, false}, // an instant does not fit a column without zone
+		{"ts_ns", types.Timestamp, false},
+		{"ts_local", types.TimestampNano, false},
+		{"ts_ns", types.DateTime, true},
 		{"ts_ns", types.String, false},
 		{"ts_ns", types.Int64, false},
 		// a date column takes only dates: Iceberg can't widen it to a timestamp

@@ -267,8 +267,10 @@ func TestChangesTypeRules(t *testing.T) {
 		{"s", "timestamptz", none}, {"bin", "string", none}, {"bin", "fixed[16]", none}, {"bin", "long", none},
 		{"fx", "binary", none}, {"d", "decimal(8, 2)", none}, {"d", "decimal(9, 1)", none},
 		{"dbl", "decimal(10, 2)", none}, {"bin", "timestamptz", none},
-		// Any timestamp fits any timestamp column (convert writes it in the column's unit).
-		{"ts", "timestamp", none}, {"ntz", "timestamptz", none}, {"ts", "timestamptz_ns", none},
+		// Any timestamp fits a column with zone (convert writes it in the column's unit); a column
+		// without zone takes only timestamps without zone.
+		{"ts", "timestamp", none}, {"ts", "timestamptz_ns", none}, {"ntz", "timestamp_ns", none},
+		{"ntz", "timestamptz", conflict}, {"ntz", "timestamptz_ns", conflict},
 		// Anything else.
 		{"id", "string", conflict}, {"id", "double", conflict}, {"n", "double", conflict}, {"n", "string", conflict},
 		{"f", "int", conflict}, {"f", "long", conflict}, {"b", "int", conflict}, {"b", "string", conflict},

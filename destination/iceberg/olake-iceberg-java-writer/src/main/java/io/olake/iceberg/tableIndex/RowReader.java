@@ -242,7 +242,7 @@ public final class RowReader {
    * Adapts an Iceberg file to Parquet's InputFile, so reads go through the table's FileIO.
    * Iceberg's own adapter ({@code ParquetIO}) is package private.
    */
-  public record ParquetInput(InputFile file) implements org.apache.parquet.io.InputFile {
+  private record ParquetInput(InputFile file) implements org.apache.parquet.io.InputFile {
     @Override
     public long getLength() {
       return file.getLength();

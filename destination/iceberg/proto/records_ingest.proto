@@ -257,9 +257,16 @@ message ArrowPayload {
     map<int32, int64> nan_value_counts = 6;
   }
 
+  // UPLOAD_FILE: the next part of a file. Parts come one call at a time, in order, and the server
+  // appends them.
   message FileUploadRequest {
     bytes file_data = 1;
     string file_path = 2;
+    // The last part only: the size of the whole file. The server checks it and stores the file.
+    int64 file_size = 3;
+    // The last part only: the file's Parquet footer (thrift FileMetaData). The server takes the
+    // file's metrics from it, so the commit reads no file back.
+    bytes footer = 4;
   }
 
   // Rows to delete, grouped by the data file holding them - which is also how a

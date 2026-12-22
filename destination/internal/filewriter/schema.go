@@ -46,6 +46,14 @@ type Props struct {
 	// uncompressed columns unless told to; without it a near-unique column keeps its dictionary
 	// until the dictionary size limit and its files grow.
 	DictionaryFallback bool
+	// NoFloatStats writes float columns without min/max. The values are written as usual, NaN too.
+	// Min/max leave NaN out, and Spark sorts NaN above every number: with max = 50 it skips the row
+	// group for f > 100 and loses the NaN rows.
+	//
+	// Why not write a NaN count next to min/max, as for Iceberg, which keeps it in the table metadata:
+	// Parquet only got a nan_count field in May 2026. arrow-go 18.9.0 has the field but never fills it,
+	// and Spark 3.5 ships an older Parquet reader that doesn't know it, so it would still skip the rows.
+	NoFloatStats bool
 	// KeyValue is the footer's key-value metadata. Iceberg: delete-type and delete-field-ids on
 	// equality deletes, iceberg.schema on deletes. Written in key order.
 	KeyValue map[string]string
@@ -104,7 +112,7 @@ func IcebergProps() Props {
 
 // ParquetProps is the Parquet destination's file settings: the parquet-go defaults earlier versions
 // wrote with (Snappy, 256 KB pages, format and data page version 2, no dictionary, statistics, the
-// page index, annotated integers), with 128 MB row groups.
+// page index, annotated integers), with 128 MB row groups and no statistics for float columns.
 func ParquetProps() Props {
 	return Props{
 		Codec:         compress.Codecs.Snappy,
@@ -112,6 +120,7 @@ func ParquetProps() Props {
 		PageSize:      256 << 10, // parquet-go's DefaultPageBufferSize
 		IntAnnotation: true,
 		NoDictionary:  noDictionary(),
+		NoFloatStats:  true,
 		Base: []parquet.WriterProperty{
 			parquet.WithVersion(parquet.V2_LATEST),
 			parquet.WithDataPageVersion(parquet.DataPageV2),

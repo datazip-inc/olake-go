@@ -7,6 +7,7 @@ import (
 	"fmt"
 	"os"
 	"os/exec"
+	"runtime/debug"
 	"strconv"
 	"strings"
 	"sync"
@@ -34,9 +35,12 @@ const (
 	defaultServerPort = 50051
 	// Java class implementing Iceberg's S3FileIOAwsClientFactory
 	olakeS3ClientFactoryClass = "io.olake.iceberg.OlakeS3ClientFactory"
-	// javaMaxRAMPercentage caps the JVM heap: each file reaches Java whole in one
-	// UPLOAD_FILE message (up to the 512 MB target), which the heap must hold.
-	javaMaxRAMPercentage = "75.0"
+	// Go and Java share the container's memory: 60% for Go, 30% for Java's heap. Java gets what it must
+	// have: it keeps the snapshot list of every open table in memory, and the sync fails when that does
+	// not fit. Go gets the rest, because with less memory it normally only gets slower. 10% stays free
+	// for Java's memory outside its heap, the kernel, and Go going over its soft limit.
+	javaMaxRAMPercentage = "30.0"
+	goMemoryPercent      = 60
 	// closeSessionTimeout is the CLOSE_SESSION limit.
 	closeSessionTimeout = 10 * time.Second
 	// dropSessionID is the thread ID for DROP_TABLE.
@@ -197,12 +201,30 @@ func javaCommand(jarPath string, configJSON []byte) *exec.Cmd {
 	return exec.Command("java", args...)
 }
 
+// cgroupMemoryFile has the container's memory limit in bytes, or "max" (cgroup v2).
+var cgroupMemoryFile = "/sys/fs/cgroup/memory.max"
+
+// limitGoMemory sets the Go runtime's soft memory limit to goMemoryPercent of the container's, because
+// Go does not know the container's limit. It does nothing without a container limit, or when the user
+// set GOMEMLIMIT.
+func limitGoMemory() {
+	raw, _ := os.ReadFile(cgroupMemoryFile)
+	limit, err := strconv.ParseInt(strings.TrimSpace(string(raw)), 10, 64)
+	if err != nil || os.Getenv("GOMEMLIMIT") != "" {
+		return
+	}
+	debug.SetMemoryLimit(limit / 100 * goMemoryPercent)
+	logger.Infof("Go's soft memory limit is %d%% of the container's %d MiB", goMemoryPercent, limit>>20)
+}
+
 // startServer launches the JVM and returns the running instance. Invoked once from
 // newDestination before any sync/check/clear work begins.
 func startServer(config *Config) (*serverInstance, error) {
 	if err := config.Validate(); err != nil {
 		return nil, fmt.Errorf("failed to validate config: %w", err)
 	}
+
+	limitGoMemory()
 
 	port := defaultServerPort
 
@@ -259,9 +281,9 @@ func startServer(config *Config) (*serverInstance, error) {
 		return nil, withStartupReport(fmt.Errorf("%w: %w", errJVMStart, err), failureReport)
 	}
 
+	// Without WaitForReady: when Java dies, a call fails at once instead of waiting an hour for it.
 	conn, err := grpc.NewClient(fmt.Sprintf("%s:%s", config.ServerHost, strconv.Itoa(port)),
-		grpc.WithTransportCredentials(insecure.NewCredentials()),
-		grpc.WithDefaultCallOptions(grpc.WaitForReady(true)))
+		grpc.WithTransportCredentials(insecure.NewCredentials()))
 	if err != nil {
 		if serverCmd.Process != nil {
 			_ = serverCmd.Process.Kill()
@@ -550,25 +572,18 @@ func (s *serverInstance) NewFilePath(ctx context.Context, session javaSession) (
 	return resp.GetResult(), nil
 }
 
-// UploadFile sends one whole file Go wrote to the path FILEPATH named for it (UPLOAD_FILE): Java
-// writes it to the table's FileIO.
-func (s *serverInstance) UploadFile(ctx context.Context, session javaSession, path string, data []byte) error {
+// UploadPart sends the next part of a file Go writes to the path FILEPATH named for it
+// (UPLOAD_FILE). Java appends it. The part that carries the file's size is the last one: Java
+// checks the size and stores the file in the table's FileIO.
+func (s *serverInstance) UploadPart(ctx context.Context, session javaSession,
+	part *proto.ArrowPayload_FileUploadRequest) error {
 	callCtx, cancel := requestContext(ctx)
 	defer cancel()
-	resp, err := s.clients.IcebergAPI(callCtx, &proto.ArrowPayload{
-		Type: proto.ArrowPayload_UPLOAD_FILE,
-		Metadata: &proto.ArrowPayload_Metadata{
-			ThreadId:   session.id,
-			FileUpload: &proto.ArrowPayload_FileUploadRequest{FileData: data, FilePath: path},
-		},
+	_, err := s.clients.IcebergAPI(callCtx, &proto.ArrowPayload{
+		Type:     proto.ArrowPayload_UPLOAD_FILE,
+		Metadata: &proto.ArrowPayload_Metadata{ThreadId: session.id, FileUpload: part},
 	})
-	if err != nil {
-		return err
-	}
-	if resp.GetResult() != path {
-		return fmt.Errorf("the Iceberg writer stored the file at %q, not %q", resp.GetResult(), path)
-	}
-	return nil
+	return err
 }
 
 // SendDeletionVectors hands Java a batch of deletion-vector positions (DELETION_VECTORS). Java
@@ -620,8 +635,8 @@ func (s *serverInstance) RegisterAndCommit(ctx context.Context, session javaSess
 	return resp.GetSnapshotId(), nil
 }
 
-// fileMetadata describes the unit's files for the commit: Java registers each with the metrics it
-// kept from the file's upload and checks the row count and partition values against them.
+// fileMetadata describes the unit's files for the commit: Java registers each with the size and the
+// metrics it kept from the file's upload.
 func fileMetadata(files []filewriter.FileInfo) ([]*proto.ArrowPayload_FileMetadata, error) {
 	out := make([]*proto.ArrowPayload_FileMetadata, 0, len(files))
 	for _, f := range files {

@@ -67,6 +67,7 @@ type fakeEngine struct {
 	newErr      error
 	checkErr    error
 	openErr     map[string]error         // by stream ID
+	openErrs    int                      // how many opens of a stream fail with openErr; 0: all
 	openPanic   string                   // a stream ID whose OpenTable panics
 	initial     map[string]*arrow.Schema // by stream ID: the table exists with this schema
 	widen       widenRule                // nil: anyWiden
@@ -80,6 +81,7 @@ type fakeEngine struct {
 	mu      sync.Mutex
 	checked [][]destination.TableSettings
 	tables  map[string]*fakeTable
+	opens   map[string]int // OpenTable calls by stream ID, failed ones too
 	dropped []destination.TableRef
 	events  []string
 }
@@ -100,10 +102,17 @@ func (e *fakeEngine) Check(_ context.Context, tables []destination.TableSettings
 
 func (e *fakeEngine) OpenTable(_ context.Context, settings destination.TableSettings) (destination.Table, error) {
 	key := settings.Ref.Key
+	e.mu.Lock()
+	if e.opens == nil {
+		e.opens = map[string]int{}
+	}
+	e.opens[key]++
+	call := e.opens[key]
+	e.mu.Unlock()
 	if key == e.openPanic {
 		panic("open table exploded")
 	}
-	if err := e.openErr[key]; err != nil {
+	if err := e.openErr[key]; err != nil && (e.openErrs == 0 || call <= e.openErrs) {
 		return nil, err
 	}
 	for _, f := range settings.Schema.Fields() {

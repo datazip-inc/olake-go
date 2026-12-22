@@ -11,6 +11,7 @@ import (
 	"strconv"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"testing"
 
 	"github.com/apache/arrow-go/v18/arrow"
@@ -728,6 +729,84 @@ func TestOutputErrors(t *testing.T) {
 			t.Error("a failed position file stays open")
 		}
 	})
+}
+
+func TestCloseFilesTogether(t *testing.T) {
+	ctx := context.Background()
+	rec := rows(t, v1, 0, 5, false)
+	defer rec.Release()
+	open := func(s *store, n int) *FileWriter {
+		w := New(dataSpec(s))
+		for i := range n {
+			write(t, w, Partition{Key: fmt.Sprintf("%02d", i), Path: fmt.Sprintf("%02d", i)}, rec)
+		}
+		return w
+	}
+
+	t.Run("closeAtOnce at a time", func(t *testing.T) {
+		s := newStore()
+		var closing atomic.Int64
+		var once sync.Once
+		full := make(chan struct{}) // closeAtOnce files are closing together
+		s.onClose = func(context.Context, Partition) error {
+			defer closing.Add(-1)
+			n := closing.Add(1)
+			if n > closeAtOnce {
+				t.Errorf("%d files close at once", n)
+			}
+			if n == closeAtOnce {
+				once.Do(func() { close(full) })
+			}
+			<-full
+			return nil
+		}
+		files, err := open(s, 3*closeAtOnce).Close(ctx)
+		if err != nil || len(files) != 3*closeAtOnce {
+			t.Fatalf("%d files, %v", len(files), err)
+		}
+		for i, f := range files {
+			if f.Path != s.order[i] || f.Rows != 5 || f.Bytes != int64(s.get(t, f.Path).buf.Len()) {
+				t.Errorf("file %d: %+v", i, f)
+			}
+		}
+	})
+
+	for name, bad := range map[string]func() error{
+		"one fails":  func() error { return errInjected },
+		"one panics": func() error { panic("boom") },
+	} {
+		t.Run(name, func(t *testing.T) {
+			s := newStore()
+			s.onClose = func(ctx context.Context, p Partition) error {
+				switch p.Key {
+				case "00":
+					return nil
+				case "01":
+					return bad()
+				}
+				<-ctx.Done() // the failure cancels the others
+				return ctx.Err()
+			}
+			w := open(s, 2*closeAtOnce)
+			_, err := w.Close(ctx)
+			if err == nil || errors.Is(err, context.Canceled) || !strings.Contains(err.Error(), "01/data") {
+				t.Fatalf("got %v, want the failure of file 01", err)
+			}
+			if _, again := w.Close(ctx); !errors.Is(again, err) {
+				t.Errorf("second close: %v", again)
+			}
+			for _, f := range w.Abort(ctx) { // what Parquet deletes
+				if f.Path != s.order[0] {
+					t.Errorf("%s is listed as closed", f.Path)
+				}
+			}
+			for i, path := range s.order {
+				if out := s.get(t, path); out.closed != (i == 0) || out.aborted == (i == 0) {
+					t.Errorf("%s: closed %v, aborted %v", path, out.closed, out.aborted)
+				}
+			}
+		})
+	}
 }
 
 func TestKindChecks(t *testing.T) {

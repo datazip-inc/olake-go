@@ -1,5 +1,6 @@
 package io.olake.iceberg.rpc;
 
+import static org.junit.jupiter.api.Assertions.assertArrayEquals;
 import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertFalse;
 import static org.junit.jupiter.api.Assertions.assertNotNull;
@@ -7,24 +8,39 @@ import static org.junit.jupiter.api.Assertions.assertNull;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 
 import java.io.File;
+import java.io.InputStream;
+import java.io.OutputStream;
+import java.security.DigestInputStream;
+import java.security.MessageDigest;
+import java.util.ArrayList;
 import java.util.List;
 import java.util.Map;
+import java.util.Random;
 import java.util.Set;
 
 import org.apache.iceberg.DataFile;
 import org.apache.iceberg.DeleteFile;
+import org.apache.iceberg.FileScanTask;
 import org.apache.iceberg.HasTableOperations;
+import org.apache.iceberg.Metrics;
+import org.apache.iceberg.MetricsConfig;
 import org.apache.iceberg.Schema;
 import org.apache.iceberg.Table;
 import org.apache.iceberg.TableProperties;
 import org.apache.iceberg.data.GenericRecord;
+import org.apache.iceberg.data.Record;
+import org.apache.iceberg.io.CloseableIterable;
 import org.apache.iceberg.io.DeleteSchemaUtil;
+import org.apache.iceberg.io.InputFile;
+import org.apache.iceberg.parquet.ParquetUtil;
 import org.apache.iceberg.types.Types;
 import org.apache.iceberg.util.ContentFileUtil;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.DisplayName;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.io.TempDir;
+
+import com.google.protobuf.ByteString;
 
 import io.olake.iceberg.rpc.RecordIngest.ArrowPayload;
 import io.olake.iceberg.rpc.RecordIngest.IcebergField;
@@ -33,7 +49,7 @@ import io.olake.iceberg.rpc.RecordIngest.PartitionSpecField;
 import io.olake.iceberg.rpc.RecordIngest.RecordIngestResponse;
 import io.olake.iceberg.rpc.RecordIngest.TableDescription;
 
-/** GET_OR_CREATE_TABLE, EVOLVE_SCHEMA and CLOSE_SESSION as the Go writer sends them. */
+/** GET_OR_CREATE_TABLE, EVOLVE_SCHEMA, UPLOAD_FILE and CLOSE_SESSION as the Go writer sends them. */
 class OlakeRowsIngesterGoWriterTest {
     private static final String THREAD = "unit-1";
     private static final IcebergPayload.DeleteMode EQ = IcebergPayload.DeleteMode.DELETE_MODE_EQUALITY;
@@ -43,6 +59,7 @@ class OlakeRowsIngesterGoWriterTest {
     @TempDir
     File dir;
 
+    private final int uploadFilesBefore = uploadFiles();
     private FakeGoWriter goWriter;
 
     @BeforeEach
@@ -241,6 +258,36 @@ class OlakeRowsIngesterGoWriterTest {
     }
 
     @Test
+    @DisplayName("an equality delete file is planned only for data files whose key range it touches")
+    void equalityDeleteFileCoversItsKeyRange() throws Exception {
+        goWriter.getOrCreateTable(THREAD, EQ, FakeGoWriter.fields("name", "string"));
+        String data = goWriter.uploadNew(THREAD, "data", goWriter.dataFile(goWriter.table(), 3, Map.of("name", "x")));
+        goWriter.arrow(FakeGoWriter.commit(THREAD, "{}", null, file("data", data, 3))); // keys id-0 to id-2
+        commitEqualityDelete("other-1", "other-2");
+        String touching = commitEqualityDelete("id-1", "other-3");
+
+        Table table = goWriter.table();
+        try (CloseableIterable<FileScanTask> tasks = table.newScan().planFiles()) {
+            FileScanTask task = tasks.iterator().next();
+            assertEquals(data, task.file().location());
+            assertEquals(List.of(touching), task.deletes().stream().map(DeleteFile::location).toList());
+        }
+    }
+
+    private String commitEqualityDelete(String... keys) throws Exception {
+        Schema schema = goWriter.table().schema().select("_olake_id");
+        List<Record> rows = new ArrayList<>();
+        for (String key : keys) {
+            GenericRecord row = GenericRecord.create(schema);
+            row.setField("_olake_id", key);
+            rows.add(row);
+        }
+        String path = goWriter.uploadNew(THREAD, "equalityDelete", goWriter.parquet(schema, rows, 4096));
+        goWriter.arrow(FakeGoWriter.commit(THREAD, "{}", null, file("equalityDelete", path, keys.length)));
+        return path;
+    }
+
+    @Test
     @DisplayName("the NaN counts sent with a data file reach the table's metadata")
     void registersNanCounts() throws Exception {
         goWriter.getOrCreateTable(THREAD, EQ, FakeGoWriter.fields("price", "double"));
@@ -274,5 +321,129 @@ class OlakeRowsIngesterGoWriterTest {
         assertTrue(goWriter.exists(path), "an uploaded file is never deleted on close");
         String error = goWriter.arrowExpectingAny(FakeGoWriter.commit(THREAD, "", null)).errorMessage();
         assertTrue(error.contains("No active arrow session"), error);
+    }
+
+    @Test
+    @DisplayName("UPLOAD_FILE stores the file with its last part; the commit reads nothing back")
+    void storesAFileWithItsLastPart() throws Exception {
+        goWriter.getOrCreateTable(THREAD, EQ, FakeGoWriter.fields("name", "string"));
+        byte[] file = goWriter.dataFile(goWriter.table(), 3, Map.of("name", "x"));
+        String path = goWriter.filePath(THREAD);
+
+        goWriter.arrow(FakeGoWriter.part(THREAD, path, ByteString.copyFrom(file, 0, 100), 0, ByteString.EMPTY));
+        assertFalse(goWriter.exists(path));
+        goWriter.arrow(FakeGoWriter.lastPart(THREAD, path, ByteString.copyFrom(file, 100, file.length - 100), file));
+
+        InputFile stored = goWriter.table().io().newInputFile(path);
+        try (InputStream in = stored.newStream()) {
+            assertArrayEquals(file, in.readAllBytes());
+        }
+        Metrics want = ParquetUtil.fileMetrics(stored, MetricsConfig.forTable(goWriter.table()));
+        goWriter.table().io().deleteFile(path); // a commit that opens the file would fail now
+        goWriter.arrow(FakeGoWriter.commit(THREAD, "", null, ArrowPayload.FileMetadata.newBuilder()
+                .setFileType("data").setFilePath(path).setRecordCount(3).build()));
+        DataFile committed = goWriter.table().currentSnapshot().addedDataFiles(goWriter.table().io()).iterator().next();
+        assertEquals(file.length, committed.fileSizeInBytes());
+        assertEquals(want.recordCount(), committed.recordCount());
+        assertEquals(want.valueCounts(), committed.valueCounts());
+        assertEquals(want.nullValueCounts(), committed.nullValueCounts());
+        assertEquals(want.lowerBounds(), committed.lowerBounds());
+        assertEquals(want.upperBounds(), committed.upperBounds());
+        goWriter.closeSession(THREAD);
+    }
+
+    @Test
+    @DisplayName("A large file goes to the warehouse while it is written, and arrives unchanged")
+    void storesALargeFile() throws Exception {
+        goWriter.getOrCreateTable(THREAD, EQ, FakeGoWriter.fields("name", "string"));
+        byte[] footer = goWriter.dataFile(goWriter.table(), 3, Map.of("name", "x"));
+        String path = goWriter.filePath(THREAD);
+        Random bytes = new Random(1);
+        MessageDigest sent = MessageDigest.getInstance("SHA-256");
+        byte[] part = new byte[1_000_000];
+        for (int i = 0; i < 60; i++) {
+            bytes.nextBytes(part);
+            sent.update(part);
+            goWriter.arrow(FakeGoWriter.part(THREAD, path, ByteString.copyFrom(part), 0, ByteString.EMPTY));
+            assertEquals((i + 1) * 1_000_000 < FileUpload.LOCAL_BYTES ? 1 : 0, localFiles(), "part " + i);
+        }
+        ArrowPayload last = FakeGoWriter.lastPart(THREAD, path, ByteString.EMPTY, footer);
+        goWriter.arrow(FakeGoWriter.part(THREAD, path, ByteString.EMPTY, 60_000_000,
+                last.getMetadata().getFileUpload().getFooter()));
+
+        MessageDigest stored = MessageDigest.getInstance("SHA-256");
+        try (InputStream in = new DigestInputStream(goWriter.table().io().newInputFile(path).newStream(), stored)) {
+            assertEquals(60_000_000, in.transferTo(OutputStream.nullOutputStream()));
+        }
+        assertArrayEquals(sent.digest(), stored.digest());
+        assertEquals(0, localFiles());
+        goWriter.closeSession(THREAD);
+        assertTrue(goWriter.exists(path));
+    }
+
+    @Test
+    @DisplayName("CLOSE_SESSION leaves nothing of the files that have no last part, and keeps the stored ones")
+    void closeSessionDropsUnfinishedFiles() throws Exception {
+        goWriter.getOrCreateTable(THREAD, EQ, FakeGoWriter.fields("name", "string"));
+        String stored = goWriter.uploadNew(THREAD, "data", goWriter.dataFile(goWriter.table(), 3, Map.of("name", "x")));
+        String small = goWriter.filePath(THREAD);
+        goWriter.arrow(FakeGoWriter.part(THREAD, small, ByteString.copyFromUtf8("ab"), 0, ByteString.EMPTY));
+        String large = goWriter.filePath(THREAD);
+        for (int i = 0; i < 2; i++) {
+            goWriter.arrow(FakeGoWriter.part(THREAD, large,
+                    ByteString.copyFrom(new byte[(int) FileUpload.LOCAL_BYTES - 1]), 0, ByteString.EMPTY));
+        }
+        assertEquals(1, localFiles()); // small: large outgrew the local disk
+
+        goWriter.closeSession(THREAD);
+
+        assertFalse(goWriter.exists(small));
+        assertFalse(goWriter.exists(large));
+        assertTrue(goWriter.exists(stored));
+        assertEquals(0, localFiles());
+    }
+
+    @Test
+    @DisplayName("A last part that arrives twice is refused and the stored file stays")
+    void refusesTheLastPartTwice() throws Exception {
+        goWriter.getOrCreateTable(THREAD, EQ, FakeGoWriter.fields("name", "string"));
+        byte[] file = goWriter.dataFile(goWriter.table(), 3, Map.of("name", "x"));
+        String path = goWriter.filePath(THREAD);
+        ArrowPayload last = FakeGoWriter.lastPart(THREAD, path, ByteString.copyFrom(file), file);
+        goWriter.arrow(last);
+        String error = goWriter.arrowExpectingAny(last).errorMessage();
+        assertTrue(error.contains("The upload of " + path + " is closed"), error);
+        goWriter.closeSession(THREAD);
+        assertTrue(goWriter.exists(path));
+    }
+
+    /** How many files FileUpload holds on local disk, without those an earlier run left. */
+    private int localFiles() {
+        return uploadFiles() - uploadFilesBefore;
+    }
+
+    private static int uploadFiles() {
+        return new File(System.getProperty("java.io.tmpdir"))
+                .list((dir, name) -> name.startsWith("olake-upload-")).length;
+    }
+
+    @Test
+    @DisplayName("UPLOAD_FILE refuses a file that misses bytes; it can't be committed and nothing of it stays")
+    void refusesAFileOfAnotherSize() throws Exception {
+        goWriter.getOrCreateTable(THREAD, EQ, FakeGoWriter.fields("name", "string"));
+        byte[] file = goWriter.dataFile(goWriter.table(), 3, Map.of("name", "x"));
+        String path = goWriter.filePath(THREAD);
+
+        String error = goWriter.arrowExpectingAny(FakeGoWriter.lastPart(
+                THREAD, path, ByteString.copyFrom(file, 10, file.length - 10), file)).errorMessage();
+        assertTrue(error.contains(String.format("Received %d of the %d bytes of %s",
+                file.length - 10, file.length, path)), error);
+
+        error = goWriter.arrowExpectingAny(FakeGoWriter.commit(THREAD, "", null, ArrowPayload.FileMetadata.newBuilder()
+                .setFileType("data").setFilePath(path).setRecordCount(3).build())).errorMessage();
+        assertTrue(error.contains("never finished"), error);
+        goWriter.closeSession(THREAD);
+        assertFalse(goWriter.exists(path));
+        assertEquals(0, localFiles());
     }
 }

@@ -345,7 +345,8 @@ func TestOptimisticBuildFastPath(t *testing.T) {
 }
 
 // TestConvertExternalNanosecondColumns: timestamp_ns, timestamptz_ns and timestamp columns made
-// outside OLake take every timestamp value without an evolve, written in the column's own unit.
+// outside OLake take a timestamp value without an evolve, written in the column's own unit. The
+// columns without zone get values without zone.
 func TestConvertExternalNanosecondColumns(t *testing.T) {
 	s := testStream("ns", map[string]types.DataType{"id": types.Int64, "ns": types.TimestampMicro,
 		"ns_local": types.TimestampMicro, "us_local": types.TimestampMicro})
@@ -370,8 +371,10 @@ func TestConvertExternalNanosecondColumns(t *testing.T) {
 	nanos := time.Date(2024, 1, 2, 3, 4, 5, 678901234, time.UTC)
 	seconds := time.Date(2024, 1, 2, 3, 4, 5, 0, time.UTC)
 	rows := []types.RawRecord{
-		row(0, "c", map[string]any{"id": int64(0), "ns": nanos, "ns_local": nanos, "us_local": nanos}),
-		row(1, "c", map[string]any{"id": int64(1), "ns": seconds, "ns_local": seconds, "us_local": seconds}),
+		row(0, "c", map[string]any{"id": int64(0), "ns": nanos,
+			"ns_local": typeutils.NewDateTime(nanos), "us_local": typeutils.NewDateTime(nanos)}),
+		row(1, "c", map[string]any{"id": int64(1), "ns": seconds,
+			"ns_local": typeutils.NewDateTime(seconds), "us_local": typeutils.NewDateTime(seconds)}),
 	}
 	recs, err := th.toArrow(context.Background(), rows)
 	require.NoError(t, err)
@@ -387,6 +390,28 @@ func TestConvertExternalNanosecondColumns(t *testing.T) {
 	assert.Equal(t, arrow.Timestamp(nanos.UnixMicro()), value("us_local", 0))
 	assert.Equal(t, arrow.Timestamp(seconds.UnixNano()), value("ns", 1))
 	require.NoError(t, th.Close(context.Background(), nil))
+}
+
+// An instant in a column without zone (MySQL DATETIME changed to TIMESTAMP) asks for a wider
+// column. A table that can't widen it fails the write; its UTC time is never stored as wall clock.
+func TestConvertInstantInColumnWithoutZone(t *testing.T) {
+	noon := time.Date(2024, 1, 15, 12, 0, 0, 0, time.FixedZone("IST", 19800)) // 06:30 UTC
+	write := func(rule widenRule) (*fakeTable, error) {
+		s := testStream("dt", map[string]types.DataType{"at": types.DateTime})
+		e := &fakeEngine{widen: rule}
+		th := newTestThread(t, newTestPool(t, e, 10, s), s)
+		require.NoError(t, th.Push(context.Background(), row(0, "c", map[string]any{"at": noon}), 1))
+		return e.table(s.ID()), th.Close(context.Background(), nil)
+	}
+
+	table, err := write(icebergWiden)
+	require.ErrorContains(t, err, "column at can't change from timestamp[us] to timestamp[us, tz=UTC]")
+	assert.Empty(t, committedRows(table))
+
+	table, err = write(anyWiden)
+	require.NoError(t, err)
+	at := table.Schema().Field(table.Schema().FieldIndices("at")[0]).Type.(*arrow.TimestampType)
+	assert.Equal(t, "UTC", at.TimeZone)
 }
 
 func TestOptimisticBuildNewColumn(t *testing.T) {
@@ -607,6 +632,19 @@ func TestConvertValueErrorIsWriteFailure(t *testing.T) {
 	assert.True(t, destination.IsWriteFailure(err))
 	assert.Contains(t, err.Error(), "column uuid: fixed[4] holds exactly 4 bytes, got 2")
 	require.NoError(t, th.Close(context.Background(), nil))
+}
+
+func TestAppendValueToBuilderDocumentAsEarlierVersions(t *testing.T) {
+	type namedMap map[string]any // a named map type, as a driver can decode a document into
+	doc := map[string]any{"tenant": 1, "nr": 2}
+	b := array.NewStringBuilder(memory.NewGoAllocator())
+	defer b.Release()
+	require.NoError(t, appendValueToBuilder(b, namedMap(doc))) // full load
+	require.NoError(t, appendValueToBuilder(b, doc))           // change stream
+	texts := b.NewStringArray()
+	defer texts.Release()
+	assert.Equal(t, "map[nr:2 tenant:1]", texts.Value(0))
+	assert.Equal(t, texts.Value(0), texts.Value(1))
 }
 
 func TestConvertNaNDecimalIsNull(t *testing.T) {
