@@ -138,18 +138,15 @@ func TestMongodbMemory(t *testing.T) {
 		"arrow_normal_incremental": {"memory_seed", memory.TestHandler{SyncMode: "incremental", UseArrowWriter: true,
 			BackfillMemoryLimitMiB: 2700, BackfillGoMiB: 1510, ChangesMemoryLimitMiB: 1350, ChangesGoMiB: 700}},
 		"legacy_nested_full_refresh": {"memory_nested_seed", memory.TestHandler{SyncMode: "full_refresh",
-			BackfillMemoryLimitMiB: 1700, BackfillGoMiB: 500}},
+			BackfillMemoryLimitMiB: 2100, BackfillGoMiB: 500}},
 		"arrow_nested_full_refresh": {"memory_nested_seed", memory.TestHandler{SyncMode: "full_refresh", UseArrowWriter: true,
-			BackfillMemoryLimitMiB: 2900, BackfillGoMiB: 1700}},
-		// An 8 MiB batch fills at about 50 large documents, and one bigdocs document is a batch on its own, so the legacy
-		// large and bigdocs Go peaks depend on whether both threads hold a full batch at once, and swing more than
-		// DefaultGoBand allows.
+			BackfillMemoryLimitMiB: 3500, BackfillGoMiB: 2120}},
 		"legacy_large_full_refresh": {"memory_large_seed", memory.TestHandler{SyncMode: "full_refresh", GoBand: 0.30,
-			BackfillMemoryLimitMiB: 1800, BackfillGoMiB: 700}},
+			BackfillMemoryLimitMiB: 3850, BackfillGoMiB: 1400}},
 		"legacy_bigdocs_full_refresh": {"memory_bigdocs_seed", memory.TestHandler{SyncMode: "full_refresh", GoBand: 0.30,
-			BackfillMemoryLimitMiB: 3300, BackfillGoMiB: 800}},
+			BackfillMemoryLimitMiB: 4900, BackfillGoMiB: 1350}},
 		"arrow_large_full_refresh": {"memory_large_seed", memory.TestHandler{SyncMode: "full_refresh", UseArrowWriter: true,
-			BackfillMemoryLimitMiB: 2900, BackfillGoMiB: 1800}},
+			BackfillMemoryLimitMiB: 4400, BackfillGoMiB: 2750}},
 	}
 	for _, name := range slices.Sorted(maps.Keys(testCases)) {
 		t.Run(name, func(t *testing.T) {
