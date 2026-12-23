@@ -24,8 +24,8 @@ const (
 	defaultServerPort = 50051
 	// Java class implementing Iceberg's S3FileIOAwsClientFactory
 	olakeS3ClientFactoryClass = "io.olake.iceberg.OlakeS3ClientFactory"
-	// writeDefaultPrefix marks write_properties in the JVM config; must match IcebergUtil.WRITE_DEFAULT_PREFIX.
-	writeDefaultPrefix = "olake.write-default."
+	// writePropertyPrefix marks write_properties in the JVM config; must match IcebergUtil.WRITE_PROPERTY_PREFIX.
+	writePropertyPrefix = "olake.write-property."
 )
 
 type serverInstance struct {
@@ -133,9 +133,9 @@ func getServerConfigJSON(config *Config, port int, arrowWriterEnabled bool, gcpC
 	serverConfig["s3.ssl-enabled"] = utils.Ternary(config.S3UseSSL, "true", "false").(string)
 	// Read by the writer itself, never passed on to the catalog.
 	addMapKeyIfNotEmpty("failure-report-path", failureReport)
-	// Writer defaults; the JVM strips the prefix and keeps them away from the catalog config.
+	// The JVM strips the prefix and keeps these away from the catalog config.
 	for key, value := range config.WriteProperties {
-		addMapKeyIfNotEmpty(writeDefaultPrefix+key, value)
+		addMapKeyIfNotEmpty(writePropertyPrefix+key, value)
 	}
 	// Marshal the config to JSON
 	return json.Marshal(serverConfig)

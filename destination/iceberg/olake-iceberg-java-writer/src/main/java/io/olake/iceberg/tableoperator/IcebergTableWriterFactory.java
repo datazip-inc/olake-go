@@ -45,7 +45,7 @@ public class IcebergTableWriterFactory {
     GenericAppenderFactory appenderFactory = IcebergUtil.getTableAppender(icebergTable);
     OutputFileFactory fileFactory = IcebergUtil.getTableOutputFileFactory(icebergTable, format);
     // equality Field Ids
-    // Destination write_properties apply here too; the table's own property wins.
+    // Destination write_properties apply here too, and win over the table's own property.
     long targetFileSize =
         PropertyUtil.propertyAsLong(
             IcebergUtil.writerConfig(icebergTable.properties()), WRITE_TARGET_FILE_SIZE_BYTES,
