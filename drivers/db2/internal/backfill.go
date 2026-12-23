@@ -104,6 +104,9 @@ func (d *DB2) splitTableIntoChunks(ctx context.Context, stream types.StreamInter
 		if chunkColumn != "" {
 			pkColumns = []string{chunkColumn}
 		}
+		// TODO: order the key columns as the PK or unique index orders them, as the MySQL driver does, and save that
+		// order with the chunks. Name order makes every boundary query (ORDER BY ... OFFSET) sort the table when the
+		// index order differs.
 		sort.Strings(pkColumns)
 
 		// table extremes

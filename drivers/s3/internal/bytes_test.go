@@ -55,10 +55,22 @@ func TestValueBytesDeeplyNested(t *testing.T) {
 	assert.Equal(t, int64(11), valueBytes(outer))
 }
 
+func TestValueBytesVeryDeep(t *testing.T) {
+	var value any = "abc"
+	for i := 0; i < 10000; i++ {
+		if i%2 == 0 {
+			value = []any{value, int8(1)}
+		} else {
+			value = map[string]any{"nested": value, "extra": int8(1)}
+		}
+	}
+	assert.Equal(t, int64(10003), valueBytes(value))
+}
+
 func TestRecordDataBytes(t *testing.T) {
 	record := map[string]any{
-		"name": "alice", // 5
-		"age":  int64(30), // 8
+		"name": "alice",          // 5
+		"age":  int64(30),        // 8
 		"tags": []any{"a", "bc"}, // 1 + 2
 	}
 	assert.Equal(t, int64(16), recordDataBytes(record))
