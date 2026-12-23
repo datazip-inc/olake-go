@@ -18,9 +18,10 @@ import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
 
 /**
- * Ends a Parquet row group once its text and binary values held {@code maxRawBytes} before compression. Iceberg's
- * own limit counts finished pages at their compressed size, so text that compresses well can put several GiB into
- * one row group. Iceberg has no public call to end a row group, hence the two private members used here.
+ * Ends a Parquet row group once its text and binary values held {@code maxRawBytes} before compression, or
+ * {@code maxLargeRowRawBytes} once it holds a row of more than {@code largeRowBytes}. Iceberg's own limit counts
+ * finished pages at their compressed size, so text that compresses well can put several GiB into one row group.
+ * Iceberg has no public call to end a row group, hence the two private members used here.
  *
  * <p>Other columns do not count: they hold at most 8 bytes per row, and Iceberg's limit is enough for them. A value
  * counts 4 bytes plus its length, as in Parquet's plain encoding.
@@ -47,12 +48,18 @@ public final class RawSizeLimitedAppender implements FileAppender<Record> {
 
   private final FileAppender<Record> delegate;
   private final long maxRawBytes;
+  private final long maxLargeRowRawBytes;
+  private final long largeRowBytes;
   private final int[] textColumns;
   private long rawBytes;
+  private boolean hasLargeRow;
 
-  private RawSizeLimitedAppender(FileAppender<Record> delegate, Schema schema, long maxRawBytes) {
+  private RawSizeLimitedAppender(FileAppender<Record> delegate, Schema schema, long maxRawBytes,
+      long maxLargeRowRawBytes, long largeRowBytes) {
     this.delegate = delegate;
     this.maxRawBytes = maxRawBytes;
+    this.maxLargeRowRawBytes = maxLargeRowRawBytes;
+    this.largeRowBytes = largeRowBytes;
     this.textColumns = textColumns(schema);
   }
 
@@ -65,10 +72,14 @@ public final class RawSizeLimitedAppender implements FileAppender<Record> {
   }
 
   /** The appender with the limit, or unchanged when the limit is off or Iceberg no longer has the private members. */
-  public static FileAppender<Record> wrap(FileAppender<Record> parquetAppender, Schema schema, long maxRawBytes) {
-    return maxRawBytes <= 0 || !available()
+  /** A limit of 0 or less is off. A large row only lowers the limit, so its limit is the lower of the two. */
+  public static FileAppender<Record> wrap(FileAppender<Record> parquetAppender, Schema schema, long maxRawBytes,
+      long maxLargeRowRawBytes, long largeRowBytes) {
+    long limit = maxRawBytes > 0 ? maxRawBytes : Long.MAX_VALUE;
+    long largeRowLimit = maxLargeRowRawBytes > 0 ? Math.min(limit, maxLargeRowRawBytes) : limit;
+    return largeRowLimit == Long.MAX_VALUE || !available()
         ? parquetAppender
-        : new RawSizeLimitedAppender(parquetAppender, schema, maxRawBytes);
+        : new RawSizeLimitedAppender(parquetAppender, schema, limit, largeRowLimit, largeRowBytes);
   }
 
   static boolean available() {
@@ -77,21 +88,26 @@ public final class RawSizeLimitedAppender implements FileAppender<Record> {
 
   @Override
   public void add(Record record) {
+    long rowBytes = 0;
     for (int column : textColumns) {
       Object value = record.get(column);
       if (value instanceof CharSequence) {
-        rawBytes += 4 + utf8Size((CharSequence) value);
+        rowBytes += 4 + utf8Size((CharSequence) value);
       } else if (value instanceof ByteBuffer) {
-        rawBytes += 4 + ((ByteBuffer) value).remaining();
+        rowBytes += 4 + ((ByteBuffer) value).remaining();
       }
     }
+    rawBytes += rowBytes;
+    hasLargeRow |= rowBytes > largeRowBytes;
     delegate.add(record);
     try {
       if ((long) ROWS_IN_GROUP.invoke(delegate) == 0) {
         rawBytes = 0; // Iceberg's own limit just ended the row group
-      } else if (rawBytes >= maxRawBytes) {
+        hasLargeRow = false;
+      } else if (rawBytes >= (hasLargeRow ? maxLargeRowRawBytes : maxRawBytes)) {
         END_ROW_GROUP.invoke(delegate, false);
         rawBytes = 0;
+        hasLargeRow = false;
       }
     } catch (RuntimeException | Error e) {
       throw e;

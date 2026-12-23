@@ -84,7 +84,7 @@ class ParquetLayoutTest {
   }
 
   @Test
-  @DisplayName("bytes from large rows end a row group")
+  @DisplayName("row groups with large rows end at the large-row limit")
   void largeRowsEndRowGroups() throws Exception {
     long cap = 8 * MiB;
     List<String> values = new ArrayList<>();
@@ -92,13 +92,69 @@ class ParquetLayoutTest {
       addRows(values, 200, 500);
       addRows(values, 1, 2 * (int) MiB);
     }
-    File file = write(table(Map.of(IcebergUtil.ROW_GROUP_MAX_RAW_BYTES, String.valueOf(cap))), values);
-    List<long[]> groups = rowGroupRawBytes(file, values, 32 * KiB);
+    File file = write(table(Map.of(IcebergUtil.ROW_GROUP_MAX_LARGE_ROW_BYTES, String.valueOf(cap))), values);
+    List<long[]> groups = rowGroupRawBytes(file, values, Long.MAX_VALUE);
     assertTrue(groups.size() >= 5, "row groups: " + groups.size());
     for (long[] group : groups) {
-      assertTrue(group[1] <= cap + 2 * MiB + 64, "large-row bytes in a row group: " + group[1]);
+      // the row that crosses the limit is the only overshoot
+      assertTrue(group[0] <= cap + 2 * MiB + 64, "raw bytes in a row group: " + group[0]);
     }
     assertPagesBounded(file, values);
+  }
+
+  @Test
+  @DisplayName("one large row lowers the limit for its whole row group")
+  void largeRowLowersTheLimitForItsRowGroup() throws Exception {
+    List<String> values = new ArrayList<>();
+    addRows(values, 6_000, 1_024);           // about 6 MiB of small rows, below the 16 MiB limit
+    addRows(values, 1, 2 * (int) MiB);       // the group is already over the 4 MiB limit, so it ends here
+    addRows(values, 6_000, 1_024);
+    String limit = String.valueOf(16 * MiB);
+    File file = write(table(Map.of(IcebergUtil.ROW_GROUP_MAX_UNCOMPRESSED_BYTES, limit,
+        IcebergUtil.ROW_GROUP_MAX_LARGE_ROW_BYTES, String.valueOf(4 * MiB))), values);
+    assertEquals(List.of(6_001L, 6_000L), rowsPerGroup(file));
+
+    File off = write(table(Map.of(IcebergUtil.ROW_GROUP_MAX_UNCOMPRESSED_BYTES, limit,
+        IcebergUtil.ROW_GROUP_MAX_LARGE_ROW_BYTES, "0")), values);
+    assertEquals(List.of(12_001L), rowsPerGroup(off));
+  }
+
+  @Test
+  @DisplayName("a row is large from 100 KiB of text on")
+  void largeRowStartsAt100KiB() throws Exception {
+    Map<String, String> limits = Map.of(IcebergUtil.ROW_GROUP_MAX_UNCOMPRESSED_BYTES, String.valueOf(16 * MiB),
+        IcebergUtil.ROW_GROUP_MAX_LARGE_ROW_BYTES, String.valueOf(2 * MiB));
+    List<String> below = new ArrayList<>();
+    addRows(below, 120, 90_000);
+    assertEquals(List.of(120L), rowsPerGroup(write(table(limits), below)));
+
+    List<String> above = new ArrayList<>();
+    addRows(above, 120, 110_000);            // 20 rows pass 2 MiB
+    assertEquals(List.of(20L, 20L, 20L, 20L, 20L, 20L), rowsPerGroup(write(table(limits), above)));
+  }
+
+  @Test
+  @DisplayName("a large-row limit above the other limit does not raise it")
+  void largeRowLimitOnlyLowers() throws Exception {
+    List<String> values = new ArrayList<>();
+    addRows(values, 30, (int) MiB);          // 4 rows pass 4 MiB
+    File file = write(table(Map.of(IcebergUtil.ROW_GROUP_MAX_UNCOMPRESSED_BYTES, String.valueOf(4 * MiB),
+        IcebergUtil.ROW_GROUP_MAX_LARGE_ROW_BYTES, String.valueOf(64 * MiB))), values);
+    assertEquals(List.of(4L, 4L, 4L, 4L, 4L, 4L, 4L, 2L), rowsPerGroup(file));
+  }
+
+  @Test
+  @DisplayName("the destination's write_properties set the limits and win over the table's")
+  void writePropertiesSetTheLimits() throws Exception {
+    List<String> values = new ArrayList<>();
+    addRows(values, 30, (int) MiB);
+    Table table = table(Map.of(IcebergUtil.ROW_GROUP_MAX_LARGE_ROW_BYTES, String.valueOf(64 * MiB)));
+    IcebergUtil.setWriteProperties(Map.of(IcebergUtil.ROW_GROUP_MAX_LARGE_ROW_BYTES, String.valueOf(4 * MiB)));
+    try {
+      assertEquals(List.of(4L, 4L, 4L, 4L, 4L, 4L, 4L, 2L), rowsPerGroup(write(table, values)));
+    } finally {
+      IcebergUtil.setWriteProperties(Map.of());
+    }
   }
 
   @Test
@@ -107,7 +163,7 @@ class ParquetLayoutTest {
     long cap = 4 * MiB;
     List<String> values = new ArrayList<>();
     addRows(values, 100_000, 200);
-    File file = write(table(Map.of(IcebergUtil.ROW_GROUP_MAX_RAW_BYTES, String.valueOf(cap))), values);
+    File file = write(table(Map.of(IcebergUtil.ROW_GROUP_MAX_UNCOMPRESSED_BYTES, String.valueOf(cap))), values);
     List<long[]> groups = rowGroupRawBytes(file, values, Long.MAX_VALUE);
     assertTrue(groups.size() >= 5, "row groups: " + groups.size());
     for (long[] group : groups) {
@@ -123,7 +179,7 @@ class ParquetLayoutTest {
     for (int i = 0; i < 200; i++) {
       values.add(("{\"note\":\"" + "配送済み".repeat(50) + "\"}").repeat(100) + i); // 21,000 characters, 61 KB
     }
-    File file = write(table(Map.of(IcebergUtil.ROW_GROUP_MAX_RAW_BYTES, String.valueOf(cap))), values);
+    File file = write(table(Map.of(IcebergUtil.ROW_GROUP_MAX_UNCOMPRESSED_BYTES, String.valueOf(cap))), values);
     List<long[]> groups = rowGroupRawBytes(file, values, Long.MAX_VALUE);
     assertEquals(3, groups.size(), "12 MB of text in row groups of 4 MiB");
     for (long[] group : groups) {
@@ -166,9 +222,9 @@ class ParquetLayoutTest {
     // Iceberg's limit comes first: 2 MiB compressed is about 4 MiB of text, below the 6 MiB limit on raw bytes.
     String iceberg = String.valueOf(2 * MiB);
     File with = write(table(Map.of("write.parquet.row-group-size-bytes", iceberg,
-        IcebergUtil.ROW_GROUP_MAX_RAW_BYTES, String.valueOf(6 * MiB))), values);
+        IcebergUtil.ROW_GROUP_MAX_UNCOMPRESSED_BYTES, String.valueOf(6 * MiB))), values);
     File without = write(table(Map.of("write.parquet.row-group-size-bytes", iceberg,
-        IcebergUtil.ROW_GROUP_MAX_RAW_BYTES, "0")), values);
+        IcebergUtil.ROW_GROUP_MAX_UNCOMPRESSED_BYTES, "0")), values);
     assertTrue(rowsPerGroup(without).size() >= 4, "row groups: " + rowsPerGroup(without));
     assertEquals(rowsPerGroup(without), rowsPerGroup(with));
   }
@@ -220,7 +276,7 @@ class ParquetLayoutTest {
       values.add("");
       values.add("配送済み€😀".repeat(5_000) + i);
     }
-    File file = write(table(Map.of(IcebergUtil.ROW_GROUP_MAX_RAW_BYTES, String.valueOf(3 * MiB))), values);
+    File file = write(table(Map.of(IcebergUtil.ROW_GROUP_MAX_UNCOMPRESSED_BYTES, String.valueOf(3 * MiB))), values);
     try (ParquetFileReader reader = ParquetFileReader.open(new LocalInputFile(file.toPath()))) {
       assertTrue(reader.getRowGroups().size() >= 10, "row groups: " + reader.getRowGroups().size());
     }

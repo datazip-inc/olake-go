@@ -203,8 +203,19 @@ public class IcebergUtil {
   }
 
   /** A row group ends once its text and binary values held this many bytes before compression; 0 or less turns it off. */
-  public static final String ROW_GROUP_MAX_RAW_BYTES = "olake.write.parquet.row-group-max-raw-bytes";
-  public static final long ROW_GROUP_MAX_RAW_BYTES_DEFAULT = 512L * 1024 * 1024;
+  public static final String ROW_GROUP_MAX_UNCOMPRESSED_BYTES = "olake.write.parquet.row-group-max-uncompressed-bytes";
+  public static final long ROW_GROUP_MAX_UNCOMPRESSED_BYTES_DEFAULT = 1024L * 1024 * 1024;
+
+  /** A row is large once its text and binary values hold more than this many bytes. */
+  public static final String LARGE_ROW_BYTES = "olake.write.parquet.large-row-bytes";
+  public static final long LARGE_ROW_BYTES_DEFAULT = 100L * 1024;
+
+  /**
+   * Lower limit for a row group that holds a large row; 0 or less turns it off. Readers load such a row group in one
+   * batch, and BigQuery external Parquet tables failed on 2 to 8 MB documents from 256 MiB on.
+   */
+  public static final String ROW_GROUP_MAX_LARGE_ROW_BYTES = "olake.write.parquet.row-group-max-large-row-bytes";
+  public static final long ROW_GROUP_MAX_LARGE_ROW_BYTES_DEFAULT = 192L * 1024 * 1024;
 
   /**
    * These counts also decide how often Parquet checks page sizes; at the stock 100 to 10,000 rows, a run of large
@@ -256,13 +267,19 @@ public class IcebergUtil {
     if (RawSizeLimitedAppender.textColumns(icebergTable.schema()).length <= FEW_TEXT_COLUMNS) {
       config.putIfAbsent("write.parquet.page-size-bytes", PAGE_SIZE_FEW_TEXT_COLUMNS);
     }
-    long maxRawBytes = PropertyUtil.propertyAsLong(config, ROW_GROUP_MAX_RAW_BYTES, ROW_GROUP_MAX_RAW_BYTES_DEFAULT);
+    long maxRawBytes = PropertyUtil.propertyAsLong(config, ROW_GROUP_MAX_UNCOMPRESSED_BYTES,
+        ROW_GROUP_MAX_UNCOMPRESSED_BYTES_DEFAULT);
+    long maxLargeRowRawBytes = PropertyUtil.propertyAsLong(config, ROW_GROUP_MAX_LARGE_ROW_BYTES,
+        ROW_GROUP_MAX_LARGE_ROW_BYTES_DEFAULT);
+    long largeRowBytes = PropertyUtil.propertyAsLong(config, LARGE_ROW_BYTES, LARGE_ROW_BYTES_DEFAULT);
     return new GenericAppenderFactory(icebergTable.schema(), icebergTable.spec(), equalityFieldIds, eqDeleteRowSchema, null) {
       @Override
       public FileAppender<Record> newAppender(EncryptedOutputFile file, FileFormat format) {
         FileAppender<Record> appender = super.newAppender(file, format);
         return format == FileFormat.PARQUET
-            ? RawSizeLimitedAppender.wrap(appender, icebergTable.schema(), maxRawBytes) : appender;
+            ? RawSizeLimitedAppender.wrap(appender, icebergTable.schema(), maxRawBytes, maxLargeRowRawBytes,
+                largeRowBytes)
+            : appender;
       }
     }.setAll(config);
   }
