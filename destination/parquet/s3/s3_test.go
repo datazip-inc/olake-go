@@ -1,6 +1,7 @@
 package s3
 
 import (
+	"context"
 	"errors"
 	"fmt"
 	"net/http"
@@ -8,10 +9,12 @@ import (
 	"path/filepath"
 	"testing"
 
-	"github.com/aws/aws-sdk-go/aws"
-	"github.com/aws/aws-sdk-go/aws/awserr"
-	awss3 "github.com/aws/aws-sdk-go/service/s3"
-	"github.com/aws/aws-sdk-go/service/s3/s3manager"
+	"github.com/aws/aws-sdk-go-v2/aws"
+	"github.com/aws/aws-sdk-go-v2/feature/s3/manager"
+	awss3 "github.com/aws/aws-sdk-go-v2/service/s3"
+	"github.com/aws/aws-sdk-go-v2/service/s3/types"
+	"github.com/aws/smithy-go"
+	smithyhttp "github.com/aws/smithy-go/transport/http"
 	"github.com/stretchr/testify/require"
 
 	"github.com/datazip-inc/olake/destination/destinationtest"
@@ -63,9 +66,9 @@ func TestS3IsNotFound(t *testing.T) {
 	store := &Store{}
 	require.False(t, store.IsNotFound(nil))
 	require.False(t, store.IsNotFound(errors.New("other")))
-	require.True(t, store.IsNotFound(awserr.New(awss3.ErrCodeNoSuchKey, "missing", nil)))
-	require.True(t, store.IsNotFound(awserr.New("NotFound", "missing", nil)))
-	require.False(t, store.IsNotFound(awserr.New("AccessDenied", "denied", nil)))
+	require.True(t, store.IsNotFound(&smithy.GenericAPIError{Code: "NoSuchKey", Message: "missing"}))
+	require.True(t, store.IsNotFound(&smithy.GenericAPIError{Code: "NotFound", Message: "missing"}))
+	require.False(t, store.IsNotFound(&smithy.GenericAPIError{Code: "AccessDenied", Message: "denied"}))
 }
 
 func TestNewS3Store(t *testing.T) {
@@ -77,6 +80,9 @@ func TestNewS3Store(t *testing.T) {
 		require.Equal(t, "root", store.prefix)
 		require.Equal(t, "root/namespace/table", store.ObjectKey("namespace/table"))
 		require.False(t, store.gcs)
+		uploader, ok := store.uploader.(sdkUploader)
+		require.True(t, ok)
+		require.Equal(t, aws.RequestChecksumCalculationWhenSupported, uploader.inner.RequestChecksumCalculation)
 	})
 
 	t.Run("custom endpoint uses path style", func(t *testing.T) {
@@ -86,11 +92,39 @@ func TestNewS3Store(t *testing.T) {
 			S3Endpoint: "https://storage.googleapis.com",
 		})
 		require.NoError(t, err)
-		client, ok := store.client.(*awss3.S3)
+		client, ok := store.client.(*awss3.Client)
 		require.True(t, ok)
-		require.Equal(t, "https://storage.googleapis.com", aws.StringValue(client.Config.Endpoint))
-		require.True(t, aws.BoolValue(client.Config.S3ForcePathStyle))
+		require.Equal(t, "https://storage.googleapis.com", aws.ToString(client.Options().BaseEndpoint))
+		require.True(t, client.Options().UsePathStyle)
 		require.True(t, store.gcs)
+		uploader, ok := store.uploader.(sdkUploader)
+		require.True(t, ok)
+		require.Equal(t, aws.RequestChecksumCalculationWhenRequired, uploader.inner.RequestChecksumCalculation)
+	})
+
+	t.Run("endpoint without a scheme uses https", func(t *testing.T) {
+		store, err := New(Config{
+			Bucket:     "bucket",
+			Region:     "us-east-1",
+			S3Endpoint: "minio:9000",
+		})
+		require.NoError(t, err)
+		client, ok := store.client.(*awss3.Client)
+		require.True(t, ok)
+		require.Equal(t, "https://minio:9000", aws.ToString(client.Options().BaseEndpoint))
+		require.True(t, client.Options().UsePathStyle)
+	})
+
+	t.Run("http endpoint keeps its scheme", func(t *testing.T) {
+		store, err := New(Config{
+			Bucket:     "bucket",
+			Region:     "us-east-1",
+			S3Endpoint: "http://localhost:9000",
+		})
+		require.NoError(t, err)
+		client, ok := store.client.(*awss3.Client)
+		require.True(t, ok)
+		require.Equal(t, "http://localhost:9000", aws.ToString(client.Options().BaseEndpoint))
 	})
 }
 
@@ -150,7 +184,7 @@ func TestStoreUploadFile(t *testing.T) {
 		},
 		{
 			name: "stores a file that takes more than one part",
-			size: 2*s3manager.DefaultUploadPartSize + 10,
+			size: 2*manager.DefaultUploadPartSize + 10,
 		},
 		{
 			name:    "a bucket that refuses the file fails",
@@ -206,14 +240,14 @@ func TestStoreGet(t *testing.T) {
 		{
 			name:         "a missing object is not found",
 			key:          "table/finish.json",
-			wantErr:      awss3.ErrCodeNoSuchKey,
+			wantErr:      "NoSuchKey",
 			wantNotFound: true,
 		},
 		{
 			name:        "a missing bucket is no missing object",
 			key:         "table/metadata.json",
 			otherBucket: true,
-			wantErr:     awss3.ErrCodeNoSuchBucket,
+			wantErr:     "NoSuchBucket",
 		},
 	}
 	for _, tc := range testCases {
@@ -290,6 +324,79 @@ func TestStoreList(t *testing.T) {
 	}
 }
 
+// pagedListClient returns canned ListObjectsV2 pages so a list can be checked
+// without a bucket. The other client methods are unused.
+type pagedListClient struct {
+	pages  []*awss3.ListObjectsV2Output
+	calls  int
+	tokens []string
+}
+
+func (c *pagedListClient) PutObject(context.Context, *awss3.PutObjectInput, ...func(*awss3.Options)) (*awss3.PutObjectOutput, error) {
+	return nil, errors.New("unused")
+}
+
+func (c *pagedListClient) GetObject(context.Context, *awss3.GetObjectInput, ...func(*awss3.Options)) (*awss3.GetObjectOutput, error) {
+	return nil, errors.New("unused")
+}
+
+func (c *pagedListClient) DeleteObject(context.Context, *awss3.DeleteObjectInput, ...func(*awss3.Options)) (*awss3.DeleteObjectOutput, error) {
+	return nil, errors.New("unused")
+}
+
+func (c *pagedListClient) DeleteObjects(context.Context, *awss3.DeleteObjectsInput, ...func(*awss3.Options)) (*awss3.DeleteObjectsOutput, error) {
+	return nil, errors.New("unused")
+}
+
+func (c *pagedListClient) CopyObject(context.Context, *awss3.CopyObjectInput, ...func(*awss3.Options)) (*awss3.CopyObjectOutput, error) {
+	return nil, errors.New("unused")
+}
+
+func (c *pagedListClient) ListObjectsV2(_ context.Context, in *awss3.ListObjectsV2Input, _ ...func(*awss3.Options)) (*awss3.ListObjectsV2Output, error) {
+	if in.ContinuationToken != nil {
+		c.tokens = append(c.tokens, aws.ToString(in.ContinuationToken))
+	}
+	if c.calls >= len(c.pages) {
+		return nil, fmt.Errorf("unexpected list call %d", c.calls+1)
+	}
+	page := c.pages[c.calls]
+	c.calls++
+	return page, nil
+}
+
+func TestStoreListFollowsContinuationToken(t *testing.T) {
+	client := &pagedListClient{pages: []*awss3.ListObjectsV2Output{
+		{
+			Contents:              []types.Object{{Key: aws.String("table/a.parquet")}},
+			IsTruncated:           aws.Bool(true),
+			NextContinuationToken: aws.String("page-2"),
+		},
+		{
+			Contents:    []types.Object{{Key: aws.String("table/b.parquet")}},
+			IsTruncated: aws.Bool(false),
+		},
+	}}
+	store := &Store{client: client, bucket: "bucket"}
+
+	got, err := store.List(t.Context(), "table/")
+	require.NoError(t, err)
+	require.Equal(t, []string{"table/a.parquet", "table/b.parquet"}, got)
+	require.Equal(t, 2, client.calls)
+	require.Equal(t, []string{"page-2"}, client.tokens)
+}
+
+func TestStoreListFailsWhenTruncatedWithoutToken(t *testing.T) {
+	client := &pagedListClient{pages: []*awss3.ListObjectsV2Output{{
+		Contents:    []types.Object{{Key: aws.String("table/a.parquet")}},
+		IsTruncated: aws.Bool(true),
+	}}}
+	store := &Store{client: client, bucket: "bucket"}
+
+	_, err := store.List(t.Context(), "table/")
+	require.ErrorContains(t, err, "truncated response without a new continuation token")
+	require.Equal(t, 1, client.calls)
+}
+
 func TestStoreCopy(t *testing.T) {
 	testCases := []struct {
 		name    string
@@ -309,7 +416,7 @@ func TestStoreCopy(t *testing.T) {
 			name:    "a missing object fails",
 			source:  "table/_olake_2pc/data.parquet",
 			missing: true,
-			wantErr: awss3.ErrCodeNoSuchKey,
+			wantErr: "NoSuchKey",
 		},
 	}
 	for _, tc := range testCases {
@@ -461,7 +568,10 @@ func TestStoreDeletePrefix(t *testing.T) {
 
 func TestStoreIsRateLimitError(t *testing.T) {
 	refused := func(status int) error {
-		return awserr.NewRequestFailure(awserr.New("Refused", "refused", nil), status, "request-id")
+		return &smithyhttp.ResponseError{
+			Response: &smithyhttp.Response{Response: &http.Response{StatusCode: status}},
+			Err:      errors.New("refused"),
+		}
 	}
 	testCases := []struct {
 		name string

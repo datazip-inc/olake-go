@@ -18,7 +18,7 @@ Important reason why we are using Java to write is, current Golang-iceberg proje
 
 1. Flow starts with iceberg.go file. 
 2. We create Java rpc server by a process call.
-3. Send records via gRPC in batches: a writer thread flushes every `--destination-buffer-size` records (default 10000) or 1 GB of source data, whichever comes first.
+3. Send records via gRPC in batches: a writer thread flushes every `--destination-buffer-size` records (default 10000) or about 64 MB of source data, whichever comes first.
 4. With `"arrow_writes": true` in the writer config, the Go side builds the Parquet data files with Arrow and sends them to the Java process, which uploads and commits them.
 
 ### Java Iceberg Writer/sink : 

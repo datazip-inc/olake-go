@@ -43,7 +43,10 @@ FROM eclipse-temurin:17-jre-noble AS runtime-base
 # working. Ubuntu's ca-certificates-java, unlike Debian's, needs no perl.
 # update-ca-certificates must run here: the symlink dangles until it materializes
 # the keystore, and a dangling cacerts means the JVM trusts nothing at all.
+#
+# The upgrade patches packages the base image ships, such as curl and perl-base.
 RUN apt-get update && \
+    apt-get upgrade -y && \
     apt-get install -y --no-install-recommends \
     libxml2 \
     ca-certificates \

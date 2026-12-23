@@ -31,9 +31,9 @@ const (
 	// grows with it, so their ChangesMemoryLimitMiB holds for this count only.
 	memoryUpdateRows = 600_000
 	// memoryToastRows values of memoryToastValueBytes, stored out of line (over Postgres' ~2 KB TOAST threshold),
-	// make about 1.37 GB of table: six chunks. The memory test's 128 MiB byte cap ends a backfill batch at 2048
-	// rows, well before the 10000-row cap, so the backfill writes 11 batches. The update of every row arrives as
-	// two CDC batches of 10000 rows without their values, each read back in rounds within the 128 MiB budget.
+	// make about 1.37 GB of table: six chunks. The 64 MiB byte cap ends a backfill batch at 1024
+	// rows, well before the 10000-row cap, so the backfill writes over 20 batches. The update of every row arrives as
+	// two CDC batches of 10000 rows without their values, each read back in rounds within the 64 MiB budget.
 	memoryToastRows       = 20_000
 	memoryToastValueBytes = 64 * 1024
 )
