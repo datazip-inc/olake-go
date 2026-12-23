@@ -32,6 +32,8 @@ on:
       - '.github/scripts/**'
       - '.github/workflows/tests.yml'
       - '.github/workflows/test-preflight.yml'
+      # Docs need no end to end tests. Keep this last: a later pattern would include the files again.
+      - '!**/*.md'
   pull_request:
     branches:
       - "*"

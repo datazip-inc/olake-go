@@ -9,9 +9,14 @@ if [ -z "$BASE_SHA" ] || [ "${BASE_REF#refs/heads/}" = master ]; then
 else
   # Only files Tests' paths filter matches count, since merge_group runs ignore that filter.
   # A README beside driver code then selects just that driver, and a docs-only change selects none.
-  filter=$(yq 'explode(.) | .on.pull_request.paths[] | ":(glob)" + .' .github/workflows/tests.yml)
+  filter=$(yq 'explode(.) | .on.pull_request.paths[]' .github/workflows/tests.yml)
   pathspecs=()
-  while read -r spec; do pathspecs+=("$spec"); done <<<"$filter"
+  while read -r pattern; do
+    case "$pattern" in
+      '!'*) pathspecs+=(":(exclude,glob)${pattern#!}") ;;
+      *) pathspecs+=(":(glob)$pattern") ;;
+    esac
+  done <<<"$filter"
   selected=""
   changed=$(git diff --name-only --no-renames "$BASE_SHA...$HEAD_SHA" -- "${pathspecs[@]}")
   for file in $changed; do
