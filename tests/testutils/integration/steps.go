@@ -12,7 +12,8 @@ import (
 // it resumes from the last state, the op type its rows carry, and each table's expected rows, keyed by table key (nil
 // for a delete). PreSetup runs on the host before the step. VerifyNoDuplicates asserts COUNT(*) equals COUNT(DISTINCT
 // _olake_id) after the sync, and ExpectedRowCount, when above 0, asserts COUNT(DISTINCT _olake_id) for OpSymbol;
-// both query the Iceberg tables, so a Parquet run skips them.
+// both query the Iceberg tables, so a Parquet run skips them. PrimaryKeyUpdate, when set, checks the rows at each key
+// after a key change, on Iceberg only.
 type SyncStep struct {
 	Name               string
 	Operation          string
@@ -22,6 +23,15 @@ type SyncStep struct {
 	PreSetup           []func(*testutils.TestConfig) error
 	VerifyNoDuplicates bool
 	ExpectedRowCount   int64
+	PrimaryKeyUpdate   *PrimaryKeyUpdate
+}
+
+// PrimaryKeyUpdate describes the rows a driver expects after a key change.
+type PrimaryKeyUpdate struct {
+	Name        string
+	Operation   string
+	WantOpTypes map[string]string
+	WantMarkers map[string]string // the source row that should be live at each key
 }
 
 // SyncRun is one sync mode of a suite and the steps it runs on each destination. Mode is the catalog's sync_mode:
@@ -94,6 +104,37 @@ func (th *TestHandler) CDCSteps() []SyncStep {
 			Expected:  nil,
 		},
 	}
+}
+
+// PrimaryKeyUpdateSteps are the key-change steps a CDC run's Iceberg steps add after CDCSteps' delete, each checked
+// against PrimaryKeyMarkerColumn.
+func (th *TestHandler) PrimaryKeyUpdateSteps(updates []PrimaryKeyUpdate) []SyncStep {
+	steps := make([]SyncStep, 0, len(updates))
+	for i := range updates {
+		step := SyncStep{
+			Name:             updates[i].Name,
+			Operation:        updates[i].Operation,
+			UseState:         true,
+			OpSymbol:         "d",
+			PrimaryKeyUpdate: &updates[i],
+		}
+		if i == 0 {
+			// Postgres REPLICA IDENTITY DEFAULT sends only the old key on a key change, which the suite's
+			// non-key filter would drop. Removed once; the later cases also run without the filter.
+			step.PreSetup = []func(*testutils.TestConfig) error{func(config *testutils.TestConfig) error {
+				for _, table := range th.TableNames() {
+					if err := editSelectedStream(config, th.Namespace, table, func(entry map[string]interface{}) {
+						delete(entry, "filter_config")
+					}); err != nil {
+						return err
+					}
+				}
+				return nil
+			}}
+		}
+		steps = append(steps, step)
+	}
+	return steps
 }
 
 // KafkaCDCSteps are Kafka's strict CDC steps: the first read of the seeded topic, then the updated messages, which
@@ -243,6 +284,12 @@ func (th *TestHandler) runSyncCases(ctx context.Context, t *testing.T, destinati
 			// Parquet has no Iceberg table, so the duplicate check runs on Iceberg only
 			if tc.VerifyNoDuplicates && destination != "parquet" {
 				VerifyIcebergTablesNoDuplicates(ctx, t, scenario.activeTableNames(), th.DestinationDB, tc.OpSymbol, tc.ExpectedRowCount)
+			}
+
+			if tc.PrimaryKeyUpdate != nil && destination != "parquet" {
+				for _, table := range scenario.activeTableNames() {
+					th.verifyPrimaryKeyUpdate(ctx, t, table, tc.PrimaryKeyUpdate)
+				}
 			}
 		}) {
 			break

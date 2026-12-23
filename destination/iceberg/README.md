@@ -18,7 +18,7 @@ Important reason why we are using Java to write is, current Golang-iceberg proje
 
 1. Flow starts with iceberg.go file. 
 2. We create Java rpc server by a process call.
-3. Send records via rpc in batches of 256 mb (in-memory object size, not a real parquet size)
+3. Send records via rpc in batches of 10,000 records (--destination-buffer-size) or about 64 MB of source data, whichever comes first (not a real parquet size)
 
 ### Java Iceberg Writer/sink : 
 

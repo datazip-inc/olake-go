@@ -95,12 +95,13 @@ func mysqlRowsConfig(t *testing.T, setRows func(*testutils.TableSpec), opts ...t
 func TestMySQLSync(t *testing.T) {
 	t.Parallel()
 	cfg := mysqlSyncConfig(t)
+	cfg.PrimaryKeyMarkerColumn = "id_cursor"
 	require.NoError(t, testutils.EditJSONFile(cfg.GetFilePath("source.json"), func(config map[string]any) error {
 		config["jdbc_url_params"] = map[string]any{"time_zone": "'+05:30'"}
 		return nil
 	}), "failed to set the session zone of the source config")
 	cfg.TestSync(t, []integration.SyncRun{
-		{Mode: "cdc", SeedOp: "add", Iceberg: cfg.CDCSteps(), Parquet: cfg.CDCSteps()},
+		{Mode: "cdc", SeedOp: "add", Iceberg: append(cfg.CDCSteps(), cfg.PrimaryKeyUpdateSteps(primaryKeyUpdates)...), Parquet: cfg.CDCSteps()},
 		{Mode: "incremental", SeedOp: "add", Iceberg: cfg.IncrementalSteps(), Parquet: cfg.IncrementalSteps()},
 	})
 }

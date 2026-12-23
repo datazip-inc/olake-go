@@ -180,27 +180,27 @@ import (
 // stays counted as running (WriterPool.NewWriter, destination/writers.go:192).
 //
 // KNOWN BUG: a chunk_column that holds NULLs loses rows. DB2 (drivers/db2/internal/backfill.go:104) and MySQL
-// (drivers/mysql/internal/backfill.go:137) never read the rows where it is NULL, and SQL Server syncs no row of the
+// (drivers/mysql/internal/chunk_plan.go:28) never read the rows where it is NULL, and SQL Server syncs no row of the
 // table (drivers/mssql/internal/backfill.go:183).
 //
 // KNOWN BUG: a comma in a text key splits it, because chunk bounds join a key's parts with commas. The split can then
-// go on forever on DB2 (drivers/db2/internal/backfill.go:129), MySQL (drivers/mysql/internal/backfill.go:246) and SQL
+// go on forever on DB2 (drivers/db2/internal/backfill.go:129), MySQL (drivers/mysql/internal/backfill.go:242) and SQL
 // Server (drivers/mssql/internal/backfill.go:210), and the chunks fail or repeat rows, as they do for leading spaces,
-// which are trimmed (buildLexicographicChunkCondition, pkg/jdbc/jdbc.go:271; for DB2, DB2PKChunkScanQuery, :1856).
+// which are trimmed (buildLexicographicChunkCondition, pkg/jdbc/jdbc.go:274; for DB2, DB2PKChunkScanQuery, :1881).
 //
 // KNOWN BUG: a failed query for the next chunk bound passes for the end of the table, so the rest of the table becomes
 // one chunk and the error is lost: DB2 (drivers/db2/internal/backfill.go:140), SQL Server
-// (drivers/mssql/internal/backfill.go:224 and :272) and MySQL (drivers/mysql/internal/backfill.go:258).
+// (drivers/mssql/internal/backfill.go:224 and :272) and MySQL (drivers/mysql/internal/backfill.go:262).
 //
 // KNOWN BUG: chunk scans quote every bound as plain text, but SQL Server needs N'...' for nvarchar, and MySQL needs \
 // escaped and a BIT as a number. Such keys lose rows, repeat them or fail the sync (buildLexicographicChunkCondition,
-// pkg/jdbc/jdbc.go:260).
+// pkg/jdbc/jdbc.go:263).
 //
 // KNOWN BUG: a DB2 key of type date, time, timestamp or bit data fails the sync, as does a text key with a quote in it
-// (DB2PKChunkScanQuery, pkg/jdbc/jdbc.go:1856).
+// (DB2PKChunkScanQuery, pkg/jdbc/jdbc.go:1881).
 //
 // KNOWN BUG: SQL Server's row estimate adds the rows up once per allocation unit, so a table with a varchar(max) column
-// counts each row twice (MSSQLTableRowStatsQuery, pkg/jdbc/jdbc.go:1134).
+// counts each row twice (MSSQLTableRowStatsQuery, pkg/jdbc/jdbc.go:1159).
 //
 // KNOWN BUG: Reader.Capture returns from a failed scan without closing its rows (pkg/jdbc/reader.go:50). No user can
 // hit it: every caller rolls its transaction back, which closes them.
@@ -254,7 +254,7 @@ import (
 // TestMSSQLPrerequisites keeps a table captured.
 //
 // KNOWN BUG: MySQL string keys that mostly share a prefix keep doubling the split query, up to 49,152 subselects and
-// 2.4 GB on the server for a table of 60 rows (splitEvenlyForString, drivers/mysql/internal/backfill.go:385).
+// 2.4 GB on the server for a table of 60 rows (splitEvenlyForString, drivers/mysql/internal/backfill.go:389).
 //
 // KNOWN BUG: MySQL CDC drops the changes in a TransactionPayloadEvent (binlog_transaction_compression=ON,
 // drivers/mysql/internal/binlog/binlog.go:251), in a PARTIAL_UPDATE_ROWS_EVENT (binlog_row_value_options=PARTIAL_JSON)

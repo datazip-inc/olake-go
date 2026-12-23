@@ -31,12 +31,44 @@ const (
 	// grows with it, so their ChangesMemoryLimitMiB holds for this count only.
 	memoryUpdateRows = 600_000
 	// memoryToastRows values of memoryToastValueBytes, stored out of line (over Postgres' ~2 KB TOAST threshold),
-	// make about 1.37 GB of table: six chunks. The memory test's 128 MiB byte cap ends a backfill batch at 2048
-	// rows, well before the 10000-row cap, so the backfill writes 11 batches. The update of every row arrives as
-	// two CDC batches of 10000 rows without their values, each read back in rounds within the 128 MiB budget.
+	// make about 1.37 GB of table: six chunks. The 64 MiB byte cap ends a backfill batch at 1024
+	// rows, well before the 10000-row cap, so the backfill writes over 20 batches. The update of every row arrives as
+	// two CDC batches of 10000 rows without their values, each read back in rounds within the 64 MiB budget.
 	memoryToastRows       = 20_000
 	memoryToastValueBytes = 64 * 1024
 )
+
+var primaryKeyUpdates = []integration.PrimaryKeyUpdate{
+	{
+		Name:        "CDC - primary key update",
+		Operation:   "update_primary_key",
+		WantOpTypes: map[string]string{"2": "d", "3": "r", "4": "r", "101": "u"},
+		WantMarkers: map[string]string{"3": "3", "4": "4", "101": "2"},
+	},
+	{
+		Name:        "CDC - primary key reuse",
+		Operation:   "return_primary_key",
+		WantOpTypes: map[string]string{"2": "u", "3": "r", "4": "r", "101": "d"},
+		WantMarkers: map[string]string{"2": "2", "3": "3", "4": "4"},
+	},
+	{
+		Name:        "CDC - primary key swap",
+		Operation:   "swap_primary_keys",
+		WantOpTypes: map[string]string{"2": "u", "3": "u", "4": "r", "101": "d"},
+		WantMarkers: map[string]string{"2": "3", "3": "2", "4": "4"},
+	},
+	{
+		Name:        "CDC - primary key shift",
+		Operation:   "shift_primary_keys",
+		WantOpTypes: map[string]string{"2": "d", "3": "u", "4": "u", "101": "d"},
+		WantMarkers: map[string]string{"3": "3", "4": "2"},
+	},
+	{
+		Name:        "CDC - resume after primary key changes",
+		WantOpTypes: map[string]string{"2": "d", "3": "u", "4": "u", "101": "d"},
+		WantMarkers: map[string]string{"3": "3", "4": "2"},
+	},
+}
 
 // performanceCDCStreams is the CDC stream set the performance suite drives, shared between the
 // performance.TestHandler config and the perf operations below.
@@ -339,6 +371,27 @@ func ExecuteTableQuery(ctx context.Context, t *testing.T, conf *testutils.TestCo
 
 	case "update", "cdc_update":
 		query = updateQuery(integrationTestTable, "updated val")
+
+	case "update_primary_key":
+		query = fmt.Sprintf("UPDATE %s SET col_bigserial = 101 WHERE col_bigserial = 2", integrationTestTable)
+
+	case "return_primary_key":
+		query = fmt.Sprintf("UPDATE %s SET col_bigserial = 2 WHERE col_bigserial = 101", integrationTestTable)
+
+	case "swap_primary_keys":
+		query = fmt.Sprintf(`DO $$ BEGIN
+			UPDATE %[1]s SET col_bigserial = 101 WHERE col_bigserial = 2;
+			UPDATE %[1]s SET col_bigserial = 2 WHERE col_bigserial = 3;
+			UPDATE %[1]s SET col_bigserial = 3 WHERE col_bigserial = 101;
+		END $$`, integrationTestTable)
+
+	case "shift_primary_keys":
+		// Descending order avoids collisions with keys that have not moved yet.
+		query = fmt.Sprintf(`DO $$ DECLARE old_id bigint; BEGIN
+			FOR old_id IN SELECT col_bigserial FROM %[1]s ORDER BY col_bigserial DESC LOOP
+				UPDATE %[1]s SET col_bigserial = old_id + 1 WHERE col_bigserial = old_id;
+			END LOOP;
+		END $$`, integrationTestTable)
 
 	case "delete":
 		query = fmt.Sprintf("DELETE FROM %s WHERE col_bigserial = 1", integrationTestTable)
