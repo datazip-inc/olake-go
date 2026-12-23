@@ -41,7 +41,7 @@ func (m *MySQL) prepareBinlogConn(ctx context.Context, mySQLGlobalState MySQLGlo
 
 	port := m.config.Port
 	if port <= 0 || port > math.MaxUint16 {
-		return nil, errs.Precondition(errs.ConfigInvalid, codePortInvalid,
+		return nil, errs.Precondition(errs.ConfigInvalid, codeCDCPortInvalid,
 			fmt.Errorf("invalid mysql port: %d", port))
 	}
 
@@ -159,7 +159,7 @@ func (m *MySQL) StreamChanges(ctx context.Context, _ int, metadataStates map[str
 						return nil, fmt.Errorf("invalid metadata for stream[%s]: %w", streamID, err)
 					}
 					if agreement != 0 {
-						return nil, errs.Precondition(errs.StateInvalid, codeMetadataStateInvalid,
+						return nil, errs.Precondition(errs.StateInvalid, codeRecoveryCheckpointsDisagree,
 							fmt.Errorf("recovery checkpoints disagree across streams"))
 					}
 				}

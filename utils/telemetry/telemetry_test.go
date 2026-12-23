@@ -197,14 +197,14 @@ func TestEventPropertyNames(t *testing.T) {
 		{
 			name: "failure",
 			track: func() {
-				TrackFailure("sync", "postgres", "sync-1", destination, errs.Failure{
+				TrackFailure("sync", "postgres", "postgres", "sync-1", destination, errs.Failure{
 					Category: errs.AuthFailed, ClassifiedBy: errs.ClassifiedByVendor,
 					Code: "28P01", ErrorType: "*pgconn.PgError",
 					Origin: "AwsCredentialsProviderChain.resolveCredentials", Operation: "RECORDS", HTTPStatus: 404,
 					ServerErrorType: "WarehouseNotFound",
 				})
 			},
-			expectedKeys: []string{"command", "error_source", "category", "classified_by", "sync_id", "code", "error_type"},
+			expectedKeys: []string{"command", "error_source", "source_type", "destination_type", "category", "classified_by", "sync_id", "code", "error_type"},
 			expectedValues: map[string]any{
 				"catalog_type":      "glue",
 				"origin":            "AwsCredentialsProviderChain.resolveCredentials",
@@ -245,7 +245,7 @@ func TestEveryEventCarriesAIAgent(t *testing.T) {
 		"sync started":   func() { TrackSyncStarted("sync-1", types.StreamMix{}, "postgres", destination, 1) },
 		"sync completed": func() { TrackSyncCompleted("sync-1", types.StreamMix{}, "postgres", destination, true, 1, 1) },
 		"failure": func() {
-			TrackFailure("sync", "postgres", "sync-1", destination, errs.Failure{Category: errs.AuthFailed, ClassifiedBy: errs.ClassifiedByVendor})
+			TrackFailure("sync", "postgres", "postgres", "sync-1", destination, errs.Failure{Category: errs.AuthFailed, ClassifiedBy: errs.ClassifiedByVendor})
 		},
 	}
 	sources := map[string]func(){
@@ -278,15 +278,28 @@ func TestTrackFailureOmitsAbsentFields(t *testing.T) {
 	testCases := []struct {
 		name              string
 		syncID            string
+		sourceType        string
 		destinationConfig *types.WriterConfig
 		failure           errs.Failure
 		expectedAbsent    []string
 	}{
 		{
+			name:              "no source type when no source config was passed",
+			destinationConfig: &types.WriterConfig{Type: types.Parquet},
+			failure:           errs.Failure{Category: errs.AuthFailed, ClassifiedBy: errs.ClassifiedByVendor},
+			expectedAbsent:    []string{"source_type"},
+		},
+		{
 			name:           "no sync id outside sync",
 			syncID:         "",
 			failure:        errs.Failure{Category: errs.ConfigInvalid, ClassifiedBy: errs.ClassifiedByPrecondition},
-			expectedAbsent: []string{"sync_id", "code", "error_type", "catalog_type", "origin", "operation", "http_status", "server_error_type", "error_message"},
+			expectedAbsent: []string{"sync_id", "code", "error_type", "destination_type", "catalog_type", "origin", "operation", "http_status", "server_error_type", "error_message"},
+		},
+		{
+			name:              "no destination type when no destination config was passed",
+			destinationConfig: &types.WriterConfig{},
+			failure:           errs.Failure{Category: errs.ConfigInvalid, ClassifiedBy: errs.ClassifiedByPrecondition},
+			expectedAbsent:    []string{"destination_type", "catalog_type"},
 		},
 		{
 			name:           "unclassified carries the type but no code",
@@ -306,7 +319,7 @@ func TestTrackFailureOmitsAbsentFields(t *testing.T) {
 	for _, tc := range testCases {
 		t.Run(tc.name, func(t *testing.T) {
 			capture := stubClient(t)
-			TrackFailure("check", "postgres", tc.syncID, tc.destinationConfig, tc.failure)
+			TrackFailure("check", "postgres", tc.sourceType, tc.syncID, tc.destinationConfig, tc.failure)
 			drain()
 
 			events := capture.events(t)
@@ -578,7 +591,7 @@ func TestTrackFailureMessage(t *testing.T) {
 	for _, tc := range testCases {
 		t.Run(tc.name, func(t *testing.T) {
 			capture := stubClient(t)
-			TrackFailure("check", "iceberg", "", destination, errs.Failure{
+			TrackFailure("check", "iceberg", "", "", destination, errs.Failure{
 				Category: errs.CatalogError, ClassifiedBy: errs.ClassifiedByVendor, Message: tc.message,
 			})
 			drain()
@@ -765,7 +778,9 @@ func TestTrackEventsSurviveASendFailure(t *testing.T) {
 		{name: "discover", track: func() { TrackDiscover(1, "postgres") }},
 		{name: "sync started", track: func() { TrackSyncStarted("s", mix, "postgres", destination, 1) }},
 		{name: "sync completed", track: func() { TrackSyncCompleted("s", mix, "postgres", destination, true, 1, 1) }},
-		{name: "failure", track: func() { TrackFailure("sync", "postgres", "s", destination, errs.Failure{Category: errs.AuthFailed}) }},
+		{name: "failure", track: func() {
+			TrackFailure("sync", "postgres", "postgres", "s", destination, errs.Failure{Category: errs.AuthFailed})
+		}},
 	}
 
 	for _, tc := range testCases {

@@ -48,6 +48,11 @@ linters:
             - (github.com/golangci/golangci-lint/pkg/logutils.Log).Warnf
             - (github.com/golangci/golangci-lint/pkg/logutils.Log).Errorf
             - (github.com/golangci/golangci-lint/pkg/logutils.Log).Fatalf
+    errorlint:
+      errorf: true
+      errorf-multi: true
+      asserts: false
+      comparison: false
     lll:
       line-length: 950
     misspell:
@@ -103,7 +108,7 @@ linters:
     - asasalint
     - bidichk
     - durationcheck
-    # - errorlint
+    - errorlint
     - makezero
     - nilnesserr
     - rowserrcheck
@@ -126,6 +131,11 @@ linters:
         linters:
           - gosec
         text: "G101:"
+
+      # Tests make up fake errors to feed the code they test; those errors never reach failure telemetry.
+      - path: (_test\.go|testutils/)
+        linters:
+          - errorlint
 
       # https://github.com/go-critic/go-critic/issues/926
       - linters:

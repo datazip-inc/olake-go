@@ -14,11 +14,16 @@ const (
 	codeGlobalStateUnreadable   = "postgres.global_state_unreadable"
 	codeGlobalLSNMissing        = "postgres.global_state_lsn_missing"
 	codeGlobalLSNUnparseable    = "postgres.global_state_lsn_unparseable"
+	codeStoredLSNUnparseable    = "postgres.stored_lsn_unparseable"
 	codeMetadataStateUnreadable = "postgres.metadata_state_unreadable"
 	codeMetadataStateNotString  = "postgres.metadata_state_not_string"
 	codeMetadataLSNUnparseable  = "postgres.metadata_lsn_unparseable"
+	codeRecoveryLSNUnparseable  = "postgres.recovery_lsn_unparseable"
 	codeLSNMismatch             = "postgres.lsn_mismatch"
-	codeCDCNotConfigured        = "postgres.cdc_not_configured"
+	codePublicationEmpty        = "postgres.publication_empty"
+	codePublicationTablesAbsent = "postgres.publication_tables_absent"
+	codePublicationNotFound     = "postgres.publication_not_found"
+	codeWALConfigWithoutCDC     = "postgres.wal_config_without_cdc"
 	codeHostMissing             = "postgres.host_missing"
 	codeHostSchemeIncluded      = "postgres.host_scheme_included"
 	codePortInvalid             = "postgres.port_invalid"
@@ -59,8 +64,7 @@ var sqlStateCategories = map[string]errs.Category{
 	"53200": errs.ResourceExhausted, // out_of_memory
 	"54000": errs.ResourceExhausted, // program_limit_exceeded
 
-	// 55000 is deliberately unmapped: it covers replication preconditions and unrelated features
-	// alike, separable only by message text. It still reaches telemetry with its SQLSTATE.
+	// 55000 is mapped only by the routine that raised it, in routineCategories.
 	"55006": errs.ConcurrencyConflict, // object_in_use — another process holds the slot
 	"55P03": errs.ConcurrencyConflict, // lock_not_available
 
@@ -81,6 +85,34 @@ var sqlStateCategories = map[string]errs.Category{
 	"XX000": errs.InternalError, // internal_error — the server hit a bug
 }
 
+// routineCategories maps a SQLSTATE that means different things in different places, keyed by
+// the server function that raised it (the error's Routine field): the same in every locale, free
+// of user data, and stable across versions. Read before sqlStateCategories. Function names are
+// from the PostgreSQL 13 to 18 sources.
+var routineCategories = map[[2]string]errs.Category{
+	// object_not_in_prerequisite_state. The slot was invalidated, usually after passing
+	// max_slot_wal_keep_size: raised when streaming starts, by a different function per version
+	// (13-15, 16-17, 18). CreateDecodingContext also refuses a physical slot or one in another
+	// database, which Setup rejects before a sync gets here.
+	{"55000", "StartLogicalReplication"}: errs.CDCPositionLost,
+	{"55000", "CreateDecodingContext"}:   errs.CDCPositionLost,
+	{"55000", "ReplicationSlotAcquire"}:  errs.CDCPositionLost,
+	// wal_level or max_replication_slots too low for logical decoding.
+	{"55000", "CheckLogicalDecodingRequirements"}: errs.CDCPreconditionFailed,
+	{"55000", "CheckSlotRequirements"}:            errs.CDCPreconditionFailed,
+	// The WAL sender is shutting down with the server.
+	{"55000", "exec_replication_command"}: errs.NetworkUnreachable,
+
+	// undefined_file: the WAL the slot still needs was already removed.
+	{"58P01", "WalSndSegmentOpen"}: errs.CDCPositionLost,
+
+	// undefined_object: the publication or slot is gone, or the publication was created after
+	// the slot's start point and decoding, which reads the catalog as of then, cannot see it.
+	{"42704", "get_publication_oid"}:            errs.CDCPreconditionFailed,
+	{"42704", "ReplicationSlotAcquire"}:         errs.CDCPreconditionFailed,
+	{"42704", "ReplicationSlotAcquireInternal"}: errs.CDCPreconditionFailed, // its name in 13
+}
+
 // Registered so ReportFailure can classify without knowing which connector ran. Only PostgreSQL
 // evidence lives here; DNS, TLS and socket failures are shared and belong to utils/errs.
 func init() { errs.Register("postgres", classify) }
@@ -96,6 +128,11 @@ func classify(err error) *errs.Failure {
 
 	// The code travels whether or not it is mapped.
 	f := errs.Failure{Code: pgErr.Code}
+	if category, ok := routineCategories[[2]string{pgErr.Code, pgErr.Routine}]; ok {
+		f.Category = category
+		f.ClassifiedBy = errs.ClassifiedByVendor
+		return &f
+	}
 	if category, ok := sqlStateCategories[pgErr.Code]; ok {
 		f.Category = category
 		f.ClassifiedBy = errs.ClassifiedByVendor

@@ -261,7 +261,7 @@ func (s *S3) ProduceSchema(ctx context.Context, streamID types.StreamID) (*types
 	case FormatXML:
 		inferredStream, err = s.inferSchemaForXML(ctx, firstFile, stream)
 	default:
-		return nil, errs.Precondition(errs.ConfigInvalid, codeUnsupportedFileFormat,
+		return nil, errs.Precondition(errs.ConfigInvalid, codeSchemaFileFormatUnsupported,
 			fmt.Errorf("unsupported file format: %s", s.config.FileFormat))
 	}
 

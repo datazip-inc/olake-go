@@ -123,7 +123,9 @@ func (s *Store) DeletePrefix(ctx context.Context, prefix string) error {
 	if err != nil {
 		logger.Warnf("batch delete failed for prefix %s, falling back to individual deletes: %v", prefix, err)
 		if fallbackErr := s.deletePrefixIndividually(ctx, prefix); fallbackErr != nil {
-			return fmt.Errorf("batch delete failed: %v, fallback individual delete also failed: %w", err, fallbackErr)
+			// The fallback's failure is the cause: the batch error, an aws-sdk v1 BatchError that names
+			// no reason of its own, stays out of the chain telemetry classifies.
+			return fmt.Errorf("batch delete failed: %v, fallback individual delete also failed: %w", err, fallbackErr) //nolint:errorlint
 		}
 	}
 	return nil

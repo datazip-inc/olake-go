@@ -17,14 +17,18 @@ import (
 
 // Codes for conditions this driver detects itself, where no API error exists to read.
 const (
-	codeCDCUnsupported        = "s3.cdc_unsupported"
-	codeUnsupportedFileFormat = "s3.unsupported_file_format"
-	codeNoFilesForStream      = "s3.no_files_for_stream"
-	codeBucketNameMissing     = "s3.bucket_name_missing"
-	codeRegionMissing         = "s3.region_missing"
-	codeCredentialsIncomplete = "s3.credentials_incomplete"
-	codeFileFormatMissing     = "s3.file_format_missing"
-	codeCompressionInvalid    = "s3.compression_invalid"
+	codeCDCUnsupported              = "s3.cdc_unsupported"
+	codePostCDCUnsupported          = "s3.post_cdc_unsupported"
+	codeStreamChangesUnsupported    = "s3.stream_changes_unsupported"
+	codeUnsupportedFileFormat       = "s3.unsupported_file_format"
+	codeReadFileFormatUnsupported   = "s3.read_file_format_unsupported"
+	codeSchemaFileFormatUnsupported = "s3.schema_file_format_unsupported"
+	codeNoFilesForStream            = "s3.no_files_for_stream"
+	codeBucketNameMissing           = "s3.bucket_name_missing"
+	codeRegionMissing               = "s3.region_missing"
+	codeCredentialsIncomplete       = "s3.credentials_incomplete"
+	codeFileFormatMissing           = "s3.file_format_missing"
+	codeCompressionInvalid          = "s3.compression_invalid"
 )
 
 // Registered so ReportFailure can classify without knowing which connector ran. Only S3 evidence
@@ -77,7 +81,7 @@ func fromAPIError(err error) *errs.Failure {
 	// both answer it.
 	var httpErr interface{ HTTPStatusCode() int }
 	if errors.As(err, &httpErr) {
-		if category := categoryForStatus(httpErr.HTTPStatusCode()); category != "" {
+		if category := objstorage.StatusCategory(httpErr.HTTPStatusCode()); category != "" {
 			if code == "" {
 				// Prefixed so a bare status cannot be read as a service code; both share
 				// one telemetry field.
@@ -89,26 +93,6 @@ func fromAPIError(err error) *errs.Failure {
 
 	// No mapping and no usable status; the code alone makes the gap actionable.
 	return &errs.Failure{Category: errs.Unclassified, ClassifiedBy: errs.ClassifiedByDefault, Code: code}
-}
-
-// categoryForStatus maps an HTTP response status to a category, or "" where the status says
-// nothing useful on its own.
-func categoryForStatus(status int) errs.Category {
-	switch {
-	case status == 401:
-		return errs.AuthFailed
-	case status == 403:
-		return errs.PermissionDenied
-	case status == 404:
-		return errs.ObjectNotFound
-	case status == 408:
-		return errs.Timeout
-	case status == 429:
-		return errs.ResourceExhausted
-	case status >= 500:
-		return errs.NetworkUnreachable
-	}
-	return ""
 }
 
 // fromDecoder classifies a file that arrived intact and could not be read. Keyed on the decoder's

@@ -294,6 +294,7 @@ func TestNewWriterPool(t *testing.T) {
 				return
 			}
 			require.NoError(t, err)
+			require.True(t, inUse.Load(), "building the writer turns its classification on")
 			ctx, cancel := context.WithCancel(t.Context())
 			defer cancel()
 			defer pool.Shutdown(ctx)

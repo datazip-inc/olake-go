@@ -380,8 +380,8 @@ func maskMessage(message string, destinationConfig *types.WriterConfig) string {
 // TrackFailure reports why a command failed. Every field but the message is a constant from this
 // repo or a code the vendor defines. The message is the error text the Iceberg writer raised,
 // masked by maskMessage. Absent fields are normal.
-func TrackFailure(command, errorSource, syncID string, destinationConfig *types.WriterConfig, f errs.Failure) {
-	_, catalogType := destinationShape(destinationConfig)
+func TrackFailure(command, errorSource, sourceType, syncID string, destinationConfig *types.WriterConfig, f errs.Failure) {
+	destinationType, catalogType := destinationShape(destinationConfig)
 
 	send("failure - cli", func() {
 		// The rest of the run's shape is on the sync events, reachable through sync_id.
@@ -390,6 +390,12 @@ func TrackFailure(command, errorSource, syncID string, destinationConfig *types.
 			"error_source":  errorSource,
 			"category":      string(f.Category),
 			"classified_by": f.ClassifiedBy,
+		}
+		if sourceType != "" {
+			props["source_type"] = sourceType
+		}
+		if destinationType != "" {
+			props["destination_type"] = destinationType
 		}
 		// Absent for every command except sync.
 		if syncID != "" {

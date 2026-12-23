@@ -11,10 +11,12 @@ import (
 // Codes for conditions this driver detects itself. Capture instances are catalog rows, so CDC
 // prerequisites are validated up front and those failures carry no server error.
 const (
-	codeCDCNotEnabledOnTable  = "mssql.cdc_not_enabled_on_table"
-	codeLSNBeforeCaptureStart = "mssql.lsn_before_capture_instance"
-	codeLSNUnavailable        = "mssql.lsn_unavailable"
-	codeMetadataStateInvalid  = "mssql.metadata_state_invalid"
+	codeCDCNotEnabledOnTable        = "mssql.cdc_not_enabled_on_table"
+	codeLSNBeforeCaptureStart       = "mssql.lsn_before_capture_instance"
+	codeCursorLSNBeforeCaptureStart = "mssql.cursor_lsn_before_capture_instance"
+	codeLSNUnavailable              = "mssql.lsn_unavailable"
+	codeMetadataStateInvalid        = "mssql.metadata_state_invalid"
+	codeTableStatsMissing           = "mssql.table_stats_missing"
 
 	// Connection preconditions, checked before a connection is opened.
 	codeHostMissing            = "mssql.host_missing"
@@ -45,6 +47,9 @@ var errorNumberCategories = map[int32]errs.Category{
 	18456: errs.AuthFailed, // Login failed for user '%s'
 	18452: errs.AuthFailed, // Login failed; the login is from an untrusted domain
 	18470: errs.AuthFailed, // Login failed; the account is disabled
+	18486: errs.AuthFailed, // Login failed; the account is locked out
+	18487: errs.AuthFailed, // Login failed; the password has expired
+	18488: errs.AuthFailed, // Login failed; the password must be changed
 
 	// The login succeeded and lacks a right.
 	229: errs.PermissionDenied, // The %s permission was denied on the object

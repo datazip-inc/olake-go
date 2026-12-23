@@ -101,7 +101,7 @@ func (k *Kafka) Setup(ctx context.Context) error {
 	if k.config.TopicPattern != "" {
 		pattern, err := regexp2.Compile(k.config.TopicPattern, 0)
 		if err != nil {
-			return fmt.Errorf("failed to compile topic_pattern regex: %s", err)
+			return fmt.Errorf("failed to compile topic_pattern regex: %w", err)
 		}
 		k.topicPattern = pattern
 		logger.Infof("Using topic pattern filter: %s", k.config.TopicPattern)
@@ -176,7 +176,7 @@ func (k *Kafka) GetStreamNames(ctx context.Context) ([]types.StreamID, error) {
 		if k.topicPattern != nil {
 			matched, err := k.topicPattern.MatchString(topicName)
 			if err != nil {
-				return nil, fmt.Errorf("failed to match topic %s against topic_pattern: %s", topicName, err)
+				return nil, fmt.Errorf("failed to match topic %s against topic_pattern: %w", topicName, err)
 			}
 			if !matched {
 				logger.Infof("Skipping topic %s (does not match topic_pattern: %s)", topicName, k.config.TopicPattern)

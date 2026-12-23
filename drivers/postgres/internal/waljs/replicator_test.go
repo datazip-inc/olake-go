@@ -20,6 +20,7 @@ import (
 	"github.com/datazip-inc/olake/drivers/abstract"
 	"github.com/datazip-inc/olake/drivers/postgres/internal/postgrestest"
 	"github.com/datazip-inc/olake/types"
+	"github.com/datazip-inc/olake/utils/errs"
 	"github.com/datazip-inc/olake/utils/testutils/testhandler"
 )
 
@@ -97,6 +98,7 @@ func TestReplicatorStreamChanges(t *testing.T) {
 		cancelAfter time.Duration
 		want        []abstract.CDCChange
 		wantErr     string
+		wantCode    string
 	}{
 		{
 			name:       "streams an insert",
@@ -227,6 +229,7 @@ func TestReplicatorStreamChanges(t *testing.T) {
 			recoveryLSN:     pastTheWAL,
 			initialWaitTime: time.Second,
 			wantErr:         constants.ErrNonRetryable.Error(),
+			wantCode:        "postgres.pgoutput_receive_wait_exceeded",
 		},
 		{
 			name: "keeps the connection open while it waits by answering the server",
@@ -236,6 +239,7 @@ func TestReplicatorStreamChanges(t *testing.T) {
 			recoveryLSN:     pastTheWAL,
 			initialWaitTime: 3 * time.Second,
 			wantErr:         constants.ErrNonRetryable.Error(),
+			wantCode:        "postgres.pgoutput_initial_wait_exceeded",
 		},
 		{
 			name:        "fails when the server ends the connection",
@@ -346,6 +350,9 @@ func TestReplicatorStreamChanges(t *testing.T) {
 			})
 			if tc.wantErr != "" {
 				require.ErrorContains(t, err, tc.wantErr)
+				if tc.wantCode != "" {
+					require.Equal(t, tc.wantCode, errs.From(errs.Classify(err)).Code)
+				}
 				return
 			}
 			require.NoError(t, err)
@@ -485,7 +492,10 @@ func TestAcknowledgeLSN(t *testing.T) {
 		closeConnection bool
 		closeDatabase   bool
 		timeout         time.Duration
-		wantErr         string
+		// stopAfter cancels the context, as a stopped sync does, before the slot confirms.
+		stopAfter time.Duration
+		wantErr   string
+		wantCode  string
 	}{
 		{
 			name: "confirms the streamed position on the slot",
@@ -505,9 +515,17 @@ func TestAcknowledgeLSN(t *testing.T) {
 			wantErr:       "failed to get slot position",
 		},
 		{
-			name:    "fails non-retryable when the context ends before the slot confirms",
-			timeout: time.Second,
-			wantErr: constants.ErrNonRetryable.Error(),
+			// reported as the deadline that ended it, not as a slot that never confirmed
+			name:     "fails non-retryable when the context ends before the slot confirms",
+			timeout:  time.Second,
+			wantErr:  constants.ErrNonRetryable.Error(),
+			wantCode: "deadline_exceeded",
+		},
+		{
+			name:      "a sync stopped before the slot confirms reports as canceled",
+			stopAfter: time.Second,
+			wantErr:   constants.ErrNonRetryable.Error(),
+			wantCode:  "context_canceled",
 		},
 	}
 	for _, tc := range testCases {
@@ -532,10 +550,19 @@ func TestAcknowledgeLSN(t *testing.T) {
 				ctx, cancel = context.WithTimeout(ctx, tc.timeout)
 				defer cancel()
 			}
+			if tc.stopAfter > 0 {
+				var cancel context.CancelFunc
+				ctx, cancel = context.WithCancel(ctx)
+				defer cancel()
+				time.AfterFunc(tc.stopAfter, cancel)
+			}
 
 			err = AcknowledgeLSN(ctx, slotReader, socket, tc.fakeAck)
 			if tc.wantErr != "" {
 				require.ErrorContains(t, err, tc.wantErr)
+				if tc.wantCode != "" {
+					require.Equal(t, tc.wantCode, errs.From(errs.Classify(err)).Code)
+				}
 				return
 			}
 			require.NoError(t, err)

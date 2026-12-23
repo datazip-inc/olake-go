@@ -16,7 +16,7 @@ var clearCmd = &cobra.Command{
 	Short: "Olake clear command to clear destination data and state for selected streams",
 	PersistentPreRunE: func(_ *cobra.Command, _ []string) (err error) {
 		if !destinationPassed() {
-			return errs.Precondition(errs.ConfigInvalid, codeFlagMissing, fmt.Errorf("--destination not passed"))
+			return errs.Precondition(errs.ConfigInvalid, codeClearDestinationMissing, fmt.Errorf("--destination not passed"))
 		}
 		if err := loadDestinationConfig(); err != nil {
 			return err
@@ -35,7 +35,7 @@ var clearCmd = &cobra.Command{
 		}
 		if statePath != "" {
 			if err = utils.UnmarshalFile(statePath, state, false); err != nil {
-				return err
+				return errs.Precondition(errs.StateInvalid, codeClearStateUnmarshalingFailed, err)
 			}
 		}
 		return nil

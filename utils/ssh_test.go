@@ -4,8 +4,10 @@ import (
 	"crypto/ed25519"
 	"crypto/rand"
 	"encoding/pem"
+	"fmt"
 	"io"
 	"net"
+	"strconv"
 	"testing"
 	"time"
 
@@ -192,7 +194,7 @@ func TestSSHConfigSetupSSHConnection(t *testing.T) {
 				return config
 			},
 			wantCategory: errs.SSHTunnelFailed,
-			wantCode:     "ssh.dial_failed",
+			wantCode:     "ssh.auth_failed",
 		},
 	}
 
@@ -210,6 +212,53 @@ func TestSSHConfigSetupSSHConnection(t *testing.T) {
 			failure := errs.From(err)
 			assert.Equal(t, tc.wantCategory, failure.Category)
 			assert.Equal(t, tc.wantCode, failure.Code)
+		})
+	}
+}
+
+func TestClassifySSHForward(t *testing.T) {
+	testCases := []struct {
+		name string
+		// err is the error a driver's dialer returns from the tunnel.
+		err      func(t *testing.T) error
+		wantCode string
+	}{
+		{
+			name: "a bastion that cannot reach the database",
+			err: func(t *testing.T) error {
+				client, err := sshtest.Bastion(t).SetupSSHConnection()
+				require.NoError(t, err)
+				t.Cleanup(func() { _ = client.Close() })
+				// The bastion is up, and nothing listens where it is asked to forward.
+				_, err = client.Dial("tcp", net.JoinHostPort("127.0.0.1", strconv.Itoa(closedPort(t))))
+				require.Error(t, err)
+				return err
+			},
+			wantCode: "ssh.forward_connect_failed",
+		},
+		{
+			name: "a bastion with forwarding turned off",
+			err: func(*testing.T) error {
+				return &ssh.OpenChannelError{Reason: ssh.Prohibited, Message: "administratively prohibited"}
+			},
+			wantCode: "ssh.forward_prohibited",
+		},
+		{
+			name: "a bastion that refuses for another reason",
+			err: func(*testing.T) error {
+				return &ssh.OpenChannelError{Reason: ssh.ResourceShortage, Message: "resource shortage"}
+			},
+			wantCode: "ssh.forward_refused",
+		},
+	}
+
+	for _, tc := range testCases {
+		t.Run(tc.name, func(t *testing.T) {
+			// The path ReportFailure takes, with the error wrapped the way a driver wraps it.
+			failure := errs.From(errs.Classify(fmt.Errorf("failed to connect: %w", tc.err(t))))
+			assert.Equal(t, errs.SSHTunnelFailed, failure.Category)
+			assert.Equal(t, tc.wantCode, failure.Code)
+			assert.Equal(t, "ssh", failure.Component)
 		})
 	}
 }

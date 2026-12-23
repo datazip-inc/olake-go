@@ -9,7 +9,8 @@ import (
 )
 
 const (
-	codeLegacyStreamsMissing = "catalog.streams_missing"
+	codeLegacyStreamsMissing            = "catalog.streams_missing"
+	codeLegacyStreamsUnmarshalingFailed = "catalog.streams_unmarshaling_failed"
 )
 
 // LegacyStreamMetadata is the streams.json selected_streams entry shape, frozen to match the pre-split behavior
@@ -40,11 +41,12 @@ type LegacyCatalog struct {
 func ResolveLegacyCatalog(streamsFilePath string) (*LegacyCatalog, error) {
 	catalog := &LegacyCatalog{}
 	if err := utils.UnmarshalFile(streamsFilePath, catalog, false); err != nil {
-		return nil, fmt.Errorf("failed to read streams from %s: %w", streamsFilePath, err)
+		return nil, errs.Precondition(errs.ConfigInvalid, codeLegacyStreamsUnmarshalingFailed,
+			fmt.Errorf("failed to read streams from %s: %w", streamsFilePath, err))
 	}
 
 	if len(catalog.Streams) == 0 && len(catalog.SelectedStreams) > 0 {
-		return nil, errs.Precondition(errs.CatalogError, codeLegacyStreamsMissing,
+		return nil, errs.Precondition(errs.ConfigInvalid, codeLegacyStreamsMissing,
 			fmt.Errorf("streams file %s has selected_streams but no streams[]", streamsFilePath))
 	}
 

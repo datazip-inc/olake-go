@@ -62,7 +62,7 @@ func TestClearCmd(t *testing.T) {
 			stateJSON:       savedState,
 			omitDestination: true,
 			wantErr:         "--destination not passed",
-			wantErrCode:     "config.flag_missing",
+			wantErrCode:     "config.clear_destination_flag_missing",
 			wantCursors:     map[string]string{"db.a": "10", "db.b": "99"},
 		},
 		{
@@ -77,14 +77,14 @@ func TestClearCmd(t *testing.T) {
 			name:         "a state file that does not exist fails before anything is dropped",
 			missingState: true,
 			wantErr:      "does not exist",
-			wantErrCode:  "config.file_unreadable",
+			wantErrCode:  "state.clear_unmarshaling_failed",
 		},
 		{
 			name:               "a destination config that does not exist fails before anything is dropped",
 			stateJSON:          savedState,
 			missingDestination: true,
 			wantErr:            "does not exist",
-			wantErrCode:        "config.file_unreadable",
+			wantErrCode:        "destination.unmarshaling_failed",
 			wantCursors:        map[string]string{"db.a": "10", "db.b": "99"},
 		},
 		{
@@ -92,7 +92,7 @@ func TestClearCmd(t *testing.T) {
 			stateJSON:        savedState,
 			garbledSelection: true,
 			wantErr:          "failed to read selected_streams",
-			wantErrCode:      "config.malformed_json",
+			wantErrCode:      "catalog.selected_streams_unmarshaling_failed",
 			wantCursors:      map[string]string{"db.a": "10", "db.b": "99"},
 		},
 		{

@@ -562,7 +562,7 @@ func TestUnmarshalFile(t *testing.T) {
 		credsFile bool
 		path      func(t *testing.T) string
 		want      map[string]any
-		wantCode  string
+		wantErr   string
 	}{
 		{
 			name: "a config file is parsed",
@@ -595,21 +595,21 @@ func TestUnmarshalFile(t *testing.T) {
 			path: func(t *testing.T) string {
 				return configFile(t, sealedConfig(t, "an0ther", config))
 			},
-			wantCode: "config.decrypt_failed",
+			wantErr: "failed to decrypt config file",
 		},
 		{
 			name: "a folder in place of the file is refused as unreadable",
 			path: func(t *testing.T) string {
 				return t.TempDir()
 			},
-			wantCode: "config.file_unreadable",
+			wantErr: "is a directory",
 		},
 		{
 			name: "a file that is not JSON is refused as malformed",
 			path: func(t *testing.T) string {
 				return configFile(t, "host: db.internal")
 			},
-			wantCode: "config.malformed_json",
+			wantErr: "failed to unmarshal file",
 		},
 	}
 
@@ -620,9 +620,9 @@ func TestUnmarshalFile(t *testing.T) {
 
 			err := UnmarshalFile(tc.path(t), &got, tc.credsFile)
 
-			if tc.wantCode != "" {
-				require.Error(t, err)
-				assert.Equal(t, tc.wantCode, errs.From(err).Code)
+			if tc.wantErr != "" {
+				require.ErrorContains(t, err, tc.wantErr)
+				assert.Equal(t, errs.Unclassified, errs.From(err).Category)
 				return
 			}
 			require.NoError(t, err)

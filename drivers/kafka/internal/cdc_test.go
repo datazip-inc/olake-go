@@ -21,6 +21,7 @@ import (
 	"github.com/datazip-inc/olake/drivers/kafka/internal/kafkatest"
 	"github.com/datazip-inc/olake/types"
 	"github.com/datazip-inc/olake/utils"
+	"github.com/datazip-inc/olake/utils/errs"
 	"github.com/datazip-inc/olake/utils/testutils"
 	"github.com/datazip-inc/olake/utils/testutils/testhandler"
 )
@@ -208,6 +209,7 @@ func TestKafkaStreamChanges(t *testing.T) {
 		// wantCommitted is the offset the consumer group has committed once the sync ends.
 		wantCommitted int64
 		wantErr       string
+		wantCode      string
 	}{
 		{
 			name:     "streams a message",
@@ -414,18 +416,21 @@ func TestKafkaStreamChanges(t *testing.T) {
 			committed: 2,
 			metadata:  `{"partition_0": 1}`,
 			wantErr:   "is ahead of destination metadata offset",
+			wantCode:  "kafka.broker_offset_ahead",
 		},
 		{
 			name:     "destination metadata of another consumer group fails",
 			messages: [][]byte{alice},
 			metadata: `{"consumer_group_id": "another-group", "partition_0": 1}`,
 			wantErr:  "consumer_group_id mismatch",
+			wantCode: "kafka.consumer_group_mismatch",
 		},
 		{
 			name:     "destination metadata that is not JSON fails",
 			messages: [][]byte{alice},
 			metadata: "partition_0",
 			wantErr:  "failed to unmarshal metadata state",
+			wantCode: "kafka.metadata_state_undecodable",
 		},
 		{
 			name:     "destination metadata that is not text fails",
@@ -631,6 +636,9 @@ func TestKafkaStreamChanges(t *testing.T) {
 				_, err := k.StreamChanges(ctx, reader, metadataStates, collect)
 				if tc.wantErr != "" {
 					require.ErrorContains(t, err, tc.wantErr)
+					if tc.wantCode != "" {
+						require.Equal(t, tc.wantCode, errs.From(err).Code)
+					}
 					return
 				}
 				require.NoError(t, err)

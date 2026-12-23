@@ -98,7 +98,7 @@ cd drivers/<name> && go build -o olake main.go
 
 - **Formatting:** `gofmt` + `golangci-lint`. Run after every Go change.
 - **Logging:** `utils/logger` (zerolog). NEVER use `fmt.Println` or `log.Println`.
-- **Errors:** `fmt.Errorf("context: %s", err)` pattern.
+- **Errors:** `fmt.Errorf("failed to <action>: %w", err)`. Never `%v`, `%s` or `err.Error()` for an error: failure telemetry reads the chain. A condition OLake detects itself: `errs.Precondition(category, code, err)` with a named constant code `"<component>.<condition>"`, one code per raise site. See AGENTS.md.
 - **JSON tags:** `snake_case` (e.g. `json:"aws_region,omitempty"`).
 - **Concurrency:** Use `utils.CxGroup` and `utils.Concurrent`. Use `safego.Recovery` for goroutines.
 - **Tests:** Integration = `TestXxxIntegration`, Performance = `TestXxxPerformance`.

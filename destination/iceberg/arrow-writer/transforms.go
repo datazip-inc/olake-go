@@ -58,7 +58,7 @@ func parseTransform(transform string) (base string, arg int, err error) {
 	if m[2] != "" {
 		arg, err = strconv.Atoi(m[2])
 		if err != nil {
-			return "", -1, fmt.Errorf("invalid numeric argument in transform %s: %s", transform, err)
+			return "", -1, fmt.Errorf("invalid numeric argument in transform %s: %w", transform, err)
 		}
 	}
 
@@ -166,14 +166,14 @@ func identityTransform(val any, colType string) (pathStr string, typedVal any, e
 		if isBytes, _ := types.IsIcebergBytes(colType); isBytes {
 			b, err := typeutils.ReformatBytes(val)
 			if err != nil {
-				return "", nil, fmt.Errorf("failed to read bytes for identity transform (colType %q, valType %T): %s", colType, val, err)
+				return "", nil, fmt.Errorf("failed to read bytes for identity transform (colType %q, valType %T): %w", colType, val, err)
 			}
 			return base64.StdEncoding.EncodeToString(b), b, nil
 		}
 		if precision, scale, isDecimal := types.IcebergDecimalParams(colType); isDecimal {
 			unscaled, err := typeutils.DecimalUnscaled(val, precision, scale)
 			if err != nil {
-				return "", nil, fmt.Errorf("failed to read decimal for identity transform (colType %q, valType %T): %s", colType, val, err)
+				return "", nil, fmt.Errorf("failed to read decimal for identity transform (colType %q, valType %T): %w", colType, val, err)
 			}
 			text := typeutils.DecimalText(unscaled, scale)
 			return text, decimalText(text), nil
@@ -260,7 +260,7 @@ func bucketTransform(val any, num int, colType string) (pathStr string, typedVal
 		if precision, scale, isDecimal := types.IcebergDecimalParams(colType); isDecimal {
 			unscaled, err := typeutils.DecimalUnscaled(val, precision, scale)
 			if err != nil {
-				return "", nil, fmt.Errorf("failed to read decimal for bucket transform (colType %q, valType %T): %s", colType, val, err)
+				return "", nil, fmt.Errorf("failed to read decimal for bucket transform (colType %q, valType %T): %w", colType, val, err)
 			}
 			h = murmur3.Sum32(minBigEndian(unscaled))
 			break
@@ -270,7 +270,7 @@ func bucketTransform(val any, num int, colType string) (pathStr string, typedVal
 		}
 		b, err := typeutils.ReformatBytes(val)
 		if err != nil {
-			return "", nil, fmt.Errorf("failed to read bytes for bucket transform (colType %q, valType %T): %s", colType, val, err)
+			return "", nil, fmt.Errorf("failed to read bytes for bucket transform (colType %q, valType %T): %w", colType, val, err)
 		}
 		h = murmur3.Sum32(b)
 	}
@@ -321,7 +321,7 @@ func truncateTransform(val any, n int, colType string) (pathStr string, typedVal
 		if precision, scale, isDecimal := types.IcebergDecimalParams(colType); isDecimal {
 			unscaled, err := typeutils.DecimalUnscaled(val, precision, scale)
 			if err != nil {
-				return "", nil, fmt.Errorf("failed to read decimal for truncate transform (colType %q, valType %T): %s", colType, val, err)
+				return "", nil, fmt.Errorf("failed to read decimal for truncate transform (colType %q, valType %T): %w", colType, val, err)
 			}
 			width := decimal128.FromI64(int64(n))
 			_, remainder := unscaled.Div(width)
@@ -334,7 +334,7 @@ func truncateTransform(val any, n int, colType string) (pathStr string, typedVal
 		}
 		b, err := typeutils.ReformatBytes(val)
 		if err != nil {
-			return "", nil, fmt.Errorf("failed to read bytes for truncate transform (colType %q, valType %T): %s", colType, val, err)
+			return "", nil, fmt.Errorf("failed to read bytes for truncate transform (colType %q, valType %T): %w", colType, val, err)
 		}
 		if len(b) > n {
 			b = b[:n]

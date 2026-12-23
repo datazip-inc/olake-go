@@ -167,11 +167,11 @@ func MaximumOnDataType[T any](typ types.DataType, a, b T) (T, error) {
 	case types.Timestamp:
 		adate, err := ReformatDate(a, true)
 		if err != nil {
-			return a, fmt.Errorf("failed to reformat[%v] while comparing: %s", a, err)
+			return a, fmt.Errorf("failed to reformat[%v] while comparing: %w", a, err)
 		}
 		bdate, err := ReformatDate(b, true)
 		if err != nil {
-			return a, fmt.Errorf("failed to reformat[%v] while comparing: %s", b, err)
+			return a, fmt.Errorf("failed to reformat[%v] while comparing: %w", b, err)
 		}
 
 		if utils.MaxDate(adate, bdate).Equal(adate) {
@@ -182,12 +182,12 @@ func MaximumOnDataType[T any](typ types.DataType, a, b T) (T, error) {
 	case types.Int64:
 		aint, err := ReformatInt64(a)
 		if err != nil {
-			return a, fmt.Errorf("failed to reformat[%v] while comparing: %s", a, err)
+			return a, fmt.Errorf("failed to reformat[%v] while comparing: %w", a, err)
 		}
 
 		bint, err := ReformatInt64(b)
 		if err != nil {
-			return a, fmt.Errorf("failed to reformat[%v] while comparing: %s", b, err)
+			return a, fmt.Errorf("failed to reformat[%v] while comparing: %w", b, err)
 		}
 
 		if aint > bint {

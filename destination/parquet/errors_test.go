@@ -9,15 +9,19 @@ import (
 	"syscall"
 	"testing"
 
+	"github.com/Azure/azure-sdk-for-go/sdk/azcore"
 	"github.com/aws/aws-sdk-go/aws/awserr"
 	"github.com/stretchr/testify/require"
 
 	"github.com/datazip-inc/olake/destination"
 	"github.com/datazip-inc/olake/destination/destinationtest"
+	"github.com/datazip-inc/olake/types"
 	"github.com/datazip-inc/olake/utils/errs"
 )
 
 func TestClassify(t *testing.T) {
+	inUse.Store(true)
+	t.Cleanup(func() { inUse.Store(false) })
 	wrongSecret := s3Config(destinationtest.NewS3Bucket(t))
 	wrongSecret.SecretKey = "wrong"
 	checkErr := (&Parquet{config: wrongSecret}).Check(t.Context())
@@ -109,6 +113,21 @@ func TestClassify(t *testing.T) {
 			},
 		},
 		{
+			name: "azure names a rejected signature, though it answers 403",
+			err:  &azcore.ResponseError{ErrorCode: "AuthenticationFailed", StatusCode: 403},
+			want: vendor(errs.AuthFailed, "AuthenticationFailed"),
+		},
+		{
+			name: "azure: a container that does not exist",
+			err:  &azcore.ResponseError{ErrorCode: "ContainerNotFound", StatusCode: 404},
+			want: vendor(errs.ObjectNotFound, "ContainerNotFound"),
+		},
+		{
+			name: "azure: a bodiless status takes the status's category",
+			err:  &azcore.ResponseError{StatusCode: 403},
+			want: vendor(errs.PermissionDenied, "http_403"),
+		},
+		{
 			name: "a full disk is no space left",
 			err:  diskFull(syscall.ENOSPC),
 			want: stdlib(errs.ResourceExhausted, "no_space_left"),
@@ -168,4 +187,18 @@ func TestClassify(t *testing.T) {
 			require.Equal(t, tc.want, errs.From(errs.Classify(tc.err)))
 		})
 	}
+
+	// Every binary links both writers: a run that writes Iceberg must not report its errors as Parquet's.
+	t.Run("a run without a parquet writer leaves its errors to others", func(t *testing.T) {
+		inUse.Store(false)
+		require.Nil(t, classify(destination.WriteFailure(diskFull(syscall.ENOSPC))))
+		require.Nil(t, classify(awserr.New("NoSuchBucket", "answer", nil)))
+	})
+
+	t.Run("building a parquet writer turns its classification on", func(t *testing.T) {
+		inUse.Store(false)
+		_, _, err := destination.RegisteredWriters[types.Parquet](map[string]any{"local_path": t.TempDir()})
+		require.NoError(t, err)
+		require.NotNil(t, classify(awserr.New("NoSuchBucket", "answer", nil)))
+	})
 }

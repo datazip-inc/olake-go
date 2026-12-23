@@ -16,7 +16,9 @@ import (
 )
 
 const (
-	codeAvailableStreamsEmpty = "catalog.available_streams_empty"
+	codeAvailableStreamsEmpty              = "catalog.available_streams_empty"
+	codeAvailableStreamsUnmarshalingFailed = "catalog.available_streams_unmarshaling_failed"
+	codeSelectedStreamsUnmarshalingFailed  = "catalog.selected_streams_unmarshaling_failed"
 )
 
 // Message is a dto for olake output row representation
@@ -136,16 +138,18 @@ func ResolveCatalog(streamsFilePath, availableStreamsFilePath, selectedStreamsFi
 	if availableStreamsFilePath != "" && selectedStreamsFilePath != "" {
 		catalog := &Catalog{}
 		if err := utils.UnmarshalFile(availableStreamsFilePath, catalog, false); err != nil {
-			return nil, fmt.Errorf("failed to read streams from %s: %w", availableStreamsFilePath, err)
+			return nil, errs.Precondition(errs.ConfigInvalid, codeAvailableStreamsUnmarshalingFailed,
+				fmt.Errorf("failed to read streams from %s: %w", availableStreamsFilePath, err))
 		}
 		if len(catalog.Streams) == 0 {
-			return nil, errs.Precondition(errs.CatalogError, codeAvailableStreamsEmpty,
+			return nil, errs.Precondition(errs.ConfigInvalid, codeAvailableStreamsEmpty,
 				fmt.Errorf("available_streams file %s has no streams[]", availableStreamsFilePath))
 		}
 
 		selectedCatalog := &Catalog{}
 		if err := utils.UnmarshalFile(selectedStreamsFilePath, selectedCatalog, false); err != nil {
-			return nil, fmt.Errorf("failed to read selected_streams from %s: %w", selectedStreamsFilePath, err)
+			return nil, errs.Precondition(errs.ConfigInvalid, codeSelectedStreamsUnmarshalingFailed,
+				fmt.Errorf("failed to read selected_streams from %s: %w", selectedStreamsFilePath, err))
 		}
 		// An empty selected_streams file selects nothing, like an explicit {} in streams.json.
 		// Keep that non-nil: a nil selection reads as "no prior selection" and discover re-selects every stream.

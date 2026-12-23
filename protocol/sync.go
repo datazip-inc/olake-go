@@ -37,19 +37,19 @@ var syncCmd = &cobra.Command{
 	Short: "Olake sync command",
 	PersistentPreRunE: func(_ *cobra.Command, _ []string) (err error) {
 		if configPath == "" {
-			return errs.Precondition(errs.ConfigInvalid, codeFlagMissing, fmt.Errorf("--config not passed"))
+			return errs.Precondition(errs.ConfigInvalid, codeSyncConfigMissing, fmt.Errorf("--config not passed"))
 		} else if err := validateCatalogFlags(true); err != nil {
 			return err
 		}
 
 		// unmarshal source config
 		if err = utils.UnmarshalFile(configPath, connector.GetConfigRef(), true); err != nil {
-			return err
+			return errs.Precondition(errs.ConfigInvalid, codeSyncConfigUnmarshalingFailed, err)
 		}
 
 		// unmarshal destination config
 		if !destinationPassed() {
-			return errs.Precondition(errs.ConfigInvalid, codeFlagMissing, fmt.Errorf("--destination not passed"))
+			return errs.Precondition(errs.ConfigInvalid, codeSyncDestinationMissing, fmt.Errorf("--destination not passed"))
 		}
 		if err := loadDestinationConfig(); err != nil {
 			return err
@@ -68,7 +68,7 @@ var syncCmd = &cobra.Command{
 		}
 		if statePath != "" {
 			if err := utils.UnmarshalFile(statePath, state, false); err != nil {
-				return err
+				return errs.Precondition(errs.StateInvalid, codeSyncStateUnmarshalingFailed, err)
 			}
 		} else {
 			state.Version = constants.LatestStateVersion

@@ -71,14 +71,14 @@ func TestBinlog_ValidateServerUUID(t *testing.T) {
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
 			state := Binlog{Position: mysql.Position{Name: "mysql-bin.000001", Pos: 157}, ServerUUID: tt.savedUUID}
-			err := state.ValidateServerUUID(tt.sourceUUID)
+			err := state.ValidateServerUUID(tt.sourceUUID, errs.CDCPositionLost, codeResumeServerUUIDMismatch)
 			if !tt.wantError {
 				require.NoError(t, err)
 				return
 			}
 			require.ErrorIs(t, err, constants.ErrNonRetryable)
 			require.Equal(t, errs.CDCPositionLost, errs.From(err).Category)
-			require.Equal(t, "mysql.server_uuid_mismatch", errs.From(err).Code)
+			require.Equal(t, "mysql.resume_server_uuid_mismatch", errs.From(err).Code)
 			require.ErrorContains(t, err, "mysql-bin.000001")
 		})
 	}
@@ -95,7 +95,7 @@ func TestConnection_StreamMessages(t *testing.T) {
 		err = conn.StreamMessages(context.Background(), nil, Binlog{Position: state.Position}, nil)
 		require.ErrorIs(t, err, constants.ErrNonRetryable)
 		require.Equal(t, errs.CDCPositionLost, errs.From(err).Category)
-		require.Equal(t, "mysql.gtid_disabled", errs.From(err).Code)
+		require.Equal(t, "mysql.sync_gtid_disabled", errs.From(err).Code)
 	})
 
 	tests := []struct {
@@ -132,7 +132,7 @@ func TestConnection_StreamMessages(t *testing.T) {
 			t.Cleanup(conn.Cleanup)
 			err = conn.StreamMessages(context.Background(), sqlx.NewDb(db, "sqlmock"), target, nil)
 			require.ErrorIs(t, err, constants.ErrNonRetryable)
-			require.Equal(t, "mysql.server_uuid_mismatch", errs.From(err).Code)
+			require.Equal(t, "mysql.replication_server_uuid_mismatch", errs.From(err).Code)
 			require.Equal(t, "server-a", conn.ServerUUID)
 		})
 	}
@@ -145,7 +145,7 @@ func TestConnection_StreamMessages(t *testing.T) {
 		target := Binlog{Position: mysql.Position{Name: state.Position.Name, Pos: 300}, ServerUUID: "server-b"}
 		err = conn.StreamMessages(context.Background(), nil, target, nil)
 		require.ErrorIs(t, err, constants.ErrNonRetryable)
-		require.Equal(t, "mysql.server_uuid_mismatch", errs.From(err).Code)
+		require.Equal(t, "mysql.resume_server_uuid_mismatch", errs.From(err).Code)
 		require.Equal(t, state.ServerUUID, conn.ServerUUID)
 	})
 }

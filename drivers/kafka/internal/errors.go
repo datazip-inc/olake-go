@@ -11,19 +11,25 @@ import (
 // Codes for conditions this driver detects itself. All but the first are state that no longer
 // lines up with the broker — visible only by comparing our destination metadata against Kafka.
 const (
-	codeBackfillUnsupported           = "kafka.backfill_unsupported"
-	codeMetadataStateInvalid          = "kafka.metadata_state_invalid"
-	codeConsumerGroupMismatch         = "kafka.consumer_group_mismatch"
-	codeOffsetMismatch                = "kafka.offset_mismatch"
-	codePartitionMetadataAbsent       = "kafka.partition_metadata_absent"
-	codeBootstrapServersMissing       = "kafka.bootstrap_servers_missing"
-	codeSecurityProtocolMissing       = "kafka.security_protocol_missing"
-	codeSASLMechanismMissing          = "kafka.sasl_mechanism_missing"
-	codeSASLJAASConfigMissing         = "kafka.sasl_jaas_config_missing"
-	codeServerCAMissing               = "kafka.server_ca_missing"
-	codeClientKeypairIncomplete       = "kafka.client_keypair_incomplete"
-	codeSchemaRegistryEndpointMissing = "kafka.schema_registry_endpoint_missing"
-	codeConfigValidationFailed        = "kafka.config_validation_failed"
+	codeNullDedupKeys                     = "kafka.null_dedup_keys"
+	codeBackfillUnsupported               = "kafka.backfill_unsupported"
+	codeChunkIteratorUnsupported          = "kafka.chunk_iterator_unsupported"
+	codeMetadataStateInvalid              = "kafka.metadata_state_invalid"
+	codeMetadataStateUndecodable          = "kafka.metadata_state_undecodable"
+	codeConsumerGroupMismatch             = "kafka.consumer_group_mismatch"
+	codeOffsetMismatch                    = "kafka.offset_mismatch"
+	codeBrokerOffsetAhead                 = "kafka.broker_offset_ahead"
+	codePartitionMetadataAbsent           = "kafka.partition_metadata_absent"
+	codeAssignedPartitionMetadataAbsent   = "kafka.assigned_partition_metadata_absent"
+	codeCheckpointPartitionMetadataAbsent = "kafka.checkpoint_partition_metadata_absent"
+	codeBootstrapServersMissing           = "kafka.bootstrap_servers_missing"
+	codeSecurityProtocolMissing           = "kafka.security_protocol_missing"
+	codeSASLMechanismMissing              = "kafka.sasl_mechanism_missing"
+	codeSASLJAASConfigMissing             = "kafka.sasl_jaas_config_missing"
+	codeServerCAMissing                   = "kafka.server_ca_missing"
+	codeClientKeypairIncomplete           = "kafka.client_keypair_incomplete"
+	codeSchemaRegistryEndpointMissing     = "kafka.schema_registry_endpoint_missing"
+	codeConfigValidationFailed            = "kafka.config_validation_failed"
 )
 
 // kerrCategories maps a Kafka protocol error code to a failure category; trailing names are as

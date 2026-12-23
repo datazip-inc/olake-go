@@ -112,7 +112,8 @@ func (m *MySQL) GetOrSplitChunks(ctx context.Context, pool *destination.WriterPo
 			return nil, fmt.Errorf("failed to check if table has rows: %w", err)
 		}
 		if hasRows {
-			return nil, fmt.Errorf("stats not populated for table[%s]. Please run ANALYZE TABLE to update table statistics", stream.ID())
+			return nil, errs.Precondition(errs.ConfigInvalid, codeTableStatsMissing,
+				fmt.Errorf("stats not populated for table[%s]. Please run ANALYZE TABLE to update table statistics", stream.ID()))
 		}
 		logger.Warnf("Table %s is empty, skipping chunking", stream.ID())
 		return types.NewSet[types.Chunk](), nil

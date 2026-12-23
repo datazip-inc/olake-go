@@ -76,7 +76,7 @@ func UploadFileToS3(ctx context.Context, localPath, bucket, key string) error {
 
 	file, err := os.Open(localPath)
 	if err != nil {
-		return fmt.Errorf("failed to open local file %s: %s", localPath, err)
+		return fmt.Errorf("failed to open local file %s: %w", localPath, err)
 	}
 	defer file.Close()
 
@@ -87,7 +87,7 @@ func UploadFileToS3(ctx context.Context, localPath, bucket, key string) error {
 		Body:   file,
 	})
 	if err != nil {
-		return fmt.Errorf("failed to upload s3://%s/%s: %s", bucket, key, err)
+		return fmt.Errorf("failed to upload s3://%s/%s: %w", bucket, key, err)
 	}
 
 	return nil

@@ -120,7 +120,7 @@ func (fw *parquetWriter) WriteBuffered(rec arrow.Record) error {
 
 		cw, err := fw.rgw.Column(colIdx)
 		if err != nil {
-			return fmt.Errorf("failed to get column writer %d: %s", colIdx, err)
+			return fmt.Errorf("failed to get column writer %d: %w", colIdx, err)
 		}
 
 		// for flat schemas, generating definition levels for nullable columns
@@ -208,7 +208,7 @@ func parseFieldIDsFromIcebergSchema(schemaJSON string) (map[string]int32, error)
 	}
 
 	if err := json.Unmarshal([]byte(schemaJSON), &schema); err != nil {
-		return nil, fmt.Errorf("failed to parse Iceberg schema JSON: %s", err)
+		return nil, fmt.Errorf("failed to parse Iceberg schema JSON: %w", err)
 	}
 
 	fieldIDs := make(map[string]int32)
@@ -308,7 +308,7 @@ func createArrowRecord(records []types.RawRecord, allocator memory.Allocator, sc
 				recordBuilder.Field(idx).AppendNull()
 			} else {
 				if err := appendValueToBuilder(recordBuilder.Field(idx), val); err != nil {
-					return nil, fmt.Errorf("cannot identify value for the col %s: %s", field.Name, err)
+					return nil, fmt.Errorf("cannot identify value for the col %s: %w", field.Name, err)
 				}
 			}
 		}
@@ -393,7 +393,7 @@ func appendValueToBuilder(builder array.Builder, val interface{}) error {
 		if mapVal, ok := val.(map[string]interface{}); ok {
 			jsonBytes, err := json.Marshal(mapVal)
 			if err != nil {
-				return fmt.Errorf("failed to marshal map to JSON: %s", err)
+				return fmt.Errorf("failed to marshal map to JSON: %w", err)
 			}
 			builder.Append(string(jsonBytes))
 		} else {
@@ -411,7 +411,7 @@ func arrowToParquetSchema(arrowSchema *arrow.Schema) (*schema.Schema, error) {
 	for _, field := range arrowSchema.Fields() {
 		node, err := arrowFieldsToParquet(field)
 		if err != nil {
-			return nil, fmt.Errorf("failed to convert field %s: %s", field.Name, err)
+			return nil, fmt.Errorf("failed to convert field %s: %w", field.Name, err)
 		}
 		nodes = append(nodes, node)
 	}
@@ -419,7 +419,7 @@ func arrowToParquetSchema(arrowSchema *arrow.Schema) (*schema.Schema, error) {
 	// creating root group node with name "table"
 	root, err := schema.NewGroupNode("table", parquet.Repetitions.Required, nodes, -1)
 	if err != nil {
-		return nil, fmt.Errorf("failed to create root group node: %s", err)
+		return nil, fmt.Errorf("failed to create root group node: %w", err)
 	}
 
 	return schema.NewSchema(root), nil

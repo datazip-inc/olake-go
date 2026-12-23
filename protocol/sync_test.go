@@ -318,7 +318,7 @@ func TestSyncCmd(t *testing.T) {
 			selected:        []types.StreamMetadata{selectedA},
 			omitDestination: true,
 			wantErr:         "--destination not passed",
-			wantErrCode:     "config.flag_missing",
+			wantErrCode:     "config.sync_destination_flag_missing",
 			wantRows:        map[string][]string{},
 		},
 		{
@@ -333,7 +333,7 @@ func TestSyncCmd(t *testing.T) {
 			selected:    []types.StreamMetadata{selectedA},
 			args:        []string{"--config="},
 			wantErr:     "--config not passed",
-			wantErrCode: "config.flag_missing",
+			wantErrCode: "config.sync_config_flag_missing",
 			wantRows:    map[string][]string{},
 		},
 		{
@@ -342,7 +342,7 @@ func TestSyncCmd(t *testing.T) {
 			config:      "{host",
 			setupErr:    refused,
 			wantErr:     "failed to unmarshal file",
-			wantErrCode: "config.malformed_json",
+			wantErrCode: "config.sync_unmarshaling_failed",
 			wantRows:    map[string][]string{},
 		},
 		{
@@ -351,7 +351,7 @@ func TestSyncCmd(t *testing.T) {
 			destination: "{type",
 			setupErr:    refused,
 			wantErr:     "failed to unmarshal file",
-			wantErrCode: "config.malformed_json",
+			wantErrCode: "destination.unmarshaling_failed",
 			wantRows:    map[string][]string{},
 		},
 		{
@@ -360,7 +360,7 @@ func TestSyncCmd(t *testing.T) {
 			stateJSON:   `{"type":5}`,
 			setupErr:    refused,
 			wantErr:     "failed to unmarshal file",
-			wantErrCode: "config.malformed_json",
+			wantErrCode: "state.sync_unmarshaling_failed",
 			wantRows:    map[string][]string{},
 			wantCursors: map[string]string{},
 		},
@@ -370,7 +370,7 @@ func TestSyncCmd(t *testing.T) {
 			args:        []string{"--streams", "missing/streams.json"},
 			setupErr:    refused,
 			wantErr:     "missing/streams.json",
-			wantErrCode: "config.file_unreadable",
+			wantErrCode: "catalog.streams_unmarshaling_failed",
 			wantRows:    map[string][]string{},
 		},
 		{

@@ -212,6 +212,12 @@ func init() {
 const (
 	// Codes for conditions the CLI detects itself, before any connector is reached.
 	codeFlagMissing                  = "config.flag_missing"
+	codeSyncDestinationMissing       = "config.sync_destination_flag_missing"
+	codeSyncConfigMissing            = "config.sync_config_flag_missing"
+	codeDiscoverConfigMissing        = "config.discover_config_flag_missing"
+	codeConvertStreamsWithoutStreams = "config.convert_streams_without_streams"
+	codeClearDestinationMissing      = "config.clear_destination_flag_missing"
+	codeCheckConfigMissing           = "config.check_config_missing"
 	codeConflictingCatalogFlags      = "config.conflicting_catalog_flags"
 	codeConflictingDifferenceFlags   = "config.conflicting_difference_flags"
 	codeIncompleteCatalogFlagPair    = "config.incomplete_catalog_flag_pair"
@@ -226,6 +232,17 @@ const (
 	codeDestinationConfigInvalid = "config.destination_invalid"
 	// recovered panic as an internal error
 	codePanicRecovered = "sync.panic_recovered"
+
+	// Codes for a config, state or spec file a command cannot unmarshal: missing, unreadable, malformed
+	// or not opened by --encryption-key. One per call site.
+	codeCheckConfigUnmarshalingFailed      = "config.check_unmarshaling_failed"
+	codeDiscoverConfigUnmarshalingFailed   = "config.discover_unmarshaling_failed"
+	codeSyncConfigUnmarshalingFailed       = "config.sync_unmarshaling_failed"
+	codeCheckDestinationUnmarshalingFailed = "destination.check_unmarshaling_failed"
+	codeDestinationUnmarshalingFailed      = "destination.unmarshaling_failed"
+	codeSyncStateUnmarshalingFailed        = "state.sync_unmarshaling_failed"
+	codeClearStateUnmarshalingFailed       = "state.clear_unmarshaling_failed"
+	codeSpecUnmarshalingFailed             = "spec.unmarshaling_failed"
 )
 
 // validateCatalogFlags rejects --streams combined with --available-streams/--selected-streams,
@@ -283,7 +300,10 @@ func loadDestinationConfig() error {
 	if !destinationPassed() {
 		return nil
 	}
-	return utils.UnmarshalFile(destinationConfigPath, destinationConfig, true)
+	if err := utils.UnmarshalFile(destinationConfigPath, destinationConfig, true); err != nil {
+		return errs.Precondition(errs.ConfigInvalid, codeDestinationUnmarshalingFailed, err)
+	}
+	return nil
 }
 
 // recoverToError turns a panic into a classified error written through err, then re-panics so
@@ -321,8 +341,14 @@ func ReportFailure(err error) {
 	if errorSource == "" && connector != nil {
 		errorSource = connector.Type()
 	}
+	// The source only when one was configured: the UI tests a destination by running check in
+	// any source's image, and that image's driver is not the failure's source.
+	var sourceType string
+	if connector != nil && configPath != "not-set" && configPath != "" {
+		sourceType = connector.Type()
+	}
 	// Set only by sync, which is what makes this event joinable to the rest of the run's shape.
-	telemetry.TrackFailure(executedCommand(), errorSource, syncID, destinationConfig, f)
+	telemetry.TrackFailure(executedCommand(), errorSource, sourceType, syncID, destinationConfig, f)
 	telemetry.Flush()
 }
 

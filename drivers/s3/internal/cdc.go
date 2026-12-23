@@ -27,12 +27,12 @@ func (s *S3) PreCDC(_ context.Context, _ []types.StreamInterface) error {
 
 // StreamChanges is not supported for S3
 func (s *S3) StreamChanges(_ context.Context, _ int, _ map[string]any, _ abstract.CDCMsgFn) (any, error) {
-	return nil, errs.Precondition(errs.UnsupportedFeature, codeCDCUnsupported,
+	return nil, errs.Precondition(errs.UnsupportedFeature, codeStreamChangesUnsupported,
 		fmt.Errorf("CDC is not supported for S3 source"))
 }
 
 // PostCDC is not supported for S3
 func (s *S3) PostCDC(_ context.Context, _ int) error {
-	return errs.Precondition(errs.UnsupportedFeature, codeCDCUnsupported,
+	return errs.Precondition(errs.UnsupportedFeature, codePostCDCUnsupported,
 		fmt.Errorf("CDC is not supported for S3 source"))
 }

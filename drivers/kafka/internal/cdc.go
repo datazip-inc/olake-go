@@ -217,7 +217,7 @@ func (k *Kafka) StreamChanges(ctx context.Context, readerID int, metadataStates 
 						}
 					} else {
 						dedupKeysErr := fmt.Errorf("encountered null values for the dedup keys, at least one of configured dedupe keys should be a non null value. dedup_keys: %v", dedupKeys)
-						return false, errs.Precondition(errs.CDCPreconditionFailed, "kafka.null_dedup_keys",
+						return false, errs.Precondition(errs.CDCPreconditionFailed, codeNullDedupKeys,
 							fmt.Errorf("%w: stream[%s], partition=%d, offset=%d: %w",
 								constants.ErrNonRetryable, stream.ID(), record.Message.Partition, record.Message.Offset, dedupKeysErr))
 					}
@@ -259,7 +259,7 @@ func (k *Kafka) StreamChanges(ctx context.Context, readerID int, metadataStates 
 	for partitionKey, message := range lastMessages {
 		partitionMeta, exists := k.readerManager.GetPartitionMeta(kafkapkg.PartitionMetadataKey(partitionKey.Topic, partitionKey.Partition))
 		if !exists {
-			return nil, errs.Precondition(errs.StateInvalid, codePartitionMetadataAbsent,
+			return nil, errs.Precondition(errs.StateInvalid, codeCheckpointPartitionMetadataAbsent,
 				fmt.Errorf("missing partition metadata for topic %s partition %d", partitionKey.Topic, partitionKey.Partition))
 		}
 		streamID := partitionMeta.Stream.ID()
@@ -558,7 +558,7 @@ func (k *Kafka) syncCommittedOffsetsWithMetadata(ctx context.Context, readerID i
 
 		partitionMeta, ok := k.readerManager.GetPartitionMeta(kafkapkg.PartitionMetadataKey(currentTopic, currentPartitionID))
 		if !ok {
-			return false, errs.Precondition(errs.StateInvalid, codePartitionMetadataAbsent,
+			return false, errs.Precondition(errs.StateInvalid, codeAssignedPartitionMetadataAbsent,
 				fmt.Errorf("%w: assigned partition %s:%d missing from partition metadata", constants.ErrNonRetryable, currentTopic, currentPartitionID))
 		}
 
@@ -581,7 +581,8 @@ func (k *Kafka) syncCommittedOffsetsWithMetadata(ctx context.Context, readerID i
 				decoder := json.NewDecoder(bytes.NewReader([]byte(mtStateStr)))
 				decoder.UseNumber()
 				if err := decoder.Decode(&parsedMetadataStateValue); err != nil {
-					return false, fmt.Errorf("stream[%s]: failed to unmarshal metadata state: %w", streamID, err)
+					return false, errs.Precondition(errs.StateInvalid, codeMetadataStateUndecodable,
+						fmt.Errorf("stream[%s]: failed to unmarshal metadata state: %w", streamID, err))
 				}
 
 				// check if consumer group id mismatch
@@ -620,7 +621,7 @@ func (k *Kafka) syncCommittedOffsetsWithMetadata(ctx context.Context, readerID i
 
 		// kafkaCommittedOffset must not exceed metaCommittedOffset.
 		if kafkaCommittedOffset >= 0 && kafkaCommittedOffset > metaCommittedOffset {
-			return false, errs.Precondition(errs.StateInvalid, codeOffsetMismatch,
+			return false, errs.Precondition(errs.StateInvalid, codeBrokerOffsetAhead,
 				fmt.Errorf("%w: stream[%s] topic %s partition %d broker committed offset: %d is ahead of destination metadata offset: %d, run clear destination and restart", constants.ErrNonRetryable, streamID, currentTopic, currentPartitionID, kafkaCommittedOffset, metaCommittedOffset))
 		}
 

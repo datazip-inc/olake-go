@@ -42,6 +42,7 @@ func TestClassify(t *testing.T) {
 			want: errs.Failure{
 				Category:     errs.Canceled,
 				ClassifiedBy: errs.ClassifiedByStdlib,
+				Code:         "context_canceled",
 			},
 		},
 	}
