@@ -6,8 +6,8 @@ import "github.com/datazip-inc/olake/utils/errs"
 // service's own identifier, reported unchanged:
 // https://docs.aws.amazon.com/AmazonS3/latest/API/ErrorResponses.html
 //
-// Shared by all three components that reach S3 — the source (SDK v2), the parquet destination
-// (SDK v1) and the Iceberg JVM — and by S3-compatible services, which answer with the same codes.
+// Shared by all three components that reach S3 — the source and the parquet destination
+// (both SDK v2) and the Iceberg JVM — and by S3-compatible services, which answer with the same codes.
 var ServiceCodeCategories = map[string]errs.Category{
 	// Nobody the service recognizes signed the request.
 	"InvalidAccessKeyId":    errs.AuthFailed,
@@ -74,4 +74,15 @@ var ServiceCodeCategories = map[string]errs.Category{
 	"MissingRegion":         errs.ConfigInvalid, // no region configured or inferable
 	"MissingEndpoint":       errs.ConfigInvalid,
 	"RequestCanceled":       errs.Canceled,
+
+	// Signing failures under other names: Glue and STS speak the JSON protocol, and the host
+	// clock is part of every signature.
+	"InvalidSignatureException": errs.AuthFailed, // the JSON-protocol SignatureDoesNotMatch
+	"RequestTimeTooSkewed":      errs.AuthFailed,
+
+	// S3-compatible services that answer with their own codes.
+	"InvalidSecretKey":               errs.AuthFailed,        // Ceph RGW: the secret key does not verify
+	"XMinioStorageFull":              errs.ResourceExhausted, // MinIO: drives below the free-space threshold
+	"XMinioAdminBucketQuotaExceeded": errs.ResourceExhausted, // MinIO: bucket quota reached
+	"QuotaExceeded":                  errs.ResourceExhausted, // Ceph RGW: user or bucket quota reached
 }

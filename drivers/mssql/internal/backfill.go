@@ -122,6 +122,9 @@ func (m *MSSQL) GetOrSplitChunks(ctx context.Context, pool *destination.WriterPo
 	if chunkColumn := stream.Self().StreamMetadata.ChunkColumn; chunkColumn != "" {
 		keyCols = []string{chunkColumn}
 	}
+	// TODO: order the key columns as the PK or unique index orders them, as the MySQL driver does, and save that
+	// order with the chunks. Name order makes the sample ORDER BY and every chunk read sort the table when the
+	// index order differs (sort grant, tempdb spills).
 	sort.Strings(keyCols)
 
 	if len(keyCols) > 0 {
@@ -421,7 +424,14 @@ func (m *MSSQL) probeIAMWalkCapability(ctx context.Context) bool {
 		logger.Debugf("IAM walk probe: permission test failed (likely missing VIEW DATABASE STATE): %s", err)
 		return false
 	}
-	rows.Close()
+	defer rows.Close()
+	// an error sent after the result header reaches rows.Err only once the rows are read
+	for rows.Next() {
+	}
+	if err := rows.Err(); err != nil {
+		logger.Debugf("IAM walk probe: failed to read permission test result: %s", err)
+		return false
+	}
 	return true
 }
 

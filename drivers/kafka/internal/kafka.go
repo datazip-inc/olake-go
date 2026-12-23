@@ -48,6 +48,8 @@ type Kafka struct {
 	schemaRegistryClient *kafkapkg.SchemaRegistryClient
 	adminClient          *kadm.Client
 	topicPattern         *regexp2.Regexp
+	// mo-olake: how readers join the consumer group; set only by MO's pod mode, the zero value keeps the default
+	membership kafkapkg.GroupMembership
 }
 
 func (k *Kafka) GetConfigRef() abstract.Config {
@@ -142,7 +144,10 @@ func (k *Kafka) Setup(ctx context.Context) error {
 
 func (k *Kafka) Close() error {
 	if k.readerManager != nil {
-		if err := k.readerManager.RemoveExistingConsumers(context.Background(), k.client); err != nil {
+		if k.membership.KeepMembers {
+			// mo-olake: keep every static member in the group; only close this process's readers
+			k.readerManager.ReleaseReaders()
+		} else if err := k.readerManager.RemoveExistingConsumers(context.Background(), k.client); err != nil {
 			logger.Warnf("failed to remove existing consumers during close: %s", err)
 		}
 	}
@@ -261,14 +266,9 @@ func (k *Kafka) ProduceSampledSchema(ctx context.Context, streamID types.StreamI
 		_ = k.processKafkaMessages(ctx, reader, func(record types.KafkaRecord) (bool, error) {
 			messageCount++
 			if record.Data != nil {
-				// Kafka wire-format timestamps are always millisecond-precision;
-				// exclude from sample-based inference to avoid a non-deterministic
-				// type set when a message lands on a whole second boundary.
-				delete(record.Data, KafkaTimestamp)
-
 				mu.Lock()
 				// resolve data for schema
-				err := typeutils.Resolve(stream, record.Data)
+				err := resolveSampledKafkaData(stream, record.Data)
 				mu.Unlock()
 				if err != nil {
 					return true, err
@@ -285,13 +285,24 @@ func (k *Kafka) ProduceSampledSchema(ctx context.Context, streamID types.StreamI
 		return nil, fmt.Errorf("failed to fetch schema for topic %s: %w", streamName, err)
 	}
 
-	// Kafka timestamps are millisecond-precision by protocol; set explicitly
-	// rather than relying on sample inference which is non-deterministic when
-	// a message timestamp falls on a whole-second boundary.
-	stream.UpsertField(KafkaTimestamp, types.TimestampMilli, false, false)
-
 	stream.SourceDefinedPrimaryKey = types.NewSet(Offset, Partition)
 	return stream, nil
+}
+
+// resolveSampledKafkaData retains empty-topic behavior: add the fixed timestamp
+// type only when a sampled record actually contains that field. The caller holds
+// the schema mutex and owns the record's map.
+func resolveSampledKafkaData(stream *types.Stream, data map[string]any) error {
+	_, hasTimestamp := data[KafkaTimestamp]
+	delete(data, KafkaTimestamp)
+	if err := typeutils.Resolve(stream, data); err != nil {
+		return err
+	}
+	if hasTimestamp {
+		// Kafka wire timestamps have millisecond precision, even on whole seconds.
+		stream.UpsertField(KafkaTimestamp, types.TimestampMilli, false, false)
+	}
+	return nil
 }
 
 // createDialer creates a Kafka dialer with the appropriate security settings.
@@ -423,34 +434,11 @@ func (k *Kafka) getReaderAssignedPartitions(ctx context.Context, readerIndex int
 		return nil, fmt.Errorf("readerID not found for reader index %d", readerIndex)
 	}
 
-	describeGroupResp, describeGroupRespErr := k.adminClient.DescribeGroups(ctx, k.consumerGroupID)
-	if describeGroupRespErr != nil {
-		return nil, fmt.Errorf("DescribeGroups failed: %w", describeGroupRespErr)
+	assignments, err := k.readerManager.StaticMemberAssignments(ctx)
+	if err != nil {
+		return nil, err
 	}
-
-	if describeGroupResp.Error() != nil {
-		return nil, fmt.Errorf("describe group %s response error: %w", k.consumerGroupID, describeGroupResp.Error())
-	}
-
-	var assigned []types.PartitionKey
-	for _, member := range describeGroupResp[k.consumerGroupID].Members {
-		if member.InstanceID == nil || *member.InstanceID != readerID {
-			continue
-		}
-
-		assignment, ok := member.Assigned.AsConsumer()
-		if !ok {
-			continue
-		}
-
-		for _, topic := range assignment.Topics {
-			for _, partition := range topic.Partitions {
-				assigned = append(assigned, types.PartitionKey{Topic: topic.Topic, Partition: partition})
-			}
-		}
-	}
-
-	return assigned, nil
+	return assignments[readerID], nil
 }
 
 // isConfluentWireFormat checks if data starts with Confluent wire format magic byte
