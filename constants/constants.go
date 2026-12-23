@@ -33,6 +33,7 @@ const (
 	EnvS3Endpoint          = "OLAKE_S3_ENDPOINT"
 	EnvS3ConfigFolder      = "OLAKE_S3_CONFIG_FOLDER"
 	ConfigFolder           = "CONFIG_FOLDER"
+	TelemetryFolder        = "TELEMETRY_FOLDER" // the job folder of telemetry.json and user_id.txt, also under --no-save
 	StatePath              = "STATE_PATH"
 	StreamsPath            = "STREAMS_PATH"
 	AvailableStreamsPath   = "AVAILABLE_STREAMS_PATH"

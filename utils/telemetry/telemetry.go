@@ -2,8 +2,6 @@ package telemetry
 
 import (
 	"context"
-	"crypto/sha256"
-	"encoding/hex"
 	"encoding/json"
 	"fmt"
 	"io"
@@ -50,6 +48,16 @@ const (
 	otherAIAgentName   = "other"
 )
 
+// Where the user ID came from, sent as id_source.
+const (
+	idSourceTelemetryJSON = "telemetry_json"
+	idSourceUserIDFile    = "user_id_file"
+	idSourceK8s           = "k8s"
+	idSourceDockerDesktop = "docker_desktop"
+	idSourceProductUUID   = "product_uuid"
+	idSourceRandom        = "random"
+)
+
 // aiAgentNameRe is what a name may hold, so free text (a user name, a path) never reaches the events.
 var aiAgentNameRe = regexp.MustCompile(`^[a-z0-9][a-z0-9._-]*$`)
 
@@ -75,6 +83,8 @@ type Telemetry struct {
 	ipAddress    string
 	locationInfo *LocationInfo
 	userID       string
+	// idSource is where userID came from, one of the idSource constants.
+	idSource string
 	// isAIAgent reports whether an AI agent launched this run (telemetry.json, else IS_AI_AGENT).
 	isAIAgent bool
 	// aiAgentName is the agent that launched this run (telemetry.json, else AI_AGENT_NAME); empty when isAIAgent is false.
@@ -121,6 +131,12 @@ type LocationInfo struct {
 func Init() {
 	go func() {
 		defer close(initDone)
+		// a panic here would end the command being reported on; events are then dropped instead
+		defer func() {
+			if r := recover(); r != nil {
+				logger.Debugf("recovered from panic while starting telemetry: %v", r)
+			}
+		}()
 		// check for disable
 		if Disabled() {
 			return
@@ -128,9 +144,11 @@ func Init() {
 		ip := getOutboundIP()
 		eventProps := loadEventProps()
 		isAIAgent := getAIAgent(eventProps)
+		userID, idSource := getUserID(eventProps)
 		telemetry = &Telemetry{
 			httpClient:  &http.Client{Timeout: 5 * time.Second},
-			userID:      getUserID(eventProps),
+			userID:      userID,
+			idSource:    idSource,
 			service:     getService(eventProps),
 			isAIAgent:   isAIAgent,
 			aiAgentName: getAIAgentName(eventProps, isAIAgent),
@@ -456,6 +474,7 @@ func (t *Telemetry) sendEvent(event string, props map[string]interface{}) error 
 		"ip_address":          t.ipAddress,
 		"location":            t.locationInfo,
 		"distinct_id":         t.userID,
+		"id_source":           t.idSource,
 		"time":                time.Now().Unix(),
 		"event_original_name": eventName,
 		"is_ai_agent":         t.isAIAgent,
@@ -574,7 +593,7 @@ func getService(eventProps map[string]interface{}) string {
 
 // loadEventProps reads telemetry.json; an absent or malformed one is dropped, never failing the run.
 func loadEventProps() map[string]interface{} {
-	configFolder := viper.GetString(constants.ConfigFolder)
+	configFolder := viper.GetString(constants.TelemetryFolder)
 	if configFolder == "" {
 		return nil
 	}
@@ -596,29 +615,35 @@ func loadEventProps() map[string]interface{} {
 	return props
 }
 
-// getUserID prefers telemetry.json's distinct_id; older callers still write user_id.txt.
-func getUserID(eventProps map[string]interface{}) string {
+// getUserID prefers telemetry.json's distinct_id; older callers still write user_id.txt. With
+// neither, it uses the machine's ID, so every job folder on one machine is one user, else a
+// random ID. It also returns where the ID came from.
+func getUserID(eventProps map[string]interface{}) (userID, source string) {
 	if id, ok := eventProps[distinctIDKey].(string); ok {
 		if id = strings.TrimSpace(id); id != "" {
-			return id
+			return id, idSourceTelemetryJSON
 		}
 	}
 
 	// check if id file exists
-	configFolder := viper.GetString(constants.ConfigFolder)
+	configFolder := viper.GetString(constants.TelemetryFolder)
 	if configFolder != "" {
 		if idBytes, err := os.ReadFile(filepath.Join(configFolder, fmt.Sprintf("%s.txt", userIDFile))); err == nil {
 			uID := strings.Trim(string(idBytes), `"`)
-			return uID
+			return uID, idSourceUserIDFile
 		}
 	}
 
-	// Generate new ID
-	hash := sha256.New()
-	hash.Write([]byte(time.Now().String()))
-	generatedID := hex.EncodeToString(hash.Sum(nil))[:32]
-	_ = logger.FileLogger(generatedID, userIDFile, ".txt")
-	return generatedID
+	// Generate new ID. The machine is looked at only here, so a run that already has an ID never reads it.
+	generatedID, source := getHostID()
+	if generatedID == "" {
+		generatedID, source = hashID(time.Now().String()), idSourceRandom
+	}
+	logger.Debugf("telemetry: no saved user ID, using %s (%s)", generatedID, source)
+	if configFolder != "" {
+		_ = logger.FileLoggerWithPath(generatedID, filepath.Join(configFolder, userIDFile+".txt"))
+	}
+	return generatedID, source
 }
 
 func getLocationFromIP(ctx context.Context, ip string) (LocationInfo, error) {
