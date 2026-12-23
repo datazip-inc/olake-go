@@ -226,9 +226,10 @@ public class IcebergUtil {
       "write.parquet.row-group-check-max-record-count", "10");
 
   /**
-   * Page size for tables with few text columns, such as documents, which compress up to 7% better than in Iceberg's
-   * 1 MiB pages. Other tables keep 1 MiB: every column buffers a page of its own and tries a dictionary on the first
-   * one, so with 60 text columns 2 MiB pages cost the writer a third more CPU.
+   * Page size for unpartitioned tables with few text columns, such as documents, which compress up to 7% better than
+   * in Iceberg's 1 MiB pages. Other tables keep 1 MiB: every column buffers a page of its own and tries a dictionary on
+   * the first one, so with 60 text columns 2 MiB pages cost the writer a third more CPU. Partitioned tables keep a file
+   * open per partition, and each open file reserves a buffer of one page.
    */
   private static final String PAGE_SIZE_FEW_TEXT_COLUMNS = String.valueOf(2L * 1024 * 1024);
   private static final int FEW_TEXT_COLUMNS = 10;
@@ -264,7 +265,8 @@ public class IcebergUtil {
         ? TypeUtil.select(icebergTable.schema(), Sets.newHashSet(identifierFieldIds))
         : null;
     Map<String, String> config = writerConfig(icebergTable.properties());
-    if (RawSizeLimitedAppender.textColumns(icebergTable.schema()).length <= FEW_TEXT_COLUMNS) {
+    if (icebergTable.spec().isUnpartitioned()
+        && RawSizeLimitedAppender.textColumns(icebergTable.schema()).length <= FEW_TEXT_COLUMNS) {
       config.putIfAbsent("write.parquet.page-size-bytes", PAGE_SIZE_FEW_TEXT_COLUMNS);
     }
     long maxRawBytes = PropertyUtil.propertyAsLong(config, ROW_GROUP_MAX_UNCOMPRESSED_BYTES,
