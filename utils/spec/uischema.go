@@ -689,7 +689,8 @@ const IcebergUISchema = `{
       { "glue_catalog_id": 12, "glue_endpoint": 12},
 	    { "glue_access_key": 12, "glue_secret_key": 12 }, 
       { "glue_region": 12 },
-      { "arrow_writes": 24 }
+      { "arrow_writes": 24 },
+      { "write_properties": 24 }
     ],
     "gcp_service_account_json": {
       "ui:widget": "textarea",
@@ -736,11 +737,6 @@ const IcebergUISchema = `{
     },
     "write_properties": {
       "ui:docLink": "https://olake.io/docs/writers/iceberg/write-properties"
-    },
-    "ui:advanced": {
-      "title": "Advanced settings",
-      "description": "Iceberg write properties, including the Parquet page and row group limits. The defaults suit most tables.",
-      "fields": ["write_properties"]
     },
     "ui:options": {
       "label": false
