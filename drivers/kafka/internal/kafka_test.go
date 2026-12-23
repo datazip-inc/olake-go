@@ -129,7 +129,7 @@ func TestKafkaProduceSampledSchema(t *testing.T) {
 			}
 			k := &Kafka{config: config}
 			require.NoError(t, k.Setup(t.Context()))
-			t.Cleanup(func() { _ = k.Close() })
+			t.Cleanup(func() { _ = k.Close(context.Background()) })
 			for _, message := range messages {
 				record := &kgo.Record{Topic: topic, Key: tc.key, Value: message, Timestamp: producedAt}
 				require.NoError(t, k.client.ProduceSync(t.Context(), record).FirstErr())
@@ -297,7 +297,7 @@ func TestKafkaSetup(t *testing.T) {
 				config.SchemaRegistry = &kafkapkg.SchemaRegistryClient{Endpoint: fmt.Sprintf(tc.registryURL, kafkatest.SchemaRegistry.Service().Addr())}
 			}
 			k := &Kafka{config: config}
-			t.Cleanup(func() { _ = k.Close() })
+			t.Cleanup(func() { _ = k.Close(context.Background()) })
 			// A broker that refuses the login fails the ping long before this.
 			ctx, cancel := context.WithTimeout(t.Context(), 15*time.Second)
 			defer cancel()
@@ -371,7 +371,7 @@ func TestKafkaGetStreamNames(t *testing.T) {
 			config.TopicPattern = fmt.Sprintf(tc.topicPattern, topic)
 			k := &Kafka{config: config}
 			require.NoError(t, k.Setup(t.Context()))
-			t.Cleanup(func() { _ = k.Close() })
+			t.Cleanup(func() { _ = k.Close(context.Background()) })
 			ctx, cancel := context.WithCancel(t.Context())
 			defer cancel()
 			if tc.canceled {
@@ -410,7 +410,7 @@ func TestKafkaProduceSchema(t *testing.T) {
 			h := testhandler.New(t)
 			k := &Kafka{config: testConfig(h)}
 			require.NoError(t, k.Setup(t.Context()))
-			t.Cleanup(func() { _ = k.Close() })
+			t.Cleanup(func() { _ = k.Close(context.Background()) })
 			topic := h.Database(kafkatest.Source)
 			for _, message := range tc.messages {
 				require.NoError(t, k.client.ProduceSync(t.Context(), &kgo.Record{Topic: topic, Value: message}).FirstErr())
@@ -527,7 +527,7 @@ func TestKafkaMaxConnections(t *testing.T) {
 			k := &Kafka{config: config}
 			if tc.readers {
 				require.NoError(t, k.Setup(t.Context()))
-				t.Cleanup(func() { _ = k.Close() })
+				t.Cleanup(func() { _ = k.Close(context.Background()) })
 				topic := h.Database(kafkatest.Source)
 				require.NoError(t, k.client.ProduceSync(t.Context(), &kgo.Record{Topic: topic, Value: []byte(`{"id":1}`)}).FirstErr())
 				if tc.readToEnd {

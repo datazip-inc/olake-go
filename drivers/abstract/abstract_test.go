@@ -475,9 +475,10 @@ func (s stubDriver) Type() string         { return s.typ }
 func (s stubDriver) Setup(context.Context) error {
 	return nil
 }
-func (s stubDriver) SetupState(*types.State) {}
-func (s stubDriver) MaxConnections() int     { return s.maxConnections }
-func (s stubDriver) MaxRetries() int         { return 0 }
+func (s stubDriver) SetupState(*types.State)     {}
+func (s stubDriver) Close(context.Context) error { return nil }
+func (s stubDriver) MaxConnections() int         { return s.maxConnections }
+func (s stubDriver) MaxRetries() int             { return 0 }
 func (s stubDriver) GetStreamNames(context.Context) ([]types.StreamID, error) {
 	return s.streamNames, s.streamNamesErr
 }

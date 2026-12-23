@@ -25,7 +25,7 @@ func incrementalEventsStream(t *testing.T, cursorField string) (*Postgres, *type
 	t.Helper()
 	p := &Postgres{config: testConfig(testhandler.New(t))}
 	require.NoError(t, p.Setup(t.Context()))
-	t.Cleanup(p.CloseConnection)
+	t.Cleanup(func() { _ = p.Close(context.Background()) })
 	for _, statement := range incrementalEvents {
 		_, err := p.client.ExecContext(t.Context(), statement)
 		require.NoError(t, err)

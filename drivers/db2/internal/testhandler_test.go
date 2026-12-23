@@ -1,6 +1,7 @@
 package driver
 
 import (
+	"context"
 	"fmt"
 	"testing"
 
@@ -27,7 +28,7 @@ func testDB2(t *testing.T) (*DB2, string) {
 	h := testhandler.New(t)
 	driver := &DB2{config: testConfig(h)}
 	require.NoError(t, driver.Setup(t.Context()))
-	t.Cleanup(driver.CloseConnection)
+	t.Cleanup(func() { _ = driver.Close(context.Background()) })
 	return driver, h.Database(db2test.Source)
 }
 

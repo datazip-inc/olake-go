@@ -9,6 +9,5 @@ func main() {
 	driver := &driver.MySQL{
 		CDCSupport: false,
 	}
-	defer driver.Close()
 	olake.RegisterDriver(driver)
 }

@@ -1,6 +1,7 @@
 package driver
 
 import (
+	"context"
 	"testing"
 
 	"github.com/stretchr/testify/require"
@@ -25,7 +26,7 @@ func standardSource(t *testing.T, statements ...string) *MySQL {
 	t.Helper()
 	m := &MySQL{config: testConfig(testhandler.New(t))}
 	require.NoError(t, m.Setup(t.Context()))
-	t.Cleanup(func() { _ = m.Close() })
+	t.Cleanup(func() { _ = m.Close(context.Background()) })
 	for _, statement := range statements {
 		_, err := m.client.ExecContext(t.Context(), statement)
 		require.NoError(t, err)
@@ -47,6 +48,6 @@ func connectAs(t *testing.T, config *Config, grants ...string) *MySQL {
 	useUser(t, &limited, grants...)
 	m := &MySQL{config: &limited}
 	require.NoError(t, m.Setup(t.Context()))
-	t.Cleanup(func() { _ = m.Close() })
+	t.Cleanup(func() { _ = m.Close(context.Background()) })
 	return m
 }

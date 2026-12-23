@@ -385,7 +385,7 @@ func TestPostgresPrerequisites(t *testing.T) {
 			}
 			p := &Postgres{config: config}
 			require.NoError(t, p.Setup(t.Context()))
-			t.Cleanup(p.CloseConnection)
+			t.Cleanup(func() { _ = p.Close(context.Background()) })
 
 			var gotWalLevel *types.PrerequisiteResult
 			for _, check := range p.Prerequisites() {

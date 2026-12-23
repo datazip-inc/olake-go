@@ -110,7 +110,7 @@ func TestMSSQLStreamChanges(t *testing.T) {
 			config.UpdateMethod = map[string]any{"type": "CDC"}
 			m := &MSSQL{config: config}
 			require.NoError(t, m.Setup(t.Context()))
-			t.Cleanup(func() { _ = m.Close() })
+			t.Cleanup(func() { _ = m.Close(context.Background()) })
 			m.SetupState(&types.State{RWMutex: &sync.RWMutex{}, Type: types.StreamType})
 			stream := types.NewStream("users", "dbo", nil).Wrap(0)
 			require.NoError(t, m.PreCDC(t.Context(), []types.StreamInterface{stream}))
@@ -202,7 +202,7 @@ func TestMSSQLPostCDC(t *testing.T) {
 			config.UpdateMethod = map[string]any{"type": "CDC"}
 			m := &MSSQL{config: config}
 			require.NoError(t, m.Setup(t.Context()))
-			t.Cleanup(func() { _ = m.Close() })
+			t.Cleanup(func() { _ = m.Close(context.Background()) })
 			stream := types.NewStream("users", "dbo", nil).Wrap(0)
 			state := &types.State{RWMutex: &sync.RWMutex{}, Type: types.StreamType}
 			state.SetCursor(stream, cdcCursorKey, savedLSN)
@@ -345,7 +345,7 @@ func TestMSSQLPreCDC(t *testing.T) {
 			}
 			m := &MSSQL{config: config}
 			require.NoError(t, m.Setup(t.Context()))
-			t.Cleanup(func() { _ = m.Close() })
+			t.Cleanup(func() { _ = m.Close(context.Background()) })
 			m.isReadReplica = tc.readReplica
 			// The capture job sets start LSNs and records schema changes as it reads the log, so a row
 			// written after the statements shows it has read past them.
