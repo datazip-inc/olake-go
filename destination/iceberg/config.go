@@ -91,11 +91,9 @@ type Config struct {
 
 	UseArrowWrites bool `json:"arrow_writes,omitempty"`
 
-	// Iceberg write properties applied to every table the writer writes, e.g.
-	// write.parquet.row-group-size-bytes or one of the Parquet layout limits of the legacy writer:
-	// olake.write.parquet.page-check-bytes, olake.write.parquet.large-row-bytes,
-	// olake.write.parquet.row-group-max-large-row-bytes, olake.write.parquet.row-group-max-uncompressed-bytes.
-	// A property set on the table itself wins over the value here.
+	// Iceberg write properties for every table, e.g. write.parquet.compression-codec or
+	// olake.write.parquet.row-group-max-raw-bytes, the limit on a row group's size before compression.
+	// They win over the table's own properties. The Arrow writer does not use them.
 	WriteProperties map[string]string `json:"write_properties,omitempty"`
 }
 

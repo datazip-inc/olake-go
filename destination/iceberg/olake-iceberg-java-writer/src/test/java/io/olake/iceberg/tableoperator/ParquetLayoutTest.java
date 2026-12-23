@@ -1,8 +1,6 @@
 package io.olake.iceberg.tableoperator;
 
 import static org.junit.jupiter.api.Assertions.assertEquals;
-import static org.junit.jupiter.api.Assertions.assertInstanceOf;
-import static org.junit.jupiter.api.Assertions.assertSame;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 
 import java.io.File;
@@ -10,6 +8,7 @@ import java.nio.charset.StandardCharsets;
 import java.nio.file.Path;
 import java.util.ArrayList;
 import java.util.HashMap;
+import java.util.HexFormat;
 import java.util.List;
 import java.util.Map;
 import java.util.Random;
@@ -21,7 +20,6 @@ import org.apache.iceberg.Files;
 import org.apache.iceberg.PartitionSpec;
 import org.apache.iceberg.Schema;
 import org.apache.iceberg.Table;
-import org.apache.iceberg.data.GenericAppenderFactory;
 import org.apache.iceberg.data.GenericRecord;
 import org.apache.iceberg.data.Record;
 import org.apache.iceberg.encryption.EncryptedFiles;
@@ -41,17 +39,11 @@ import org.junit.jupiter.api.io.TempDir;
 
 import io.olake.iceberg.IcebergUtil;
 
-/**
- * Page and row group sizes of the Parquet files written through IcebergUtil.getTableAppender, read
- * back from the files. Pinned to the Iceberg and parquet-java versions in the pom: if an upgrade
- * renames the private members the factory uses, the hook test fails here first.
- */
-class ParquetLayoutAppenderFactoryTest {
+/** Page and row group sizes of the Parquet data files OLake writes, read back from the files. */
+class ParquetLayoutTest {
   private static final long KiB = 1024L;
   private static final long MiB = 1024L * KiB;
-  private static final long PAGE_SIZE = MiB; // write.parquet.page-size-bytes default
-  private static final long PAGE_CHECK = IcebergUtil.PAGE_CHECK_BYTES_DEFAULT;
-
+  private static final long PAGE_SIZE = 2 * MiB; // for tables with few text columns, like SCHEMA
   private static final Schema SCHEMA = new Schema(List.of(
       Types.NestedField.required(1, "_olake_id", Types.StringType.get()),
       Types.NestedField.optional(2, "data", Types.StringType.get()),
@@ -63,10 +55,9 @@ class ParquetLayoutAppenderFactoryTest {
   private int tables = 0;
 
   @Test
-  @DisplayName("the private Iceberg and parquet-java members the factory uses exist")
-  void hooksResolve() {
-    assertTrue(ParquetLayoutAppenderFactory.Hooks.canForcePageChecks());
-    assertTrue(ParquetLayoutAppenderFactory.Hooks.canEndRowGroups());
+  @DisplayName("Iceberg still has the private members that end a row group")
+  void hookResolves() {
+    assertTrue(RawSizeLimitedAppender.available());
   }
 
   @Test
@@ -76,7 +67,7 @@ class ParquetLayoutAppenderFactoryTest {
     addRows(values, 5_000, 1_000);           // small rows: Parquet schedules its next check far ahead
     addRows(values, 12, 2 * (int) MiB);      // then 2 MB documents
     addRows(values, 5_000, 1_000);
-    for (int i = 0; i < 60; i++) {           // rows just under the 32 KiB large-row size
+    for (int i = 0; i < 60; i++) {           // rows of 20 to 32 KB
       addRows(values, 1, 20_000 + 200 * i);
     }
     addRows(values, 4, 6 * (int) MiB);       // then a few 6 MB documents
@@ -85,62 +76,11 @@ class ParquetLayoutAppenderFactoryTest {
     File withCheck = write(table(Map.of()), values);
     assertPagesBounded(withCheck, values);
 
-    // Without the forced check the same rows put several large documents in one page.
-    File without = write(table(Map.of(IcebergUtil.PAGE_CHECK_BYTES, "0")), values);
-    assertTrue(maxPageBytes(without) > 3 * 2 * MiB,
-        "expected the unpatched writer to put several 2 MB values in one page");
-  }
-
-  @Test
-  @DisplayName("multi-byte UTF-8 values are counted in bytes, not characters")
-  void unicodeRowsKeepPagesSmall() throws Exception {
-    assertEquals(2 + 3 + 4, ParquetLayoutAppenderFactory.utf8Length("é€😀", 0, 4));
-    // short strings count chars; long ones are sampled and land close to the exact byte count
-    assertEquals(4 + 4, ParquetLayoutAppenderFactory.estimatedSize("é€😀"));
-    String mixed = ("{\"note\":\"" + "配送済み".repeat(50) + "\"}").repeat(400);
-    long exact = mixed.getBytes(StandardCharsets.UTF_8).length;
-    long estimate = ParquetLayoutAppenderFactory.utf8Length(mixed);
-    assertTrue(Math.abs(estimate - exact) <= exact / 50, "estimate " + estimate + ", exact " + exact);
-    List<String> values = new ArrayList<>();
-    addRows(values, 3_000, 500);
-    String unit = "日本語のテキスト€😀";        // 3 and 4 byte characters
-    for (int i = 0; i < 20; i++) {
-      values.add(unit.repeat(40_000) + i);   // about 1.4 MB of UTF-8 in about 0.4 M chars
-    }
-    values.add(null);
-    values.add("");
-    addRows(values, 2_000, 500);
-    assertPagesBounded(write(table(Map.of()), values), values);
-  }
-
-  @Test
-  @DisplayName("the check budget is per column, so wide rows of small values keep Parquet's schedule")
-  void budgetIsPerColumn() throws Exception {
-    List<Types.NestedField> fields = new ArrayList<>();
-    fields.add(Types.NestedField.required(1, "_olake_id", Types.StringType.get()));
-    for (int c = 0; c < 50; c++) {
-      fields.add(Types.NestedField.optional(c + 2, "c" + c, Types.StringType.get()));
-    }
-    Schema wide = new Schema(fields, Set.of(1));
-    Table table = new HadoopTables(new Configuration()).create(wide, PartitionSpec.unpartitioned(),
-        Map.of(), dir.resolve("wide").toString());
-    String value = "v".repeat(2_000);
-    int rows = 5_000; // 2 KB per column per row, about 10 MB per column in all
-    ParquetLayoutAppenderFactory.LayoutAppender appender = (ParquetLayoutAppenderFactory.LayoutAppender)
-        appender(table, dir.resolve("wide.parquet").toFile());
-    for (int r = 0; r < rows; r++) {
-      GenericRecord record = GenericRecord.create(wide);
-      record.set(0, "id-" + r);
-      for (int c = 0; c < 50; c++) {
-        record.set(c + 1, value + c);
-      }
-      appender.add(record);
-    }
-    appender.close();
-    long perColumnChecks = rows / (PAGE_CHECK / 2_005);
-    // A budget over the whole row (100 KB) would force a check every 5 rows: about 1,000 checks.
-    assertTrue(appender.forcedPageChecks() <= perColumnChecks + 1,
-        "forced checks " + appender.forcedPageChecks() + ", expected about " + perColumnChecks);
+    // Iceberg's stock check counts put several large documents in one page.
+    File stock = write(table(Map.of("write.parquet.row-group-check-min-record-count", "100",
+        "write.parquet.row-group-check-max-record-count", "10000", "write.parquet.page-size-bytes", "1048576")), values);
+    System.out.println("LAYOUT maxPage bounded=" + maxPageBytes(withCheck) + " stock=" + maxPageBytes(stock));
+    assertTrue(maxPageBytes(stock) > maxPageBytes(withCheck));
   }
 
   @Test
@@ -152,7 +92,7 @@ class ParquetLayoutAppenderFactoryTest {
       addRows(values, 200, 500);
       addRows(values, 1, 2 * (int) MiB);
     }
-    File file = write(table(Map.of(IcebergUtil.ROW_GROUP_MAX_LARGE_ROW_BYTES, String.valueOf(cap))), values);
+    File file = write(table(Map.of(IcebergUtil.ROW_GROUP_MAX_RAW_BYTES, String.valueOf(cap))), values);
     List<long[]> groups = rowGroupRawBytes(file, values, 32 * KiB);
     assertTrue(groups.size() >= 5, "row groups: " + groups.size());
     for (long[] group : groups) {
@@ -167,11 +107,27 @@ class ParquetLayoutAppenderFactoryTest {
     long cap = 4 * MiB;
     List<String> values = new ArrayList<>();
     addRows(values, 100_000, 200);
-    File file = write(table(Map.of(IcebergUtil.ROW_GROUP_MAX_UNCOMPRESSED_BYTES, String.valueOf(cap))), values);
+    File file = write(table(Map.of(IcebergUtil.ROW_GROUP_MAX_RAW_BYTES, String.valueOf(cap))), values);
     List<long[]> groups = rowGroupRawBytes(file, values, Long.MAX_VALUE);
     assertTrue(groups.size() >= 5, "row groups: " + groups.size());
     for (long[] group : groups) {
       assertTrue(group[0] <= cap + 1_000, "raw bytes in a row group: " + group[0]);
+    }
+  }
+
+  @Test
+  @DisplayName("text that is not ASCII counts with its size in UTF-8")
+  void nonAsciiTextCountsInBytes() throws Exception {
+    long cap = 4 * MiB;
+    List<String> values = new ArrayList<>();
+    for (int i = 0; i < 200; i++) {
+      values.add(("{\"note\":\"" + "配送済み".repeat(50) + "\"}").repeat(100) + i); // 21,000 characters, 61 KB
+    }
+    File file = write(table(Map.of(IcebergUtil.ROW_GROUP_MAX_RAW_BYTES, String.valueOf(cap))), values);
+    List<long[]> groups = rowGroupRawBytes(file, values, Long.MAX_VALUE);
+    assertEquals(3, groups.size(), "12 MB of text in row groups of 4 MiB");
+    for (long[] group : groups) {
+      assertTrue(group[0] <= cap + cap / 20, "raw bytes in a row group: " + group[0]);
     }
   }
 
@@ -191,48 +147,97 @@ class ParquetLayoutAppenderFactoryTest {
       List<BlockMetaData> blocks = reader.getRowGroups();
       assertTrue(blocks.size() >= 6, "row groups: " + blocks.size());
       for (BlockMetaData block : blocks) {
-        assertTrue(block.getCompressedSize() <= limit + ParquetLayoutAppenderFactory.LENGTH_CHECK_BYTES + 64 * KiB,
+        assertTrue(block.getCompressedSize() <= limit + 64 * KiB + 64 * KiB,
             "compressed row group: " + block.getCompressedSize());
       }
     }
   }
 
   @Test
-  @DisplayName("small rows keep the same page layout as without the forced check")
-  void smallRowsLayoutUnchanged() throws Exception {
+  @DisplayName("row groups that Iceberg's own limit ends stay exactly the same")
+  void ordinaryRowGroupsStayTheSame() throws Exception {
+    Random random = new Random(7);
     List<String> values = new ArrayList<>();
-    addRows(values, 200_000, 120);
-    long[] with = pageStats(write(table(Map.of()), values));
-    long[] without = pageStats(write(table(Map.of(IcebergUtil.PAGE_CHECK_BYTES, "0")), values));
-    assertTrue(with[1] <= PAGE_SIZE + PAGE_CHECK, "largest page " + with[1]);
-    assertTrue(Math.abs(with[0] - without[0]) <= Math.max(2, without[0] / 5),
-        "pages with check " + with[0] + ", without " + without[0]);
+    for (int i = 0; i < 6_000; i++) {
+      byte[] bytes = new byte[1_500];
+      random.nextBytes(bytes);
+      values.add(HexFormat.of().formatHex(bytes)); // 3,000 characters that compress about 2x
+    }
+    // Iceberg's limit comes first: 2 MiB compressed is about 4 MiB of text, below the 6 MiB limit on raw bytes.
+    String iceberg = String.valueOf(2 * MiB);
+    File with = write(table(Map.of("write.parquet.row-group-size-bytes", iceberg,
+        IcebergUtil.ROW_GROUP_MAX_RAW_BYTES, String.valueOf(6 * MiB))), values);
+    File without = write(table(Map.of("write.parquet.row-group-size-bytes", iceberg,
+        IcebergUtil.ROW_GROUP_MAX_RAW_BYTES, "0")), values);
+    assertTrue(rowsPerGroup(without).size() >= 4, "row groups: " + rowsPerGroup(without));
+    assertEquals(rowsPerGroup(without), rowsPerGroup(with));
   }
 
   @Test
-  @DisplayName("the default budget leaves the pages of mid-size rows as Parquet makes them")
-  void midSizeRowsKeepParquetPaging() throws Exception {
-    // 8 KB rows: Parquet checks every 100 rows (about 800 KB), so the 2 MiB default is never reached
-    // between its own checks. Counting from the last forced check only would cut pages short.
+  @DisplayName("documents of a few KB get no more pages than with Iceberg's stock settings")
+  void midSizeRowsKeepTheirSize() throws Exception {
     List<String> values = new ArrayList<>();
     addRows(values, 6_000, 8 * 1024);
     long[] with = pageStats(write(table(Map.of()), values));
-    long[] without = pageStats(write(table(Map.of(IcebergUtil.PAGE_CHECK_BYTES, "0")), values));
-    assertEquals(without[0], with[0], "data pages");
-    assertEquals(without[1], with[1], "largest page");
+    long[] stock = pageStats(write(table(Map.of("write.parquet.row-group-check-min-record-count", "100",
+        "write.parquet.row-group-check-max-record-count", "10000", "write.parquet.page-size-bytes", "1048576")), values));
+    assertTrue(with[0] <= stock[0], "pages " + with[0] + ", stock " + stock[0]);
   }
 
   @Test
-  @DisplayName("all limits off gives Iceberg's own appender factory")
-  void limitsOffUseIcebergFactory() {
-    Table table = table(Map.of(IcebergUtil.PAGE_CHECK_BYTES, "0",
-        IcebergUtil.ROW_GROUP_MAX_LARGE_ROW_BYTES, "0",
-        IcebergUtil.ROW_GROUP_MAX_UNCOMPRESSED_BYTES, "0"));
-    assertSame(GenericAppenderFactory.class, IcebergUtil.getTableAppender(table).getClass());
-    assertInstanceOf(ParquetLayoutAppenderFactory.class, IcebergUtil.getTableAppender(table(Map.of())));
+  @DisplayName("tables with many text columns keep Iceberg's 1 MiB pages")
+  void manyTextColumnsKeepIcebergsPageSize() throws Exception {
+    List<Types.NestedField> columns = new ArrayList<>();
+    for (int c = 1; c <= 12; c++) {
+      columns.add(Types.NestedField.optional(c, "c" + c, Types.StringType.get()));
+    }
+    Schema wide = new Schema(columns);
+    Table table = new HadoopTables(new Configuration()).create(wide, PartitionSpec.unpartitioned(),
+        Map.of("write.format.default", "parquet"), dir.resolve("wide").toString());
+    List<String> values = new ArrayList<>();
+    addRows(values, 3_000, 1_000);
+    File file = dir.resolve("wide.parquet").toFile();
+    try (FileAppender<Record> appender = appender(table, file)) {
+      for (String value : values) {
+        GenericRecord record = GenericRecord.create(wide);
+        for (int c = 0; c < columns.size(); c++) {
+          record.set(c, value);
+        }
+        appender.add(record);
+      }
+    }
+    assertTrue(maxPageBytes(file) <= MiB + 16 * KiB, "largest page: " + maxPageBytes(file));
   }
 
-  // ---------------------------------------------------------------------------------------------
+  @Test
+  @DisplayName("rows read back unchanged and in order across many forced row groups")
+  void rowsReadBackUnchanged() throws Exception {
+    List<String> values = new ArrayList<>();
+    for (int i = 0; i < 40; i++) {
+      addRows(values, 300, 700);
+      addRows(values, 1, (int) MiB);
+      values.add(null);
+      values.add("");
+      values.add("配送済み€😀".repeat(5_000) + i);
+    }
+    File file = write(table(Map.of(IcebergUtil.ROW_GROUP_MAX_RAW_BYTES, String.valueOf(3 * MiB))), values);
+    try (ParquetFileReader reader = ParquetFileReader.open(new LocalInputFile(file.toPath()))) {
+      assertTrue(reader.getRowGroups().size() >= 10, "row groups: " + reader.getRowGroups().size());
+    }
+    int row = 0;
+    try (org.apache.iceberg.io.CloseableIterable<Record> rows = org.apache.iceberg.parquet.Parquet.read(Files.localInput(file))
+        .project(SCHEMA)
+        .createReaderFunc(type -> org.apache.iceberg.data.parquet.GenericParquetReaders.buildReader(SCHEMA, type))
+        .build()) {
+      for (Record record : rows) {
+        assertEquals("id-" + row, record.getField("_olake_id"));
+        assertEquals(values.get(row), record.getField("data"));
+        assertEquals((long) row, record.getField("n"));
+        row++;
+      }
+    }
+    assertEquals(values.size(), row);
+  }
 
   private Table table(Map<String, String> properties) {
     Map<String, String> props = new HashMap<>(properties);
@@ -277,7 +282,7 @@ class ParquetLayoutAppenderFactoryTest {
     return value == null ? 0 : value.getBytes(StandardCharsets.UTF_8).length + 4L;
   }
 
-  /** Every data page of the data column holds at most page size + check budget + its largest value. */
+  /** Every data page of the data column holds at most the page size plus ten of its largest values. */
   private static void assertPagesBounded(File file, List<String> values) throws Exception {
     try (ParquetFileReader reader = ParquetFileReader.open(new LocalInputFile(file.toPath()))) {
       ColumnDescriptor column = reader.getFileMetaData().getSchema().getColumns().get(1);
@@ -291,7 +296,7 @@ class ParquetLayoutAppenderFactoryTest {
           for (int r = row; r < row + page.getValueCount(); r++) {
             largest = Math.max(largest, rawBytes(values.get(r)));
           }
-          long bound = PAGE_SIZE + PAGE_CHECK + largest + 16 * KiB;
+          long bound = PAGE_SIZE + 10 * largest + 16 * KiB;
           assertTrue(page.getUncompressedSize() <= bound, String.format(
               "page at row %d: %d values, %d bytes uncompressed, bound %d", row, page.getValueCount(),
               page.getUncompressedSize(), bound));
@@ -325,6 +330,12 @@ class ParquetLayoutAppenderFactoryTest {
     return new long[] {count, largest};
   }
 
+  private static List<Long> rowsPerGroup(File file) throws Exception {
+    try (ParquetFileReader reader = ParquetFileReader.open(new LocalInputFile(file.toPath()))) {
+      return reader.getRowGroups().stream().map(BlockMetaData::getRowCount).toList();
+    }
+  }
+
   /** Per row group: {raw bytes of all rows, raw bytes of rows of at least largeRow bytes}. */
   private static List<long[]> rowGroupRawBytes(File file, List<String> values, long largeRow) throws Exception {
     List<long[]> groups = new ArrayList<>();
@@ -334,8 +345,8 @@ class ParquetLayoutAppenderFactoryTest {
         long total = 0;
         long large = 0;
         for (int r = row; r < row + block.getRowCount(); r++) {
-          // the whole row as the factory counts it: id, data and the 8-byte long
-          long bytes = rawBytes("id-" + r) + rawBytes(values.get(r)) + 8;
+          // as the appender counts it: the text columns only
+          long bytes = rawBytes("id-" + r) + rawBytes(values.get(r));
           total += bytes;
           if (bytes >= largeRow) {
             large += bytes;

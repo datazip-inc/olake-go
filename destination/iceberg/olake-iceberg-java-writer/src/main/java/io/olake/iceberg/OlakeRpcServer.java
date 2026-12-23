@@ -65,19 +65,19 @@ public class OlakeRpcServer {
                 }
             });
 
-            // Writer defaults (Parquet row group size, codec, ...) from the destination's
-            // write_properties: taken out so they never reach the catalog or Hadoop config.
-            Map<String, String> writeDefaults = new HashMap<>();
+            // The destination's write_properties (codec, row group size, ...): taken out so they
+            // never reach the catalog or Hadoop config.
+            Map<String, String> writeProperties = new HashMap<>();
             stringConfigMap.keySet().removeIf(key -> {
-                if (!key.startsWith(IcebergUtil.WRITE_DEFAULT_PREFIX)) {
+                if (!key.startsWith(IcebergUtil.WRITE_PROPERTY_PREFIX)) {
                     return false;
                 }
-                writeDefaults.put(key.substring(IcebergUtil.WRITE_DEFAULT_PREFIX.length()), stringConfigMap.get(key));
+                writeProperties.put(key.substring(IcebergUtil.WRITE_PROPERTY_PREFIX.length()), stringConfigMap.get(key));
                 return true;
             });
-            IcebergUtil.setWriteDefaults(writeDefaults);
-            if (!writeDefaults.isEmpty()) {
-                LOGGER.info("Writer defaults from destination write_properties: {}", writeDefaults.keySet());
+            IcebergUtil.setWriteProperties(writeProperties);
+            if (!writeProperties.isEmpty()) {
+                LOGGER.info("Destination write_properties: {}", writeProperties.keySet());
             }
 
             stringConfigMap.forEach(hadoopConf::set);

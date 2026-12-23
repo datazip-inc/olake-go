@@ -72,6 +72,25 @@ func TestAccessDelegationHeader(t *testing.T) {
 	}
 }
 
+// The prefix is spelled out because the JVM side (IcebergUtil.WRITE_PROPERTY_PREFIX) must use the same one.
+func TestWritePropertiesReachTheJVM(t *testing.T) {
+	config := &Config{
+		CatalogType:     RestCatalog,
+		IcebergS3Path:   "s3://test-bucket",
+		RestCatalogURL:  "https://catalog.example.com",
+		JarPath:         "olake-iceberg-java-writer.jar",
+		WriteProperties: map[string]string{"write.parquet.compression-codec": "snappy"},
+	}
+	require.NoError(t, config.Validate())
+
+	raw, err := getServerConfigJSON(config, defaultServerPort, false, "", "")
+	require.NoError(t, err)
+
+	var serverConfig map[string]any
+	require.NoError(t, json.Unmarshal(raw, &serverConfig))
+	assert.Equal(t, "snappy", serverConfig["olake.write-property.write.parquet.compression-codec"])
+}
+
 func TestConfigValidate(t *testing.T) {
 	const (
 		s3Path    = "s3://warehouse/olake"
