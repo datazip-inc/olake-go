@@ -254,6 +254,64 @@ func TestMergeCatalogsKeepsImplicitUpdateType(t *testing.T) {
 	}
 }
 
+// An omitted normalization follows default_stream_properties. Merging keeps the previous value
+// when a re-discover would change that default, and leaves an explicit choice alone.
+func TestMergeCatalogsKeepsImplicitNormalization(t *testing.T) {
+	stream := func(normalization bool) *Stream {
+		return &Stream{
+			Name: "users", Namespace: "public", Schema: NewTypeSchema(),
+			DefaultStreamProperties: &DefaultStreamProperties{Normalization: normalization},
+		}
+	}
+	explicit := true
+	testCases := []struct {
+		name     string
+		previous bool
+		current  bool
+		selected *bool
+		expected *bool
+	}{
+		{name: "unchanged default stays omitted", previous: false, current: false, expected: nil},
+		{name: "unchanged on stays omitted", previous: true, current: true, expected: nil},
+		{name: "turning the default on keeps the previous off", previous: false, current: true, expected: new(false)},
+		{name: "turning the default off keeps the previous on", previous: true, current: false, expected: new(true)},
+		{name: "explicit value is kept", previous: false, current: true, selected: &explicit, expected: &explicit},
+	}
+
+	for _, tc := range testCases {
+		t.Run(tc.name, func(t *testing.T) {
+			oldCatalog := &Catalog{
+				Streams:         []*ConfiguredStream{{Stream: stream(tc.previous)}},
+				SelectedStreams: map[string][]StreamMetadata{"public": {{StreamName: "users", Normalization: tc.selected}}},
+			}
+			newCatalog := &Catalog{
+				Streams:         []*ConfiguredStream{{Stream: stream(tc.current)}},
+				SelectedStreams: map[string][]StreamMetadata{"public": {{StreamName: "users"}}},
+			}
+
+			merged := mergeCatalogs(oldCatalog, newCatalog, nil)
+			assert.Equal(t, tc.expected, merged.SelectedStreams["public"][0].Normalization)
+		})
+	}
+}
+
+func TestMergeCatalogsLeavesNormalizationUnsetWithoutOldDefault(t *testing.T) {
+	oldCatalog := &Catalog{
+		Streams:         []*ConfiguredStream{{Stream: &Stream{Name: "users", Namespace: "public", Schema: NewTypeSchema()}}},
+		SelectedStreams: map[string][]StreamMetadata{"public": {{StreamName: "users"}}},
+	}
+	newCatalog := &Catalog{
+		Streams: []*ConfiguredStream{{Stream: &Stream{
+			Name: "users", Namespace: "public", Schema: NewTypeSchema(),
+			DefaultStreamProperties: &DefaultStreamProperties{Normalization: true},
+		}}},
+		SelectedStreams: map[string][]StreamMetadata{"public": {{StreamName: "users"}}},
+	}
+
+	merged := mergeCatalogs(oldCatalog, newCatalog, nil)
+	assert.Nil(t, merged.SelectedStreams["public"][0].Normalization)
+}
+
 func TestMergeUpdateType(t *testing.T) {
 	testCases := []struct {
 		name     string
