@@ -51,7 +51,7 @@ func filterRows(t *testing.T) []types.RawRecord {
 	}
 }
 
-// todayFilter runs the oracle on rows: todayConvert, then todayFilterRecords with the batch's
+// todayFilter runs the v1 reference on rows: todayConvert, then todayFilterRecords with the batch's
 // fields. It returns the kept rows' IDs.
 func todayFilter(t *testing.T, s *types.ConfiguredStream, rows []types.RawRecord, keepDeletes bool,
 ) ([]string, error) {
@@ -92,7 +92,7 @@ func v2Filter(t *testing.T, s *types.ConfiguredStream, rows []types.RawRecord, k
 	return ids(committedRows(e.table(s.ID()))), p.GetStats().RecordsFiltered.Load(), nil
 }
 
-// assertFilterParity checks that the pipeline keeps exactly the rows the oracle keeps, in order,
+// assertFilterParity checks that the pipeline keeps exactly the rows the v1 reference keeps, in order,
 // and counts the rest as filtered.
 func assertFilterParity(t *testing.T, logical string, keepDeletes bool, conds ...types.FilterCondition) {
 	t.Helper()

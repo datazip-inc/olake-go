@@ -9,7 +9,7 @@ import (
 	"github.com/datazip-inc/olake/utils/typeutils"
 )
 
-// The row path of earlier OLake versions, kept only as a test oracle: column types found per
+// The row path of earlier OLake versions, kept only as a test reference: column types found per
 // batch, values reformatted to them and the stream filter run on the reformatted rows. The parity
 // tests check that the Arrow pipeline gives the same columns, values and kept rows.
 

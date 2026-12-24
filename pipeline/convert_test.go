@@ -58,7 +58,7 @@ func todayArrowType(icebergType string) arrow.DataType {
 	}
 }
 
-// todayConvert is the oracle's normalized path (oracle_test.go): flatten with the OLake columns
+// todayConvert is the v1 reference's normalized path (v1_reference_test.go): flatten with the OLake columns
 // merged, seed the stream's discovered fields, process every record, then reformat.
 func todayConvert(t *testing.T, s types.StreamInterface, rows []types.RawRecord) (todayFields, []types.Record) {
 	t.Helper()
@@ -78,7 +78,7 @@ func todayConvert(t *testing.T, s types.StreamInterface, rows []types.RawRecord)
 	return fields, out
 }
 
-// todayValue is a value of an oracle-converted row in goValue's form.
+// todayValue is a value of a v1-converted row in goValue's form.
 func todayValue(v any) any {
 	switch v := v.(type) {
 	case time.Time:
@@ -116,7 +116,7 @@ func runV2(t *testing.T, e *fakeEngine, s types.StreamInterface, batch int64, ro
 	return e.table(s.ID())
 }
 
-// assertParity checks that the pipeline builds the oracle's column types and values for rows.
+// assertParity checks that the pipeline builds the v1 reference's column types and values for rows.
 func assertParity(t *testing.T, s types.StreamInterface, rows []types.RawRecord) {
 	t.Helper()
 	e := &fakeEngine{}

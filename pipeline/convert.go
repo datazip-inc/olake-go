@@ -208,7 +208,7 @@ func (t *Thread) buildChunk(S *arrow.Schema, cols *columns, rows []types.RawReco
 		clear(set)
 		misfit, err := fill(rows[r].OlakeColumns, same, olakeCol)
 		if misfit == nil && err == nil {
-			misfit, err = fill(rows[r].Data, t.stream.resolve, sourceCol)
+			misfit, err = fill(rows[r].Data, t.stream.settings.ResolveColumn, sourceCol)
 		}
 		if misfit != nil || err != nil {
 			if misfit != nil {
@@ -251,7 +251,7 @@ func (t *Thread) detectChunks(cols *columns, chunks [][]types.RawRecord,
 ) (map[string]types.DataType, error) {
 	seen := make([]map[string]types.DataType, len(chunks))
 	err := t.parallel(len(chunks), func(c int) error {
-		fl, row := typeutils.NewFlattener(t.stream.resolve), make(map[string]any, len(cols.fields))
+		fl, row := typeutils.NewFlattener(t.stream.settings.ResolveColumn), make(map[string]any, len(cols.fields))
 		seen[c] = map[string]types.DataType{}
 		for i := range chunks[c] {
 			if err := fl.Flatten(&chunks[c][i], row); err != nil {

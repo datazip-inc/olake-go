@@ -68,32 +68,32 @@ type Thread struct {
 
 // NewThread starts one unit of work on the stream's table and returns the committed state, read
 // fresh. NewWriter holds the Table's lock while it reads olake_2pc (dedup_inserts included),
-// catches up the row index and (Parquet) recovers staging, as today's Setup does.
-func (p *Pool) NewThread(ctx context.Context, s types.StreamInterface, options ...Option,
+// reconciles the row index and (Parquet) recovers staging, as today's Setup does.
+func (p *Pool) NewThread(ctx context.Context, stream types.StreamInterface, options ...Option,
 ) (*Thread, *types.MetadataState, error) {
-	out, ok := p.outputs[s.ID()]
+	output, ok := p.outputs[stream.ID()]
 	if !ok {
-		return nil, nil, fmt.Errorf("stream [%s] is not part of this sync", s.ID())
+		return nil, nil, fmt.Errorf("stream [%s] is not part of this sync", stream.ID())
 	}
-	var o Options
+	var opts Options
 	for _, apply := range options {
-		apply(&o)
+		apply(&opts)
 	}
-	w, state, err := out.table.NewWriter(ctx,
-		destination.WriterOptions{ID: o.ThreadID, Backfill: o.Backfill})
+	writer, state, err := output.table.NewWriter(ctx,
+		destination.WriterOptions{ID: opts.ThreadID, Backfill: opts.Backfill})
 	if err != nil {
-		return nil, nil, fmt.Errorf("failed to create writer for stream[%s]: %w", s.ID(), err)
+		return nil, nil, fmt.Errorf("failed to create writer for stream[%s]: %w", stream.ID(), err)
 	}
-	t := &Thread{
-		pool: p, stream: out, writer: w, opts: o,
+	thread := &Thread{
+		pool: p, stream: output, writer: writer, opts: opts,
 		pendingRows: make([]types.RawRecord, 0, p.limits.BatchRecords),
 		toWriter:    make(chan []types.RawRecord), // no buffer: see sendBatch
 		writerDone:  make(chan struct{}),
-		metrics:     newThreadMetrics(s.ID()),
+		metrics:     newThreadMetrics(stream.ID()),
 	}
 	p.stats.ThreadCount.Add(1)
-	go t.writerLoop(ctx) // the Thread's writer goroutine
-	return t, state, nil
+	go thread.writerLoop(ctx) // the Thread's writer goroutine
+	return thread, state, nil
 }
 
 // Push runs on the driver's goroutine. Same trigger as today: a batch closes at BatchRecords rows
@@ -193,10 +193,8 @@ func (t *Thread) writeBatch(ctx context.Context, rows []types.RawRecord) error {
 			return err
 		}
 		t.metrics.rows.Add(int64(n))
-		if t.filterOn() {
-			if recs, err = t.filterRecords(ctx, recs); err != nil {
-				return err
-			}
+		if recs, err = t.filterRecords(ctx, recs); err != nil {
+			return err
 		}
 		for i, rec := range recs {
 			written += int(rec.NumRows())

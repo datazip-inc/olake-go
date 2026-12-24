@@ -129,7 +129,7 @@ func (d *icebergDestination) Check(ctx context.Context, tables []destination.Tab
 // mode on a v3 table fails.
 func (d *icebergDestination) OpenTable(ctx context.Context, settings destination.TableSettings,
 ) (destination.Table, error) {
-	request, err := d.tableRequest(settings)
+	request, err := d.createTableRequest(settings)
 	if err != nil {
 		return nil, err
 	}
@@ -187,8 +187,9 @@ func stringColumn(s *arrow.Schema, name string) int {
 	return idx[0]
 }
 
-// tableRequest is the table part of GET_OR_CREATE_TABLE, built from the table's settings.
-func (d *icebergDestination) tableRequest(settings destination.TableSettings) (tableRequest, error) {
+// createTableRequest builds the table part of GET_OR_CREATE_TABLE from the table's settings. It
+// sends nothing.
+func (d *icebergDestination) createTableRequest(settings destination.TableSettings) (tableRequest, error) {
 	schema := make([]*proto.IcebergPayload_SchemaField, 0, settings.Schema.NumFields())
 	for _, f := range settings.Schema.Fields() {
 		iceType, err := icebergTypeOf(f.Type)

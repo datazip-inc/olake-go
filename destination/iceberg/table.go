@@ -42,7 +42,7 @@ func (t *icebergTable) Schema() *arrow.Schema { return t.schema.Load() }
 
 // evolveSchema is where OLake changes a table's schema. Called by Writer.EvolveSchema, from
 // convert, on that Writer's Java session. A change made outside OLake is read by the next
-// NewWriter.
+// OpenTable.
 func (t *icebergTable) evolveSchema(ctx context.Context, session javaSession, proposed []arrow.Field,
 ) (*arrow.Schema, error) {
 	t.mu.Lock()
@@ -73,8 +73,8 @@ func (t *icebergTable) evolveSchema(ctx context.Context, session javaSession, pr
 	return next, nil
 }
 
-// NewWriter starts one unit. Under the lock: open the unit's Java session, read the table's schema
-// and olake_2pc fresh, catch up the row index.
+// NewWriter starts one unit. Under the lock: open the unit's Java session, read olake_2pc
+// fresh, reconcile the row index.
 func (t *icebergTable) NewWriter(ctx context.Context, opts destination.WriterOptions,
 ) (destination.Writer, *types.MetadataState, error) {
 	if opts.ID == "" {
@@ -87,18 +87,8 @@ func (t *icebergTable) NewWriter(ctx context.Context, opts destination.WriterOpt
 	if err != nil {
 		return nil, nil, err
 	}
-	// The schema as the catalog has it now: columns added outside OLake since the last read are
-	// built with their own types and field IDs from this unit on.
-	if cur, _ := schemaVersion(t.schema.Load()); cur != meta.schema.GetSchemaId() {
-		next, err := publishedSchema(meta.schema)
-		if err != nil {
-			t.dest.java.closeQuietly(ctx, session)
-			return nil, nil, fmt.Errorf("table[%s]: %w", t.ident, err)
-		}
-		t.schema.Store(next)
-		logger.Infof("Table[%s]: schema changed since it was read: now version %d", t.ident, meta.schema.GetSchemaId())
-	}
-	if err := t.catchUpIndex(ctx, session, meta.snapshotID, meta.hasEqualityDeletes); err != nil {
+	// Converts equality deletes the table still has, then indexes the files the index hasn't seen.
+	if err := t.reconcileTableIndex(ctx, session, meta.snapshotID, meta.hasEqualityDeletes); err != nil {
 		t.dest.java.closeQuietly(ctx, session)
 		return nil, nil, err
 	}
@@ -189,7 +179,7 @@ func (t *icebergTable) commit(ctx context.Context, w *icebergWriter, files []fil
 	if t.index != nil && w.index != nil && snapshot != 0 {
 		// The data is committed from here on, so an index error must not fail the unit: Close
 		// would roll back the counters and the driver would retry a unit that is done. The
-		// checkpoint did not move, so the next catchUpIndex scans the gap.
+		// checkpoint did not move, so the next reconcileTableIndex scans the gap.
 		if err := t.index.Commit(w.index, &snapshot); err != nil {
 			logger.Warnf("Table[%s]: row index not applied at snapshot[%d]: %s", t.ident, snapshot, err)
 		}

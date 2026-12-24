@@ -15,7 +15,7 @@ import (
 // written to the index. Bounds the memory a full table rebuild can take.
 const indexScanFlushRows = 200_000
 
-// catchUpIndex makes the row index agree with the table before the Writer writes its first
+// reconcileTableIndex makes the row index agree with the table before the Writer writes its first
 // record: migrate equality deletes if the table has any, then compare the index checkpoint with
 // the table's tip.
 //
@@ -23,7 +23,7 @@ const indexScanFlushRows = 200_000
 //
 // Invariant: an index at checkpoint X is used only against a table whose current snapshot is X.
 // NewWriter calls it under the Table's lock, on the new Writer's Java session.
-func (t *icebergTable) catchUpIndex(ctx context.Context, session javaSession, tip int64, hasEqDeletes bool) error {
+func (t *icebergTable) reconcileTableIndex(ctx context.Context, session javaSession, tip int64, hasEqDeletes bool) error {
 	if t.index == nil {
 		return nil // equality or append mode: no row index
 	}

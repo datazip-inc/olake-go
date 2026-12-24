@@ -1169,9 +1169,9 @@ func TestLivePartitionTimeEdges(t *testing.T) {
 }
 
 // TestLiveAlterTableDuringSync: columns added from Spark during a sync. An evolve in the same
-// unit sees them with their own field IDs; a unit started after the change reads them in
-// NewWriter, and a batch whose values fit them (date-like text into a string column, an int into
-// a bigint) is written with the table's types.
+// unit sees them with their own field IDs; the next sync reads them in OpenTable, and a batch
+// whose values fit them (date-like text into a string column, an int into a bigint) is written
+// with the table's types.
 func TestLiveAlterTableDuringSync(t *testing.T) {
 	d := liveDestination(t)
 	ns := liveNamespace(t, d)
@@ -1211,15 +1211,18 @@ func TestLiveAlterTableDuringSync(t *testing.T) {
 	require.NoError(t, w.Commit(ctx, cdcState(false, "1")))
 	committed = true
 
-	// 2. Outside again, between units. A batch converted with S1 lacks the new columns and proposes
+	// 2. Outside again, between syncs. A batch converted with S1 lacks the new columns and proposes
 	//    them as its values look (date-like text as timestamptz): Iceberg can't turn the table's
 	//    string into timestamptz, so the evolve is refused.
 	spark(t, ns, "alter", fmt.Sprintf("ALTER TABLE %s.alter ADD COLUMNS (later string, cnt bigint)", ns))
-	w2, _, err := table.NewWriter(ctx, destination.WriterOptions{ID: "cdc-2"})
+	next, err := d.OpenTable(ctx, testSettings(ns, "alter", types.UpdateTypeEquality, intCol("n")))
+	require.NoError(t, err)
+	defer next.Close(ctx)
+	w2, _, err := next.NewWriter(ctx, destination.WriterOptions{ID: "cdc-2"})
 	require.NoError(t, err)
 	defer func() { _ = w2.Abort(ctx) }()
-	S2 := table.Schema()
-	assert.Equal(t, arrow.BinaryTypes.String, fieldOf(t, S2, "later").Type, "NewWriter read the change")
+	S2 := next.Schema()
+	assert.Equal(t, arrow.BinaryTypes.String, fieldOf(t, S2, "later").Type, "OpenTable read the change")
 	assert.Equal(t, arrow.PrimitiveTypes.Int64, fieldOf(t, S2, "cnt").Type)
 	laterID, ok := fieldID(fieldOf(t, S2, "later"))
 	require.True(t, ok)
@@ -1234,13 +1237,13 @@ func TestLiveAlterTableDuringSync(t *testing.T) {
 		"note": "plain", "big": 7, "z": "zz", "later": "2024-01-02T03:04:05Z", "cnt": 9})))
 	require.NoError(t, w2.Commit(ctx, cdcState(false, "2")))
 
-	// A later change in the middle of a unit is not read until the next unit: an evolve that
+	// A later change in the middle of a unit is not read until the next sync: an evolve that
 	// proposes a string column as timestamptz is a schema conflict.
-	w3, _, err := table.NewWriter(ctx, destination.WriterOptions{ID: "cdc-3"})
+	w3, _, err := next.NewWriter(ctx, destination.WriterOptions{ID: "cdc-3"})
 	require.NoError(t, err)
 	defer func() { _ = w3.Abort(ctx) }()
 	spark(t, ns, "alter", fmt.Sprintf("ALTER TABLE %s.alter ADD COLUMNS (late string)", ns))
-	_, err = w3.EvolveSchema(ctx, arrow.NewSchema(append(slices.Clone(table.Schema().Fields()), tsCol("late")), nil))
+	_, err = w3.EvolveSchema(ctx, arrow.NewSchema(append(slices.Clone(next.Schema().Fields()), tsCol("late")), nil))
 	require.Error(t, err)
 	rows := spark(t, ns, "alter", fmt.Sprintf("SELECT _olake_id, n, note, big, z, later, cnt FROM %s.alter ORDER BY _olake_id", ns))
 	assert.Equal(t, [][]string{

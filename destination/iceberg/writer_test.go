@@ -683,52 +683,6 @@ func TestNewWriterCatchesUpTheIndex(t *testing.T) {
 	assert.Contains(t, f.callsOf(closeSession), "u6")
 }
 
-// NewWriter reads the table's schema as the catalog has it: a change made outside OLake since the
-// last read is published; an unchanged schema keeps its pointer.
-func TestNewWriterReadsSchema(t *testing.T) {
-	f := newFakeJava()
-	d := fakeDestination(t, f)
-	table := openFake(t, d, fakeSettings(types.UpdateTypeEquality))
-	ctx := context.Background()
-	before := table.Schema()
-
-	w, _, err := table.NewWriter(ctx, destination.WriterOptions{ID: "u1"})
-	require.NoError(t, err)
-	require.NoError(t, w.Abort(ctx))
-	assert.Same(t, before, table.Schema(), "same schema ID: nothing published")
-
-	// ALTER TABLE outside OLake: a new column and a new schema ID.
-	f.mu.Lock()
-	f.schema = protoClone(f.schema)
-	f.schema.SchemaId++
-	f.schema.Fields = append(f.schema.Fields, &proto.IcebergField{Id: 6, Name: "note", Type: "string"})
-	f.mu.Unlock()
-	w, _, err = table.NewWriter(ctx, destination.WriterOptions{ID: "u2"})
-	require.NoError(t, err)
-	require.NoError(t, w.Abort(ctx))
-	after := table.Schema()
-	require.NotSame(t, before, after)
-	note := fieldOf(t, after, "note")
-	assert.Equal(t, arrow.BinaryTypes.String, note.Type)
-	id, ok := fieldID(note)
-	require.True(t, ok)
-	assert.Equal(t, 6, id)
-	version, _ := schemaVersion(after)
-	assert.Equal(t, int32(1), version)
-
-	// A schema OLake can't write (a nested column) fails the Writer and closes its session.
-	f.mu.Lock()
-	f.schema = protoClone(f.schema)
-	f.schema.SchemaId++
-	f.schema.Fields = append(f.schema.Fields, &proto.IcebergField{Id: 7, Name: "nested", Type: "struct",
-		Fields: []*proto.IcebergField{{Id: 8, Name: "x", Type: "int"}}})
-	f.mu.Unlock()
-	_, _, err = table.NewWriter(ctx, destination.WriterOptions{ID: "u3"})
-	require.ErrorContains(t, err, "nested")
-	assert.Contains(t, f.callsOf(closeSession), "u3")
-	assert.Same(t, after, table.Schema(), "nothing published")
-}
-
 func TestNewWriterErrors(t *testing.T) {
 	f := newFakeJava()
 	d := fakeDestination(t, f)

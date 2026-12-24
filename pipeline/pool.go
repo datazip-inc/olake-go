@@ -38,7 +38,6 @@ type Limits struct {
 type streamOutput struct {
 	table    destination.Table         // where the rows go; locks itself
 	settings destination.TableSettings // the stream's settings for that table
-	resolve  func(string) string       // source column → destination column (s.ResolveColumnName)
 	filter   *rowFilter                // which rows go; nil = all
 	metrics  *threadMetrics            // the stream's Threads' metrics, merged as each closes
 }
@@ -65,7 +64,7 @@ func NewPool(ctx context.Context, cfg *types.WriterConfig, streams []types.Strea
 	if err != nil {
 		return nil, fmt.Errorf("failed to initialize destination: %w", err)
 	}
-	p := &Pool{
+	pool := &Pool{
 		dest: dest, outputs: make(map[string]*streamOutput, len(streams)),
 		// a batch of one row at most, as today's flush trigger reads a size below 1
 		limits: Limits{BatchRecords: int(max(batchSize, 1)), BatchBytes: constants.MaxDestinationBatchBytes},
@@ -75,7 +74,7 @@ func NewPool(ctx context.Context, cfg *types.WriterConfig, streams []types.Strea
 	defer func() {
 		if err != nil {
 			// tables opened so far, then the destination
-			if closeErr := p.Close(context.WithoutCancel(ctx)); closeErr != nil {
+			if closeErr := pool.Close(context.WithoutCancel(ctx)); closeErr != nil {
 				logger.Warnf("failed to close the destination after a failed start: %s", closeErr)
 			}
 		}
@@ -83,19 +82,19 @@ func NewPool(ctx context.Context, cfg *types.WriterConfig, streams []types.Strea
 
 	// 1. One output per stream.
 	settings := make([]destination.TableSettings, 0, len(streams))
-	for _, s := range streams {
-		if _, dup := p.outputs[s.ID()]; dup {
+	for _, stream := range streams {
+		if _, dup := pool.outputs[stream.ID()]; dup {
 			continue
 		}
-		out := &streamOutput{resolve: s.ResolveColumnName, metrics: newThreadMetrics(s.ID())}
-		if out.settings, err = tableSettings(s); err != nil {
+		output := &streamOutput{metrics: newThreadMetrics(stream.ID())}
+		if output.settings, err = tableSettings(stream); err != nil {
 			return nil, err
 		}
-		if out.filter, err = compileFilter(s, out.settings.Raw); err != nil { // parsed once per stream
+		if output.filter, err = compileFilter(stream, output.settings.Raw); err != nil { // parsed once per stream
 			return nil, err
 		}
-		p.outputs[s.ID()] = out
-		settings = append(settings, out.settings)
+		pool.outputs[stream.ID()] = output
+		settings = append(settings, output.settings)
 	}
 
 	// 2. Connectivity and every table's settings, before anything is created or read.
@@ -108,21 +107,21 @@ func NewPool(ctx context.Context, cfg *types.WriterConfig, streams []types.Strea
 
 	// 3. Open one Table per stream, a few at a time. A goroutine writes only its own output, and
 	//    no Thread exists yet, so no lock is needed.
-	outs := slices.Collect(maps.Values(p.outputs))
-	err = utils.Concurrent(ctx, outs, openTablesAtOnce, func(ctx context.Context, out *streamOutput, _ int) error {
-		return recoverPanic("open table["+out.settings.Ref.Key+"]", func() error {
-			t, err := dest.OpenTable(ctx, out.settings)
+	outputs := slices.Collect(maps.Values(pool.outputs))
+	err = utils.Concurrent(ctx, outputs, openTablesAtOnce, func(ctx context.Context, output *streamOutput, _ int) error {
+		return recoverPanic("open table["+output.settings.Ref.Key+"]", func() error {
+			table, err := dest.OpenTable(ctx, output.settings)
 			if err != nil {
-				return fmt.Errorf("failed to open table for stream[%s]: %w", out.settings.Ref.Key, err)
+				return fmt.Errorf("failed to open table for stream[%s]: %w", output.settings.Ref.Key, err)
 			}
-			out.table = t
+			output.table = table
 			return nil
 		})
 	})
 	if err != nil {
 		return nil, err
 	}
-	return p, nil
+	return pool, nil
 }
 
 // GetStats returns the sync's counters.
@@ -135,9 +134,9 @@ func (p *Pool) AddRecordsToSyncStats(n int64) { p.stats.TotalRecordsToSync.Add(n
 // §6.11). Close calls it, so the totals are logged once per sync with nothing outside the
 // pipeline to remember.
 func (p *Pool) logStageMetrics() {
-	for _, id := range slices.Sorted(maps.Keys(p.outputs)) {
-		if m := p.outputs[id].metrics; m.batches.Load() > 0 {
-			logger.Infof("destination stages %s", m)
+	for _, streamID := range slices.Sorted(maps.Keys(p.outputs)) {
+		if metrics := p.outputs[streamID].metrics; metrics.batches.Load() > 0 {
+			logger.Infof("destination stages %s", metrics)
 		}
 	}
 }
@@ -146,10 +145,10 @@ func (p *Pool) logStageMetrics() {
 func (p *Pool) Close(ctx context.Context) error {
 	p.logStageMetrics()
 	var all []error
-	for _, out := range p.outputs {
-		if out.table != nil { // nil: NewPool failed before this table opened
-			if err := out.table.Close(ctx); err != nil { // row index
-				all = append(all, fmt.Errorf("failed to close table for stream[%s]: %w", out.settings.Ref.Key, err))
+	for _, output := range p.outputs {
+		if output.table != nil { // nil: NewPool failed before this table opened
+			if err := output.table.Close(ctx); err != nil { // row index
+				all = append(all, fmt.Errorf("failed to close table for stream[%s]: %w", output.settings.Ref.Key, err))
 			}
 		}
 	}
@@ -181,8 +180,8 @@ func DropStreams(ctx context.Context, cfg *types.WriterConfig, streams []types.S
 		}
 	}()
 	refs := make([]destination.TableRef, len(streams))
-	for i, s := range streams {
-		refs[i] = tableRef(s)
+	for i, stream := range streams {
+		refs[i] = tableRef(stream)
 	}
 	if err := dest.DropTables(ctx, refs); err != nil {
 		return fmt.Errorf("failed to drop streams: %w", err)

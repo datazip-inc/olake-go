@@ -28,7 +28,7 @@ const codeFilterInvalid = "destination.filter_invalid"
 // The stream filter runs on the finished Arrow record, with Arrow's own compute kernels: one
 // boolean mask per record, then the filter kernel drops the rows. The record keeps its schema
 // pointer and field IDs (FilterRecordBatch builds its result with batch.Schema()). It keeps the
-// same rows as the row filter of earlier OLake versions run on converted values (oracle_test.go).
+// same rows as the row filter of earlier OLake versions run on converted values (v1_reference_test.go).
 
 // rowFilter is one stream's filter, parsed once in NewPool. Each value is typed per record by its
 // column in that record's schema: a column's type can change during a sync (Parquet widens an int
@@ -78,14 +78,13 @@ var serialExec = func() compute.ExecCtx {
 	return ec
 }()
 
-// filterOn reports whether this Thread filters rows: the stream has a filter and the driver asked.
-func (t *Thread) filterOn() bool {
-	return t.stream.filter != nil && t.opts.ApplyFilter
-}
-
-// filterRecords filters a batch's records and drops the ones left empty. It owns recs: on error
-// every record, filtered or not, is released.
+// filterRecords filters a batch's records and drops the ones left empty. It returns recs as they
+// are when the stream has no filter or the driver didn't ask for it. It owns recs: on error every
+// record, filtered or not, is released.
 func (t *Thread) filterRecords(ctx context.Context, recs []arrow.RecordBatch) ([]arrow.RecordBatch, error) {
+	if t.stream.filter == nil || !t.opts.ApplyFilter {
+		return recs, nil
+	}
 	start := time.Now()
 	defer t.metrics.since(&t.metrics.filter, start)
 	ctx = compute.WithAllocator(compute.SetExecCtx(ctx, serialExec), t.pool.mem)
@@ -182,7 +181,7 @@ func (f *rowFilter) keepMask(ctx context.Context, rec arrow.RecordBatch, keepDel
 }
 
 // matchCondition compares one column of rec with one filter value, with the same results as the
-// oracle's row filter (oracle_test.go), which orders values with typeutils.Compare:
+// v1 reference's row filter (v1_reference_test.go), which orders values with typeutils.Compare:
 //   - null = null is true; x != null and null != v are true; every other comparison with a null
 //     is false. A compare kernel returns null for a null input, and null drops, so only
 //     "= null", "!= null" and "!=" need more than the kernel;
