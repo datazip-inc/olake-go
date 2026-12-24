@@ -388,24 +388,29 @@ func buildChunkConditionMySQL(stream types.StreamInterface, filterColumns []stri
 	return buildLexicographicChunkCondition(stream, filterColumns, quotedCols, chunk, extraFilter)
 }
 
-// MysqlLimitOffsetScanQuery is used to get the rows
+// MysqlLimitOffsetScanQuery builds a LIMIT/OFFSET chunk scan query for MySQL tables without a key.
+// When filter is non-empty, LIMIT/OFFSET is applied before WHERE so rows whose cursor (or filtered)
+// column changes between chunks cannot shift later chunk offsets and get silently skipped.
 func MysqlLimitOffsetScanQuery(stream types.StreamInterface, chunk types.Chunk, filter string) string {
 	quotedTable := QuoteTable(stream.Namespace(), stream.Name(), constants.MySQL)
-	query := fmt.Sprintf("SELECT * FROM %s", quotedTable)
-	query = utils.Ternary(filter == "", query, fmt.Sprintf("%s WHERE %s", query, filter)).(string)
+	var limitClause string
 	if chunk.Min == nil {
 		maxVal, _ := strconv.ParseUint(chunk.Max.(string), 10, 64)
-		query = fmt.Sprintf("%s LIMIT %d", query, maxVal)
-	} else if chunk.Min != nil && chunk.Max != nil {
+		limitClause = fmt.Sprintf("LIMIT %d", maxVal)
+	} else if chunk.Max != nil {
 		minVal, _ := strconv.ParseUint(chunk.Min.(string), 10, 64)
 		maxVal, _ := strconv.ParseUint(chunk.Max.(string), 10, 64)
-		query = fmt.Sprintf("%s LIMIT %d OFFSET %d", query, maxVal-minVal, minVal)
+		limitClause = fmt.Sprintf("LIMIT %d OFFSET %d", maxVal-minVal, minVal)
 	} else {
 		minVal, _ := strconv.ParseUint(chunk.Min.(string), 10, 64)
 		maxNum := ^uint64(0)
-		query = fmt.Sprintf("%s LIMIT %d OFFSET %d", query, maxNum, minVal)
+		limitClause = fmt.Sprintf("LIMIT %d OFFSET %d", maxNum, minVal)
 	}
-	return query
+
+	if filter == "" {
+		return fmt.Sprintf("SELECT * FROM %s %s", quotedTable, limitClause)
+	}
+	return fmt.Sprintf("SELECT * FROM (SELECT * FROM %s %s) AS `_olake_chunk` WHERE %s", quotedTable, limitClause, filter)
 }
 
 // MySQLWithoutState builds a chunk scan query for MySql
