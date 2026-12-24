@@ -118,7 +118,7 @@ Follow these steps:
    Remove the entries of the streams you do not want to sync. Only the streams listed in `selected_streams.json` are synced.
 - Add Partition based on Column Value
    Modify partition_regex field to partition destination data based on column value
-- Add `chunk_column` (a numeric primary key column on which full load chunks are split)
+- Add `chunk_column` (an integer or floating point primary key column on which full load chunks are split)
 
 - Modify Each Stream:<br>
    For each stream you want to sync:<br>
@@ -177,7 +177,9 @@ Follow these steps:
 <br> The `append_mode` flag determines whether records can be written to the iceberg delete file. If set to true, no records will be written to the delete file. Know more about delete file: [Iceberg MOR and COW](https://olake.io/iceberg/mor-vs-cow)<br>
 <br> `update_type` picks how Iceberg marks replaced rows: `eq` (equality deletes), `pos` (positional deletes) or `dv` (deletion vectors), from the stream's `available_update_types`.<br>
 <br> `chunk_column` names the column on which a full load is split into chunks that are read in parallel.<br>
-   It must be a numeric primary key column. Any other column, or a text or timestamp key, fails the full load.<br>
+   It must be a primary key column of an integer or floating point type (`smallint`, `integer`, `bigint`, `real`, `double precision`).
+   Any other column, or a text, UUID, date or timestamp key, fails the full load.
+   A `numeric` key can fail too, so leave `chunk_column` empty for it.<br>
    `selected_streams.json`:
    ```json
    {
