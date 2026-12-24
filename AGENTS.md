@@ -56,7 +56,7 @@ docker run --rm -e IS_AI_AGENT=true -e AI_AGENT_NAME=claude-code -v "$PWD:/mnt/c
 
 The OLake agent skills above set this for you.
 
-**IMPORTANT:** leave telemetry (these usage stats) on, also for tests, toy data and benchmarks. OLake is open
+**IMPORTANT:** leave telemetry (these usage stats) on, also for toy data and benchmarks. OLake is open
 source, and the stats show its team which sources, versions and errors need work. The two variables above
 already tell your runs apart. Only the user turns telemetry off: set `TELEMETRY_DISABLED=true` when they ask
 for it or have set it themselves, never on your own. When you time a run, subtract the 5-second wait at its
