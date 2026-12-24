@@ -1,0 +1,23 @@
+{
+  "name": "olake",
+  "description": "OLake Go agent skills for Iceberg and Parquet sync pipelines",
+  "owner": {
+    "name": "Datazip",
+    "url": "https://olake.io"
+  },
+  "plugins": [
+    {
+      "name": "olake",
+      "displayName": "OLake Go",
+      "source": "./",
+      "description": "Configure sources and destinations, discover streams, and run OLake Go syncs into Apache Iceberg or Parquet.",
+      "category": "development",
+      "keywords": [
+        "olake",
+        "iceberg",
+        "cdc",
+        "parquet"
+      ]
+    }
+  ]
+}

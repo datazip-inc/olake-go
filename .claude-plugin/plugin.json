@@ -1,0 +1,21 @@
+{
+  "name": "olake",
+  "version": "0.1.0",
+  "description": "Agent skills for OLake Go: CLI sync pipelines from databases, Kafka, and S3 into Apache Iceberg or Parquet.",
+  "author": {
+    "name": "Datazip",
+    "url": "https://olake.io"
+  },
+  "homepage": "https://olake.io",
+  "repository": "https://github.com/datazip-inc/olake-go",
+  "license": "Apache-2.0",
+  "keywords": [
+    "olake",
+    "iceberg",
+    "cdc",
+    "parquet",
+    "etl",
+    "data-lake"
+  ],
+  "skills": "./skills/"
+}
