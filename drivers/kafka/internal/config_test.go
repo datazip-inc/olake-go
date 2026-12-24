@@ -1,6 +1,7 @@
 package driver
 
 import (
+	"crypto/tls"
 	"testing"
 
 	"github.com/stretchr/testify/require"
@@ -88,7 +89,7 @@ func TestConfigValidate(t *testing.T) {
 			wantErr: "sasl_jaas_config must be provided",
 		},
 		{
-			name: "an SSL config without a server CA fails",
+			name: "an empty SSL config falls back to system trust store",
 			config: Config{
 				BootstrapServers: "localhost:9092",
 				Protocol: ProtocolConfig{
@@ -96,7 +97,51 @@ func TestConfigValidate(t *testing.T) {
 					SSL:              &utils.SSLConfig{},
 				},
 			},
-			wantErr: "server CA certificate is required",
+			wantMaxThreads: constants.DefaultThreadCount,
+			wantRetryCount: constants.DefaultRetryCount,
+		},
+		{
+			name: "an inline SSL config without server CA falls back to system trust store",
+			config: Config{
+				BootstrapServers: "localhost:9092",
+				Protocol: ProtocolConfig{
+					SecurityProtocol: "SSL",
+					SSL: &utils.SSLConfig{
+						CertSource: utils.SSLCertSourceInline,
+					},
+				},
+			},
+			wantMaxThreads: constants.DefaultThreadCount,
+			wantRetryCount: constants.DefaultRetryCount,
+		},
+		{
+			name: "a SASL_SSL config with inline SSL and no server CA is valid",
+			config: Config{
+				BootstrapServers: "localhost:9092",
+				Protocol: ProtocolConfig{
+					SecurityProtocol: "SASL_SSL",
+					SASLMechanism:    "SCRAM-SHA-512",
+					SASLJAASConfig:   `org.apache.kafka.common.security.scram.ScramLoginModule required username="u" password="p";`,
+					SSL: &utils.SSLConfig{
+						CertSource: utils.SSLCertSourceInline,
+					},
+				},
+			},
+			wantMaxThreads: constants.DefaultThreadCount,
+			wantRetryCount: constants.DefaultRetryCount,
+		},
+		{
+			name: "an SSL client certificate without its key fails even without server CA",
+			config: Config{
+				BootstrapServers: "localhost:9092",
+				Protocol: ProtocolConfig{
+					SecurityProtocol: "SSL",
+					SSL: &utils.SSLConfig{
+						ClientCert: "cert",
+					},
+				},
+			},
+			wantErr: "both client_cert and client_key must be provided together",
 		},
 		{
 			name: "an SSL client certificate without its key fails",
@@ -165,6 +210,85 @@ func TestConfigValidate(t *testing.T) {
 			require.NoError(t, err)
 			require.Equal(t, tc.wantMaxThreads, config.MaxThreads)
 			require.Equal(t, tc.wantRetryCount, config.RetryCount)
+		})
+	}
+}
+
+func TestBuildTLSConfig(t *testing.T) {
+	testCases := []struct {
+		name           string
+		protocol       ProtocolConfig
+		wantSkipVerify bool
+		wantNilRootCAs bool
+		wantErr        string
+	}{
+		{
+			name: "nil ssl block uses system trust store and respects default tls_skip_verify",
+			protocol: ProtocolConfig{
+				SecurityProtocol: "SSL",
+			},
+			wantSkipVerify: false,
+			wantNilRootCAs: true,
+		},
+		{
+			name: "nil ssl block applies tls_skip_verify true",
+			protocol: ProtocolConfig{
+				SecurityProtocol: "SSL",
+				TLSSkipVerify:    true,
+			},
+			wantSkipVerify: true,
+			wantNilRootCAs: true,
+		},
+		{
+			name: "inline ssl block without server CA uses system trust store",
+			protocol: ProtocolConfig{
+				SecurityProtocol: "SSL",
+				SSL: &utils.SSLConfig{
+					CertSource: utils.SSLCertSourceInline,
+				},
+			},
+			wantSkipVerify: false,
+			wantNilRootCAs: true,
+		},
+		{
+			name: "inline ssl block without server CA applies tls_skip_verify true",
+			protocol: ProtocolConfig{
+				SecurityProtocol: "SSL",
+				TLSSkipVerify:    true,
+				SSL: &utils.SSLConfig{
+					CertSource: utils.SSLCertSourceInline,
+				},
+			},
+			wantSkipVerify: true,
+			wantNilRootCAs: true,
+		},
+		{
+			name: "invalid server CA PEM fails",
+			protocol: ProtocolConfig{
+				SecurityProtocol: "SSL",
+				SSL: &utils.SSLConfig{
+					ServerCA: "not-a-valid-pem",
+				},
+			},
+			wantErr: "failed to parse CA certificate",
+		},
+	}
+
+	for _, tc := range testCases {
+		t.Run(tc.name, func(t *testing.T) {
+			k := &Kafka{config: &Config{Protocol: tc.protocol}}
+			tlsCfg, err := k.buildTLSConfig()
+			if tc.wantErr != "" {
+				require.ErrorContains(t, err, tc.wantErr)
+				return
+			}
+			require.NoError(t, err)
+			require.NotNil(t, tlsCfg)
+			require.Equal(t, uint16(tls.VersionTLS12), tlsCfg.MinVersion)
+			require.Equal(t, tc.wantSkipVerify, tlsCfg.InsecureSkipVerify)
+			if tc.wantNilRootCAs {
+				require.Nil(t, tlsCfg.RootCAs)
+			}
 		})
 	}
 }
