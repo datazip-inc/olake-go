@@ -57,6 +57,7 @@ func (p *CSVParser) InferSchema(_ context.Context, reader io.Reader) (_ *types.S
 	}
 
 	var headers []string
+	var sampleRows [][]string
 	if p.config.HasHeader {
 		// Read header row
 		headers, err = csvReader.Read()
@@ -73,10 +74,10 @@ func (p *CSVParser) InferSchema(_ context.Context, reader io.Reader) (_ *types.S
 		for i := range firstRow {
 			headers = append(headers, fmt.Sprintf("column_%d", i))
 		}
+		sampleRows = append(sampleRows, firstRow)
 	}
 
-	// Read a few sample rows to infer data types (max 100 samples)
-	sampleRows := [][]string{}
+	// Read up to 100 more rows to infer data types after the header or first data row.
 	maxSamples := 100
 	for i := 0; i < maxSamples; i++ {
 		row, err := csvReader.Read()
