@@ -132,6 +132,16 @@ Follow these steps:
          }
       ```
    - The `filter` mode under selected_streams allows you to define precise criteria for selectively syncing data from your source.
+     `filter` limits only the full load. Later CDC and incremental changes are not filtered, so rows it excludes can still reach the destination.
+     To filter those changes too, use `filter_config` instead. It needs `"normalization": true`:
+      ```json
+      "normalization": true,
+      "filter_config": {
+         "logical_operator": "and",
+         "conditions": [{ "column": "age", "operator": ">", "value": 1 }]
+      }
+      ```
+     An example with `filter`:
       ```json
          "selected_streams": {
             "otter_db": [
