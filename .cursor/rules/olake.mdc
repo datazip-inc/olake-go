@@ -81,8 +81,8 @@ make iceberg.jar  # mvn clean package (or Maven in Docker when mvn is missing), 
 ## 4. Build & Run
 
 ```bash
-# Via build.sh (recommended: builds the Iceberg JAR when needed, then the driver, and runs it from drivers/<name>)
-bash build.sh driver-<name> sync --config config.json --destination writer.json --available-streams available_streams.json --selected-streams selected_streams.json
+# Via build.sh (recommended: builds the Iceberg JAR when needed, then the driver, and runs it from drivers/<name>, so pass absolute paths)
+bash build.sh driver-<name> sync --config /path/to/config.json --destination /path/to/writer.json --available-streams /path/to/available_streams.json --selected-streams /path/to/selected_streams.json
 
 # Via make (provisions build deps such as the DB2 clidriver)
 make dev.<name>.build   # writes drivers/<name>/olake

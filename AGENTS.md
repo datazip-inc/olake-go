@@ -128,7 +128,8 @@ The root `go.work` links the root module and each driver module. `tests/` has it
 ## Build and test
 
 ```bash
-bash build.sh driver-<name> sync --config config.json --destination writer.json --available-streams available_streams.json --selected-streams selected_streams.json
+# build.sh runs olake from drivers/<name>, so pass absolute paths
+bash build.sh driver-<name> sync --config /path/to/config.json --destination /path/to/writer.json --available-streams /path/to/available_streams.json --selected-streams /path/to/selected_streams.json
 make help                              # all targets
 make test.unit
 make test.integration.<driver>         # discover + sync + 2PC suites for one driver
