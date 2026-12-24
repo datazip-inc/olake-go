@@ -143,7 +143,7 @@ func TestThreadWriterErrorSurfacesOnPush(t *testing.T) {
 	p := newTestPool(t, e, 1, s)
 	th := newTestThread(t, p, s)
 	require.NoError(t, th.Push(context.Background(), row(0, "c", map[string]any{"v": int64(0)}), 1))
-	// The writer goroutine takes the next batch only after it failed on the first one, so by the third
+	// The next batch starts only after the first one failed, so by the third
 	// push Push returns the error.
 	var err error
 	for i := 1; i <= 2 && err == nil; i++ {
@@ -272,7 +272,7 @@ func TestThreadPanicInWriterIsRecovered(t *testing.T) {
 	p := newTestPool(t, e, 2, s)
 	th := newTestThread(t, p, s, WithThreadID("p1"))
 	pushRows(t, th, 0, 2, 1) // the batch whose Write panics
-	// The next push returns the recovered panic once the writer goroutine has failed; until then it is
+	// The next push returns the recovered panic once the batch has failed; until then it is
 	// accepted, and Close drops it.
 	_ = th.Push(context.Background(), row(2, "c", map[string]any{"v": int64(2)}), 1)
 	err := th.Close(context.Background(), &types.MetadataState{})
@@ -287,9 +287,13 @@ func TestThreadPanicInWriterIsRecovered(t *testing.T) {
 }
 
 func TestRecoverPanicPassesErrorsThrough(t *testing.T) {
-	require.NoError(t, recoverPanic("x", func() error { return nil }))
-	require.ErrorIs(t, recoverPanic("x", func() error { return errBoom }), errBoom)
-	err := recoverPanic("helper", func() error { panic(fmt.Errorf("wrapped %w", errBoom)) })
+	run := func(fn func() error) (err error) {
+		defer recoverPanic("helper", &err)
+		return fn()
+	}
+	require.NoError(t, run(func() error { return nil }))
+	require.ErrorIs(t, run(func() error { return errBoom }), errBoom)
+	err := run(func() error { panic(fmt.Errorf("wrapped %w", errBoom)) })
 	require.ErrorContains(t, err, "panic in helper: wrapped boom")
 	assert.Contains(t, err.Error(), "goroutine", "the stack is kept")
 }
@@ -378,7 +382,7 @@ func TestThreadValueResolverFailures(t *testing.T) {
 	}
 }
 
-// Push waits while the writer goroutine writes one batch and another is waiting: at most two batches per
+// Push waits while one batch is being written and another is waiting: at most two batches per
 // Thread.
 func TestThreadBackpressure(t *testing.T) {
 	s := testStream("pressure", map[string]types.DataType{"v": types.Int64})
@@ -386,14 +390,14 @@ func TestThreadBackpressure(t *testing.T) {
 	e := &fakeEngine{writerSetup: func(w *fakeWriter) { w.block, w.writing = block, writing }}
 	p := newTestPool(t, e, 1, s)
 	th := newTestThread(t, p, s)
-	pushRows(t, th, 0, 1, 1) // the writer goroutine takes it and blocks in Write
+	pushRows(t, th, 0, 1, 1) // its Write blocks
 	<-writing
 
 	pushed := make(chan error, 1)
 	go func() { pushed <- th.Push(context.Background(), row(1, "c", map[string]any{"v": int64(1)}), 1) }()
 	select {
 	case err := <-pushed:
-		t.Fatalf("Push returned (%v) while the writer goroutine was busy", err)
+		t.Fatalf("Push returned (%v) while a batch was being written", err)
 	case <-time.After(50 * time.Millisecond):
 	}
 	close(block)
@@ -416,16 +420,90 @@ func TestThreadBlockedPushReturnsOnCancel(t *testing.T) {
 
 	pushed := make(chan error, 1)
 	go func() { pushed <- th.Push(ctx, row(1, "c", nil), 1) }()
-	time.Sleep(20 * time.Millisecond) // let Push block on toWriter
+	time.Sleep(20 * time.Millisecond) // let Push wait for the batch before
 	cancel()
-	require.ErrorIs(t, <-pushed, context.Canceled)
-	// The writer goroutine's Write sees the same ctx and gives up, so Close doesn't wait on block.
+	// The running Write sees the same ctx and gives up, so neither Push nor Close waits on block.
+	<-pushed // its batch is never written: the next call returns the error
+	require.ErrorIs(t, th.Push(ctx, row(2, "c", nil), 1), context.Canceled)
 	err = th.Close(ctx, nil)
 	require.ErrorIs(t, err, context.Canceled)
 	w := e.table(s.ID()).writerList()[0]
 	assert.Zero(t, w.commits)
 	assert.Equal(t, 1, w.aborts)
 	assertNoStats(t, p)
+}
+
+// A batch that waits while the one before it fails is never written.
+func TestThreadWaitingBatchIsNotWrittenAfterAnError(t *testing.T) {
+	s := testStream("waiting", map[string]types.DataType{"v": types.Int64})
+	block, writing := make(chan struct{}), make(chan struct{}, 8)
+	e := &fakeEngine{writerSetup: func(w *fakeWriter) {
+		w.block, w.writing, w.failWriteAt, w.writeErr = block, writing, 1, errBoom
+	}}
+	p := newTestPool(t, e, 1, s)
+	th := newTestThread(t, p, s)
+	pushRows(t, th, 0, 1, 1)
+	<-writing
+
+	pushed := make(chan error, 1)
+	go func() { pushed <- th.Push(context.Background(), row(1, "c", nil), 1) }()
+	time.Sleep(20 * time.Millisecond) // let Push wait for the batch before
+	close(block)
+	<-pushed
+	require.ErrorIs(t, th.Push(context.Background(), row(2, "c", nil), 1), errBoom)
+	require.ErrorIs(t, th.Close(context.Background(), &types.MetadataState{}), errBoom)
+	w := e.table(s.ID()).writerList()[0]
+	assert.Equal(t, 1, w.writes, "no write after the first error")
+	assert.Zero(t, w.commits)
+	assert.Equal(t, 1, w.aborts)
+	assertNoStats(t, p)
+}
+
+// NewThread's context ended but Close's didn't: the pending rows can't be written, so nothing
+// commits.
+func TestThreadUnwrittenRowsNeverCommit(t *testing.T) {
+	s := testStream("unwritten", map[string]types.DataType{"v": types.Int64})
+	e := &fakeEngine{}
+	p := newTestPool(t, e, 2, s)
+	ctx, cancel := context.WithCancel(context.Background())
+	th, _, err := p.NewThread(ctx, s)
+	require.NoError(t, err)
+	pushRows(t, th, 0, 1, 1)
+	cancel()
+	require.ErrorIs(t, th.Close(context.Background(), &types.MetadataState{}), context.Canceled)
+	w := e.table(s.ID()).writerList()[0]
+	assert.Zero(t, w.commits)
+	assert.Equal(t, 1, w.aborts)
+	assertNoStats(t, p)
+}
+
+// A Thread canceled because another one failed reports the cancel, not the other's error.
+func TestThreadCanceledByAnotherReportsCanceled(t *testing.T) {
+	s := testStream("sibling", map[string]types.DataType{"v": types.Int64})
+	writing := make(chan struct{}, 8)
+	// The running Write finishes in spite of the cancel, so the batch that waits is the first to see it.
+	e := &fakeEngine{writerSetup: func(w *fakeWriter) { w.writing, w.writeDelay = writing, 60*time.Millisecond }}
+	p := newTestPool(t, e, 1, s)
+	ctx, cancel := context.WithCancelCause(context.Background())
+	th, _, err := p.NewThread(ctx, s)
+	require.NoError(t, err)
+	require.NoError(t, th.Push(ctx, row(0, "c", nil), 1))
+	<-writing
+
+	pushed := make(chan error, 1)
+	go func() { pushed <- th.Push(ctx, row(1, "c", nil), 1) }()
+	time.Sleep(20 * time.Millisecond) // let Push wait for the batch before
+	cancel(errBoom)
+	assert.NotErrorIs(t, <-pushed, errBoom)
+	err = th.Push(ctx, row(2, "c", nil), 1)
+	require.ErrorIs(t, err, context.Canceled)
+	assert.NotErrorIs(t, err, errBoom)
+	err = th.Close(ctx, nil)
+	require.ErrorIs(t, err, context.Canceled)
+	assert.NotErrorIs(t, err, errBoom)
+	w := e.table(s.ID()).writerList()[0]
+	assert.Equal(t, 1, w.writes, "the batch that waited is not written")
+	assert.Zero(t, w.commits)
 }
 
 func TestNewThreadErrors(t *testing.T) {

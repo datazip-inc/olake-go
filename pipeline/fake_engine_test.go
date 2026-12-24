@@ -306,6 +306,7 @@ type fakeWriter struct {
 	block        chan struct{} // when set, every Write waits for it to close (or ctx)
 	writing      chan struct{} // when set, gets a value each time a Write starts
 
+	writeCtx  context.Context // the last Write's: a Writer may keep it for a file that is still open
 	inUse     atomic.Int32
 	overlap   atomic.Bool // two methods ran at the same time: a contract break
 	records   []arrow.RecordBatch
@@ -327,6 +328,7 @@ func (w *fakeWriter) enter() func() {
 func (w *fakeWriter) Write(ctx context.Context, rec arrow.RecordBatch) error {
 	defer w.enter()()
 	w.writes++
+	w.writeCtx = ctx
 	if w.writing != nil {
 		w.writing <- struct{}{}
 	}
@@ -384,6 +386,9 @@ func (w *fakeWriter) Commit(ctx context.Context, state *types.MetadataState) err
 	w.commits++
 	if err := ctx.Err(); err != nil {
 		return err
+	}
+	if w.writeCtx != nil && w.writeCtx.Err() != nil {
+		return errors.New("Write's context ended before Commit")
 	}
 	if w.commitErr != nil {
 		return w.commitErr

@@ -108,15 +108,14 @@ func NewPool(ctx context.Context, cfg *types.WriterConfig, streams []types.Strea
 	// 3. Open one Table per stream, a few at a time. A goroutine writes only its own output, and
 	//    no Thread exists yet, so no lock is needed.
 	outputs := slices.Collect(maps.Values(pool.outputs))
-	err = utils.Concurrent(ctx, outputs, openTablesAtOnce, func(ctx context.Context, output *streamOutput, _ int) error {
-		return recoverPanic("open table["+output.settings.Ref.Key+"]", func() error {
-			table, err := dest.OpenTable(ctx, output.settings)
-			if err != nil {
-				return fmt.Errorf("failed to open table for stream[%s]: %w", output.settings.Ref.Key, err)
-			}
-			output.table = table
-			return nil
-		})
+	err = utils.Concurrent(ctx, outputs, openTablesAtOnce, func(ctx context.Context, output *streamOutput, _ int) (err error) {
+		defer recoverPanic("open table["+output.settings.Ref.Key+"]", &err)
+		table, err := dest.OpenTable(ctx, output.settings)
+		if err != nil {
+			return fmt.Errorf("failed to open table for stream[%s]: %w", output.settings.Ref.Key, err)
+		}
+		output.table = table
+		return nil
 	})
 	if err != nil {
 		return nil, err

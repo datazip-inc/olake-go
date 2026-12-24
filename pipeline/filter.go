@@ -70,7 +70,7 @@ func compileFilter(s types.StreamInterface, raw bool) (*rowFilter, error) {
 	return f, nil
 }
 
-// serialExec keeps the kernels on the calling goroutine (the writer goroutine), so a panic inside
+// serialExec keeps the kernels on the calling goroutine (the batch's), so a panic inside
 // one is recovered with the unit's own wrapper and the filter adds no goroutines of its own.
 var serialExec = func() compute.ExecCtx {
 	ec := compute.DefaultExecCtx()

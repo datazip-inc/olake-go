@@ -491,7 +491,7 @@ func TestOptimisticBuildEvolveRefused(t *testing.T) {
 	ctx := context.Background()
 	require.NoError(t, th.Push(ctx, row(0, "c", map[string]any{"n": int64(1)}), 1))
 	require.NoError(t, th.Push(ctx, row(1, "c", map[string]any{"n": "abc"}), 1)) // long → string: refused
-	// The writer goroutine takes the next batch only after it failed on this one, so by the push after
+	// The next batch starts only after this one failed, so by the push after
 	// that, Push returns the error.
 	err := th.Push(ctx, row(2, "c", map[string]any{"n": int64(3)}), 1)
 	if err == nil {
@@ -587,7 +587,7 @@ func TestConvertPanicInHelperIsRecovered(t *testing.T) {
 	for i := range rows {
 		rows[i] = row(i, "c", map[string]any{"id": int64(i)})
 	}
-	rows[3*chunkRows+5].Data["boom"] = panicJSON{} // in a helper's chunk, not the writer goroutine's
+	rows[3*chunkRows+5].Data["boom"] = panicJSON{} // in the last chunk's goroutine
 	for _, r := range rows {
 		require.NoError(t, th.Push(context.Background(), r, 1))
 	}

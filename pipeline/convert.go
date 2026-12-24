@@ -13,6 +13,7 @@ import (
 
 	"github.com/apache/arrow-go/v18/arrow"
 	"github.com/apache/arrow-go/v18/arrow/array"
+	"golang.org/x/sync/errgroup"
 
 	"github.com/datazip-inc/olake/constants"
 	"github.com/datazip-inc/olake/destination"
@@ -22,7 +23,7 @@ import (
 	"github.com/datazip-inc/olake/utils/typeutils"
 )
 
-// Convert runs on the writer goroutine. Rows become Arrow once, here, for every destination. It is
+// Convert runs on the batch's goroutine. Rows become Arrow once, here, for every destination. It is
 // an optimistic build: almost every batch fits the table's schema, so convert builds with it
 // straight away. Only when a row doesn't fit does it detect over the batch and build again.
 //
@@ -96,7 +97,7 @@ func (t *Thread) toArrow(ctx context.Context, rows []types.RawRecord) ([]arrow.R
 const chunkRows = 256
 
 // chunkCount is one chunk per chunkRows rows, at most GOMAXPROCS chunks.
-// A small batch is one chunk and starts no goroutine.
+// A small batch is one chunk.
 // TODO: add a Pool-wide cap on parallel convert workers across writers
 func chunkCount(rows int) int {
 	return max(1, min(rows/chunkRows, runtime.GOMAXPROCS(0)))
@@ -119,12 +120,16 @@ func split(rows []types.RawRecord, n int) [][]types.RawRecord {
 	return chunks
 }
 
-// parallel runs fn for every chunk at once (utils.ConcurrentN) and returns the first error in chunk
-// order. Every call runs under recoverPanic, so a panic in a chunk fails the unit, not the process.
+// parallel runs fn for every chunk at once, waits for all of them and returns the first error.
 func (t *Thread) parallel(n int, fn func(c int) error) error {
-	return utils.ConcurrentN(n, func(c int) error {
-		return t.recoverPanic(func() error { return fn(c) })
-	})
+	var group errgroup.Group
+	for c := range n {
+		group.Go(func() (err error) {
+			defer recoverPanic("thread["+t.opts.ThreadID+"]", &err)
+			return fn(c)
+		})
+	}
+	return group.Wait()
 }
 
 // buildChunks builds one record per chunk, in parallel. A chunk stops at its first row S can't

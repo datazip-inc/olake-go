@@ -19,8 +19,8 @@ import (
 type threadMetrics struct {
 	stream string // stream ID: names the table in the log line
 
-	pushWait                     atomic.Int64 // ns the reader waited in sendBatch for the writer goroutine
-	toast, build, detect, evolve atomic.Int64 // ns in the writer goroutine: TOAST, convert, EvolveSchema
+	pushWait                     atomic.Int64 // ns the reader waited in sendBatch for the batch before
+	toast, build, detect, evolve atomic.Int64 // ns per batch: TOAST, convert, EvolveSchema
 	filter, write, commit        atomic.Int64 // ns: stream filter, Writer.Write, Writer.Commit
 
 	batches, rows, records atomic.Int64 // batches and rows converted; records handed to Writer.Write
