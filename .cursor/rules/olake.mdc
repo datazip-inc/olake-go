@@ -259,8 +259,11 @@ Each driver has containerized integration tests under `tests/<name>/`. The make 
 ```bash
 make test.integration.<name>      # every suite except Performance, Memory and Compatibility
 make test.discover.<name>         # or one suite: discover, sync, 2pc (CDC drivers), compatibility
-make olake.<name>.stop            # stop the source stack, keep its data
+make olake.<name>.stop            # stop and remove the source containers
 ```
+
+`stop` keeps the data of SQL Server, Oracle and DB2 only. Postgres, MySQL and the main MongoDB have no data volume, so their data is lost.
+Kafka keeps its volume, but ZooKeeper does not, so the broker fails on the next start with `InconsistentClusterIdException`. Run `make olake.kafka.refresh` to start it clean.
 
 ## 9. Documentation
 
