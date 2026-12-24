@@ -15,7 +15,7 @@ The Oracle Driver enables data synchronization from Oracle to your desired desti
 To run the Oracle Driver, configure the following files with your specific credentials and settings:
 
 - **`config.json`**: oracle connection details.
-- **`streams.json`**: List of collections and fields to sync (generated using the *Discover* command).
+- **`available_streams.json`** and **`selected_streams.json`**: the streams found in the source, and the ones to sync with their settings (generated using the *Discover* command).
 - **`write.json`**: Configuration for the destination where the data will be written.
 
 Place these files in your project directory before running the commands.
@@ -31,7 +31,7 @@ Add Oracle credentials in following format in `config.json` file. [More details.
     "sid": "ez",
     "port": 1521,
     "max_threads": 10,
-    "retry_count": 0,
+    "backoff_retry_count": 3,
     "jdbc_url_params": {},
     "ssl": {
         "mode": "disable"
@@ -44,7 +44,12 @@ Add Oracle credentials in following format in `config.json` file. [More details.
 
 ### Discover Command
 
-The *Discover* command generates json content for `streams.json` file, which defines the schema of the collections to be synced.
+The *Discover* command reads the tables in the source and writes two files next to the config file:
+- `available_streams.json`: every stream found, with its schema, `supported_sync_modes`, `source_defined_primary_key`, `available_cursor_fields` and `default_stream_properties`.
+- `selected_streams.json`: the streams to sync, grouped by namespace, with the settings of each stream. A first discover selects every stream.
+
+It also writes the same catalog as a single `streams.json`, the legacy format read by the deprecated `--streams` flag.
+To rediscover without losing your selection and settings, pass the existing files with `--available-streams` and `--selected-streams`: discover updates them in place and leaves streams that are new since the last discover unselected.
 
 #### Usage
 To run the Discover command, use the following syntax
@@ -53,61 +58,97 @@ To run the Discover command, use the following syntax
    ```
 
 #### Example Response (Formatted)
-After executing the Discover command, a formatted response will look like this:
+After executing the Discover command, the two files look like this (shortened).
+
+`selected_streams.json`:
 ```json
 {
-  "type": "CATALOG",
-  "catalog": {
-      "selected_streams": {
-         "public": [
-               {
-                  "partition_regex": "",
-                  "stream_name": "table_1",
-                  "normalization": false,
-                  "filter": "ID > 1"
-               }
-         ]
-      },
-      "streams": [
-         {
-         "stream": {
-            "name": "table_1",
-            "namespace": "public",
-            ...
-         }
-         }
-      ]
+  "selected_streams": {
+    "MYSCHEMA": [
+      {
+        "partition_regex": "",
+        "stream_name": "TABLE_1",
+        "sync_mode": "incremental",
+        "cursor_field": "ID"
+      }
+    ]
   }
 }
 ```
 
+`available_streams.json`:
+```json
+{
+  "streams": [
+    {
+      "stream": {
+        "name": "TABLE_1",
+        "namespace": "MYSCHEMA",
+        "type_schema": { "properties": { ... } },
+        "supported_sync_modes": ["full_refresh", "incremental"],
+        "source_defined_primary_key": ["ID"],
+        "available_cursor_fields": ["ID", "UPDATED_AT"],
+        "sync_mode": "incremental",
+        "default_stream_properties": { "normalization": true, "append_mode": false, "update_type": "eq" },
+        ...
+      }
+    }
+  ]
+}
+```
+
 #### Configure Streams
-Before running the Sync command, the generated `streams.json` file must be configured. Follow these steps:
+Before running the Sync command, edit `selected_streams.json` and leave `available_streams.json` as discover wrote it.
+A setting in a `selected_streams.json` entry takes priority over the same field in `available_streams.json`, and an omitted `normalization`, `append_mode` or `update_type` follows the stream's `default_stream_properties`.
+Follow these steps:
 - Remove Unnecessary Streams:<br>
-   Remove streams from selected streams.
+   Remove the entries of the streams you do not want to sync. Only the streams listed in `selected_streams.json` are synced.
 - Add Partition based on Column Value
    Modify partition_regex field to partition destination data based on column value
 
 - Modify Each Stream:<br>
    For each stream you want to sync:<br>
-   - Add the following properties:
+   - Set `sync_mode` to one of the stream's `supported_sync_modes` (`full_refresh`, `incremental`):
       ```json
-      "sync_mode": "full_refresh", // any sync mode from the available sync modes
+      "sync_mode": "incremental"
       ```
-   - The `filter` mode under selected_streams allows you to define precise criteria for selectively syncing data from your source.
+   - To enable `append_mode`, explicitly set it to `true` in the selected stream configuration.
       ```json
          "selected_streams": {
-            "namespace": [
+            "MYSCHEMA": [
                   {
                      "partition_regex": "",
-                     "stream_name": "table_1",
-                     "normalization": false,
-                     "filter": "ID > 1 and UPDATED_AT > \"01-MAR-24 03.00.00.123456 PM\""
+                     "stream_name": "TABLE_1",
+                     "sync_mode": "incremental",
+                     "normalization": true,
+                     "append_mode": true
                   }
             ]
-         },
+         }
       ```
-      
+   - Add `filter_config` to sync only the rows that match your conditions. It filters the full load and later incremental changes.
+     It needs `"normalization": true` and takes one or two conditions, joined by `logical_operator` (`and` or `or`).
+     The operators are `=`, `!=`, `>`, `>=`, `<` and `<=`. Write numbers and booleans without quotes, and strings and timestamps in quotes.
+      ```json
+         "selected_streams": {
+            "MYSCHEMA": [
+                  {
+                     "partition_regex": "",
+                     "stream_name": "TABLE_1",
+                     "sync_mode": "incremental",
+                     "normalization": true,
+                     "filter_config": {
+                        "logical_operator": "and",
+                        "conditions": [
+                           { "column": "ID", "operator": ">", "value": 1 },
+                           { "column": "UPDATED_AT", "operator": ">", "value": "2025-05-27T11:43:40Z" }
+                        ]
+                     }
+                  }
+            ]
+         }
+      ```
+
    - Add `cursor_field` from set of `available_cursor_fields` in case of incremental sync. This column will be used to track which rows from the table must be synced. If the primary cursor field is expected to contain `null` values, a fallback cursor field can be specified after the primary cursor field using a colon separator. The system will use the fallback cursor when the primary cursor is `null`.
         > **Note**: For incremental sync to work correctly, the primary cursor field (and fallback cursor field if defined) must contain at least one non-null value. Defined cursor fields cannot be entirely null.
       ```json
@@ -118,28 +159,22 @@ Before running the Sync command, the generated `streams.json` file must be confi
 - Final Streams Example
 <br> `normalization` determines that level 1 flattening is required. <br>
 <br> The `append_mode` flag determines whether records can be written to the iceberg delete file. If set to true, no records will be written to the delete file. Know more about delete file: [Iceberg MOR and COW](https://olake.io/iceberg/mor-vs-cow)<br>
+<br> `update_type` picks how Iceberg marks replaced rows: `eq` (equality deletes), `pos` (positional deletes) or `dv` (deletion vectors), from the stream's `available_update_types`.<br>
+   `selected_streams.json`:
    ```json
    {
       "selected_streams": {
-         "public": [
+         "MYSCHEMA": [
                {
                   "partition_regex": "",
-                  "stream_name": "table_1",
-                  "normalization": false,
+                  "stream_name": "TABLE_1",
+                  "sync_mode": "incremental",
+                  "cursor_field": "UPDATED_AT",
+                  "normalization": true,
                   "append_mode": false
                }
          ]
-      },
-      "streams": [
-         {
-            "stream": {
-               "name": "table_1",
-               "namespace": "public",
-               ...
-               "sync_mode": "full_refresh"
-            }
-         }
-      ]
+      }
    }
    ```
 
@@ -173,12 +208,12 @@ Example (For AWS S3 + Glue Configuration)
   {
       "type": "ICEBERG",
       "writer": {
-        "s3_path": "s3://{bucket_name}/{path_prefix}/",
+        "catalog_type": "glue",
+        "iceberg_s3_path": "s3://{bucket_name}/{path_prefix}/",
+        "aws_region": "ap-south-1",
         "aws_access_key": "XXX",
         "aws_secret_key": "XXX",
-        "database": "olake_iceberg",
-        "grpc_port": 50051,
-        "server_host": "localhost"
+        "iceberg_db": "olake_iceberg"
       }
   }
   ```
@@ -208,7 +243,7 @@ Find more about writer docs [here.](https://olake.io/docs/category/destinations-
 The *Sync* command fetches data from Oracle and ingests it into the destination.
 
 ```bash
-./build.sh driver-oracle sync --config /oracle/examples/config.json --catalog /oracle/examples/streams.json --destination /oracle/examples/write.json
+./build.sh driver-oracle sync --config /oracle/examples/config.json --available-streams /oracle/examples/available_streams.json --selected-streams /oracle/examples/selected_streams.json --destination /oracle/examples/write.json
 ```
 
 Find more at [Oracle Docs](https://olake.io/docs/category/oracle)

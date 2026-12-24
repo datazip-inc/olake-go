@@ -61,7 +61,7 @@ measured comparisons and feature tables, and says which file answers which quest
 
 ```
 connector.go             RegisterDriver(): CLI entry every driver's main.go calls
-protocol/                Cobra commands: spec, check, discover, sync, clear
+protocol/                Cobra commands: spec, check, discover, sync, clear-destination
 drivers/abstract/        Orchestration shared by all sources: backfill.go, incremental.go, cdc.go
 drivers/<name>/          One Go module per source: postgres, mysql, mongodb, oracle, mssql, db2,
                          kafka, s3 (main.go, internal/, resources/spec.json, docker-compose.yml)
@@ -72,7 +72,7 @@ destination/iceberg/     Iceberg destination: Go side + Java writer (olake-icebe
   arrow-writer/          arrow_writes=true: Go builds Arrow/Parquet -> Java registers files
   proto/                 gRPC contract shared by Go and Java
 destination/parquet/     Plain Parquet to S3, GCS, Azure or local. No Java, no catalog
-types/                   Stream, catalog (streams.json), State, DataType, delete modes, sync modes
+types/                   Stream, catalog (available_streams.json + selected_streams.json), State, DataType, delete modes, sync modes
 utils/                   Concurrency (CxGroup, safego), typeutils (value reformatting), logger, telemetry
 pkg/                     Protocol libraries: jdbc, kafka, objstorage, indexdb (pebble)
 constants/               Global constants, state-versions.json (state version manifest)
@@ -83,7 +83,7 @@ The root `go.work` links the root module and each driver module. `tests/` has it
 
 ## How a sync works
 
-1. **discover**: the driver lists streams and infers schemas (`ProduceSchema`, or sampled schemas for Kafka/S3/MongoDB) into a catalog (`streams.json`). Re-running discover with an existing catalog **merges** into it. OLake UI does this when a job is edited after an upgrade.
+1. **discover**: the driver lists streams and infers schemas (`ProduceSchema`, or sampled schemas for Kafka/S3/MongoDB) into a catalog: `available_streams.json` (streams and schemas) and `selected_streams.json` (the streams to sync and their settings), plus the legacy single-file `streams.json`. Re-running discover with an existing catalog **merges** into it. OLake UI does this when a job is edited after an upgrade.
 2. **sync**: modes are `full_refresh`, `incremental` (cursor column), `cdc` (backfill, then change stream) and `strict_cdc` (change stream only).
    - **Backfill:** `GetOrSplitChunks` splits a table into chunks, and `ChunkIterator` reads each chunk in parallel. State keeps the pending chunks, and `RemoveChunk` runs only after the chunk's writer commits.
    - **CDC:** only some drivers support it (`CDCSupported()`), each with its own change source:
@@ -113,7 +113,7 @@ The root `go.work` links the root module and each driver module. `tests/` has it
 - **Exactly-once.** Retrying a chunk, a CDC batch or a whole sync must not duplicate or drop rows. Never advance a source position (state cursor, chunk removal, LSN/binlog/offset ack) before the destination commit that covers it.
 - **State is a public format.** Users resume from state files written by older releases. A change to how existing data is read, typed or written (type mapping, timezone, parsing, `_olake_id` hashing, column naming) must be **gated on `constants.LoadedStateVersion`**. It also needs a new entry in `constants/state-versions.json` (owned by `@datazip-inc/state-version-owners`, see `tests/testutils/compatibility/README.md`). Without the gate, existing destination columns change type or values on upgrade.
 - **Destination schemas only widen.** Iceberg allows int -> long and float -> double (`promotionTransitions` in `destination/iceberg/iceberg.go`). New columns are added, never narrowed or retyped in place.
-- **Catalog and config are user-facing contracts.** `streams.json`, the driver config and `resources/spec.json` are written by users and by OLake UI. New fields need defaults that keep current behavior. Renaming or removing a field breaks existing jobs. `types/legacy_catalog.go` keeps the old catalog shape working.
+- **Catalog and config are user-facing contracts.** `available_streams.json`, `selected_streams.json`, the legacy `streams.json`, the driver config and `resources/spec.json` are written by users and by OLake UI. New fields need defaults that keep current behavior. Renaming or removing a field breaks existing jobs. `types/legacy_catalog.go` keeps the old catalog shape working.
 - **Go and Java change together.** Edits to `destination/iceberg/proto` must keep the Go and Java generated code in sync. Java changes need a JAR rebuild, and a stale root `olake-iceberg-java-writer.jar` silently wins.
 - **Concurrency.** Launch goroutines through `utils.CxGroup` / `utils.Concurrent*` with `safego.Recovery`. Respect context cancellation. `State` and stream artifacts are shared across threads, so use their locking methods.
 
@@ -128,7 +128,8 @@ The root `go.work` links the root module and each driver module. `tests/` has it
 ## Build and test
 
 ```bash
-bash build.sh driver-<name> sync --config config.json --destination writer.json --catalog streams.json
+# build.sh runs olake from drivers/<name>, so pass absolute paths
+bash build.sh driver-<name> sync --config /path/to/config.json --destination /path/to/writer.json --available-streams /path/to/available_streams.json --selected-streams /path/to/selected_streams.json
 make help                              # all targets
 make test.unit
 make test.integration.<driver>         # discover + sync + 2PC suites for one driver

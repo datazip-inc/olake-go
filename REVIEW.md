@@ -10,7 +10,7 @@ Report as 🔴 Important only when the finding names a concrete way this PR caus
 - A source position (state cursor, chunk removal, LSN, binlog position, offset, resume token) advancing before the destination commit that covers it, or a retry or resume path that rewrites rows that were already committed.
 - A change to how existing data is read, typed or written, with no `constants.LoadedStateVersion` gate and no new `constants/state-versions.json` entry.
 - A destination schema change that narrows or retypes an existing column.
-- A breaking change to `streams.json`, a driver config or `resources/spec.json` for existing jobs: a renamed or removed field, or a new required field without a default.
+- A breaking change to `available_streams.json`, `selected_streams.json`, the legacy `streams.json`, a driver config or `resources/spec.json` for existing jobs: a renamed or removed field, or a new required field without a default.
 - A Go/Java gRPC contract mismatch in `destination/iceberg/proto`.
 - A crash, deadlock, goroutine leak or unbounded memory growth on the sync path.
 - Credentials, connection strings or record values written to logs.
@@ -80,7 +80,7 @@ These apply to every finding, and most strictly to Important ones.
 - Anything `golangci-lint`, `gofmt` or `go vet` catch, and formatting or import order.
 - **Security findings about read permissions, public URLs, or workflow and config files being visible.** This repository is public open source by design. Report security issues only for secret exposure (credentials in logs, errors or committed files), injection into SQL or shell built from user input, untrusted fork code running with secrets in CI, or authentication bypass.
 - Generated code: `*.pb.go`, the generated protobuf Java in `destination/iceberg/olake-iceberg-java-writer/src/main/java/io/olake/iceberg/rpc/` (`*Grpc.java`, `RecordIngest.java`). The other files in that directory are hand-written and do get reviewed, `go.sum`, `go.work.sum`, `*.jar`.
-- Test fixtures and test data under `tests/testdata/` and `drivers/*/examples/`, unless they break a test.
+- Test fixtures and test data under `tests/testdata/` and `tests/<driver>/testdata/`, unless they break a test.
 - Style or naming preferences not stated in `CLAUDE.md`.
 - "Consider adding tests" without naming the specific untested case that could break.
 - Pre-existing issues in code this PR doesn't touch. Mention one only if this PR makes it reachable or worse.
