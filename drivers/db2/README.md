@@ -133,17 +133,9 @@ Follow these steps:
             ]
          }
       ```
-   - The `filter` mode under selected_streams allows you to define precise criteria for selectively syncing data from your source.
-     `filter` limits only the full load. Later incremental changes are not filtered, so rows it excludes can still reach the destination.
-     To filter those changes too, use `filter_config` instead. It needs `"normalization": true`:
-      ```json
-      "normalization": true,
-      "filter_config": {
-         "logical_operator": "and",
-         "conditions": [{ "column": "ID", "operator": ">", "value": 1 }]
-      }
-      ```
-     An example with `filter`:
+   - Add `filter_config` to sync only the rows that match your conditions. It filters the full load and later incremental changes.
+     It needs `"normalization": true` and takes one or two conditions, joined by `logical_operator` (`and` or `or`).
+     The operators are `=`, `!=`, `>`, `>=`, `<` and `<=`. Write numbers and booleans without quotes, and strings and timestamps in quotes.
       ```json
          "selected_streams": {
             "DB2INST1": [
@@ -151,7 +143,14 @@ Follow these steps:
                      "partition_regex": "",
                      "stream_name": "TABLE_1",
                      "sync_mode": "incremental",
-                     "filter": "ID > 1 and NAME != \"Dummy\""
+                     "normalization": true,
+                     "filter_config": {
+                        "logical_operator": "and",
+                        "conditions": [
+                           { "column": "ID", "operator": ">", "value": 1 },
+                           { "column": "NAME", "operator": "!=", "value": "Dummy" }
+                        ]
+                     }
                   }
             ]
          }

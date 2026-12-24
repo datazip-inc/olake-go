@@ -131,17 +131,9 @@ Follow these steps:
             ]
          }
       ```
-   - The `filter` mode under selected_streams allows you to define precise criteria for selectively syncing data from your source.
-     `filter` limits only the full load. Later CDC and incremental changes are not filtered, so rows it excludes can still reach the destination.
-     To filter those changes too, use `filter_config` instead. It needs `"normalization": true`:
-      ```json
-      "normalization": true,
-      "filter_config": {
-         "logical_operator": "and",
-         "conditions": [{ "column": "age", "operator": ">", "value": 1 }]
-      }
-      ```
-     An example with `filter`:
+   - Add `filter_config` to sync only the rows that match your conditions. It filters the full load and later CDC and incremental changes.
+     It needs `"normalization": true` and takes one or two conditions, joined by `logical_operator` (`and` or `or`).
+     The operators are `=`, `!=`, `>`, `>=`, `<` and `<=`. Write numbers and booleans without quotes, and strings and timestamps in quotes.
       ```json
          "selected_streams": {
             "otter_db": [
@@ -149,12 +141,18 @@ Follow these steps:
                      "partition_regex": "",
                      "stream_name": "stream_0",
                      "sync_mode": "cdc",
-                     "filter": "_id > 6835a56c558d36492e3c39e2 and created_at <= \"2025-05-27T11:43:40.497+00:00\""
+                     "normalization": true,
+                     "filter_config": {
+                        "logical_operator": "and",
+                        "conditions": [
+                           { "column": "_id", "operator": ">", "value": "6835a56c558d36492e3c39e2" },
+                           { "column": "created_at", "operator": "<=", "value": "2025-05-27T11:43:40Z" }
+                        ]
+                     }
                   }
             ]
          }
       ```
-      For primitive types like _id, directly provide the value without using any quotes.
 
    - Add `cursor_field` from set of `available_cursor_fields` in case of incremental sync. This column will be used to track which rows from the table must be synced. If the primary cursor field is expected to contain `null` values, a fallback cursor field can be specified after the primary cursor field using a colon separator. The system will use the fallback cursor when the primary cursor is `null`.
         > **Note**: For incremental sync to work correctly, the primary cursor field (and fallback cursor field if defined) must contain at least one non-null value. Defined cursor fields cannot be entirely null.
