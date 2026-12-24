@@ -66,12 +66,14 @@ In this mode, you run the Go code, which starts the Java process, and then attac
 
 #### After Making Changes to Java code
 
-Rebuild the JAR from the repo root:
+Delete the old root JAR, then rebuild, both from the repo root:
 ```bash
+rm -f olake-iceberg-java-writer.jar
 make iceberg.jar
 ```
 It runs `mvn clean package` (or Maven in Docker when `mvn` is not installed) and copies the JAR to the repo root `olake-iceberg-java-writer.jar`.
 The Go code uses that root copy before `target/`, so a plain `mvn package` leaves an older root JAR in use.
+`make iceberg.jar` does nothing when the `target/` JAR is already up to date, so it does not replace that old root JAR. Deleting it first makes the Go code use the `target/` JAR.
 `bash build.sh driver-<name> sync ...` runs `make iceberg.jar` for you when the destination config is Iceberg.
 
 The gRPC contract is `src/main/resources/record_ingest.proto` here and `destination/iceberg/proto/records_ingest.proto` on the Go side.

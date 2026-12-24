@@ -70,7 +70,7 @@ The Go binary looks for the JAR in this order (from the working directory, with 
 1. **Project root:** `olake-iceberg-java-writer.jar` - if found, this is used and nothing else is checked
 2. **Maven target:** `destination/iceberg/olake-iceberg-java-writer/target/olake-iceberg-java-writer-0.0.1-SNAPSHOT.jar`
 
-**Stale JAR warning:** a plain `mvn package` refreshes only `target/`, so an older root JAR keeps winning. `make iceberg.jar` rebuilds the JAR when `pom.xml` or any file under `src/` is newer, and copies it to the root. `build.sh` runs `make iceberg.jar` itself when the `--destination` file mentions Iceberg.
+**Stale JAR warning:** a plain `mvn package` refreshes only `target/`, so an older root JAR keeps winning. `make iceberg.jar` rebuilds the JAR when `pom.xml` or any file under `src/` is newer, and copies it to the root. When the `target/` JAR is already up to date (after a plain `mvn package`), it does nothing and the old root JAR stays in use, so delete the root JAR first: `rm -f olake-iceberg-java-writer.jar`. `build.sh` runs `make iceberg.jar` itself when the `--destination` file mentions Iceberg.
 
 ### Rebuild procedure when Java code changes
 
@@ -152,7 +152,8 @@ make olake.destination.all.start  # minio, mc, postgres, spark-iceberg, azurite;
 ### Step 3: Build Iceberg JAR (if needed)
 
 ```bash
-make iceberg.jar  # skips Maven when the JAR is newer than pom.xml and src/, and refreshes the root copy
+rm -f olake-iceberg-java-writer.jar  # a stale root copy would be used before target/
+make iceberg.jar  # does nothing when the target/ JAR is newer than pom.xml and src/; OLake then uses target/
 ```
 
 ### Step 4: Create config files
