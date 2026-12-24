@@ -19,11 +19,16 @@ import org.apache.iceberg.catalog.Catalog;
 import org.apache.iceberg.catalog.SupportsNamespaces;
 import org.apache.iceberg.catalog.TableIdentifier;
 import org.apache.iceberg.data.GenericAppenderFactory;
+import org.apache.iceberg.data.Record;
+import org.apache.iceberg.encryption.EncryptedOutputFile;
 import org.apache.iceberg.exceptions.AlreadyExistsException;
 import org.apache.iceberg.exceptions.NoSuchTableException;
+import org.apache.iceberg.io.FileAppender;
 import org.apache.iceberg.io.OutputFileFactory;
 import org.apache.iceberg.relocated.com.google.common.collect.Sets;
 import org.apache.iceberg.types.TypeUtil;
+import org.apache.iceberg.util.PropertyUtil;
+import io.olake.iceberg.tableoperator.RawSizeLimitedAppender;
 import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
 
@@ -31,12 +36,14 @@ import java.time.Instant;
 import java.time.ZoneOffset;
 import java.time.format.DateTimeFormatter;
 import java.util.Collections;
+import java.util.HashMap;
 import java.util.Locale;
 import java.util.List;
 import java.util.Map;
 import java.util.Optional;
 import java.util.Set;
 import java.util.UUID;
+import java.util.concurrent.ConcurrentHashMap;
 
 import static org.apache.iceberg.TableProperties.DEFAULT_FILE_FORMAT;
 import static org.apache.iceberg.TableProperties.DEFAULT_FILE_FORMAT_DEFAULT;
@@ -195,27 +202,88 @@ public class IcebergUtil {
     return FileFormat.valueOf(formatAsString.toUpperCase(Locale.ROOT));
   }
 
+  /** A row group ends once its text and binary values held this many bytes before compression; 0 or less turns it off. */
+  public static final String ROW_GROUP_MAX_UNCOMPRESSED_BYTES = "olake.write.parquet.row-group-max-uncompressed-bytes";
+  public static final long ROW_GROUP_MAX_UNCOMPRESSED_BYTES_DEFAULT = 1024L * 1024 * 1024;
+
+  /** A row is large once its text and binary values hold more than this many bytes. */
+  public static final String LARGE_ROW_BYTES = "olake.write.parquet.large-row-bytes";
+  public static final long LARGE_ROW_BYTES_DEFAULT = 100L * 1024;
+
+  /**
+   * Lower limit for a row group that holds a large row; 0 or less turns it off. Readers load such a row group in one
+   * batch, and BigQuery external Parquet tables failed on 2 to 8 MB documents from 256 MiB on.
+   */
+  public static final String ROW_GROUP_MAX_LARGE_ROW_BYTES = "olake.write.parquet.row-group-max-large-row-bytes";
+  public static final long ROW_GROUP_MAX_LARGE_ROW_BYTES_DEFAULT = 192L * 1024 * 1024;
+
+  /**
+   * These counts also decide how often Parquet checks page sizes; at the stock 100 to 10,000 rows, a run of large
+   * values shares one page.
+   */
+  private static final Map<String, String> LAYOUT_DEFAULTS = Map.of(
+      "write.parquet.row-group-check-min-record-count", "1",
+      "write.parquet.row-group-check-max-record-count", "10");
+
+  /**
+   * Page size for unpartitioned tables with few text columns, such as documents, which compress up to 7% better than
+   * in Iceberg's 1 MiB pages. Other tables keep 1 MiB: every column buffers a page of its own and tries a dictionary on
+   * the first one, so with 60 text columns 2 MiB pages cost the writer a third more CPU. Partitioned tables keep a file
+   * open per partition, and each open file reserves a buffer of one page.
+   */
+  private static final String PAGE_SIZE_FEW_TEXT_COLUMNS = String.valueOf(2L * 1024 * 1024);
+  private static final int FEW_TEXT_COLUMNS = 10;
+
+  /** Server config keys with this prefix are the destination's write_properties. */
+  public static final String WRITE_PROPERTY_PREFIX = "olake.write-property.";
+
+  private static final Map<String, String> WRITE_PROPERTIES = new ConcurrentHashMap<>();
+
+  public static void setWriteProperties(Map<String, String> properties) {
+    WRITE_PROPERTIES.clear();
+    WRITE_PROPERTIES.putAll(properties);
+  }
+
+  /**
+   * Writer config for a table: layout defaults, then the table's own properties, then the destination's
+   * write_properties. The destination wins because Iceberg saves a compression codec on each table it creates,
+   * which would hide the one the user set.
+   */
+  public static Map<String, String> writerConfig(Map<String, String> tableProperties) {
+    Map<String, String> config = new HashMap<>(LAYOUT_DEFAULTS);
+    config.putAll(tableProperties);
+    config.putAll(WRITE_PROPERTIES);
+    config.put("write.metadata.metrics.column.file_path", "full");
+    return config;
+  }
+
   public static GenericAppenderFactory getTableAppender(Table icebergTable) {
     final Set<Integer> identifierFieldIds = icebergTable.schema().identifierFieldIds();
-    if (identifierFieldIds == null || identifierFieldIds.isEmpty()) {
-      return new GenericAppenderFactory(
-          icebergTable.schema(),
-          icebergTable.spec(),
-          null,
-          null,
-          null)
-          .setAll(icebergTable.properties())
-          .set("write.metadata.metrics.column.file_path", "full");
-    } else {
-      return new GenericAppenderFactory(
-          icebergTable.schema(),
-          icebergTable.spec(),
-          Ints.toArray(identifierFieldIds),
-          TypeUtil.select(icebergTable.schema(), Sets.newHashSet(identifierFieldIds)),
-          null)
-          .setAll(icebergTable.properties())
-          .set("write.metadata.metrics.column.file_path", "full");
+    final boolean hasIdentifiers = identifierFieldIds != null && !identifierFieldIds.isEmpty();
+    final int[] equalityFieldIds = hasIdentifiers ? Ints.toArray(identifierFieldIds) : null;
+    final Schema eqDeleteRowSchema = hasIdentifiers
+        ? TypeUtil.select(icebergTable.schema(), Sets.newHashSet(identifierFieldIds))
+        : null;
+    Map<String, String> config = writerConfig(icebergTable.properties());
+    if (icebergTable.spec().isUnpartitioned()
+        && RawSizeLimitedAppender.textColumns(icebergTable.schema()).length <= FEW_TEXT_COLUMNS) {
+      config.putIfAbsent("write.parquet.page-size-bytes", PAGE_SIZE_FEW_TEXT_COLUMNS);
     }
+    long maxRawBytes = PropertyUtil.propertyAsLong(config, ROW_GROUP_MAX_UNCOMPRESSED_BYTES,
+        ROW_GROUP_MAX_UNCOMPRESSED_BYTES_DEFAULT);
+    long maxLargeRowRawBytes = PropertyUtil.propertyAsLong(config, ROW_GROUP_MAX_LARGE_ROW_BYTES,
+        ROW_GROUP_MAX_LARGE_ROW_BYTES_DEFAULT);
+    long largeRowBytes = PropertyUtil.propertyAsLong(config, LARGE_ROW_BYTES, LARGE_ROW_BYTES_DEFAULT);
+    return new GenericAppenderFactory(icebergTable.schema(), icebergTable.spec(), equalityFieldIds, eqDeleteRowSchema, null) {
+      @Override
+      public FileAppender<Record> newAppender(EncryptedOutputFile file, FileFormat format) {
+        FileAppender<Record> appender = super.newAppender(file, format);
+        return format == FileFormat.PARQUET
+            ? RawSizeLimitedAppender.wrap(appender, icebergTable.schema(), maxRawBytes, maxLargeRowRawBytes,
+                largeRowBytes)
+            : appender;
+      }
+    }.setAll(config);
   }
 
   public static OutputFileFactory getTableOutputFileFactory(Table icebergTable, FileFormat format) {

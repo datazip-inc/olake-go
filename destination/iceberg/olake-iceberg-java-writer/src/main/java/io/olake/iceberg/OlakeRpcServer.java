@@ -1,5 +1,6 @@
 package io.olake.iceberg;
 
+import java.util.HashMap;
 import java.util.Map;
 import java.util.concurrent.ConcurrentHashMap;
 import java.util.concurrent.ConcurrentMap;
@@ -64,6 +65,21 @@ public class OlakeRpcServer {
                 }
             });
 
+            // The destination's write_properties (codec, row group size, ...): taken out so they
+            // never reach the catalog or Hadoop config.
+            Map<String, String> writeProperties = new HashMap<>();
+            stringConfigMap.keySet().removeIf(key -> {
+                if (!key.startsWith(IcebergUtil.WRITE_PROPERTY_PREFIX)) {
+                    return false;
+                }
+                writeProperties.put(key.substring(IcebergUtil.WRITE_PROPERTY_PREFIX.length()), stringConfigMap.get(key));
+                return true;
+            });
+            IcebergUtil.setWriteProperties(writeProperties);
+            if (!writeProperties.isEmpty()) {
+                LOGGER.info("Destination write_properties: {}", writeProperties.keySet());
+            }
+
             stringConfigMap.forEach(hadoopConf::set);
             icebergProperties.putAll(stringConfigMap);
 
@@ -75,9 +91,9 @@ public class OlakeRpcServer {
                 stringConfigMap.getOrDefault("arrow-writer-enabled", "false"));
 
             int port = Integer.parseInt(stringConfigMap.getOrDefault("port", "50051"));
-            // Set the gRPC message size to the maximum value supported by an int (2 GB - 1),
-            // while the writer buffer is limited to 1 GB, allowing the server to handle the
-            // entire contents of the writer buffer as a single message.
+            // Set the gRPC message size to the maximum value supported by an int (2 GB - 1).
+            // The writer buffer is cut at about 64 MB of source data, but one large record can
+            // still make a message much bigger than that, so the server accepts the maximum.
             int maxMessageSize = Integer.parseInt(
                 stringConfigMap.getOrDefault("max-message-size", String.valueOf(Integer.MAX_VALUE)));
 

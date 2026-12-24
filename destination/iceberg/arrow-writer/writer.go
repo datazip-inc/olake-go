@@ -114,7 +114,7 @@ func (w *ArrowWriter) getRecordPartition(record types.RawRecord, olakeTimestamp 
 
 	for _, pInfo := range w.partitionInfo {
 		// SchemaField is the reformatted destination column name — matches w.schema keys
-		// and record.Data keys after FlattenAndCleanData pre-shaping.
+		// and record.Data keys after FilterAndDetectSchemaChange pre-shaping.
 		colType, ok := w.schema[pInfo.SchemaField]
 		if !ok {
 			return "", nil, fmt.Errorf("partition field %q not in schema", pInfo.SchemaField)

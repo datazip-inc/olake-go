@@ -1,18 +1,18 @@
 ---
-description: OLake project — architecture, conventions, build, and end-to-end testing guidance
+description: OLake project: architecture, conventions, build, and end-to-end testing guidance
 globs:
 alwaysApply: true
 ---
 
-# OLake — Cursor Rules
+# OLake Cursor Rules
 
 ## 1. Project Overview
 
 OLake is an open-source, high-performance **EL (Extract-Load)** tool that replicates data from databases, Kafka, and S3 into **Apache Iceberg** tables or **plain Parquet** files.
 
-- **Languages:** Go 1.26.11 (primary) + Java 17 (Iceberg writer)
+- **Languages:** Go 1.26.12 (primary) + Java 17 (Iceberg writer)
 - **Go workspace:** `go.work` links the root module with 8 driver sub-modules
-- **CLI:** Cobra-based commands: `spec`, `check`, `discover`, `sync`, `clear`
+- **CLI:** Cobra-based commands: `spec`, `check`, `discover`, `sync`, `clear-destination`
 - **Sources:** Postgres, MongoDB, MySQL, Oracle, MSSQL, DB2, Kafka, S3
 - **Destinations:** Apache Iceberg (via gRPC to Java), plain Parquet
 
@@ -21,18 +21,19 @@ OLake is an open-source, high-performance **EL (Extract-Load)** tool that replic
 ```
 ├── connector.go                     # RegisterDriver() entry point
 ├── go.work / go.mod                 # Go workspace + root module
-├── build.sh                         # Build & run helper (auto-detects Iceberg JAR, DB2 env)
-├── Makefile                         # gomod, golangci, gofmt, pre-commit
+├── build.sh                         # Build & run helper (make iceberg.jar for Iceberg, then make dev.<driver>.build)
+├── Makefile                         # Lint, dev builds, test stacks and test targets (`make help`)
 ├── Dockerfile                       # Multi-stage build (Go + Java 17 runtime)
-├── protocol/                        # CLI commands (spec, check, discover, sync, clear)
+├── protocol/                        # CLI commands (spec, check, discover, sync, clear-destination)
 ├── drivers/
 │   ├── abstract/                    # Shared orchestration (backfill, CDC, incremental)
-│   │   └── interface.go             # DriverInterface — every source implements this
+│   │   └── interface.go             # DriverInterface: every source implements this
 │   └── <name>/                      # Each driver: main.go, go.mod, internal/, resources/spec.json
-│       ├── docker-compose.yml       # Test infrastructure for that source
-│       └── internal/                # Driver logic + *_test.go integration tests
+│       ├── docker-compose.yml       # Test infrastructure for that source (s3 uses the destination stack's MinIO)
+│       ├── driver.mk                # Driver fragment of the root Makefile
+│       └── internal/                # Driver logic + unit tests
 ├── destination/
-│   ├── interface.go                 # destination.Writer — every destination implements this
+│   ├── interface.go                 # destination.Writer: every destination implements this
 │   ├── writers.go                   # WriterPool, WriterThread (concurrent writer management)
 │   ├── iceberg/                     # Iceberg destination (legacy + arrow write modes)
 │   │   ├── olake-iceberg-java-writer/   # Java Maven project (gRPC server)
@@ -44,12 +45,13 @@ OLake is an open-source, high-performance **EL (Extract-Load)** tool that replic
 ├── types/                           # Core types (Stream, Catalog, State, Record, DataType)
 ├── utils/                           # Concurrency, flattening, type resolution, logging, telemetry
 ├── pkg/                             # Shared packages (jdbc, kafka, indexdb, objstorage)
-└── constants/                       # Global constants, DriverType enum
+├── constants/                       # Global constants, DriverType enum, state-versions.json
+└── tests/                           # Separate Go module: per-driver integration, 2PC, performance, compatibility suites
 ```
 
-## 3. Destinations — Iceberg & Parquet
+## 3. Destinations: Iceberg & Parquet
 
-### Iceberg Destination — Two Write Modes
+### Iceberg Destination: Two Write Modes
 
 - **Legacy (default):** Go flattens records → sends via gRPC `RecordIngestService` → Java writes to Iceberg
 - **Arrow (`"arrow_writes": true`):** Go builds Arrow batches → Parquet files → gRPC `ArrowIngestService` → Java registers into catalog
@@ -57,51 +59,48 @@ OLake is an open-source, high-performance **EL (Extract-Load)** tool that replic
 
 ### Parquet Destination
 
-- **Plain Parquet files:** Go writes directly to Parquet via the `destination/parquet` implementation — no Java writer or Iceberg catalog involved.
+- **Plain Parquet files:** Go writes directly to Parquet via the `destination/parquet` implementation, with no Java writer or Iceberg catalog involved.
 - **Output location:** Controlled entirely by the Parquet writer config (e.g., local or object storage path), with files organized by stream and batch for efficient downstream reads.
 - **Config:** Set `"type":"PARQUET"` in the destination config to use this path; it uses the same `destination.Writer` interface as Iceberg but bypasses all Iceberg JAR and catalog setup.
    
   
 ### JAR Detection Order (IMPORTANT)
 
-Both `build.sh` and the Go binary check for the JAR in this order:
-1. **Project root:** `olake-iceberg-java-writer.jar` — if found, this is used and nothing else is checked
+The Go binary looks for the JAR in this order (from the working directory, with any `/drivers/...` suffix removed), unless `sink_jar_path` is set in the writer config:
+1. **Project root:** `olake-iceberg-java-writer.jar` - if found, this is used and nothing else is checked
 2. **Maven target:** `destination/iceberg/olake-iceberg-java-writer/target/olake-iceberg-java-writer-0.0.1-SNAPSHOT.jar`
 
-**Stale JAR warning:** If `olake-iceberg-java-writer.jar` exists in the project root, `build.sh` will skip rebuilding entirely and the Go binary will use the stale copy. After rebuilding with Maven, you MUST either:
-- Delete the root JAR first: `rm -f olake-iceberg-java-writer.jar`
-- Or copy the fresh one: `cp destination/iceberg/olake-iceberg-java-writer/target/olake-iceberg-java-writer-0.0.1-SNAPSHOT.jar ./olake-iceberg-java-writer.jar`
+**Stale JAR warning:** a plain `mvn package` refreshes only `target/`, so an older root JAR keeps winning. `make iceberg.jar` rebuilds the JAR when `pom.xml` or any file under `src/` is newer, and copies it to the root. When the `target/` JAR is already up to date (after a plain `mvn package`), it does nothing and the old root JAR stays in use, so delete the root JAR first: `rm -f olake-iceberg-java-writer.jar`. `build.sh` runs `make iceberg.jar` itself when the `--destination` file mentions Iceberg.
 
 ### Rebuild procedure when Java code changes
 
 ```bash
-rm -f olake-iceberg-java-writer.jar  # remove stale root JAR if present
-cd destination/iceberg/olake-iceberg-java-writer && mvn clean package -DskipTests && cd -
-# Optionally copy to root for build.sh:
-cp destination/iceberg/olake-iceberg-java-writer/target/olake-iceberg-java-writer-0.0.1-SNAPSHOT.jar ./olake-iceberg-java-writer.jar
+make iceberg.jar  # mvn clean package (or Maven in Docker when mvn is missing), then copies the JAR to the root
 ```
 
 ## 4. Build & Run
 
 ```bash
-# Via build.sh (recommended — auto-detects Iceberg JAR, DB2 env)
-bash build.sh driver-<name> sync --config config.json --destination writer.json --catalog streams.json
+# Via build.sh (recommended: builds the Iceberg JAR when needed, then the driver, and runs it from drivers/<name>, so pass absolute paths)
+bash build.sh driver-<name> sync --config /path/to/config.json --destination /path/to/writer.json --available-streams /path/to/available_streams.json --selected-streams /path/to/selected_streams.json
 
-# Via go build directly
-cd drivers/<name> && go build -o olake main.go
-./olake sync --config ... --destination ... --catalog ... --state ...
+# Via make (provisions build deps such as the DB2 clidriver)
+make dev.<name>.build   # writes drivers/<name>/olake
+drivers/<name>/olake sync --config ... --destination ... --available-streams ... --selected-streams ... --state ...
 ```
 
-**Makefile:** `make gomod` | `make golangci` | `make gofmt` | `make pre-commit`
+`--catalog` and `--streams` (one `streams.json`) still work but are deprecated.
+
+**Makefile:** `make help` | `make gomod` | `make lint` | `make gofmt` | `make pre-commit`
 
 ## 5. Coding Conventions
 
 - **Formatting:** `gofmt` + `golangci-lint`. Run after every Go change.
 - **Logging:** `utils/logger` (zerolog). NEVER use `fmt.Println` or `log.Println`.
-- **Errors:** `fmt.Errorf("context: %s", err)` pattern.
+- **Errors:** wrap with context, `fmt.Errorf("failed to <action>: %w", err)`. Mark failures that must not retry with `constants.ErrNonRetryable`.
 - **JSON tags:** `snake_case` (e.g. `json:"aws_region,omitempty"`).
 - **Concurrency:** Use `utils.CxGroup` and `utils.Concurrent`. Use `safego.Recovery` for goroutines.
-- **Tests:** Integration = `TestXxxIntegration`, Performance = `TestXxxPerformance`.
+- **Tests:** integration tests live in `tests/<driver>/` and are named by driver and suite (`TestPostgresDiscover`, `TestPostgresSync`, `TestPostgres2PC`); Performance = `TestXxxPerformance`.
 
 ## 6. End-to-End Testing Procedure
 
@@ -147,21 +146,14 @@ services:
 
 ```bash
 docker compose -f /tmp/olake-e2e-test/docker-compose.postgres.yml up -d
-docker compose -f destination/iceberg/local-test/docker-compose.yml up minio mc postgres spark-iceberg -d
-sleep 15  # wait for services
+make olake.destination.all.start  # minio, mc, postgres, spark-iceberg, azurite; waits until ready
 ```
 
 ### Step 3: Build Iceberg JAR (if needed)
 
-Rebuild if:
-- `destination/iceberg/olake-iceberg-java-writer/target/olake-iceberg-java-writer-0.0.1-SNAPSHOT.jar` does not exist, OR
-- Any `.java` file under `destination/iceberg/olake-iceberg-java-writer/src/` is newer than the JAR, OR
-- The JAR is older than 24 hours
-
-Always delete the root JAR first to avoid stale copies:
 ```bash
-rm -f olake-iceberg-java-writer.jar
-cd destination/iceberg/olake-iceberg-java-writer && mvn clean package -DskipTests && cd -
+rm -f olake-iceberg-java-writer.jar  # a stale root copy would be used before target/
+make iceberg.jar  # does nothing when the target/ JAR is newer than pom.xml and src/; OLake then uses target/
 ```
 
 ### Step 4: Create config files
@@ -189,18 +181,18 @@ For **Parquet-only** runs (no Iceberg catalog / JAR), use a destination config l
   "s3_region":"us-east-1",
   "s3_access_key":"admin",
   "s3_secret_key":"password",
-  "s3_endpoint":"http://host.docker.internal:9000"
+  "s3_endpoint":"http://localhost:9000"
 }}
 ```
 
 ### Step 5: Build driver and run discover
 
 ```bash
-cd drivers/postgres && go build -o /tmp/olake-e2e-test/olake main.go && cd -
-/tmp/olake-e2e-test/olake discover --config /tmp/olake-e2e-test/source.json --no-save
+make dev.postgres.build && cp drivers/postgres/olake /tmp/olake-e2e-test/olake
+/tmp/olake-e2e-test/olake discover --config /tmp/olake-e2e-test/source.json --destination /tmp/olake-e2e-test/destination.json
 ```
 
-Parse the JSON output `{"catalog":{...},"type":"CATALOG"}` — extract the catalog object and save as `/tmp/olake-e2e-test/streams.json`. Change `sync_mode` to `"full_refresh, incremental, cdc"` as per requirement.
+Discover writes `available_streams.json` and `selected_streams.json` next to `source.json`. In `selected_streams.json`, keep the streams to sync and set each one's `sync_mode` (`full_refresh`, `incremental`, `cdc` or `strict_cdc`) as per requirement.
 
 ### Step 6: Run full-load sync
 
@@ -208,7 +200,8 @@ Parse the JSON output `{"catalog":{...},"type":"CATALOG"}` — extract the catal
 /tmp/olake-e2e-test/olake sync \
   --config /tmp/olake-e2e-test/source.json \
   --destination /tmp/olake-e2e-test/destination.json \
-  --catalog /tmp/olake-e2e-test/streams.json 
+  --available-streams /tmp/olake-e2e-test/available_streams.json \
+  --selected-streams /tmp/olake-e2e-test/selected_streams.json
 ```
 
 Expect output: `Total records read: 5`
@@ -228,14 +221,15 @@ For more detail: `SELECT id, name, email FROM olake_iceberg.postgres_postgres_pu
 
 ### Step 8: Test CDC (for CDC-capable sources)
 
-Set `sync_mode` to `"cdc"` in streams.json, then:
+Set `sync_mode` to `"cdc"` in selected_streams.json, then:
 ```bash
 /tmp/olake-e2e-test/olake sync \
   --config /tmp/olake-e2e-test/source.json \
   --destination /tmp/olake-e2e-test/destination.json \
-  --catalog /tmp/olake-e2e-test/streams.json 
+  --available-streams /tmp/olake-e2e-test/available_streams.json \
+  --selected-streams /tmp/olake-e2e-test/selected_streams.json
 ```
-This does backfill + starts WAL replication, timing out after 30s. Query Iceberg to verify.
+This runs the backfill, then reads the WAL changes. Query Iceberg to verify.
 
 ### Step 9: Cleanup
 
@@ -250,30 +244,30 @@ rm -rf /tmp/olake-e2e-test/
 |---|---|
 | `drivers/<name>/internal/` | E2E test with that specific driver |
 | `destination/iceberg/*.go` | Unit tests + e2e with Postgres |
-| `destination/iceberg/olake-iceberg-java-writer/**/*.java` | **Delete root JAR + rebuild JAR** (see Section 3), then e2e |
+| `destination/iceberg/olake-iceberg-java-writer/**/*.java` | **`make iceberg.jar`** (see Section 3), then e2e |
 | `destination/parquet/` | `go test -v ./destination/parquet/...` |
-| `types/`, `utils/`, `constants/`, `drivers/abstract/`, `protocol/` | `go test -v ./...` + e2e |
+| `types/`, `utils/`, `constants/`, `drivers/abstract/`, `protocol/` | `make test.unit` (after `make testutils.all.start`) + e2e |
 | `pkg/<name>/` | `go test -v ./pkg/<name>/...` |
 | `destination/iceberg/proto/` | Regenerate with protoc, rebuild JAR, then e2e |
 
-After any Go change: `make gofmt && make golangci`
+After any Go change: `make gofmt && make lint`
 
 ## 8. Integration Tests (Automated)
 
-Each driver has containerized integration tests under `drivers/<name>/internal/*_test.go`:
+Each driver has containerized integration tests under `tests/<name>/`. The make targets start the source and destination stacks and build the Iceberg JAR first:
 
 ```bash
-docker compose -f drivers/<name>/docker-compose.yml up -d
-docker compose -f destination/iceberg/local-test/docker-compose.yml up minio mc postgres spark-iceberg -d
-rm -f olake-iceberg-java-writer.jar  # ensure no stale JAR
-cd destination/iceberg/olake-iceberg-java-writer && mvn clean package -DskipTests && cd -
-go test -v -p 5 ./drivers/<name>/internal/... -timeout 0 -run 'Integration'
-docker compose -f drivers/<name>/docker-compose.yml down
+make test.integration.<name>      # every suite except Performance, Memory and Compatibility
+make test.discover.<name>         # or one suite: discover, sync, 2pc (CDC drivers), compatibility
+make olake.<name>.stop            # stop and remove the source containers
 ```
+
+`stop` keeps the data of SQL Server, Oracle and DB2 only. Postgres, MySQL and the main MongoDB have no data volume, so their data is lost.
+Kafka keeps its volume, but ZooKeeper does not, so the broker fails on the next start with `InconsistentClusterIdException`. Run `make olake.kafka.refresh` to start it clean.
 
 ## 9. Documentation
 
-- **Docs:** https://olake.io — source at https://github.com/datazip-inc/olake-docs
+- **Docs:** https://olake.io, source at https://github.com/datazip-inc/olake-docs
 - **Dev setup:** https://olake.io/docs/community/setting-up-a-dev-env/
 - **First pipeline:** https://olake.io/docs/getting-started/creating-first-pipeline/
 - **Destination config:** https://olake.io/docs/core/configs/writer
