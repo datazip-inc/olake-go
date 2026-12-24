@@ -20,7 +20,6 @@ const (
 	codeSecurityProtocolMissing       = "kafka.security_protocol_missing"
 	codeSASLMechanismMissing          = "kafka.sasl_mechanism_missing"
 	codeSASLJAASConfigMissing         = "kafka.sasl_jaas_config_missing"
-	codeServerCAMissing               = "kafka.server_ca_missing"
 	codeClientKeypairIncomplete       = "kafka.client_keypair_incomplete"
 	codeSchemaRegistryEndpointMissing = "kafka.schema_registry_endpoint_missing"
 	codeConfigValidationFailed        = "kafka.config_validation_failed"
