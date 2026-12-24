@@ -140,7 +140,7 @@ func (m *MSSQL) detectReadReplica(ctx context.Context) bool {
 }
 
 // Close ensures proper cleanup
-func (m *MSSQL) Close() error {
+func (m *MSSQL) Close(_ context.Context) error {
 	if m.client != nil {
 		err := m.client.Close()
 		if err != nil {

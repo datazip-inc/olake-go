@@ -325,7 +325,7 @@ func (m *MySQL) unsignedDecimals(ctx context.Context, stream types.StreamInterfa
 }
 
 // Close ensures proper cleanup
-func (m *MySQL) Close() error {
+func (m *MySQL) Close(_ context.Context) error {
 	if m.client != nil {
 		err := m.client.Close()
 		if err != nil {

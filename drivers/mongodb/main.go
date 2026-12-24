@@ -11,6 +11,5 @@ func main() {
 	driver := &driver.Mongo{
 		CDCSupport: false,
 	}
-	defer driver.Close(context.Background())
 	olake.RegisterDriver(driver)
 }

@@ -7,6 +7,5 @@ import (
 
 func main() {
 	driver := &driver.DB2{}
-	defer driver.CloseConnection()
 	olake.RegisterDriver(driver)
 }

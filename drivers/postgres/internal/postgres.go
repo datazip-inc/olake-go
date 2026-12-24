@@ -217,7 +217,7 @@ func (p *Postgres) SupportedWriteModes() []types.WriteMode {
 	return []types.WriteMode{types.WriteModeUpsert}
 }
 
-func (p *Postgres) CloseConnection() {
+func (p *Postgres) Close(_ context.Context) error {
 	if p.client != nil {
 		err := p.client.Close()
 		if err != nil {
@@ -231,6 +231,8 @@ func (p *Postgres) CloseConnection() {
 			logger.Error("failed to close SSH connection: %s", err)
 		}
 	}
+
+	return nil
 }
 
 func (p *Postgres) GetStreamNames(ctx context.Context) ([]types.StreamID, error) {

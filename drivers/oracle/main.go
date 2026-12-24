@@ -9,6 +9,5 @@ func main() {
 	driver := &driver.Oracle{
 		CDCSupport: false,
 	}
-	defer driver.Close()
 	olake.RegisterDriver(driver)
 }

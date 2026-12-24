@@ -99,7 +99,7 @@ func (d *DB2) Spec() any {
 	return Config{}
 }
 
-func (d *DB2) CloseConnection() {
+func (d *DB2) Close(_ context.Context) error {
 	if d.client != nil {
 		if err := d.client.Close(); err != nil {
 			logger.Error("failed to close db2 connection: %s", err)
@@ -117,6 +117,8 @@ func (d *DB2) CloseConnection() {
 			logger.Errorf("failed to close SSH client: %s", err)
 		}
 	}
+
+	return nil
 }
 
 func (d *DB2) forwardConnections(listener net.Listener, remoteAddr string) {

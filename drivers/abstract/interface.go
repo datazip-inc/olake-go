@@ -50,6 +50,9 @@ type DriverInterface interface {
 	PreCDC(ctx context.Context, streams []types.StreamInterface) error // to init state
 	StreamChanges(ctx context.Context, identifier int, metadataState map[string]any, processFn CDCMsgFn) (any, error)
 	PostCDC(ctx context.Context, identifier int) error // to save state
+	// Close releases what the driver opened. RegisterDriver calls it on the way
+	// out, because os.Exit skips the deferred closes in a driver's main.
+	Close(ctx context.Context) error
 }
 
 // UpdateTypeRestricter is implemented by a driver that can feed only some delete formats, e.g.

@@ -7,6 +7,5 @@ import (
 
 func main() {
 	driver := &driver.Kafka{}
-	defer driver.Close()
 	olake.RegisterDriver(driver)
 }

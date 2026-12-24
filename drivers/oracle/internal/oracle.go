@@ -98,7 +98,7 @@ func (o *Oracle) Spec() any {
 }
 
 // Close closes the database connection
-func (o *Oracle) Close() error {
+func (o *Oracle) Close(_ context.Context) error {
 	if o.client != nil {
 		if err := o.client.Close(); err != nil {
 			logger.Errorf("failed to close database connection with Oracle: %s", err)

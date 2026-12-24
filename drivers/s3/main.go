@@ -7,6 +7,5 @@ import (
 
 func main() {
 	driver := &driver.S3{}
-	defer driver.CloseConnection()
 	olake.RegisterDriver(driver)
 }

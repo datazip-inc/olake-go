@@ -142,7 +142,7 @@ func (k *Kafka) Setup(ctx context.Context) error {
 	return nil
 }
 
-func (k *Kafka) Close() error {
+func (k *Kafka) Close(_ context.Context) error {
 	if k.readerManager != nil {
 		if k.membership.KeepMembers {
 			// mo-olake: keep every static member in the group; only close this process's readers
