@@ -35,11 +35,11 @@ type todayFields map[string]todayField
 func (f todayFields) fromSchema(schema *types.TypeSchema, resolve func(string) string) {
 	schema.Properties.Range(func(key, value any) bool {
 		property := value.(*types.Property)
-		name := key.(string)
+		columnName := key.(string)
 		if property.DestinationColumnName != "" {
-			name = resolve(name)
+			columnName = resolve(columnName)
 		}
-		f[name] = todayField{property.DataType(): true}
+		f[columnName] = todayField{property.DataType(): true}
 		return true
 	})
 }
@@ -62,14 +62,14 @@ func (f todayFields) process(record types.Record) {
 
 // reformat converts every value of record to its column's type; a value that becomes null is null.
 func (f todayFields) reformat(record types.Record) error {
-	for key, val := range record {
+	for key, value := range record {
 		field, found := f[key]
 		if !found {
 			return fmt.Errorf("missing field [%s]", key)
 		}
-		updated, err := typeutils.ReformatValue(field.Type(), val)
+		updated, err := typeutils.ReformatValue(field.Type(), value)
 		if err != nil && err != typeutils.ErrNullValue {
-			return fmt.Errorf("failed to reformat value[%s] to datatype[%s] for key[%s]: %s", val, field.Type(), key, err)
+			return fmt.Errorf("failed to reformat value[%s] to datatype[%s] for key[%s]: %s", value, field.Type(), key, err)
 		}
 		record[key] = updated
 	}
@@ -86,7 +86,7 @@ func todayFilterRecords(records []types.RawRecord, filter types.FilterConfig, le
 	keep := make([]bool, len(records))
 	var toFilter []int
 	for i, record := range records {
-		if op, _ := record.OlakeColumns[constants.OpType].(string); keepDeletes && op == "d" {
+		if operator, _ := record.OlakeColumns[constants.OpType].(string); keepDeletes && operator == "d" {
 			keep[i] = true
 		} else {
 			toFilter = append(toFilter, i)
@@ -119,11 +119,11 @@ func todayFilterRecords(records []types.RawRecord, filter types.FilterConfig, le
 				(operator == ">=" && cmp >= 0) || (operator == "<" && cmp < 0) || (operator == "<=" && cmp <= 0)
 		}
 		isOr := strings.EqualFold(strings.TrimSpace(filter.LogicalOperator), "OR")
-		for _, idx := range toFilter {
-			keep[idx] = !isOr
-			for _, c := range conditions {
-				if evaluate(records[idx].Data[c.column], c.value, c.operator) == isOr {
-					keep[idx] = isOr
+		for _, index := range toFilter {
+			keep[index] = !isOr
+			for _, condition := range conditions {
+				if evaluate(records[index].Data[condition.column], condition.value, condition.operator) == isOr {
+					keep[index] = isOr
 					break
 				}
 			}

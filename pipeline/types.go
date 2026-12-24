@@ -7,8 +7,8 @@ import (
 	"github.com/datazip-inc/olake/types"
 )
 
-// columns is what convert needs from a schema: built once per batch from T, and once from S when
-// the batch changes the schema. A few fields each, so no cache.
+// columns is what convert needs from a schema: built once per batch from the table's schema,
+// and once more from the evolved one when the batch changes it. A few fields each, so no cache.
 type columns struct {
 	fields []arrow.Field    // schema.Fields(), copied once
 	index  map[string]int   // column name → position
@@ -16,46 +16,46 @@ type columns struct {
 }
 
 // newColumns reads a schema once: its fields, name → position and every field's OLake type.
-func newColumns(s *arrow.Schema) *columns {
-	fields := s.Fields()
-	c := &columns{
+func newColumns(schema *arrow.Schema) *columns {
+	fields := schema.Fields()
+	cols := &columns{
 		fields: fields,
 		index:  make(map[string]int, len(fields)),
 		olake:  make([]types.DataType, len(fields)),
 	}
-	for i, f := range fields {
-		if _, dup := c.index[f.Name]; !dup { // a duplicate name keeps its first position
-			c.index[f.Name] = i
+	for columnIndex, schemaField := range fields {
+		if _, exists := cols.index[schemaField.Name]; !exists { // a duplicate name keeps its first position
+			cols.index[schemaField.Name] = columnIndex
 		}
-		c.olake[i] = destination.OlakeType(f.Type)
+		cols.olake[columnIndex] = destination.OlakeType(schemaField.Type)
 	}
-	return c
+	return cols
 }
 
-// fits reports whether column i holds a value of type v without a schema change:
-//   - v is the column's own value type: a fixed_binary(n) column holds binary values, since a
+// fits reports whether column columnIndex holds a value of type valueType without a schema change:
+//   - valueType is the column's own value type: a fixed_binary(n) column holds binary values, since a
 //     value can't show its width (types.DataType.ValueType);
 //   - or their common ancestor is the column's type: an int into a long column, an int into a
 //     string column. Compared as Arrow types, as Iceberg compares after its own mapping: the four
 //     timestamp kinds are all µs (destination.ArrowType), so time.Now(), detected as nanoseconds on Linux,
 //     fits a column read back as timestamp_micro;
-//   - or v is any timestamp and the column is any timestamp (µs or ns, with or without zone):
+//   - or valueType is any timestamp and the column is any timestamp (µs or ns, with or without zone):
 //     timestampIn writes the value in the column's unit.
-func (c *columns) fits(i int, v types.DataType) bool {
-	cur := c.olake[i]
-	if v == cur || v == cur.ValueType() {
+func (c *columns) fits(columnIndex int, valueType types.DataType) bool {
+	columnType := c.olake[columnIndex]
+	if valueType == columnType || valueType == columnType.ValueType() {
 		return true
 	}
-	if c.fields[i].Type.ID() == arrow.TIMESTAMP && isTimestamp(v) {
+	if c.fields[columnIndex].Type.ID() == arrow.TIMESTAMP && isTimestamp(valueType) {
 		return true
 	}
-	wider := types.GetCommonAncestorType(cur, v)
-	return wider == cur || arrow.TypeEqual(destination.ArrowType(wider), c.fields[i].Type)
+	wider := types.GetCommonAncestorType(columnType, valueType)
+	return wider == columnType || arrow.TypeEqual(destination.ArrowType(wider), c.fields[columnIndex].Type)
 }
 
-// isTimestamp reports whether v is one of OLake's timestamp types.
-func isTimestamp(v types.DataType) bool {
-	switch v {
+// isTimestamp reports whether dataType is one of OLake's timestamp types.
+func isTimestamp(dataType types.DataType) bool {
+	switch dataType {
 	case types.Timestamp, types.TimestampMilli, types.TimestampMicro, types.TimestampNano:
 		return true
 	}

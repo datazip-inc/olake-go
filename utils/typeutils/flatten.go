@@ -13,59 +13,60 @@ import (
 // they are, bytes as text when binary is off, anything nested as JSON text. Not safe for concurrent
 // use: create one per goroutine.
 type Flattener struct {
-	resolve func(string) string // source column → destination column (stream.ResolveColumnName)
-	names   map[string]string   // resolve cache: each source column is resolved once
+	resolveColumnName  func(string) string // source column → destination column (stream.ResolveColumnName)
+	destinationColumns map[string]string   // cache: each source column is resolved once
 }
 
-// NewFlattener returns a Flattener that names columns with resolve. Pass stream.ResolveColumnName.
-func NewFlattener(resolve func(string) string) *Flattener {
-	return &Flattener{resolve: resolve, names: make(map[string]string)}
+// NewFlattener returns a Flattener that names columns with resolveColumnName. Pass stream.ResolveColumnName.
+func NewFlattener(resolveColumnName func(string) string) *Flattener {
+	return &Flattener{resolveColumnName: resolveColumnName, destinationColumns: make(map[string]string)}
 }
 
-// Flatten clears row and fills it from rec's data, then its OLake columns, which win over a source
+// Flatten clears row and fills it from record's data, then its OLake columns, which win over a source
 // column of the same name. When two source keys resolve to one name, the key that sorts first wins,
 // so flattening the same row again gives the same result.
-func (f *Flattener) Flatten(rec *types.RawRecord, row map[string]any) error {
+func (f *Flattener) Flatten(record *types.RawRecord, row map[string]any) error {
 	clear(row) // the map is reused: a key of the previous row must not leak into this one
-	for k, v := range rec.Data {
-		if v == nil {
+	for sourceColumn, value := range record.Data {
+		if value == nil {
 			continue
 		}
-		name := f.name(k)
-		fv, err := FlattenValue(v)
+		columnName := f.destinationColumn(sourceColumn)
+		flattenedValue, err := FlattenValue(value)
 		if err != nil {
 			return err
 		}
-		if _, dup := row[name]; dup && f.winner(rec.Data, name) != k {
+		if _, exists := row[columnName]; exists && f.firstSourceColumn(record.Data, columnName) != sourceColumn {
 			continue // another source key of this row resolves to the same name and wins
 		}
-		row[name] = fv
+		row[columnName] = flattenedValue
 	}
-	for k, v := range rec.OlakeColumns {
-		if v != nil {
-			row[k] = v
+	for sourceColumn, value := range record.OlakeColumns {
+		if value != nil {
+			row[sourceColumn] = value
 		}
 	}
 	return nil
 }
 
-// name resolves a source column, once per Flattener.
-func (f *Flattener) name(source string) string {
-	name, ok := f.names[source]
+// destinationColumn is a source column's destination name, resolved once per Flattener.
+func (f *Flattener) destinationColumn(sourceColumn string) string {
+	columnName, ok := f.destinationColumns[sourceColumn]
 	if !ok {
-		name = f.resolve(source)
-		f.names[source] = name
+		columnName = f.resolveColumnName(sourceColumn)
+		f.destinationColumns[sourceColumn] = columnName
 	}
-	return name
+	return columnName
 }
 
-// winner is the source key that sorts first among the row's non-nil keys that resolve to name.
+// firstSourceColumn is the source key that sorts first among the row's non-nil keys that resolve to
+// columnName.
 // Called only when two keys of one row resolve to one name.
-func (f *Flattener) winner(data map[string]any, name string) string {
+func (f *Flattener) firstSourceColumn(data map[string]any, columnName string) string {
 	first, found := "", false
-	for k, v := range data {
-		if v != nil && f.name(k) == name && (!found || k < first) {
-			first, found = k, true
+	for sourceColumn, value := range data {
+		if value != nil && f.destinationColumn(sourceColumn) == columnName && (!found || sourceColumn < first) {
+			first, found = sourceColumn, true
 		}
 	}
 	return first
@@ -74,21 +75,21 @@ func (f *Flattener) winner(data map[string]any, name string) string {
 // FlattenValue flattens one value: scalars as they are, bytes as text when binary is off, anything
 // else as JSON text.
 func FlattenValue(value any) (any, error) {
-	switch v := value.(type) {
+	switch typedValue := value.(type) {
 	// json.Number is included because the Kafka driver decodes numbers with UseNumber()
 	case bool, int, int8, int16, int32, int64, uint, uint8, uint16, uint32, uint64, float32, float64,
 		string, time.Time, json.Number, Decimal, Date, DateTime:
-		return v, nil
+		return typedValue, nil
 	case []byte:
 		if !utils.IsBinarySupported() {
-			return string(v), nil
+			return string(typedValue), nil
 		}
-		return v, nil
+		return typedValue, nil
 	default:
-		b, err := json.Marshal(v)
+		jsonBytes, err := json.Marshal(typedValue)
 		if err != nil {
 			return nil, err
 		}
-		return string(b), nil
+		return string(jsonBytes), nil
 	}
 }

@@ -31,16 +31,16 @@ func newThreadMetrics(stream string) *threadMetrics {
 	return &threadMetrics{stream: stream}
 }
 
-// since adds the time from start to now to one of m's timers.
+// since adds the time from start to now to one of the timers.
 func (m *threadMetrics) since(timer *atomic.Int64, start time.Time) {
 	timer.Add(int64(time.Since(start)))
 }
 
-// merge adds other's timers and counters to m's.
+// merge adds other's timers and counters to its own.
 func (m *threadMetrics) merge(other *threadMetrics) {
-	dst := m.all()
-	for i, src := range other.all() {
-		dst[i].Add(src.Load())
+	timers := m.all()
+	for index, otherTimer := range other.all() {
+		timers[index].Add(otherTimer.Load())
 	}
 }
 
@@ -54,10 +54,10 @@ func (m *threadMetrics) all() []*atomic.Int64 {
 
 // String is one log line: the counters, then each stage's time.
 func (m *threadMetrics) String() string {
-	d := func(ns *atomic.Int64) time.Duration { return time.Duration(ns.Load()).Round(time.Millisecond) }
+	rounded := func(timer *atomic.Int64) time.Duration { return time.Duration(timer.Load()).Round(time.Millisecond) }
 	return fmt.Sprintf("stream[%s]: batches=%d rows=%d records=%d evolutions=%d | push_wait=%s toast=%s "+
 		"build=%s detect=%s evolve=%s filter=%s write=%s commit=%s",
 		m.stream, m.batches.Load(), m.rows.Load(), m.records.Load(), m.evolutions.Load(),
-		d(&m.pushWait), d(&m.toast), d(&m.build), d(&m.detect), d(&m.evolve), d(&m.filter),
-		d(&m.write), d(&m.commit))
+		rounded(&m.pushWait), rounded(&m.toast), rounded(&m.build), rounded(&m.detect), rounded(&m.evolve), rounded(&m.filter),
+		rounded(&m.write), rounded(&m.commit))
 }

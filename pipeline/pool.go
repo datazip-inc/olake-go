@@ -53,14 +53,14 @@ type Pool struct {
 
 // NewPool starts the engine, turns every stream into its table settings and filter, checks them
 // with the engine and opens one table per stream. Every config error fails here, before any read.
-func NewPool(ctx context.Context, cfg *types.WriterConfig, streams []types.StreamInterface,
+func NewPool(ctx context.Context, config *types.WriterConfig, streams []types.StreamInterface,
 	batchSize int64) (_ *Pool, err error) {
-	newDest, ok := destination.Registered[cfg.Type]
+	newDest, ok := destination.Registered[config.Type]
 	if !ok {
 		return nil, errs.Precondition(errs.ConfigInvalid, codeDestinationTypeInvalid,
-			fmt.Errorf("invalid destination type [%s]", cfg.Type))
+			fmt.Errorf("invalid destination type [%s]", config.Type))
 	}
-	dest, err := newDest(cfg.WriterConfig) // the engine parses its own config
+	dest, err := newDest(config.WriterConfig) // the engine parses its own config
 	if err != nil {
 		return nil, fmt.Errorf("failed to initialize destination: %w", err)
 	}
@@ -83,7 +83,7 @@ func NewPool(ctx context.Context, cfg *types.WriterConfig, streams []types.Strea
 	// 1. One output per stream.
 	settings := make([]destination.TableSettings, 0, len(streams))
 	for _, stream := range streams {
-		if _, dup := pool.outputs[stream.ID()]; dup {
+		if _, exists := pool.outputs[stream.ID()]; exists {
 			continue
 		}
 		output := &streamOutput{metrics: newThreadMetrics(stream.ID())}
@@ -126,8 +126,8 @@ func NewPool(ctx context.Context, cfg *types.WriterConfig, streams []types.Strea
 // GetStats returns the sync's counters.
 func (p *Pool) GetStats() *Stats { return p.stats }
 
-// AddRecordsToSyncStats adds n to the rows the sync expects to read.
-func (p *Pool) AddRecordsToSyncStats(n int64) { p.stats.TotalRecordsToSync.Add(n) }
+// AddRecordsToSyncStats adds count to the rows the sync expects to read.
+func (p *Pool) AddRecordsToSyncStats(count int64) { p.stats.TotalRecordsToSync.Add(count) }
 
 // logStageMetrics logs one line per table with the per-stage time of its closed Threads (plan
 // §6.11). Close calls it, so the totals are logged once per sync with nothing outside the
@@ -143,32 +143,32 @@ func (p *Pool) logStageMetrics() {
 // Close ends the sync: the stage totals are logged, then every Table and the Destination close.
 func (p *Pool) Close(ctx context.Context) error {
 	p.logStageMetrics()
-	var all []error
+	var closeErrors []error
 	for _, output := range p.outputs {
 		if output.table != nil { // nil: NewPool failed before this table opened
 			if err := output.table.Close(ctx); err != nil { // row index
-				all = append(all, fmt.Errorf("failed to close table for stream[%s]: %w", output.settings.Ref.Key, err))
+				closeErrors = append(closeErrors, fmt.Errorf("failed to close table for stream[%s]: %w", output.settings.Ref.Key, err))
 			}
 		}
 	}
 	if err := p.dest.Close(ctx); err != nil { // Java sidecar, clients: after every table
-		all = append(all, fmt.Errorf("failed to close destination: %w", err))
+		closeErrors = append(closeErrors, fmt.Errorf("failed to close destination: %w", err))
 	}
-	return errors.Join(all...)
+	return errors.Join(closeErrors...)
 }
 
 // DropStreams is clear-destination: tables and their row indexes. It needs only a Destination: no
 // Pool, no tables. Sync calls it before NewPool, which opens every table.
-func DropStreams(ctx context.Context, cfg *types.WriterConfig, streams []types.StreamInterface) error {
+func DropStreams(ctx context.Context, config *types.WriterConfig, streams []types.StreamInterface) error {
 	if len(streams) == 0 {
 		return nil
 	}
-	newDest, ok := destination.Registered[cfg.Type]
+	newDest, ok := destination.Registered[config.Type]
 	if !ok {
 		return errs.Precondition(errs.ConfigInvalid, codeDestinationTypeInvalid,
-			fmt.Errorf("invalid destination type [%s]", cfg.Type))
+			fmt.Errorf("invalid destination type [%s]", config.Type))
 	}
-	dest, err := newDest(cfg.WriterConfig)
+	dest, err := newDest(config.WriterConfig)
 	if err != nil {
 		return fmt.Errorf("failed to initialize destination: %w", err)
 	}
@@ -179,8 +179,8 @@ func DropStreams(ctx context.Context, cfg *types.WriterConfig, streams []types.S
 		}
 	}()
 	refs := make([]destination.TableRef, len(streams))
-	for i, stream := range streams {
-		refs[i] = tableRef(stream)
+	for index, stream := range streams {
+		refs[index] = tableRef(stream)
 	}
 	if err := dest.DropTables(ctx, refs); err != nil {
 		return fmt.Errorf("failed to drop streams: %w", err)

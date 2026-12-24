@@ -32,17 +32,23 @@ type Options struct {
 type Option func(*Options)
 
 // WithBackfill marks an insert-only unit: a backfill chunk.
-func WithBackfill(v bool) Option { return func(o *Options) { o.Backfill = v } }
+func WithBackfill(backfill bool) Option {
+	return func(options *Options) { options.Backfill = backfill }
+}
 
 // WithThreadID sets the unit's ID, today's thread ID.
-func WithThreadID(id string) Option { return func(o *Options) { o.ThreadID = id } }
+func WithThreadID(threadID string) Option {
+	return func(options *Options) { options.ThreadID = threadID }
+}
 
 // WithApplyFilter makes the Thread apply its stream's filter.
-func WithApplyFilter(v bool) Option { return func(o *Options) { o.ApplyFilter = v } }
+func WithApplyFilter(enabled bool) Option {
+	return func(options *Options) { options.ApplyFilter = enabled }
+}
 
 // WithKeepDeletesThroughFilter lets every delete pass the stream's filter (Kafka).
-func WithKeepDeletesThroughFilter(v bool) Option {
-	return func(o *Options) { o.KeepDeletesThroughFilter = v }
+func WithKeepDeletesThroughFilter(enabled bool) Option {
+	return func(options *Options) { options.KeepDeletesThroughFilter = enabled }
 }
 
 // Thread is one unit of work: a backfill chunk, a CDC run of one stream, an incremental run. The
@@ -96,7 +102,7 @@ func (p *Pool) NewThread(ctx context.Context, stream types.StreamInterface, opti
 
 // Push runs on the driver's goroutine. Same trigger as today: a batch closes at BatchRecords rows
 // or BatchBytes source bytes. Counters are live and roll back if the unit fails.
-func (t *Thread) Push(ctx context.Context, rec types.RawRecord, sourceBytes int64) error {
+func (t *Thread) Push(ctx context.Context, record types.RawRecord, sourceBytes int64) error {
 	if err := ctx.Err(); err != nil {
 		return err
 	}
@@ -108,7 +114,7 @@ func (t *Thread) Push(ctx context.Context, rec types.RawRecord, sourceBytes int6
 	t.pool.stats.BytesRead.Add(sourceBytes)
 	t.bytesPushed.Add(sourceBytes)
 
-	t.pendingRows = append(t.pendingRows, rec)
+	t.pendingRows = append(t.pendingRows, record)
 	t.pendingBytes += sourceBytes
 	if len(t.pendingRows) >= t.pool.limits.BatchRecords || t.pendingBytes >= t.pool.limits.BatchBytes {
 		t.sendBatch()
@@ -139,9 +145,9 @@ func (t *Thread) sendBatch() {
 // recoverPanic turns a panic into *err, naming who panicked, with the stack: it fails the unit and
 // not the process. Every goroutine of the unit defers it itself: recover works only there.
 func recoverPanic(who string, err *error) {
-	if r := recover(); r != nil {
+	if recovered := recover(); recovered != nil {
 		*err = errs.Precondition(errs.InternalError, codePanicRecovered,
-			fmt.Errorf("panic in %s: %v\n%s", who, r, debug.Stack()))
+			fmt.Errorf("panic in %s: %v\n%s", who, recovered, debug.Stack()))
 	}
 }
 
@@ -155,45 +161,45 @@ func (t *Thread) writeBatch(ctx context.Context, rows []types.RawRecord) (err er
 	resolver, _ := t.writer.(destination.ValueResolver)
 	written := 0
 	for len(rows) > 0 {
-		n := len(rows)
+		readyCount := len(rows)
 		if resolver != nil {
 			start := time.Now()
-			n, err = resolver.RecoverUnavailableValues(ctx, rows, t.pool.limits.BatchBytes)
+			readyCount, err = resolver.RecoverUnavailableValues(ctx, rows, t.pool.limits.BatchBytes)
 			t.metrics.since(&t.metrics.toast, start)
 			if err != nil {
 				return fmt.Errorf("failed to recover unavailable values: %w", err)
 			}
-			if n < 1 || n > len(rows) { // the contract is "at least 1": never loop on 0
-				return fmt.Errorf("value resolver filled %d of %d records", n, len(rows))
+			if readyCount < 1 || readyCount > len(rows) { // the contract is "at least 1": never loop on 0
+				return fmt.Errorf("value resolver filled %d of %d records", readyCount, len(rows))
 			}
 		}
-		recs, err := t.toArrow(ctx, rows[:n]) // one record per chunk, in chunk order
+		records, err := t.toArrow(ctx, rows[:readyCount]) // one record per chunk, in chunk order
 		if err != nil {
 			return err
 		}
-		t.metrics.rows.Add(int64(n))
-		if recs, err = t.filterRecords(ctx, recs); err != nil {
+		t.metrics.rows.Add(int64(readyCount))
+		if records, err = t.filterRecords(ctx, records); err != nil {
 			return err
 		}
-		for i, rec := range recs {
-			written += int(rec.NumRows())
-			if err := t.write(ctx, rec); err != nil { // the Writer owns rec from here
-				releaseRecords(recs[i+1:])
+		for recordIndex, record := range records {
+			written += int(record.NumRows())
+			if err := t.write(ctx, record); err != nil { // the Writer owns record from here
+				releaseRecords(records[recordIndex+1:])
 				return err
 			}
 		}
-		rows = rows[n:]
+		rows = rows[readyCount:]
 	}
 	logger.Infof("Thread[%s]: successfully wrote %d records", t.opts.ThreadID, written)
 	return nil
 }
 
 // write hands one record to the Writer.
-func (t *Thread) write(ctx context.Context, rec arrow.RecordBatch) error {
+func (t *Thread) write(ctx context.Context, record arrow.RecordBatch) error {
 	start := time.Now()
 	defer t.metrics.since(&t.metrics.write, start)
 	t.metrics.records.Add(1)
-	if err := t.writer.Write(ctx, rec); err != nil {
+	if err := t.writer.Write(ctx, record); err != nil {
 		return fmt.Errorf("failed to write records: %w", err)
 	}
 	return nil

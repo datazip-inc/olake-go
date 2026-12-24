@@ -13,18 +13,18 @@ import (
 )
 
 // fieldList is a schema's fields as name → type text, in order, with nullability.
-func fieldList(s *arrow.Schema) [][3]any {
-	out := make([][3]any, 0, s.NumFields())
-	for _, f := range s.Fields() {
-		out = append(out, [3]any{f.Name, f.Type.String(), f.Nullable})
+func fieldList(schema *arrow.Schema) [][3]any {
+	result := make([][3]any, 0, schema.NumFields())
+	for _, schemaField := range schema.Fields() {
+		result = append(result, [3]any{schemaField.Name, schemaField.Type.String(), schemaField.Nullable})
 	}
-	return out
+	return result
 }
 
 func TestTableSettingsNormalized(t *testing.T) {
 	appendMode := true
 	updateType := string(types.UpdateTypePosition)
-	s := testStream("orders", map[string]types.DataType{
+	stream := testStream("orders", map[string]types.DataType{
 		"Name":       types.String,
 		"age":        types.Int32,
 		"Created At": types.TimestampNano,
@@ -33,13 +33,13 @@ func TestTableSettingsNormalized(t *testing.T) {
 		"tags":       types.Array,
 		"blob":       types.Binary,
 	}, withPartition(`/{ "Created At" , day}/{now(), hour}`))
-	s.StreamMetadata.DestinationDatabase = "Sales DB"
-	s.StreamMetadata.DestinationTable = "orders_v2"
-	s.StreamMetadata.AppendMode = &appendMode
-	s.StreamMetadata.UpdateType = &updateType
-	s.StreamMetadata.DedupKeys = []string{"Name"}
+	stream.StreamMetadata.DestinationDatabase = "Sales DB"
+	stream.StreamMetadata.DestinationTable = "orders_v2"
+	stream.StreamMetadata.AppendMode = &appendMode
+	stream.StreamMetadata.UpdateType = &updateType
+	stream.StreamMetadata.DedupKeys = []string{"Name"}
 
-	got, err := tableSettings(s)
+	got, err := tableSettings(stream)
 	require.NoError(t, err)
 	assert.Equal(t, destination.TableRef{Key: "db.orders", DestinationDatabase: "sales_db", SourceNamespace: "db", DestinationTableName: "orders_v2"}, got.Ref)
 	assert.False(t, got.Raw)
@@ -64,18 +64,18 @@ func TestTableSettingsNormalized(t *testing.T) {
 		{"tags", "utf8", true},
 		{"uuid", "fixed_size_binary[16]", true},
 	}, fieldList(got.Schema))
-	for _, f := range got.Schema.Fields() {
-		assert.False(t, f.HasMetadata(), "no field IDs before the engine opens the table")
+	for _, schemaField := range got.Schema.Fields() {
+		assert.False(t, schemaField.HasMetadata(), "no field IDs before the engine opens the table")
 	}
 	assert.Equal(t, "created_at", got.ResolveColumn("Created At"))
 	assert.Equal(t, constants.OlakeID, got.ResolveColumn(constants.OlakeID))
 }
 
 func TestTableSettingsUpsertAndDefaults(t *testing.T) {
-	s := testStream("plain", map[string]types.DataType{"id": types.Int64})
-	s.Stream.DestinationDatabase = "" // discover sets one; a stream without one is possible
-	s.StreamMetadata.DedupKeys = []string{"id"}
-	got, err := tableSettings(s)
+	stream := testStream("plain", map[string]types.DataType{"id": types.Int64})
+	stream.Stream.DestinationDatabase = "" // discover sets one; a stream without one is possible
+	stream.StreamMetadata.DedupKeys = []string{"id"}
+	got, err := tableSettings(stream)
 	require.NoError(t, err)
 	assert.Equal(t, destination.TableRef{Key: "db.plain", SourceNamespace: "db", DestinationTableName: "plain"}, got.Ref,
 		"no database override: the engine picks its default")
@@ -86,9 +86,9 @@ func TestTableSettingsUpsertAndDefaults(t *testing.T) {
 }
 
 func TestTableSettingsSourceColumnNames(t *testing.T) {
-	s := testStream("src", map[string]types.DataType{"Mixed Case": types.Int64})
-	s.StreamMetadata.UseSourceColumnNames = true
-	got, err := tableSettings(s)
+	stream := testStream("src", map[string]types.DataType{"Mixed Case": types.Int64})
+	stream.StreamMetadata.UseSourceColumnNames = true
+	got, err := tableSettings(stream)
 	require.NoError(t, err)
 	assert.Len(t, got.Schema.FieldIndices("Mixed Case"), 1)
 	assert.Equal(t, "Mixed Case", got.ResolveColumn("Mixed Case"))
@@ -98,23 +98,23 @@ func TestTableSettingsSourceColumnNames(t *testing.T) {
 // column shows which one it is: id and val are named the same either way.
 func TestTableSettingsResolvesColumnAddedAfterDiscover(t *testing.T) {
 	for keepSourceNames, want := range map[bool]string{true: "NewCol", false: "newcol"} {
-		s := testStream("added", map[string]types.DataType{"id": types.Int64, "val": types.String})
-		s.StreamMetadata.UseSourceColumnNames = keepSourceNames
-		got, err := tableSettings(s)
+		stream := testStream("added", map[string]types.DataType{"id": types.Int64, "val": types.String})
+		stream.StreamMetadata.UseSourceColumnNames = keepSourceNames
+		got, err := tableSettings(stream)
 		require.NoError(t, err)
 		assert.Equal(t, want, got.ResolveColumn("NewCol"), "use_source_column_names=%t", keepSourceNames)
 	}
 }
 
 func TestTableSettingsSelectedColumns(t *testing.T) {
-	s := testStream("sel", map[string]types.DataType{"a": types.Int64, "b": types.String, "c": types.Bool},
+	stream := testStream("sel", map[string]types.DataType{"a": types.Int64, "b": types.String, "c": types.Bool},
 		withPartition("/{c, identity}"))
-	s.StreamMetadata.SelectedColumns = &types.SelectedColumns{Columns: []string{"a"}}
-	got, err := tableSettings(s)
+	stream.StreamMetadata.SelectedColumns = &types.SelectedColumns{Columns: []string{"a"}}
+	got, err := tableSettings(stream)
 	require.NoError(t, err)
 	names := []string{}
-	for _, f := range got.Schema.Fields() {
-		names = append(names, f.Name)
+	for _, schemaField := range got.Schema.Fields() {
+		names = append(names, schemaField.Name)
 	}
 	assert.Equal(t, []string{constants.CdcTimestamp, constants.OlakeID, constants.OlakeTimestamp, constants.OpType, "a"},
 		names, "unselected columns are left out; OLake columns are always kept")
@@ -136,13 +136,13 @@ func TestTableSettingsSelectedColumns(t *testing.T) {
 }
 
 func TestTableSettingsRaw(t *testing.T) {
-	s := testStream("raw", map[string]types.DataType{
+	stream := testStream("raw", map[string]types.DataType{
 		"Region":  types.String,
 		"day":     types.TimestampMilli,
 		"payload": types.Object,
 		"data":    types.String, // a source column named data: the raw layout's data is the row
 	}, withRaw(), withPartition("/{Region, identity}/{day, day}/{now(), day}"))
-	got, err := tableSettings(s)
+	got, err := tableSettings(stream)
 	require.NoError(t, err)
 	assert.True(t, got.Raw)
 	assert.Equal(t, [][3]any{
@@ -165,15 +165,15 @@ func TestTableSettingsRaw(t *testing.T) {
 // anything is written: the layout is fixed from the catalog, so the value exists only inside data.
 func TestTableSettingsRawPartitionChecks(t *testing.T) {
 	columns := map[string]types.DataType{"Region": types.String, "data": types.String}
-	for _, tc := range []struct{ regex, err string }{
+	for _, testCase := range []struct{ regex, err string }{
 		{"/{Status,null_Status,}", `partition column "Status" is not in the catalog`},
 		{"/{Region, identity}/{missing, identity}", `partition column "missing" is not in the catalog`},
 		{"/{data, identity}", `partition column "data" is the data column`},
 		{"/{Data,,}", `partition column "Data" is the data column`},
 	} {
-		_, err := tableSettings(testStream("rawcheck", columns, withRaw(), withPartition(tc.regex)))
-		require.ErrorIs(t, err, constants.ErrNonRetryable, tc.regex)
-		assert.ErrorContains(t, err, tc.err, tc.regex)
+		_, err := tableSettings(testStream("rawcheck", columns, withRaw(), withPartition(testCase.regex)))
+		require.ErrorIs(t, err, constants.ErrNonRetryable, testCase.regex)
+		assert.ErrorContains(t, err, testCase.err, testCase.regex)
 	}
 
 	unselected := testStream("rawcheck", columns, withRaw(), withPartition("/{Region, identity}"))
@@ -201,38 +201,38 @@ func TestPartitionFields(t *testing.T) {
 		}},
 		{"/{col}", []destination.PartitionField{{Column: "col", Source: "col", Args: []string{}}}},
 	}
-	for _, c := range cases {
-		t.Run(c.regex, func(t *testing.T) {
-			got, err := partitionFields(c.regex, resolve)
+	for _, testCase := range cases {
+		t.Run(testCase.regex, func(t *testing.T) {
+			got, err := partitionFields(testCase.regex, resolve)
 			require.NoError(t, err)
-			assert.Equal(t, c.want, got)
+			assert.Equal(t, testCase.want, got)
 		})
 	}
 }
 
 func TestDestinationDatabaseOverride(t *testing.T) {
-	s := testStream("db", nil)
-	assert.Equal(t, s.GetDestinationDatabase(nil), destinationDatabaseOverride(s), "discover's database")
-	s.Stream.DestinationDatabase = ""
-	assert.Empty(t, destinationDatabaseOverride(s))
-	s.Stream.DestinationDatabase = "From Discover"
-	assert.Equal(t, "from_discover", destinationDatabaseOverride(s))
-	s.StreamMetadata.DestinationDatabase = "user:choice"
-	assert.Equal(t, "user_choice", destinationDatabaseOverride(s), "the user's setting wins, reformatted")
+	stream := testStream("db", nil)
+	assert.Equal(t, stream.GetDestinationDatabase(nil), destinationDatabaseOverride(stream), "discover's database")
+	stream.Stream.DestinationDatabase = ""
+	assert.Empty(t, destinationDatabaseOverride(stream))
+	stream.Stream.DestinationDatabase = "From Discover"
+	assert.Equal(t, "from_discover", destinationDatabaseOverride(stream))
+	stream.StreamMetadata.DestinationDatabase = "user:choice"
+	assert.Equal(t, "user_choice", destinationDatabaseOverride(stream), "the user's setting wins, reformatted")
 }
 
 func TestDiscoveredColumnsCollision(t *testing.T) {
-	s := testStream("dup", map[string]types.DataType{"A B": types.Int64, "a_b": types.String, "a-b": types.Bool})
-	cols := discoveredColumns(s.Schema(), s.ResolveColumnName)
+	stream := testStream("dup", map[string]types.DataType{"A B": types.Int64, "a_b": types.String, "a-b": types.Bool})
+	cols := discoveredColumns(stream.Schema(), stream.ResolveColumnName)
 	var got []column
-	for _, c := range cols {
-		if c.name == "a_b" {
-			got = append(got, c)
+	for _, discovered := range cols {
+		if discovered.columnName == "a_b" {
+			got = append(got, discovered)
 		}
 	}
 	require.Len(t, got, 1)
 	assert.Equal(t, "A B", got[0].source, "the source column that sorts first keeps the name")
-	assert.Nil(t, discoveredColumns(nil, s.ResolveColumnName))
+	assert.Nil(t, discoveredColumns(nil, stream.ResolveColumnName))
 }
 
 func TestArrowTypeMatchesToday(t *testing.T) {
@@ -242,26 +242,26 @@ func TestArrowTypeMatchesToday(t *testing.T) {
 		types.TimestampMicro, types.TimestampNano, types.Date, types.DateTime, types.Binary,
 		types.DecimalOf(10, 2), types.DecimalOf(38, 9), types.DecimalOf(1, 0), types.FixedBinaryOf(16), types.FixedBinaryOf(1),
 	}
-	for _, typ := range all {
-		t.Run(string(typ), func(t *testing.T) {
-			want := todayArrowType(typ.ToIceberg())
-			assert.Truef(t, arrow.TypeEqual(want, destination.ArrowType(typ)), "today %s, v2 %s", want, destination.ArrowType(typ))
+	for _, dataType := range all {
+		t.Run(string(dataType), func(t *testing.T) {
+			want := todayArrowType(dataType.ToIceberg())
+			assert.Truef(t, arrow.TypeEqual(want, destination.ArrowType(dataType)), "today %s, v2 %s", want, destination.ArrowType(dataType))
 		})
 	}
 }
 
 func TestOlakeTypeRoundTrip(t *testing.T) {
-	for _, typ := range []types.DataType{
+	for _, dataType := range []types.DataType{
 		types.Bool, types.Int32, types.Int64, types.Float32, types.Float64, types.String, types.Binary,
 		types.TimestampMicro, types.Date, types.DateTime, types.DecimalOf(10, 2), types.FixedBinaryOf(16),
 	} {
-		assert.Equal(t, typ, destination.OlakeType(destination.ArrowType(typ)), "%s", typ)
+		assert.Equal(t, dataType, destination.OlakeType(destination.ArrowType(dataType)), "%s", dataType)
 	}
-	for _, typ := range []types.DataType{types.Timestamp, types.TimestampMilli, types.TimestampNano} {
-		assert.Equal(t, types.TimestampMicro, destination.OlakeType(destination.ArrowType(typ)), "%s reads back as µs", typ)
+	for _, dataType := range []types.DataType{types.Timestamp, types.TimestampMilli, types.TimestampNano} {
+		assert.Equal(t, types.TimestampMicro, destination.OlakeType(destination.ArrowType(dataType)), "%s reads back as µs", dataType)
 	}
-	for _, typ := range []types.DataType{types.Object, types.Array, types.Null, types.Unknown} {
-		assert.Equal(t, types.String, destination.OlakeType(destination.ArrowType(typ)), "%s travels as string", typ)
+	for _, dataType := range []types.DataType{types.Object, types.Array, types.Null, types.Unknown} {
+		assert.Equal(t, types.String, destination.OlakeType(destination.ArrowType(dataType)), "%s travels as string", dataType)
 	}
 	assert.Equal(t, types.Unknown, destination.OlakeType(arrow.BinaryTypes.LargeString))
 	assert.Equal(t, types.Date, destination.OlakeType(arrow.FixedWidthTypes.Date32))
@@ -289,11 +289,11 @@ func TestColumnsFits(t *testing.T) {
 		{Name: "day", Type: destination.ArrowType(types.Date)},
 		{Name: "i", Type: destination.ArrowType(types.String)}, // a duplicate name keeps the first
 	}, nil)
-	c := newColumns(schema)
+	cols := newColumns(schema)
 	cases := []struct {
-		col  string
-		v    types.DataType
-		want bool
+		columnName string
+		valueType  types.DataType
+		want       bool
 	}{
 		{"i", types.Int32, true},
 		{"i", types.Int64, false},
@@ -335,10 +335,10 @@ func TestColumnsFits(t *testing.T) {
 		{"ts_local", types.DateTime, true},
 		{"s", types.Date, true},
 	}
-	for _, tc := range cases {
-		idx, ok := c.index[tc.col]
+	for _, testCase := range cases {
+		index, ok := cols.index[testCase.columnName]
 		require.True(t, ok)
-		assert.Equalf(t, tc.want, c.fits(idx, tc.v), "%s into %s column", tc.v, tc.col)
+		assert.Equalf(t, testCase.want, cols.fits(index, testCase.valueType), "%s into %s column", testCase.valueType, testCase.columnName)
 	}
-	assert.Equal(t, 0, c.index["i"])
+	assert.Equal(t, 0, cols.index["i"])
 }

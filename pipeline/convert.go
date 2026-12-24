@@ -27,38 +27,39 @@ import (
 // an optimistic build: almost every batch fits the table's schema, so convert builds with it
 // straight away. Only when a row doesn't fit does it detect over the batch and build again.
 //
-//	T = table.Schema()                     atomic load, once per batch: the latest committed schema
+//	tableSchema = table.Schema()           atomic load, once per batch: the latest committed schema
 //	raw mode → raw path, no filter; done
 //	split rows into n chunks               n = min(rows/256, GOMAXPROCS), at least 1; contiguous
-//	build with T, chunks in parallel:      append each value straight to its column (no per-row map)
-//	                                         a key T lacks, or a value that doesn't fit → stop
-//	no chunk stopped (almost every batch) → one record per chunk, schema T (same pointer); done
+//	build with tableSchema, in parallel:   append each value straight to its column (no per-row map)
+//	                                         a key it lacks, or a value that doesn't fit → stop
+//	no chunk stopped (almost every batch) → one record per chunk, same schema pointer; done
 //	a chunk stopped                       → drop the records built so far, then:
-//	detect, chunks in parallel:            flatten again; note every value T can't hold; merge
-//	S = writer.EvolveSchema(widen(T, seen))  the table evolves and returns its schema, field IDs included
-//	build with S, chunks in parallel:      every value fits
+//	detect, chunks in parallel:            flatten again; note every value tableSchema can't hold; merge
+//	evolvedSchema = writer.EvolveSchema(widen(tableSchema, seen))
+//	                                       the table evolves and returns its schema, field IDs included
+//	build with evolvedSchema, in parallel: every value fits
 
 // toArrow turns one batch of rows into Arrow records: one per chunk, in chunk order, all with one
-// schema: T, or S when the batch needs new or wider columns.
+// schema: the table's, or the evolved one when the batch needs new or wider columns.
 func (t *Thread) toArrow(ctx context.Context, rows []types.RawRecord) ([]arrow.RecordBatch, error) {
 	if len(rows) == 0 {
 		return nil, nil
 	}
-	T := t.stream.table.Schema()
+	tableSchema := t.stream.table.Schema()
 	if t.stream.settings.Raw {
 		start := time.Now()
 		defer t.metrics.since(&t.metrics.build, start)
-		return t.convertRaw(T, rows)
+		return t.convertRaw(tableSchema, rows)
 	}
 	chunks := split(rows, chunkCount(len(rows))) // contiguous, so chunk order is source order
-	cols := newColumns(T)
+	cols := newColumns(tableSchema)
 
-	// Almost every batch ends here: built once, with T.
+	// Almost every batch ends here: built once, with the table's schema.
 	start := time.Now()
-	recs, misfit, err := t.buildChunks(T, cols, chunks)
+	records, misfit, err := t.buildChunks(tableSchema, cols, chunks)
 	t.metrics.since(&t.metrics.build, start)
 	if err != nil || misfit == nil {
-		return recs, err
+		return records, err
 	}
 
 	// A row needs a new or wider column: detect over the whole batch, have the table evolve, and
@@ -72,24 +73,24 @@ func (t *Thread) toArrow(ctx context.Context, rows []types.RawRecord) ([]arrow.R
 	logger.Infof("Thread[%s]: evolving schema of stream[%s]: %d new or wider column(s)",
 		t.opts.ThreadID, t.stream.settings.Ref.Key, len(seen))
 	start = time.Now()
-	S, err := t.writer.EvolveSchema(ctx, widen(T, seen)) // an error: the table can't take it
+	evolvedSchema, err := t.writer.EvolveSchema(ctx, widen(tableSchema, seen)) // an error: the table can't take it
 	t.metrics.since(&t.metrics.evolve, start)
 	t.metrics.evolutions.Add(1)
 	if err != nil {
 		return nil, fmt.Errorf("failed to evolve schema: %w", err)
 	}
-	if S == nil {
+	if evolvedSchema == nil {
 		return nil, errors.New("failed to evolve schema: the destination returned no schema")
 	}
 	start = time.Now()
-	recs, misfit, err = t.buildChunks(S, newColumns(S), chunks)
+	records, misfit, err = t.buildChunks(evolvedSchema, newColumns(evolvedSchema), chunks)
 	t.metrics.since(&t.metrics.build, start)
 	if err == nil && misfit != nil {
-		// S holds every detected column, same type or wider, unless the engine answered with a
+		// evolvedSchema holds every detected column, same type or wider, unless the engine answered with a
 		// schema that ignores the proposal: a retry can't fix it.
 		err = fmt.Errorf("batch doesn't fit the evolved schema: column [%s]", *misfit)
 	}
-	return recs, err
+	return records, err
 }
 
 // chunkRows is the fewest rows worth a chunk of their own: below it, a goroutine costs more than
@@ -103,117 +104,117 @@ func chunkCount(rows int) int {
 	return max(1, min(rows/chunkRows, runtime.GOMAXPROCS(0)))
 }
 
-// split cuts rows into n contiguous parts, in order; their sizes differ by at most one row.
-func split(rows []types.RawRecord, n int) [][]types.RawRecord {
-	n = max(1, min(n, len(rows)))
-	chunks := make([][]types.RawRecord, n)
-	size, extra := len(rows)/n, len(rows)%n
+// split cuts rows into count contiguous parts, in order; their sizes differ by at most one row.
+func split(rows []types.RawRecord, count int) [][]types.RawRecord {
+	count = max(1, min(count, len(rows)))
+	chunks := make([][]types.RawRecord, count)
+	size, extra := len(rows)/count, len(rows)%count
 	start := 0
-	for c := range chunks {
+	for chunkIndex := range chunks {
 		end := start + size
-		if c < extra {
+		if chunkIndex < extra {
 			end++
 		}
-		chunks[c] = rows[start:end:end]
+		chunks[chunkIndex] = rows[start:end:end]
 		start = end
 	}
 	return chunks
 }
 
-// parallel runs fn for every chunk at once, waits for all of them and returns the first error.
-func (t *Thread) parallel(n int, fn func(c int) error) error {
+// parallel runs work for every chunk at once, waits for all of them and returns the first error.
+func (t *Thread) parallel(count int, work func(chunkIndex int) error) error {
 	var group errgroup.Group
-	for c := range n {
+	for chunkIndex := range count {
 		group.Go(func() (err error) {
 			defer recoverPanic("thread["+t.opts.ThreadID+"]", &err)
-			return fn(c)
+			return work(chunkIndex)
 		})
 	}
 	return group.Wait()
 }
 
-// buildChunks builds one record per chunk, in parallel. A chunk stops at its first row S can't
+// buildChunks builds one record per chunk, in parallel. A chunk stops at its first row schema can't
 // hold, and the others stop at their next row; the first such column in chunk order is returned
 // as misfit and every record built is released. misfit is nil when every row fits: a pointer, not a
 // name, because a source column can be named "".
-func (t *Thread) buildChunks(S *arrow.Schema, cols *columns, chunks [][]types.RawRecord,
+func (t *Thread) buildChunks(schema *arrow.Schema, cols *columns, chunks [][]types.RawRecord,
 ) (_ []arrow.RecordBatch, misfit *string, _ error) {
-	recs := make([]arrow.RecordBatch, len(chunks))
+	records := make([]arrow.RecordBatch, len(chunks))
 	misfits := make([]*string, len(chunks))
 	var stop atomic.Bool
-	err := t.parallel(len(chunks), func(c int) (err error) {
-		recs[c], misfits[c], err = t.buildChunk(S, cols, chunks[c], &stop)
+	err := t.parallel(len(chunks), func(chunkIndex int) (err error) {
+		records[chunkIndex], misfits[chunkIndex], err = t.buildChunk(schema, cols, chunks[chunkIndex], &stop)
 		return err
 	})
-	for _, m := range misfits {
-		if m != nil {
-			misfit = m
+	for _, chunkMisfit := range misfits {
+		if chunkMisfit != nil {
+			misfit = chunkMisfit
 			break
 		}
 	}
 	if err != nil || misfit != nil {
-		releaseRecords(recs)
+		releaseRecords(records)
 		return nil, misfit, err
 	}
-	return recs, nil, nil
+	return records, nil, nil
 }
 
-// buildChunk appends each row's values straight to S's builders, with no per-row map. A row with
-// a key S lacks or a value that doesn't fit its column stops the chunk and sets stop, so the other
+// buildChunk appends each row's values straight to schema's builders, with no per-row map. A row with
+// a key schema lacks or a value that doesn't fit its column stops the chunk and sets stop, so the other
 // chunks stop too; the builders are dropped, so a half-appended row does no harm.
 //
-// Builders are per column, so every row appends exactly one value to every column: set marks the
+// Builders are per column, so every row appends exactly one value to every column: filledColumns marks the
 // columns a row filled, and the rest get a null. A row's OLake columns go first, so they win over a
 // source column of the same name.
-func (t *Thread) buildChunk(S *arrow.Schema, cols *columns, rows []types.RawRecord, stop *atomic.Bool,
+func (t *Thread) buildChunk(schema *arrow.Schema, cols *columns, rows []types.RawRecord, stop *atomic.Bool,
 ) (arrow.RecordBatch, *string, error) {
-	rb := array.NewRecordBuilder(t.pool.mem, S)
-	defer rb.Release()
-	rb.Reserve(len(rows))
-	set := make([]bool, len(cols.fields))                     // the columns this row filled
-	olakeCol, sourceCol := map[string]int{}, map[string]int{} // key → column, -1 if S lacks it
-	same := func(k string) string { return k }
-	// fill appends a row's non-nil values. It returns the name of a column S lacks or a value can't go
+	recordBuilder := array.NewRecordBuilder(t.pool.mem, schema)
+	defer recordBuilder.Release()
+	recordBuilder.Reserve(len(rows))
+	filledColumns := make([]bool, len(cols.fields))           // the columns this row filled
+	olakeCol, sourceCol := map[string]int{}, map[string]int{} // key → column, -1 if schema lacks it
+	same := func(key string) string { return key }
+	// fill appends a row's non-nil values. It returns the name of a column schema lacks or a value can't go
 	// in, nil when the whole row fits.
-	fill := func(values map[string]any, name func(string) string, colOf map[string]int) (*string, error) {
-		for k, v := range values {
-			if v == nil {
+	fill := func(values map[string]any, resolveName func(string) string, columnIndexes map[string]int) (*string, error) {
+		for key, value := range values {
+			if value == nil {
 				continue
 			}
-			i, ok := colOf[k]
-			if !ok { // first time this chunk sees k: resolve it once
-				i = -1
-				if j, has := cols.index[name(k)]; has {
-					i = j
+			columnIndex, ok := columnIndexes[key]
+			if !ok { // first time this chunk sees key: resolve it once
+				columnIndex = -1
+				if foundIndex, exists := cols.index[resolveName(key)]; exists {
+					columnIndex = foundIndex
 				}
-				colOf[k] = i
+				columnIndexes[key] = columnIndex
 			}
-			if i < 0 {
-				missing := name(k)
+			if columnIndex < 0 {
+				missing := resolveName(key)
 				return &missing, nil
 			}
-			if set[i] {
+			if filledColumns[columnIndex] {
 				continue // this row already filled the column
 			}
-			bad, err := appendValue(rb.Field(i), cols, i, v)
+			isMisfit, err := appendValue(recordBuilder.Field(columnIndex), cols, columnIndex, value)
 			if err != nil {
 				return nil, err
 			}
-			if bad {
-				return &cols.fields[i].Name, nil
+			if isMisfit {
+				return &cols.fields[columnIndex].Name, nil
 			}
-			set[i] = true
+			filledColumns[columnIndex] = true
 		}
 		return nil, nil //nolint:nilnil // nil is "the whole row fits", not a missing value
 	}
-	for r := range rows {
+	for rowIndex := range rows {
 		if stop.Load() {
 			return nil, nil, nil // another chunk found a misfit: this batch is built again
 		}
-		clear(set)
-		misfit, err := fill(rows[r].OlakeColumns, same, olakeCol)
+		clear(filledColumns)
+		misfit, err := fill(rows[rowIndex].OlakeColumns, same, olakeCol)
 		if misfit == nil && err == nil {
-			misfit, err = fill(rows[r].Data, t.stream.settings.ResolveColumn, sourceCol)
+			misfit, err = fill(rows[rowIndex].Data, t.stream.settings.ResolveColumn, sourceCol)
 		}
 		if misfit != nil || err != nil {
 			if misfit != nil {
@@ -221,98 +222,99 @@ func (t *Thread) buildChunk(S *arrow.Schema, cols *columns, rows []types.RawReco
 			}
 			return nil, misfit, err
 		}
-		for i, filled := range set {
+		for columnIndex, filled := range filledColumns {
 			if !filled {
-				rb.Field(i).AppendNull()
+				recordBuilder.Field(columnIndex).AppendNull()
 			}
 		}
 	}
-	return rb.NewRecordBatch(), nil, nil // its Schema() is S; with T, the pointer the table published
+	return recordBuilder.NewRecordBatch(), nil, nil // its Schema() is schema, the pointer the table published
 }
 
-// appendValue appends v to column i: flattened (nested values as JSON text), checked with fits and
-// appended by appendValueToBuilder. bad: the column can't hold v without a schema change; nothing appended.
+// appendValue appends value to column columnIndex: flattened (nested values as JSON text), checked with fits and
+// appended by appendValueToBuilder. isMisfit: the column can't hold value without a schema change; nothing appended.
 // An append error is a WriteFailure naming the column; a flatten error is returned as it is.
-func appendValue(b array.Builder, cols *columns, i int, v any) (bad bool, err error) {
-	fv, err := typeutils.FlattenValue(v)
+func appendValue(builder array.Builder, cols *columns, columnIndex int, value any) (isMisfit bool, err error) {
+	flattenedValue, err := typeutils.FlattenValue(value)
 	if err != nil {
 		return false, err
 	}
 	// A string column holds any string: skip TypeFromValue, whose date parse is ~5% of CPU.
-	if _, isString := fv.(string); !isString || cols.olake[i] != types.String {
-		if !cols.fits(i, typeutils.TypeFromValue(fv)) {
+	if _, isString := flattenedValue.(string); !isString || cols.olake[columnIndex] != types.String {
+		if !cols.fits(columnIndex, typeutils.TypeFromValue(flattenedValue)) {
 			return true, nil
 		}
 	}
-	if err := appendValueToBuilder(b, fv); err != nil {
-		return false, destination.WriteFailure(fmt.Errorf("column %s: %w", cols.fields[i].Name, err))
+	if err := appendValueToBuilder(builder, flattenedValue); err != nil {
+		return false, destination.WriteFailure(fmt.Errorf("column %s: %w", cols.fields[columnIndex].Name, err))
 	}
 	return false, nil
 }
 
 // detectChunks flattens every row again, into one reused map per chunk, and notes the type of
-// every value T can't hold as is. The chunks' findings are merged with the common ancestor.
+// every value the table's schema can't hold as is. The chunks' findings are merged with the common ancestor.
 func (t *Thread) detectChunks(cols *columns, chunks [][]types.RawRecord,
 ) (map[string]types.DataType, error) {
 	seen := make([]map[string]types.DataType, len(chunks))
-	err := t.parallel(len(chunks), func(c int) error {
-		fl, row := typeutils.NewFlattener(t.stream.settings.ResolveColumn), make(map[string]any, len(cols.fields))
-		seen[c] = map[string]types.DataType{}
-		for i := range chunks[c] {
-			if err := fl.Flatten(&chunks[c][i], row); err != nil {
+	err := t.parallel(len(chunks), func(chunkIndex int) error {
+		flattener, row := typeutils.NewFlattener(t.stream.settings.ResolveColumn), make(map[string]any, len(cols.fields))
+		seen[chunkIndex] = map[string]types.DataType{}
+		for rowIndex := range chunks[chunkIndex] {
+			if err := flattener.Flatten(&chunks[chunkIndex][rowIndex], row); err != nil {
 				return err
 			}
-			detect(cols, row, seen[c])
+			detect(cols, row, seen[chunkIndex])
 		}
 		return nil
 	})
 	if err != nil {
 		return nil, err
 	}
-	for _, s := range seen[1:] {
-		for name, typ := range s {
-			if old, ok := seen[0][name]; ok {
-				typ = types.GetCommonAncestorType(old, typ)
+	for _, chunkSeen := range seen[1:] {
+		for columnName, dataType := range chunkSeen {
+			if seenType, ok := seen[0][columnName]; ok {
+				dataType = types.GetCommonAncestorType(seenType, dataType)
 			}
-			seen[0][name] = typ
+			seen[0][columnName] = dataType
 		}
 	}
 	return seen[0], nil
 }
 
-// detect records the type of every value that T can't hold as is: a new column, or a misfit.
+// detect records the type of every value that cols can't hold as is: a new column, or a misfit.
 func detect(cols *columns, row map[string]any, seen map[string]types.DataType) {
-	for name, v := range row {
-		i, ok := cols.index[name]
-		if _, isString := v.(string); ok && isString && cols.olake[i] == types.String {
+	for columnName, value := range row {
+		columnIndex, ok := cols.index[columnName]
+		if _, isString := value.(string); ok && isString && cols.olake[columnIndex] == types.String {
 			continue // a string column holds any string
 		}
-		typ := typeutils.TypeFromValue(v)
-		if ok && cols.fits(i, typ) {
+		dataType := typeutils.TypeFromValue(value)
+		if ok && cols.fits(columnIndex, dataType) {
 			continue
 		}
-		if old, had := seen[name]; had {
-			typ = types.GetCommonAncestorType(old, typ) // int + string → string
+		if seenType, exists := seen[columnName]; exists {
+			dataType = types.GetCommonAncestorType(seenType, dataType) // int + string → string
 		}
-		seen[name] = typ
+		seen[columnName] = dataType
 	}
 }
 
-// widen proposes T plus what the batch needs. A column T has keeps T's place and field ID and gets
-// the common ancestor of T's type and the detected type. A column T lacks is appended, nullable,
-// with no field ID. The proposal goes to Writer.EvolveSchema, which returns the table's own
+// widen proposes tableSchema plus what the batch needs. A column the table has keeps its place and
+// field ID and gets the common ancestor of its type and the detected type. A new column is
+// appended, nullable, with no field ID. The proposal goes to Writer.EvolveSchema, which returns the table's own
 // schema. Convert has no engine rules: whether the table may widen a column is the engine's
 // answer, and a refusal there fails the unit.
-func widen(T *arrow.Schema, seen map[string]types.DataType) *arrow.Schema {
-	fields := T.Fields()
-	for _, name := range slices.Sorted(maps.Keys(seen)) { // sorted: the same proposal on every run
-		typ := seen[name]
-		if idx := T.FieldIndices(name); len(idx) > 0 {
-			f := &fields[idx[0]]
-			f.Type = destination.ArrowType(types.GetCommonAncestorType(destination.OlakeType(f.Type), typ))
+func widen(tableSchema *arrow.Schema, seen map[string]types.DataType) *arrow.Schema {
+	fields := tableSchema.Fields()
+	for _, columnName := range slices.Sorted(maps.Keys(seen)) { // sorted: the same proposal on every run
+		dataType := seen[columnName]
+		if indexes := tableSchema.FieldIndices(columnName); len(indexes) > 0 {
+			tableField := &fields[indexes[0]]
+			commonType := types.GetCommonAncestorType(destination.OlakeType(tableField.Type), dataType)
+			tableField.Type = destination.ArrowType(commonType)
 			continue
 		}
-		fields = append(fields, arrow.Field{Name: name, Type: destination.ArrowType(typ), Nullable: true})
+		fields = append(fields, arrow.Field{Name: columnName, Type: destination.ArrowType(dataType), Nullable: true})
 	}
 	return arrow.NewSchema(fields, nil)
 }
@@ -321,70 +323,70 @@ func widen(T *arrow.Schema, seen map[string]types.DataType) *arrow.Schema {
 // versions did so existing tables get the same values. A timestamp is written in the column's own
 // unit, and a NaN into a decimal column is null (as typeutils.ReformatValue makes it) instead of
 // failing the batch.
-func appendValueToBuilder(builder array.Builder, val any) error {
+func appendValueToBuilder(builder array.Builder, value any) error {
 	switch builder := builder.(type) {
 	case *array.BooleanBuilder:
-		boolVal, err := typeutils.ReformatBool(val)
+		boolVal, err := typeutils.ReformatBool(value)
 		if err != nil {
 			return err
 		}
 		builder.Append(boolVal)
 	case *array.Int32Builder:
-		intVal, err := typeutils.ReformatInt32(val)
+		intVal, err := typeutils.ReformatInt32(value)
 		if err != nil {
 			return err
 		}
 		builder.Append(intVal)
 	case *array.Int64Builder:
-		longVal, err := typeutils.ReformatInt64(val)
+		longVal, err := typeutils.ReformatInt64(value)
 		if err != nil {
 			return err
 		}
 		builder.Append(longVal)
 	case *array.Float32Builder:
-		floatVal, err := typeutils.ReformatFloat32(val)
+		floatVal, err := typeutils.ReformatFloat32(value)
 		if err != nil {
 			return err
 		}
 		builder.Append(floatVal)
 	case *array.Float64Builder:
-		doubleVal, err := typeutils.ReformatFloat64(val)
+		doubleVal, err := typeutils.ReformatFloat64(value)
 		if err != nil {
 			return err
 		}
 		builder.Append(doubleVal)
 	case *array.TimestampBuilder:
-		timeVal, err := typeutils.ReformatDate(val, true)
+		timeVal, err := typeutils.ReformatDate(value, true)
 		if err != nil {
 			return err
 		}
 		builder.Append(timestampIn(builder.Type().(*arrow.TimestampType).Unit, timeVal))
 	case *array.Date32Builder:
-		timeVal, err := typeutils.ReformatDate(val, true)
+		timeVal, err := typeutils.ReformatDate(value, true)
 		if err != nil {
 			return err
 		}
 		builder.Append(arrow.Date32(typeutils.NewDate(timeVal).EpochDays()))
 	case *array.BinaryBuilder:
-		b, err := typeutils.ReformatBytes(val)
+		bytesValue, err := typeutils.ReformatBytes(value)
 		if err != nil {
 			return err
 		}
-		builder.Append(b)
+		builder.Append(bytesValue)
 	case *array.FixedSizeBinaryBuilder:
-		b, err := typeutils.ReformatBytes(val)
+		bytesValue, err := typeutils.ReformatBytes(value)
 		if err != nil {
 			return err
 		}
-		if width := builder.Type().(*arrow.FixedSizeBinaryType).ByteWidth; len(b) != width {
-			return fmt.Errorf("fixed[%d] holds exactly %d bytes, got %d", width, width, len(b))
+		if width := builder.Type().(*arrow.FixedSizeBinaryType).ByteWidth; len(bytesValue) != width {
+			return fmt.Errorf("fixed[%d] holds exactly %d bytes, got %d", width, width, len(bytesValue))
 		}
-		builder.Append(b)
+		builder.Append(bytesValue)
 	case *array.Decimal128Builder:
 		decimalType := builder.Type().(*arrow.Decimal128Type)
-		unscaled, err := typeutils.DecimalUnscaled(val, decimalType.Precision, decimalType.Scale)
+		unscaled, err := typeutils.DecimalUnscaled(value, decimalType.Precision, decimalType.Scale)
 		if err != nil {
-			if isNaNDecimal(val) {
+			if isNaNDecimal(value) {
 				builder.AppendNull()
 				return nil
 			}
@@ -393,14 +395,14 @@ func appendValueToBuilder(builder array.Builder, val any) error {
 		builder.Append(unscaled)
 	case *array.StringBuilder:
 		// a map is JSON text, as convertRaw writes it
-		if mapVal, ok := val.(map[string]any); ok {
+		if mapVal, ok := value.(map[string]any); ok {
 			jsonBytes, err := json.Marshal(mapVal)
 			if err != nil {
 				return fmt.Errorf("failed to marshal map to JSON: %s", err)
 			}
 			builder.Append(string(jsonBytes))
 		} else {
-			builder.Append(utils.ConvertToString(val))
+			builder.Append(utils.ConvertToString(value))
 		}
 	default:
 		return fmt.Errorf("unsupported builder type: %T", builder)
@@ -408,104 +410,104 @@ func appendValueToBuilder(builder array.Builder, val any) error {
 	return nil
 }
 
-// timestampIn is t in a timestamp column's unit. ArrowType makes every timestamp column µs; a
+// timestampIn is timestamp in a timestamp column's unit. ArrowType makes every timestamp column µs; a
 // column the table already had in another unit keeps it.
-func timestampIn(unit arrow.TimeUnit, t time.Time) arrow.Timestamp {
+func timestampIn(unit arrow.TimeUnit, timestamp time.Time) arrow.Timestamp {
 	switch unit {
 	case arrow.Second:
-		return arrow.Timestamp(t.Unix())
+		return arrow.Timestamp(timestamp.Unix())
 	case arrow.Millisecond:
-		return arrow.Timestamp(t.UnixMilli())
+		return arrow.Timestamp(timestamp.UnixMilli())
 	case arrow.Nanosecond:
-		return arrow.Timestamp(t.UnixNano())
+		return arrow.Timestamp(timestamp.UnixNano())
 	}
-	return arrow.Timestamp(t.UnixMicro())
+	return arrow.Timestamp(timestamp.UnixMicro())
 }
 
 // isNaNDecimal reports whether a value a decimal column refused is a NaN, which
 // typeutils.ReformatValue turns into a null (and warns once a sync).
-func isNaNDecimal(val any) bool {
-	_, err := typeutils.ReformatValue(types.BigDecimal, val)
+func isNaNDecimal(value any) bool {
+	_, err := typeutils.ReformatValue(types.BigDecimal, value)
 	return errors.Is(err, typeutils.ErrNullValue)
 }
 
 // releaseRecords releases every non-nil record.
-func releaseRecords(recs []arrow.RecordBatch) {
-	for _, rec := range recs {
-		if rec != nil {
-			rec.Release()
+func releaseRecords(records []arrow.RecordBatch) {
+	for _, record := range records {
+		if record != nil {
+			record.Release()
 		}
 	}
 }
 
-// convertRaw builds the fixed raw layout (normalization off): no flatten, no check against T, no
-// evolve, no filter. T is the schema built once in tableSettings (rawSchema), with the engine's
+// convertRaw builds the fixed raw layout (normalization off): no flatten, no check against the schema, no
+// evolve, no filter. tableSchema is the schema built once in tableSettings (rawSchema), with the engine's
 // field IDs. One record per chunk, as in convert.
-func (t *Thread) convertRaw(T *arrow.Schema, rows []types.RawRecord) ([]arrow.RecordBatch, error) {
-	fields := T.Fields()
+func (t *Thread) convertRaw(tableSchema *arrow.Schema, rows []types.RawRecord) ([]arrow.RecordBatch, error) {
+	fields := tableSchema.Fields()
 	chunks := split(rows, chunkCount(len(rows)))
-	recs := make([]arrow.RecordBatch, len(chunks))
-	err := t.parallel(len(chunks), func(c int) (err error) {
-		recs[c], err = t.buildRawChunk(T, fields, chunks[c])
+	records := make([]arrow.RecordBatch, len(chunks))
+	err := t.parallel(len(chunks), func(chunkIndex int) (err error) {
+		records[chunkIndex], err = t.buildRawChunk(tableSchema, fields, chunks[chunkIndex])
 		return err
 	})
 	if err != nil {
-		releaseRecords(recs)
+		releaseRecords(records)
 		return nil, err
 	}
-	return recs, nil
+	return records, nil
 }
 
 // buildRawChunk builds one raw record: data, the OLake columns and the partition source columns.
-func (t *Thread) buildRawChunk(T *arrow.Schema, fields []arrow.Field, rows []types.RawRecord,
+func (t *Thread) buildRawChunk(tableSchema *arrow.Schema, fields []arrow.Field, rows []types.RawRecord,
 ) (arrow.RecordBatch, error) {
-	rb := array.NewRecordBuilder(t.pool.mem, T)
-	defer rb.Release()
-	rb.Reserve(len(rows))
-	for i := range rows {
-		r := &rows[i]
-		for j := range fields {
-			name, b := fields[j].Name, rb.Field(j)
-			var v any
-			if name == constants.StringifiedData {
+	recordBuilder := array.NewRecordBuilder(t.pool.mem, tableSchema)
+	defer recordBuilder.Release()
+	recordBuilder.Reserve(len(rows))
+	for rowIndex := range rows {
+		record := &rows[rowIndex]
+		for columnIndex := range fields {
+			columnName, builder := fields[columnIndex].Name, recordBuilder.Field(columnIndex)
+			var value any
+			if columnName == constants.StringifiedData {
 				// encoding/json, not a faster encoder: users read data with JSON functions, so the
 				// bytes must not change (sorted keys, HTML escaping, nulls kept, RFC 3339 times).
-				text, err := json.Marshal(r.Data)
+				text, err := json.Marshal(record.Data)
 				if err != nil { // NaN or ±Inf fails the batch
 					return nil, destination.WriteFailure(fmt.Errorf("failed to marshal raw data: %w", err))
 				}
-				v = string(text)
+				value = string(text)
 			} else {
 				var ok bool
-				if v, ok = r.OlakeColumns[name]; !ok { // _olake_id, _op_type, _olake_timestamp, driver extras
-					v = t.rawPartitionValue(r, name)
+				if value, ok = record.OlakeColumns[columnName]; !ok { // _olake_id, _op_type, _olake_timestamp, driver extras
+					value = t.rawPartitionValue(record, columnName)
 				}
 			}
-			if v == nil {
-				b.AppendNull()
+			if value == nil {
+				builder.AppendNull()
 				continue
 			}
-			if err := appendValueToBuilder(b, v); err != nil {
-				return nil, destination.WriteFailure(fmt.Errorf("column %s: %w", name, err))
+			if err := appendValueToBuilder(builder, value); err != nil {
+				return nil, destination.WriteFailure(fmt.Errorf("column %s: %w", columnName, err))
 			}
 		}
 	}
-	return rb.NewRecordBatch(), nil
+	return recordBuilder.NewRecordBatch(), nil
 }
 
 // rawPartitionValue reads a partition column's value from the source row: by
 // PartitionField.Source, the text as written, else by the resolved name (the two differ only when
 // a source row has both keys). A column that is no partition column, or a key the row lacks, is
 // null.
-func (t *Thread) rawPartitionValue(r *types.RawRecord, column string) any {
-	for _, p := range t.stream.settings.Partition {
-		if p.Column != column {
+func (t *Thread) rawPartitionValue(record *types.RawRecord, columnName string) any {
+	for _, partitionField := range t.stream.settings.Partition {
+		if partitionField.Column != columnName {
 			continue
 		}
-		if v, ok := r.Data[p.Source]; ok {
-			return v
+		if value, ok := record.Data[partitionField.Source]; ok {
+			return value
 		}
-		return r.Data[p.Column]
+		return record.Data[partitionField.Column]
 	}
 	return nil
 }

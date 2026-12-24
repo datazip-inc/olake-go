@@ -30,16 +30,16 @@ const fakeType types.DestinationType = "PIPELINE_TEST_FAKE"
 const fieldIDKey = "PARQUET:field_id"
 
 func init() {
-	destination.Registered[fakeType] = func(cfg any) (destination.Destination, error) {
-		e, ok := cfg.(*fakeEngine)
+	destination.Registered[fakeType] = func(config any) (destination.Destination, error) {
+		engine, ok := config.(*fakeEngine)
 		if !ok {
-			return nil, fmt.Errorf("fake engine config is %T", cfg)
+			return nil, fmt.Errorf("fake engine config is %T", config)
 		}
-		if e.newErr != nil {
-			return nil, e.newErr
+		if engine.newErr != nil {
+			return nil, engine.newErr
 		}
-		e.started.Add(1)
-		return e, nil
+		engine.started.Add(1)
+		return engine, nil
 	}
 }
 
@@ -55,8 +55,8 @@ func icebergWiden(from, to arrow.DataType) bool {
 	case from.ID() == arrow.INT32 && to.ID() == arrow.INT64, from.ID() == arrow.FLOAT32 && to.ID() == arrow.FLOAT64:
 		return true
 	case from.ID() == arrow.DECIMAL128 && to.ID() == arrow.DECIMAL128:
-		f, t := from.(*arrow.Decimal128Type), to.(*arrow.Decimal128Type)
-		return f.Scale == t.Scale && t.Precision > f.Precision
+		fromDecimal, toDecimal := from.(*arrow.Decimal128Type), to.(*arrow.Decimal128Type)
+		return fromDecimal.Scale == toDecimal.Scale && toDecimal.Precision > fromDecimal.Precision
 	}
 	return false
 }
@@ -71,8 +71,8 @@ type fakeEngine struct {
 	initial     map[string]*arrow.Schema // by stream ID: the table exists with this schema
 	widen       widenRule                // nil: anyWiden
 	ignoreAsk   bool                     // EvolveSchema answers with the current schema, unchanged
-	writerSetup func(w *fakeWriter)      // configures each new Writer
-	resolver    func(w *fakeWriter) destination.Writer
+	writerSetup func(writer *fakeWriter) // configures each new Writer
+	resolver    func(writer *fakeWriter) destination.Writer
 	newWriterFn func(t *fakeTable) error // NewWriter fails with its error
 	closeErr    error
 
@@ -106,14 +106,14 @@ func (e *fakeEngine) OpenTable(_ context.Context, settings destination.TableSett
 	if err := e.openErr[key]; err != nil {
 		return nil, err
 	}
-	for _, f := range settings.Schema.Fields() {
-		if _, ok := f.Metadata.GetValue(fieldIDKey); ok {
+	for _, schemaField := range settings.Schema.Fields() {
+		if _, ok := schemaField.Metadata.GetValue(fieldIDKey); ok {
 			return nil, fmt.Errorf("settings schema of %s carries a field ID", key)
 		}
 	}
 	start := settings.Schema
-	if s, ok := e.initial[key]; ok {
-		start = s
+	if schema, ok := e.initial[key]; ok {
+		start = schema
 	}
 	t := &fakeTable{engine: e, settings: settings}
 	fields := start.Fields()
@@ -163,9 +163,9 @@ func (e *fakeEngine) release() {
 	e.mu.Unlock()
 	for _, t := range tables {
 		t.mu.Lock()
-		for _, w := range t.writers {
-			releaseRecords(w.records)
-			w.records = nil
+		for _, writer := range t.writers {
+			releaseRecords(writer.records)
+			writer.records = nil
 		}
 		t.mu.Unlock()
 	}
@@ -194,10 +194,10 @@ type fakeTable struct {
 func (t *fakeTable) Schema() *arrow.Schema { return t.schema.Load() }
 
 // withID gives a field the table's next field ID.
-func (t *fakeTable) withID(f arrow.Field) arrow.Field {
+func (t *fakeTable) withID(schemaField arrow.Field) arrow.Field {
 	t.nextID++
-	f.Metadata = arrow.MetadataFrom(map[string]string{fieldIDKey: strconv.Itoa(t.nextID)})
-	return f
+	schemaField.Metadata = arrow.MetadataFrom(map[string]string{fieldIDKey: strconv.Itoa(t.nextID)})
+	return schemaField
 }
 
 func (t *fakeTable) NewWriter(_ context.Context, opts destination.WriterOptions,
@@ -207,21 +207,21 @@ func (t *fakeTable) NewWriter(_ context.Context, opts destination.WriterOptions,
 			return nil, nil, err
 		}
 	}
-	w := &fakeWriter{table: t, opts: opts}
+	writer := &fakeWriter{table: t, opts: opts}
 	if t.engine.writerSetup != nil {
-		t.engine.writerSetup(w)
+		t.engine.writerSetup(writer)
 	}
 	t.mu.Lock()
-	t.writers = append(t.writers, w)
+	t.writers = append(t.writers, writer)
 	var state *types.MetadataState
-	if n := len(t.committed); n > 0 {
-		state = t.committed[n-1].state
+	if count := len(t.committed); count > 0 {
+		state = t.committed[count-1].state
 	}
 	t.mu.Unlock()
 	if t.engine.resolver != nil {
-		return t.engine.resolver(w), state, nil
+		return t.engine.resolver(writer), state, nil
 	}
-	return w, state, nil
+	return writer, state, nil
 }
 
 func (t *fakeTable) Close(context.Context) error {
@@ -248,13 +248,13 @@ func (t *fakeTable) evolve(proposed *arrow.Schema) (*arrow.Schema, error) {
 	}
 	fields, changed := cur.Fields(), false
 	for _, pf := range proposed.Fields() {
-		idx := cur.FieldIndices(pf.Name)
-		if len(idx) == 0 {
+		indexes := cur.FieldIndices(pf.Name)
+		if len(indexes) == 0 {
 			fields = append(fields, t.withID(pf))
 			changed = true
 			continue
 		}
-		cf := &fields[idx[0]]
+		cf := &fields[indexes[0]]
 		if arrow.TypeEqual(cf.Type, pf.Type) {
 			continue
 		}
@@ -325,7 +325,7 @@ func (w *fakeWriter) enter() func() {
 	return func() { w.inUse.Add(-1) }
 }
 
-func (w *fakeWriter) Write(ctx context.Context, rec arrow.RecordBatch) error {
+func (w *fakeWriter) Write(ctx context.Context, record arrow.RecordBatch) error {
 	defer w.enter()()
 	w.writes++
 	w.writeCtx = ctx
@@ -336,7 +336,7 @@ func (w *fakeWriter) Write(ctx context.Context, rec arrow.RecordBatch) error {
 		select {
 		case <-w.block:
 		case <-ctx.Done():
-			rec.Release()
+			record.Release()
 			return ctx.Err()
 		}
 	}
@@ -344,28 +344,28 @@ func (w *fakeWriter) Write(ctx context.Context, rec arrow.RecordBatch) error {
 		time.Sleep(w.writeDelay)
 	}
 	if w.writes == w.panicWriteAt {
-		rec.Release()
+		record.Release()
 		panic("writer exploded")
 	}
 	if w.writes == w.failWriteAt {
-		rec.Release()
+		record.Release()
 		return w.writeErr
 	}
-	if !w.publishedSchema(rec.Schema()) {
-		rec.Release()
+	if !w.publishedSchema(record.Schema()) {
+		record.Release()
 		return errors.New("record schema is not one the table published")
 	}
 	w.table.mu.Lock()
-	w.records = append(w.records, rec) // the Writer owns rec
+	w.records = append(w.records, record) // the Writer owns record
 	w.table.mu.Unlock()
 	return nil
 }
 
 // publishedSchema reports whether s carries the table's field IDs: the current schema's or an
 // earlier one's (every field of s has an ID).
-func (w *fakeWriter) publishedSchema(s *arrow.Schema) bool {
-	for _, f := range s.Fields() {
-		if _, ok := f.Metadata.GetValue(fieldIDKey); !ok {
+func (w *fakeWriter) publishedSchema(schema *arrow.Schema) bool {
+	for _, schemaField := range schema.Fields() {
+		if _, ok := schemaField.Metadata.GetValue(fieldIDKey); !ok {
 			return false
 		}
 	}
@@ -412,7 +412,7 @@ type resolvingWriter struct {
 	*fakeWriter
 	prefix int
 	err    error
-	n      *int // when set, the answer overrides the count (to test a broken resolver)
+	count  *int // when set, the answer overrides the count (to test a broken resolver)
 	values map[string]any
 	calls  [][]string // the _olake_id of each record of each call
 }
@@ -431,20 +431,20 @@ func (r *resolvingWriter) RecoverUnavailableValues(_ context.Context, records []
 	if r.err != nil {
 		return 0, r.err
 	}
-	if r.n != nil {
-		return *r.n, nil
+	if r.count != nil {
+		return *r.count, nil
 	}
-	n := min(r.prefix, len(records))
+	count := min(r.prefix, len(records))
 	if r.prefix == 0 {
-		n = len(records)
+		count = len(records)
 	}
-	for i := range records[:n] {
-		for _, col := range records[i].UnavailableColumns {
-			records[i].Data[col] = r.values[col]
+	for i := range records[:count] {
+		for _, columnName := range records[i].UnavailableColumns {
+			records[i].Data[columnName] = r.values[columnName]
 		}
 		records[i].UnavailableColumns = nil
 	}
-	return n, nil
+	return count, nil
 }
 
 // ---- helpers shared by the tests ----
@@ -454,151 +454,151 @@ var testTime = time.Date(2024, 5, 6, 7, 8, 9, 123456000, time.UTC)
 type streamOpt func(*types.ConfiguredStream)
 
 // testStream is a normalized stream "db.<name>" with the given columns plus the OLake columns.
-func testStream(name string, cols map[string]types.DataType, opts ...streamOpt) *types.ConfiguredStream {
-	s := types.NewStream(name, "db", nil)
-	for col, typ := range cols {
-		s.UpsertField(col, typ, true, false)
+func testStream(columnName string, cols map[string]types.DataType, opts ...streamOpt) *types.ConfiguredStream {
+	stream := types.NewStream(columnName, "db", nil)
+	for columnName, dataType := range cols {
+		stream.UpsertField(columnName, dataType, true, false)
 	}
-	s.UpsertField(constants.OlakeID, types.String, false, true)
-	s.UpsertField(constants.OlakeTimestamp, types.TimestampMicro, false, true)
-	s.UpsertField(constants.OpType, types.String, false, true)
-	s.UpsertField(constants.CdcTimestamp, types.TimestampMicro, true, true)
-	cs := s.Wrap(0)
+	stream.UpsertField(constants.OlakeID, types.String, false, true)
+	stream.UpsertField(constants.OlakeTimestamp, types.TimestampMicro, false, true)
+	stream.UpsertField(constants.OpType, types.String, false, true)
+	stream.UpsertField(constants.CdcTimestamp, types.TimestampMicro, true, true)
+	configured := stream.Wrap(0)
 	normalization := true
-	cs.StreamMetadata.Normalization = &normalization
+	configured.StreamMetadata.Normalization = &normalization
 	for _, o := range opts {
-		o(cs)
+		o(configured)
 	}
-	return cs
+	return configured
 }
 
 func withRaw() streamOpt {
-	return func(s *types.ConfiguredStream) {
+	return func(stream *types.ConfiguredStream) {
 		off := false
-		s.StreamMetadata.Normalization = &off
+		stream.StreamMetadata.Normalization = &off
 	}
 }
 
-func withFilter(op string, conds ...types.FilterCondition) streamOpt {
-	return func(s *types.ConfiguredStream) {
-		s.StreamMetadata.FilterConfig = &types.FilterConfig{LogicalOperator: op, Conditions: conds}
+func withFilter(operator string, conds ...types.FilterCondition) streamOpt {
+	return func(stream *types.ConfiguredStream) {
+		stream.StreamMetadata.FilterConfig = &types.FilterConfig{LogicalOperator: operator, Conditions: conds}
 	}
 }
 
 func withPartition(regex string) streamOpt {
-	return func(s *types.ConfiguredStream) { s.StreamMetadata.PartitionRegex = regex }
+	return func(stream *types.ConfiguredStream) { stream.StreamMetadata.PartitionRegex = regex }
 }
 
 // row is one pushed record with OLake columns: id, op and the fixed test time.
-func row(id int, op string, data map[string]any) types.RawRecord {
+func row(id int, operator string, data map[string]any) types.RawRecord {
 	return types.CreateRawRecord(data, map[string]any{
 		constants.OlakeID:        strconv.Itoa(id),
-		constants.OpType:         op,
+		constants.OpType:         operator,
 		constants.OlakeTimestamp: testTime,
 	}, nil)
 }
 
 // newTestPool opens a Pool on the fake engine with a checked allocator. At cleanup it releases
 // every record the fake kept and checks that no Arrow memory is left.
-func newTestPool(t *testing.T, e *fakeEngine, batch int64, streams ...types.StreamInterface) *Pool {
+func newTestPool(t *testing.T, engine *fakeEngine, batch int64, streams ...types.StreamInterface) *Pool {
 	t.Helper()
-	p, err := NewPool(context.Background(), &types.WriterConfig{Type: fakeType, WriterConfig: e}, streams, batch)
+	pool, err := NewPool(context.Background(), &types.WriterConfig{Type: fakeType, WriterConfig: engine}, streams, batch)
 	require.NoError(t, err)
 	mem := memory.NewCheckedAllocator(memory.NewGoAllocator())
-	p.mem = mem
+	pool.mem = mem
 	t.Cleanup(func() { mem.AssertSize(t, 0) })
-	t.Cleanup(e.release)
-	return p
+	t.Cleanup(engine.release)
+	return pool
 }
 
-// newTestThread opens a Thread on stream s of p.
-func newTestThread(t *testing.T, p *Pool, s types.StreamInterface, opts ...Option) *Thread {
+// newTestThread opens a Thread on one stream of pool.
+func newTestThread(t *testing.T, pool *Pool, stream types.StreamInterface, opts ...Option) *Thread {
 	t.Helper()
-	th, _, err := p.NewThread(context.Background(), s, opts...)
+	thread, _, err := pool.NewThread(context.Background(), stream, opts...)
 	require.NoError(t, err)
-	return th
+	return thread
 }
 
 // goValue reads one Arrow value as a comparable Go value: timestamps as µs, decimals as their
 // exact text, bytes copied. nil for a null.
-func goValue(arr arrow.Array, i int) any {
-	if arr.IsNull(i) {
+func goValue(values arrow.Array, i int) any {
+	if values.IsNull(i) {
 		return nil
 	}
-	switch a := arr.(type) {
+	switch typedValues := values.(type) {
 	case *array.Boolean:
-		return a.Value(i)
+		return typedValues.Value(i)
 	case *array.Int32:
-		return a.Value(i)
+		return typedValues.Value(i)
 	case *array.Int64:
-		return a.Value(i)
+		return typedValues.Value(i)
 	case *array.Float32:
-		return a.Value(i)
+		return typedValues.Value(i)
 	case *array.Float64:
-		return a.Value(i)
+		return typedValues.Value(i)
 	case *array.String:
-		return a.Value(i)
+		return typedValues.Value(i)
 	case *array.Binary:
-		return slices.Clone(a.Value(i))
+		return slices.Clone(typedValues.Value(i))
 	case *array.FixedSizeBinary:
-		return slices.Clone(a.Value(i))
+		return slices.Clone(typedValues.Value(i))
 	case *array.Timestamp:
-		return int64(a.Value(i))
+		return int64(typedValues.Value(i))
 	case *array.Date32:
-		return a.Value(i).ToTime()
+		return typedValues.Value(i).ToTime()
 	case *array.Decimal128:
-		return typeutils.DecimalText(a.Value(i), a.DataType().(*arrow.Decimal128Type).Scale)
+		return typeutils.DecimalText(typedValues.Value(i), typedValues.DataType().(*arrow.Decimal128Type).Scale)
 	}
-	panic(fmt.Sprintf("goValue: %T", arr))
+	panic(fmt.Sprintf("goValue: %T", values))
 }
 
 // recordRows turns records into rows of Go values by column name; nulls are left out.
-func recordRows(recs []arrow.RecordBatch) []map[string]any {
-	var out []map[string]any
-	for _, rec := range recs {
-		for i := range int(rec.NumRows()) {
-			r := map[string]any{}
-			for c, f := range rec.Schema().Fields() {
-				if v := goValue(rec.Column(c), i); v != nil {
-					r[f.Name] = v
+func recordRows(records []arrow.RecordBatch) []map[string]any {
+	var result []map[string]any
+	for _, record := range records {
+		for i := range int(record.NumRows()) {
+			rowValues := map[string]any{}
+			for columnIndex, schemaField := range record.Schema().Fields() {
+				if value := goValue(record.Column(columnIndex), i); value != nil {
+					rowValues[schemaField.Name] = value
 				}
 			}
-			out = append(out, r)
+			result = append(result, rowValues)
 		}
 	}
-	return out
+	return result
 }
 
 // committedRows is every row the table committed, in commit order.
 func committedRows(t *fakeTable) []map[string]any {
-	var recs []arrow.RecordBatch
-	for _, u := range t.commits() {
-		recs = append(recs, u.records...)
+	var records []arrow.RecordBatch
+	for _, unit := range t.commits() {
+		records = append(records, unit.records...)
 	}
-	return recordRows(recs)
+	return recordRows(records)
 }
 
 // ids is the _olake_id of every row, in order.
 func ids(rows []map[string]any) []string {
-	out := make([]string, len(rows))
-	for i, r := range rows {
-		out[i], _ = r[constants.OlakeID].(string)
+	result := make([]string, len(rows))
+	for i, rowValues := range rows {
+		result[i], _ = rowValues[constants.OlakeID].(string)
 	}
-	return out
+	return result
 }
 
 // seqIDs is n consecutive IDs starting at from, as strings.
-func seqIDs(from, n int) []string {
-	out := make([]string, n)
-	for i := range out {
-		out[i] = strconv.Itoa(from + i)
+func seqIDs(from, count int) []string {
+	result := make([]string, count)
+	for i := range result {
+		result[i] = strconv.Itoa(from + i)
 	}
-	return out
+	return result
 }
 
 // withGOMAXPROCS runs the test body with n Ps, so a batch splits into that many chunks.
-func withGOMAXPROCS(t *testing.T, n int) {
+func withGOMAXPROCS(t *testing.T, count int) {
 	t.Helper()
-	prev := runtime.GOMAXPROCS(n)
+	prev := runtime.GOMAXPROCS(count)
 	t.Cleanup(func() { runtime.GOMAXPROCS(prev) })
 }
