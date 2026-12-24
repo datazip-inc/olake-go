@@ -209,7 +209,7 @@ func (p *Parquet) Write(_ context.Context, records []types.RawRecord) error {
 		// Normalise "i" -? "c": Parquet has no equality-delete concept; downstream
 		// consumers must see a consistent "c" for all CDC inserts.
 		// OlakeColumns covers the non-normalized path; Data covers the normalized path
-		// where FlattenAndCleanData has already merged OlakeColumns into Data.
+		// where FilterAndDetectSchemaChange has already merged OlakeColumns into Data.
 		if opType, ok := record.OlakeColumns[constants.OpType].(string); ok && opType == "i" {
 			record.OlakeColumns[constants.OpType] = "c"
 			if _, exists := record.Data[constants.OpType]; exists {
@@ -226,7 +226,7 @@ func (p *Parquet) Write(_ context.Context, records []types.RawRecord) error {
 			if err := p.checkFixedWidths(record.Data); err != nil {
 				return destination.WriteFailure(fmt.Errorf("failed to write in parquet file: %w", err))
 			}
-			if err := p.encodeDecimals(record.Data); err != nil {
+			if err := p.encodeValues(record.Data); err != nil {
 				return destination.WriteFailure(fmt.Errorf("failed to write in parquet file: %w", err))
 			}
 			_, err = partitionFile.writer.Write([]any{record.Data})
@@ -268,11 +268,26 @@ func (p *Parquet) checkFixedWidths(data map[string]any) error {
 	return nil
 }
 
-// encodeDecimals replaces each decimal value with what its column stores: the unscaled integer as an
-// int32 up to 9 digits, an int64 up to 18, else its fixed width of big-endian two's complement bytes.
-func (p *Parquet) encodeDecimals(data map[string]any) error {
+// encodeValues replaces each value parquet-go cannot write as is with what its column stores. A date
+// becomes its days from 1970 (parquet-go counts a time.Time's days through time.Sub, which saturates
+// outside 1677-2262), and a DateTime becomes the time.Time it embeds, as parquet-go writes only
+// that type to a timestamp column. A decimal becomes its unscaled integer: an int32 up to 9 digits, an int64
+// up to 18, else its fixed width of big-endian two's complement bytes.
+func (p *Parquet) encodeValues(data map[string]any) error {
 	for column, value := range data {
-		if _, isDecimal := value.(typeutils.Decimal); !isDecimal || p.schema[column] == nil {
+		switch v := value.(type) {
+		case typeutils.Date:
+			data[column] = v.EpochDays()
+			continue
+		case typeutils.DateTime:
+			data[column] = v.Time
+			continue
+		case typeutils.Decimal:
+			// encoded below, by its column's precision
+		default:
+			continue
+		}
+		if p.schema[column] == nil {
 			continue
 		}
 		ok, precision, scale := types.IsDecimal(p.schema[column].Type())
@@ -558,8 +573,7 @@ func (p *Parquet) Close(ctx context.Context, finalMetadataState any) error {
 	return p.finalizeStreamStaging(ctx, p.currentStagingPrefix(), metadataState)
 }
 
-// validate schema change & evolution and removes null records
-func (p *Parquet) FlattenAndCleanData(ctx context.Context, records []types.RawRecord) (bool, []types.RawRecord, any, error) {
+func (p *Parquet) FilterAndDetectSchemaChange(ctx context.Context, records []types.RawRecord) (bool, []types.RawRecord, any, error) {
 	if !p.stream.NormalizationEnabled() {
 		return false, records, nil, nil
 	}
@@ -570,22 +584,11 @@ func (p *Parquet) FlattenAndCleanData(ctx context.Context, records []types.RawRe
 
 	diffFound := atomic.Bool{} // to process records concurrently and detect schema difference
 
-	// One flattener per batch: the internal cache amortizes resolve calls
-	// across all records so each column name is resolved only once.
-	batchFlattener := typeutils.NewFlattener(p.stream.ResolveColumnName)
 	err := utils.Concurrent(ctx, records, runtime.GOMAXPROCS(0)*16, func(_ context.Context, record types.RawRecord, idx int) error {
-		// Add common fields
 		maps.Copy(records[idx].Data, record.OlakeColumns)
-		flattenedRecord, err := batchFlattener.Flatten(record.Data)
-		if err != nil {
-			return fmt.Errorf("failed to flatten record at index %d, pq writer: %w", idx, err)
-		}
-
-		// Store flattened result back to the record
-		records[idx].Data = flattenedRecord
 
 		if !diffFound.Load() {
-			for columnName, columnValue := range flattenedRecord {
+			for columnName, columnValue := range records[idx].Data {
 				detectedType := typeutils.TypeFromValue(columnValue)
 				if _, columnExist := p.schema[columnName]; !columnExist {
 					diffFound.Store(true)
@@ -718,8 +721,8 @@ func (p *Parquet) getPartitionedFilePath(values map[string]any, olakeTimestamp t
 			return granularityFunction(olakeTimestamp)
 		}
 		// Resolve the regex column name using the stream's naming strategy so that the
-		// key matches record.Data keys after FlattenAndCleanData (resolved when
-		// normalization=true, raw source name when normalization=false).
+		// key matches record.Data keys (resolved when normalization=true, raw source
+		// name when normalization=false).
 		// Try the resolved key first; fall back to the raw source name so that
 		// normalization=false + use_source_column_names=false still works.
 		resolvedColName := p.stream.ResolveColumnName(colName)

@@ -4,7 +4,7 @@ Writes to apache-iceberg. This writer takes configuration of catalog and s3 buck
 
 ## How It Works 
 
-Iceberg writer writes data primarily as a equality delete which doesn't requires spark. 
+In upsert mode the Iceberg writer marks replaced rows with equality deletes (`eq`), positional deletes (`pos`) or deletion vectors (`dv`), chosen per stream with `update_type`. None of them requires Spark.
 
 For backfill --> Works in append mode
 
@@ -18,11 +18,12 @@ Important reason why we are using Java to write is, current Golang-iceberg proje
 
 1. Flow starts with iceberg.go file. 
 2. We create Java rpc server by a process call.
-3. Send records via rpc in batches of 256 mb (in-memory object size, not a real parquet size)
+3. Send records via gRPC in batches: a writer thread flushes every `--destination-buffer-size` records (default 10000) or about 64 MB of source data, whichever comes first.
+4. With `"arrow_writes": true` in the writer config, the Go side builds the Parquet data files with Arrow and sends them to the Java process, which uploads and commits them.
 
 ### Java Iceberg Writer/sink : 
 
-Its based in the directory olake-iceberg-java-writer. Read more ./olake-iceberg-java-writer/README.md on how to run it in standalone mode and test.
+It lives in the directory olake-iceberg-java-writer. Read [its CONTRIBUTING.md](./olake-iceberg-java-writer/CONTRIBUTING.md) on how to build, debug and test it.
 
 ## Environment Variables
 
@@ -30,30 +31,30 @@ Its based in the directory olake-iceberg-java-writer. Read more ./olake-iceberg-
 
 Set this environment variable to enable debug mode for the Java Iceberg writer. When enabled, the Java process will start with remote debugging options, allowing you to attach a debugger on port 5005.
 
-**Note:** Debug mode is only enabled during sync operations (not during check operations) to avoid blocking the connection check process.
+**Note:** Debug mode applies to every command that starts the Java writer, including a destination `check`: the JVM waits (`suspend=y`) until a debugger attaches. Unset the variable for runs you do not want to debug.
 
 ```bash
 # Enable debug mode
 export OLAKE_DEBUG_MODE=1
 
 # Run your sync command
-olake sync --config source.json --destination destination.json --catalog catalog.json
+olake sync --config source.json --destination destination.json --available-streams available_streams.json --selected-streams selected_streams.json
 ```
 
 ## How to run 
 
 ### Local Minio + JDBC Catalog (Local test setup):
 
-Make sure you have docker installed before you run this
+Make sure you have docker installed before you run this. From the repository root:
 
 ```shell
-cd destination/iceberg/local-test
-docker compose up
+make olake.destination.all.start
 ```
-This will create 
+This starts these services of `destination/iceberg/local-test/docker-compose.yml`:
 1. postgres --> JDBC catalog
-2. Minio --> For AWS S3 like filesystem setup on your local
+2. Minio (and mc) --> For AWS S3 like filesystem setup on your local
 3. Spark --> Querying Iceberg data.
+4. Azurite --> Azure Blob Storage emulator, used by the Parquet destination tests.
 
 Now create a writer.json for iceberg writer as follows : 
 ```json
@@ -95,12 +96,11 @@ Create a json for writer config (Works for S3 as storage and AWS Glue as a catal
 {
     "type": "ICEBERG",
     "writer": {
+      "catalog_type": "glue",
       "iceberg_s3_path": "s3://bucket_name/olake_iceberg/test_olake",
       "aws_region": "ap-south-1",
       "aws_access_key": "XXX",
-      "aws_secret_key": "XXX",
-      "grpc_port": 50051,
-      "sink_rpc_server_host": "localhost"
+      "aws_secret_key": "XXX"
     }
   }  
 ```
@@ -111,6 +111,7 @@ And run the sync normally as mentioned in the getting started doc.
 * `aws_region` -> Region for AWS bucket and catalog
 * `aws_access_key` -> AWS access key which has full access to glue & AWS S3
 * `aws_secret_key` -> AWS secret key
+* `catalog_type` -> `glue` is the default when it is left out
 
 ### REST Catalog
 Create a json for writer config (writer.json)
@@ -166,7 +167,6 @@ change the placeholders with actual values
   "type": "ICEBERG",
   "writer": {
     "catalog_type": "rest",
-    "normalization": true,
     "rest_catalog_url": "https://<DATABRICK_WORKSPACE_URL>/api/2.1/unity-catalog/iceberg-rest",
     "iceberg_s3_path": "<CATALOG_NAME>",
     "token": "<DATABRICK_USER_PERSONAL_ACCESS_TOKEN>",
@@ -196,7 +196,7 @@ Create a json for writer config (writer.json)
         "aws_access_key": "admin",
         "aws_secret_key": "password",
         "s3_endpoint": "http://localhost:9000",
-        "hive_uri": "http://localhost:9083",
+        "hive_uri": "thrift://localhost:9083",
         "s3_use_ssl": false,
         "s3_path_style": true,
         "hive_clients": 5,
@@ -278,7 +278,7 @@ When a partition field is missing from a record, the writer will automatically s
 
 ### Example Usage
 
-To include partitioning in your sync **streams.json**:
+To include partitioning in your sync **selected_streams.json**:
 
 1. Specify the partitioning in your stream configuration:
 ```json

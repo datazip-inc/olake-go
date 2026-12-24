@@ -12,36 +12,45 @@ Production-ready S3 source connector for Olake that ingests data directly from A
 | Field | Type | Description |
 | --- | --- | --- |
 | `bucket_name` | string | Target S3 bucket name |
-| `region` | string | AWS region (e.g., `us-east-1`) |
+| `region` | string | AWS region (e.g., `us-east-1`); optional when `endpoint` is set |
 | `file_format` | string | `csv`, `json`, `parquet`, or `xml` |
-| `path_prefix` | string | Prefix used to group files into streams |
 
 ### Optional fields
 | Field | Type | Default | Description |
 | --- | --- | --- | --- |
-| `access_key_id` | string | — | Static AWS access key (pair with `secret_access_key`) |
-| `secret_access_key` | string | — | Static AWS secret key (pair with `access_key_id`) |
+| `access_key_id` | string | - | Static AWS access key (pair with `secret_access_key`) |
+| `secret_access_key` | string | - | Static AWS secret key (pair with `access_key_id`) |
+| `path_prefix` | string | `""` | Prefix under which files are grouped into streams, one stream per first-level folder |
 | `endpoint` | string | AWS S3 | Override S3 endpoint (MinIO/LocalStack) |
-| `max_threads` | integer | 10 | Concurrent file download/parsing workers |
+| `max_threads` | integer | 3 | Concurrent file download/parsing workers |
 | `retry_count` | integer | 3 | Retries for transient failures |
 | `compression` | string | `none` | Use `gzip` to include gzip-compressed CSV, JSON, or XML files alongside plain files. ZIP archives are unsupported. |
+| `file_pattern` | string | `""` | Regular expression that file keys must match to be read |
 
 **Authentication note**: Omitting credentials lets the driver fall back to the AWS default credential chain (environment variables, IAM roles, instance profiles, etc.). If you provide one static credential, include the other as well.
 
 ### CSV-specific tuning
 Use the nested `csv` block to customize parsing.
+The defaults below apply only when the whole `csv` block is missing, so a `csv` block must set every field.
+In a partial block, a missing `delimiter` crashes the driver and a missing `has_header` means `false`.
 | Field | Type | Default | Description |
 | --- | --- | --- | --- |
 | `delimiter` | string | `","` | Field delimiter |
 | `has_header` | boolean | `true` | Whether the first row is a header |
 | `skip_rows` | integer | 0 | Rows to skip before parsing |
-| `quote_character` | string | `\"\"\"` | Quote character for fields |
+| `quote_character` | string | `"` | Quote character for fields |
 
 ### JSON-specific tuning
 Use the `json` block to override parsing of JSON files.
 | Field | Type | Default | Description |
 | --- | --- | --- | --- |
 | `line_delimited` | boolean | `true` | When true, treat each line as a separate record; set to false for JSON arrays or single objects |
+
+### Parquet-specific tuning
+Use the `parquet` block to control how Parquet files are read.
+| Field | Type | Default | Description |
+| --- | --- | --- | --- |
+| `streaming_enabled` | boolean | `true` | Read files with range requests instead of loading each whole file into memory |
 
 ### XML-specific tuning
 Use the `xml` block to control how records are split.
@@ -53,9 +62,9 @@ Use the `xml` block to control how records are split.
 Run the driver binaries through the repository root `build.sh` helper:
 ```
 ./build.sh driver-s3 discover --config /path/to/source.json
-./build.sh driver-s3 sync --config /path/to/source.json --catalog /path/to/catalog.json --destination /path/to/destination.json --state /path/to/state.json
+./build.sh driver-s3 sync --config /path/to/source.json --available-streams /path/to/available_streams.json --selected-streams /path/to/selected_streams.json --destination /path/to/destination.json --state /path/to/state.json
 ```
-- `discover` generates a `streams.json` catalog describing each folder and inferred columns.
+- `discover` writes `available_streams.json` (each folder as a stream with its inferred columns) and `selected_streams.json` (the streams to sync and their settings) next to the source file, plus the same catalog as a legacy `streams.json`.
 - `sync` processes files in ~2 GB chunks, injects `_last_modified_time` as the cursor, and pushes records to the destination.
 - The `state.json` file records `_last_modified_time` per stream so subsequent runs only process changed files.
 
@@ -81,7 +90,7 @@ Use these as a starting point; substitute your bucket, path, and authentication 
   "region": "us-east-1",
   "path_prefix": "data/csv/",
   "file_format": "csv",
-  "csv": { "has_header": true, "delimiter": "," },
+  "csv": { "delimiter": ",", "has_header": true, "skip_rows": 0, "quote_character": "\"" },
   "max_threads": 5,
   "retry_count": 3
 }
@@ -113,25 +122,33 @@ Use these as a starting point; substitute your bucket, path, and authentication 
 ```
 
 ## Catalog guidance (streams)
-- `selected_streams` selects which folders (streams) to sync; each entry maps to a stream name under your prefix (e.g., `users`).
-- Each `streams[]` entry includes the inferred schema, available sync modes (`full_refresh`, `incremental`), and the cursor field (`_last_modified_time`).
+- `selected_streams.json` selects which folders (streams) to sync; each entry maps to a stream name under your prefix (e.g., `users`). Edit this file to pick streams and set `sync_mode`, `cursor_field`, `normalization`, `partition_regex` or `append_mode`.
+- Each `streams[]` entry in `available_streams.json` includes the inferred schema, the supported sync modes (`full_refresh`, `incremental`) and the cursor field (`_last_modified_time`). Discover selects `incremental` on `_last_modified_time` by default.
 - `_last_modified_time` is added to every stream so you can configure incremental syncs per folder.
+- S3 streams default to `append_mode: true`, and to `normalization: true` for CSV and Parquet.
 
-Example catalog structure:
+Example `selected_streams.json`:
 ```json
 {
   "selected_streams": {
-    "data": [
-      { "stream_name": "users", "partition_regex": "" },
-      { "stream_name": "orders", "partition_regex": "" }
+    "s3": [
+      { "stream_name": "users", "partition_regex": "", "sync_mode": "incremental", "cursor_field": "_last_modified_time" },
+      { "stream_name": "orders", "partition_regex": "", "sync_mode": "full_refresh" }
     ]
-  },
+  }
+}
+```
+
+Example `available_streams.json` (shortened):
+```json
+{
   "streams": [
     {
       "stream": {
         "name": "users",
-        "namespace": "data",
+        "namespace": "s3",
         "supported_sync_modes": ["full_refresh", "incremental"],
+        "available_cursor_fields": ["_last_modified_time"],
         "cursor_field": "_last_modified_time",
         "sync_mode": "incremental"
       }
@@ -153,29 +170,21 @@ The `state.json` structure mirrors the catalog streams and records the latest `_
 Use this file when re-running syncs to resume from the last `_last_modified_time` per stream.
 
 ## Integration tests
-`TestS3Integration` runs one variant per source format (CSV, JSON, Parquet), each doing a discover plus a full-refresh and incremental sync into both the Iceberg and Parquet destinations, verifying rows, datatypes and the partition column. S3 exposes no CDC, so those subtests are skipped as they are for Oracle and DB2 (`constants.SkipCDCDrivers`).
+The S3 suites live in `tests/s3/` (discover, sync, filter, partition, normalization off, decimal, clear destination and compatibility). Each runs one variant per source format (CSV, JSON, Parquet and XML, plus variants such as semicolon CSV, JSON arrays and non-streaming Parquet), and the sync suites write to both the Iceberg and Parquet destinations, verifying rows and datatypes. S3 exposes no CDC, so it has no 2PC suite (`NON_CDC_DRIVERS` in `drivers/s3/driver.mk`).
 
-Each stream is seeded with a plain file and, for CSV and JSON, a gzipped one: the driver detects compression from each file's own extension, so one stream mixes both. Incremental sync then re-reads only files newer than the `_last_modified_time` cursor, which is what the `insert` and `update` operations upload.
+Each stream is seeded with a plain file and, for CSV and JSON, a gzipped one: the driver detects compression from each file's own extension, so one stream mixes both. Incremental sync then re-reads only files newer than the `_last_modified_time` cursor.
 
-Source and destination share one MinIO (`localhost:9000`): it is defined in this driver's `docker-compose.yml` (the s3 source reads from it) and `include`d by the Iceberg destination stack (which uses it as the warehouse store), so there is a single instance. The s3 formats share the `olake-s3-test` source bucket, isolated by per-format folder prefixes, and everything lands in the `s3_olake_s3_test_s3` database as one table per format.
+The source reads from the MinIO of the destination stack (`destination/iceberg/local-test/docker-compose.yml`, `localhost:9000`), so there is a single instance. The formats share the `olake-s3-test` source bucket, isolated by per-suite path prefixes.
 
-`testdata/<format>/` holds the committed `source.template.json`, `iceberg_destination.json`, `parquet_destination.json`, plus the expected discover output as templates: `available_streams.template.json` and `selected_streams.template.json`, and `streams.template.json` for the streams v1 suites. Note the sync flips `arrow_writes` in `iceberg_destination.json` to cover both writers, leaving the file modified after a run.
+`tests/s3/testdata/<format>/` holds the committed `source.template.json` plus the expected discover output as templates: `available_streams.template.json` and `selected_streams.template.json`, and `streams.template.json` for the streams v1 suites. The destination configs are shared in `tests/testdata/`.
 
 ```sh
-# simplest: auto-provisions the destination stack + Iceberg JAR, then runs the suite (from repo root)
+# every s3 suite: starts MinIO and the destination stack, builds the Iceberg JAR, then runs (from repo root)
 make test.integration.s3
 
-# or iterate directly against an already-up stack (heavy locally: one amd64 test container per phase
-# per format; throttle with -parallel)
-go test -v -timeout 0 -parallel 2 -run 'TestS3Integration' ./internal/
-
-# one format, or only its sync phase (reuses testdata/<format>/streams.json from a prior discover)
-go test -v -timeout 0 -run 'TestS3Integration/Variants/Parquet' ./internal/
-go test -v -timeout 0 -run 'TestS3Integration/Variants/CSV/Sync' ./internal/
-
-# inspect what landed, e.g.
-#   docker exec spark-iceberg /opt/spark/bin/spark-sql \
-#     -e "SELECT * FROM olake_iceberg.s3_olake_s3_test_s3.s3_csv_test_table_olake"
+# or one suite against an already-up stack
+make test.discover.s3
+make test.sync.s3
 ```
 
 Find more at [S3 Docs](https://olake.io/docs/category/s3)

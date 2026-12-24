@@ -14,20 +14,20 @@ type Flattener interface {
 	Flatten(json types.Record) (types.Record, error)
 }
 
-// FlattenerImpl holds a per-batch key cache (sync.Map) so the resolve function
-// is called at most once per unique column name per batch, not once per record.
-// Create one flattener per batch and reuse it across all records in that batch.
+// FlattenerImpl holds a key cache (sync.Map) so the resolve function is called
+// at most once per unique column name, not once per record. Create one flattener
+// and reuse it across records.
 type FlattenerImpl struct {
 	omitNilValues     bool
 	resolveColumnName func(string) string
-	keyCache          sync.Map // batch-scoped: write-once per key, then read-only
+	keyCache          sync.Map // write-once per key, then read-only
 }
 
 // NewFlattener returns a flattener that resolves record keys using the provided
 // function. Pass stream.ResolveColumnName to honor the stream's naming strategy:
 // source-name mode returns keys unchanged, destination-name mode applies utils.Reformat.
-// Create one instance per batch and reuse it across all records — the internal
-// cache amortizes repeated resolve calls for the same column names.
+// Create one instance and reuse it across records — the internal cache
+// amortizes repeated resolve calls for the same column names.
 func NewFlattener(resolve func(string) string) Flattener {
 	return &FlattenerImpl{omitNilValues: true, resolveColumnName: resolve}
 }
@@ -45,7 +45,7 @@ func (f *FlattenerImpl) Flatten(data types.Record) (types.Record, error) {
 }
 
 // resolveKey returns the output key for a column, using the instance-level cache
-// to avoid calling resolveColumnName more than once per unique column name per batch.
+// to avoid calling resolveColumnName more than once per unique column name.
 func (f *FlattenerImpl) resolveKey(key string) string {
 	if cached, ok := f.keyCache.Load(key); ok {
 		return cached.(string)
@@ -68,7 +68,7 @@ func (f *FlattenerImpl) flatten(key string, value any, destination types.Record)
 	// Type switch is faster than reflection for known types
 	switch v := value.(type) {
 	// json.Number is included because Kafka driver uses decoder.UseNumber() for number handling
-	case bool, int, int8, int16, int32, int64, uint, uint8, uint16, uint32, uint64, float32, float64, string, time.Time, json.Number, Decimal:
+	case bool, int, int8, int16, int32, int64, uint, uint8, uint16, uint32, uint64, float32, float64, string, time.Time, json.Number, Decimal, Date, DateTime:
 		destination[outKey] = v
 	case []byte:
 		switch {

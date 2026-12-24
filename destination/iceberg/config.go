@@ -90,6 +90,11 @@ type Config struct {
 	RESTAccessDelegation string `json:"rest_access_delegation,omitempty"`
 
 	UseArrowWrites bool `json:"arrow_writes,omitempty"`
+
+	// Iceberg write properties for every table, e.g. write.parquet.compression-codec or
+	// olake.write.parquet.row-group-max-large-row-bytes, the limit before compression on a row group with a large row.
+	// They win over the table's own properties. The Arrow writer does not use them.
+	WriteProperties map[string]string `json:"write_properties,omitempty"`
 }
 
 func (c *Config) Validate() error {
