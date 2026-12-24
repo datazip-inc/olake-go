@@ -1,9 +1,12 @@
 package io.olake.iceberg.rpc;
 
+import java.io.OutputStream;
+import java.nio.charset.StandardCharsets;
 import java.util.ArrayList;
 import java.util.HashMap;
 import java.util.List;
 import java.util.Map;
+import java.util.UUID;
 import java.util.concurrent.ConcurrentMap;
 
 import org.apache.iceberg.Schema;
@@ -137,7 +140,7 @@ public class OlakeRowsIngester extends RecordIngestServiceGrpc.RecordIngestServi
                             return new IcebergSession(icebergTable, upsert, identifierField, deleteMode);
                         });
             } else {
-                // RECORDS / COMMIT / EVOLVE_SCHEMA / REFRESH_TABLE_SCHEMA: the
+                // RECORDS / COMMIT / EVOLVE_SCHEMA / REFRESH_TABLE_SCHEMA / WRITE_TEST_FILE: the
                 // session must already exist (GET_OR_CREATE_TABLE runs first in
                 // every Go flow). Fail loudly rather than silently mis-configure.
                 session = sessions.get(threadId);
@@ -174,6 +177,22 @@ public class OlakeRowsIngester extends RecordIngestServiceGrpc.RecordIngestServi
                     // complete current writer
                     session.op.completeWriter();
                     sendResponseString(responseObserver, session.icebergTable.schema().toString());
+                    break;
+
+                case WRITE_TEST_FILE:
+                    // Check writes through the table's storage, so wrong or read-only keys fail it.
+                    // The delete is best effort: keys without delete access leave this small file behind.
+                    String testFile = session.icebergTable.locationProvider()
+                            .newDataLocation("olake-check-" + UUID.randomUUID() + ".txt");
+                    try (OutputStream out = session.icebergTable.io().newOutputFile(testFile).create()) {
+                        out.write("olake check".getBytes(StandardCharsets.UTF_8));
+                    }
+                    try {
+                        session.icebergTable.io().deleteFile(testFile);
+                    } catch (RuntimeException e) {
+                        LOGGER.warn("{} Could not delete test file {}: {}", requestId, testFile, e.getMessage());
+                    }
+                    sendResponseString(responseObserver, testFile);
                     break;
 
                 case GET_OR_CREATE_TABLE:
