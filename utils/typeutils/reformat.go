@@ -77,6 +77,8 @@ func ReformatValue(dataType types.DataType, v any) (any, error) {
 		return ReformatInt32(v)
 	case types.Timestamp, types.TimestampMilli, types.TimestampMicro, types.TimestampNano:
 		return ReformatDate(v, true)
+	case types.Date, types.DateTime:
+		return reformatWallClock(dataType.ValueType(), v, true)
 	case types.String:
 		return reformatString(v), nil
 	case types.Float32:
@@ -111,18 +113,38 @@ func ParseFilterValue(dataType types.DataType, v any) (any, error) {
 	switch dataType.ValueType() {
 	case types.Timestamp, types.TimestampMilli, types.TimestampMicro, types.TimestampNano:
 		return ReformatDate(v, false)
+	case types.Date, types.DateTime:
+		return reformatWallClock(dataType.ValueType(), v, false)
 	case types.BigDecimal:
 		return ReformatValue(types.BigDecimal, v)
 	default:
 		value, err := ReformatValue(dataType, v)
 		hexValue, isString := v.(string)
 		if _, isBinary := value.([]byte); isBinary && isString && utils.IsBinarySupported() {
-			if value, err = hex.DecodeString(hexValue); err != nil {
+			if value, err = DecodeBinary(hexValue); err != nil {
 				return nil, fmt.Errorf("binary filter value[%s] is not hex: %w", hexValue, err)
 			}
 		}
 		return value, err
 	}
+}
+
+// DecodeBinary returns the bytes behind the hex a binary value is kept as in state
+func DecodeBinary(value string) ([]byte, error) {
+	return hex.DecodeString(value)
+}
+
+// reformatWallClock reads v as a Date or a DateTime, keeping the wall clock it shows.
+// isTimestampInDB is as for ReformatDate.
+func reformatWallClock(dataType types.DataType, v any, isTimestampInDB bool) (any, error) {
+	t, err := ReformatDate(v, isTimestampInDB)
+	if err != nil {
+		return nil, err
+	}
+	if dataType == types.Date {
+		return NewDate(t), nil
+	}
+	return NewDateTime(t), nil
 }
 
 // reformatString renders any value as the text a string column holds.
@@ -216,6 +238,10 @@ func ReformatDate(v interface{}, isTimestampInDB bool) (time.Time, error) {
 			}
 		case time.Time:
 			return v, nil
+		case Date:
+			return v.Time, nil
+		case DateTime:
+			return v.Time, nil
 		case *time.Time:
 			switch {
 			case v != nil:

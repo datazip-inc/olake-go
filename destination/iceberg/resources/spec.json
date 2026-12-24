@@ -38,6 +38,12 @@
           "default": false,
           "title": "Enable Arrow Writes",
           "description": "Enable Apache Arrow-based Writer for Iceberg"
+        },
+        "write_properties": {
+          "type": "object",
+          "title": "Write Properties",
+          "description": "Iceberg write properties for every table this destination writes, as key and value, for example write.parquet.compression-codec or olake.write.parquet.row-group-max-large-row-bytes. Leave empty to keep the defaults. They take precedence over properties set on the table itself, and are not used with Arrow writes.",
+          "additionalProperties": true
         }
       },
       "required": [

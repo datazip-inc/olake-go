@@ -36,7 +36,7 @@ var syncCmd = &cobra.Command{
 	Use:   "sync",
 	Short: "Olake sync command",
 	PersistentPreRunE: func(_ *cobra.Command, _ []string) (err error) {
-		if configPath == "" {
+		if !configPassed() {
 			return errs.Precondition(errs.ConfigInvalid, codeFlagMissing, fmt.Errorf("--config not passed"))
 		} else if err := validateCatalogFlags(true); err != nil {
 			return err
@@ -150,10 +150,11 @@ var syncCmd = &cobra.Command{
 		}()
 
 		// start monitoring stats
-		logger.StatsLogger(cmd.Context(), func() (int64, int64, int64, int64) {
+		flushStats := logger.StatsLogger(cmd.Context(), func() (int64, int64, int64, int64) {
 			stats := pool.GetStats()
 			return stats.ThreadCount.Load(), stats.TotalRecordsToSync.Load(), stats.ReadCount.Load(), stats.BytesRead.Load()
 		})
+		defer flushStats()
 
 		// Setup State for Connector
 		connector.SetupState(state)

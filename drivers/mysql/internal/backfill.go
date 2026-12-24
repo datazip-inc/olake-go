@@ -8,7 +8,6 @@ import (
 	"math"
 	"math/big"
 	"slices"
-	"sort"
 	"strings"
 	"unicode/utf8"
 
@@ -58,20 +57,14 @@ func (m *MySQL) ChunkIterator(ctx context.Context, stream types.StreamInterface,
 	if err != nil {
 		return err
 	}
+	plan := m.chunkPlanForRead(stream)
 	// Begin transaction with repeatable read isolation
 	return jdbc.WithIsolation(ctx, m.client, true, func(tx *sql.Tx) error {
-		// Build query for the chunk
-		pkColumns := stream.GetStream().SourceDefinedPrimaryKey.Array()
-		chunkColumn := stream.Self().StreamMetadata.ChunkColumn
-		sort.Strings(pkColumns)
-
 		logger.Debugf("Starting backfill from %v to %v with filter: %s, args: %v", chunk.Min, chunk.Max, filter, args)
-		// Get chunks from state or calculate new ones
+		// Build query for the chunk, on the columns its boundaries were cut on
 		stmt := ""
-		if chunkColumn != "" {
-			stmt = jdbc.MysqlChunkScanQuery(stream, []string{chunkColumn}, chunk, filter)
-		} else if len(pkColumns) > 0 {
-			stmt = jdbc.MysqlChunkScanQuery(stream, pkColumns, chunk, filter)
+		if len(plan.Columns) > 0 {
+			stmt = jdbc.MysqlChunkScanQuery(stream, plan.Columns, chunk, filter)
 		} else {
 			stmt = jdbc.MysqlLimitOffsetScanQuery(stream, chunk, filter)
 		}
@@ -132,11 +125,12 @@ func (m *MySQL) GetOrSplitChunks(ctx context.Context, pool *destination.WriterPo
 		maxVal any // table max PK
 	)
 
-	pkColumns := stream.GetStream().SourceDefinedPrimaryKey.Array()
-	if chunkColumn := stream.Self().StreamMetadata.ChunkColumn; chunkColumn != "" {
-		pkColumns = []string{chunkColumn}
+	plan, err := m.planChunks(ctx, stream, chunkKey(stream))
+	if err != nil {
+		return nil, err
 	}
-	sort.Strings(pkColumns)
+	m.saveChunkPlan(stream, plan)
+	pkColumns := plan.Columns
 
 	if len(pkColumns) > 0 {
 		minVal, maxVal, err = m.getTableExtremes(ctx, stream, pkColumns)
@@ -250,7 +244,11 @@ func (m *MySQL) splitViaPrimaryKey(ctx context.Context, stream types.StreamInter
 			for columnIndex := 0; columnIndex < len(pkColumns); columnIndex++ {
 				// For each column combination in the WHERE clause, we need to add the necessary parts
 				for partIndex := 0; partIndex <= columnIndex && partIndex < len(columns); partIndex++ {
-					args = append(args, columns[partIndex])
+					value, err := jdbc.DecodeChunkValue(stream, pkColumns[partIndex], columns[partIndex])
+					if err != nil {
+						return err
+					}
+					args = append(args, value)
 				}
 			}
 

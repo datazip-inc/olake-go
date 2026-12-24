@@ -21,6 +21,7 @@ const (
 	codeUsernameMissing        = "mysql.username_missing"
 	codePasswordMissing        = "mysql.password_missing"
 	codeConfigValidationFailed = "mysql.config_validation_failed"
+	codeSessionTimeZoneNotUTC  = "mysql.session_time_zone_not_utc"
 )
 
 // errnoCategories maps a MySQL server error number to a failure category. Numbers are stable
@@ -86,7 +87,7 @@ var errnoCategories = map[uint16]errs.Category{
 	1381: errs.CDCPreconditionFailed, // ER_NO_BINARY_LOGGING
 
 	// The server rejected a setting the config asked for.
-	1298: errs.ConfigInvalid, // ER_UNKNOWN_TIME_ZONE — jdbc_url_params.time_zone
+	1298: errs.ConfigInvalid, // ER_UNKNOWN_TIME_ZONE — jdbc_url_params.time_zone (below state version 10)
 	1231: errs.ConfigInvalid, // ER_WRONG_VALUE_FOR_VAR
 	3159: errs.ConfigInvalid, // ER_SECURE_TRANSPORT_REQUIRED — ssl.mode disabled against a TLS-only server
 

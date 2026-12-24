@@ -2,8 +2,14 @@
 package kafkatest
 
 import (
+	"bytes"
 	"context"
+	"encoding/json"
 	"errors"
+	"fmt"
+	"io"
+	"net/http"
+	"time"
 
 	"github.com/twmb/franz-go/pkg/kadm"
 	"github.com/twmb/franz-go/pkg/kerr"
@@ -55,15 +61,32 @@ func (kafkaSource) Drop(ctx context.Context, database string) error {
 		if err := topics[database].Err; err != nil && !errors.Is(err, kerr.UnknownTopicOrPartition) {
 			return err
 		}
-		groups, err := adm.DeleteGroups(ctx, database)
-		if err != nil {
-			return err
-		}
-		if err := groups[database].Err; err != nil && !errors.Is(err, kerr.GroupIDNotFound) {
+		if err := deleteGroup(ctx, adm, database); err != nil && !errors.Is(err, kerr.GroupIDNotFound) {
 			return err
 		}
 		return nil
 	})
+}
+
+// deleteGroup retries for up to 30 seconds while the group coordinator is unavailable, as on a fresh broker
+// until the offsets topic that its first group request asked for is online.
+func deleteGroup(ctx context.Context, adm *kadm.Client, group string) error {
+	ctx, cancel := context.WithTimeout(ctx, 30*time.Second)
+	defer cancel()
+	for {
+		groups, err := adm.DeleteGroups(ctx, group)
+		if err == nil {
+			err = groups[group].Err
+		}
+		if !kerr.IsRetriable(err) {
+			return err
+		}
+		select {
+		case <-ctx.Done():
+			return err
+		case <-time.After(100 * time.Millisecond):
+		}
+	}
 }
 
 // admin runs use with an admin client of the broker, closed when use returns.
@@ -74,4 +97,91 @@ func admin(s *testhandler.Service, use func(*kadm.Client) error) error {
 	}
 	defer client.Close()
 	return use(kadm.NewClient(client))
+}
+
+// SchemaRegistry gives each test its own subject in the schema registry, named by the test id. Cleanup deletes
+// the subject for good.
+var SchemaRegistry testhandler.Source = schemaRegistrySource{}
+
+var schemaRegistryService = &testhandler.Service{
+	Container: "schema-registry",
+	Port:      8081,
+	Target:    "olake.kafka.start",
+	Ready: func(ctx context.Context, s *testhandler.Service) error {
+		return registryRequest(ctx, s, http.MethodGet, "/subjects", nil, nil)
+	},
+}
+
+type schemaRegistrySource struct{}
+
+func (schemaRegistrySource) Service() *testhandler.Service {
+	return schemaRegistryService
+}
+
+// Create makes nothing: the first schema registered under a subject makes it.
+func (schemaRegistrySource) Create(context.Context, string) error {
+	return nil
+}
+
+// Drop deletes the test's subject, first softly as the registry requires; a test may have registered nothing.
+func (schemaRegistrySource) Drop(ctx context.Context, subject string) error {
+	for _, query := range []string{"", "?permanent=true"} {
+		err := registryRequest(ctx, schemaRegistryService, http.MethodDelete, "/subjects/"+subject+query, nil, nil)
+		if errors.Is(err, errSubjectNotFound) {
+			return nil
+		}
+		if err != nil {
+			return err
+		}
+	}
+	return nil
+}
+
+// RegisterSchema registers schema, of the registry's schemaType (AVRO or JSON), under the test's subject and
+// returns the id the registry gave it.
+func RegisterSchema(ctx context.Context, subject, schemaType, schema string) (uint32, error) {
+	var registered struct {
+		ID uint32 `json:"id"`
+	}
+	request := map[string]string{"schemaType": schemaType, "schema": schema}
+	endpoint := "/subjects/" + subject + "/versions"
+	if err := registryRequest(ctx, schemaRegistryService, http.MethodPost, endpoint, request, &registered); err != nil {
+		return 0, err
+	}
+	return registered.ID, nil
+}
+
+// errSubjectNotFound is the registry's answer for a subject that has no schema.
+var errSubjectNotFound = errors.New("subject not found")
+
+// registryRequest sends body as JSON to the registry s and decodes its answer into response, when given.
+func registryRequest(ctx context.Context, s *testhandler.Service, method, endpoint string, body, response any) error {
+	var payload bytes.Buffer
+	if body != nil {
+		if err := json.NewEncoder(&payload).Encode(body); err != nil {
+			return err
+		}
+	}
+	request, err := http.NewRequestWithContext(ctx, method, "http://"+s.Addr()+endpoint, &payload)
+	if err != nil {
+		return err
+	}
+	request.Header.Set("Content-Type", "application/vnd.schemaregistry.v1+json")
+	client := &http.Client{Timeout: time.Minute}
+	resp, err := client.Do(request)
+	if err != nil {
+		return err
+	}
+	defer resp.Body.Close()
+	if resp.StatusCode != http.StatusOK {
+		answer, _ := io.ReadAll(resp.Body)
+		if bytes.Contains(answer, []byte(`"error_code":40401`)) {
+			return errSubjectNotFound
+		}
+		return fmt.Errorf("schema registry answered %s %s with status %d: %s", method, endpoint, resp.StatusCode, answer)
+	}
+	if response == nil {
+		return nil
+	}
+	return json.NewDecoder(resp.Body).Decode(response)
 }

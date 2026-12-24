@@ -30,6 +30,12 @@ func TestFlatten(t *testing.T) {
 		expected     types.Record
 		expectError  bool
 	}{
+		// a nil record (a Mongo update without its document) becomes an empty one, which olake columns are added to
+		{
+			name:     "nil record",
+			input:    nil,
+			expected: types.Record{},
+		},
 		// empty record, nothing to flatten
 		{
 			name:        "empty record",
@@ -57,6 +63,13 @@ func TestFlatten(t *testing.T) {
 			name:        "decimal values",
 			input:       types.Record{"price": newDecimal(types.DecimalOf(10, 2), "12345")},
 			expected:    types.Record{"price": newDecimal(types.DecimalOf(10, 2), "12345")},
+			expectError: false,
+		},
+		// a date and a wall-clock timestamp keep their types too
+		{
+			name:        "date and datetime values",
+			input:       types.Record{"born": NewDate(time.Date(2024, 3, 10, 0, 0, 0, 0, time.UTC)), "seen": NewDateTime(time.Date(2024, 3, 10, 2, 30, 0, 0, time.UTC))},
+			expected:    types.Record{"born": NewDate(time.Date(2024, 3, 10, 0, 0, 0, 0, time.UTC)), "seen": NewDateTime(time.Date(2024, 3, 10, 2, 30, 0, 0, time.UTC))},
 			expectError: false,
 		},
 		// basic values like string, int, bool, float, time, etc.

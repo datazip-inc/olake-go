@@ -52,6 +52,11 @@ const (
 	DestinationDatabasePrefix   = "DESTINATION_DATABASE_PREFIX"
 	DB2StateTimestampFormat     = "2006-01-02 15:04:05.000000"
 	DefaultStateTimestampFormat = "2006-01-02T15:04:05.000000000Z"
+	// StateDateFormat and StateDateTimeFormat write date and wall-clock (no zone) values into state cursors
+	// and, with normalization off, into the data column. Both are stored formats: do not change them.
+	StateDateFormat = "2006-01-02"
+	// StateDateTimeFormat keeps up to 9 fraction digits, dropping trailing zeros
+	StateDateTimeFormat = "2006-01-02T15:04:05.999999999"
 	// DistributionLower and DistributionUpper define the acceptable range
 	// of the distribution factor for validating evenly distributed numeric PKs.
 	DistributionLower = 0.05
@@ -115,7 +120,7 @@ var (
 	// EffectiveParquetSize is the effective size in bytes considering 256mb targeted parquet size, compression ratio as 8
 	EffectiveParquetSize = SizeFromEnv(EffectiveParquetSizeTestEnv, int64(256)*1024*1024*int64(8))
 	// MaxDestinationBatchBytes is the maximum source bytes held in a writer thread buffer before flush.
-	MaxDestinationBatchBytes = SizeFromEnv(MaxDestinationBatchTestEnv, int64(1)*1024*1024*1024) // 1 GB
+	MaxDestinationBatchBytes = SizeFromEnv(MaxDestinationBatchTestEnv, int64(64)*1024*1024) // 64 MB
 	// RetryWait is the wait before a sync's first retry: the whole seconds RetryWaitTestEnv sets, or
 	// DefaultRetryTimeout when it is not a positive integer.
 	RetryWait = cmp.Or(time.Duration(intFromEnv(RetryWaitTestEnv))*time.Second, DefaultRetryTimeout)

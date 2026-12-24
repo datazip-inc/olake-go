@@ -122,6 +122,9 @@ func (m *MSSQL) GetOrSplitChunks(ctx context.Context, pool *destination.WriterPo
 	if chunkColumn := stream.Self().StreamMetadata.ChunkColumn; chunkColumn != "" {
 		keyCols = []string{chunkColumn}
 	}
+	// TODO: order the key columns as the PK or unique index orders them, as the MySQL driver does, and save that
+	// order with the chunks. Name order makes the sample ORDER BY and every chunk read sort the table when the
+	// index order differs (sort grant, tempdb spills).
 	sort.Strings(keyCols)
 
 	if len(keyCols) > 0 {

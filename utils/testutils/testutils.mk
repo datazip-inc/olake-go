@@ -2,13 +2,15 @@
 # Tests never start them: CI runs testutils.all.start, and a local test fails naming the target to run.
 
 TESTUTILS_COMPOSE = $(COMPOSE) -f destination/iceberg/local-test/catalog/docker-compose.yml
-TESTUTILS_SERVICES := minio iceberg-rest hive-metastore glue postgres iceberg-writer
+TESTUTILS_SERVICES := minio azurite iceberg-rest hive-metastore glue postgres iceberg-writer
 # The driver stacks the unit tests share with the integration suites, started by olake.<driver>.start.
-TESTUTILS_DRIVERS := postgres mysql mongodb mssql kafka
+TESTUTILS_DRIVERS := postgres mysql mongodb mssql kafka db2 oracle
 
 TESTUTILS_MC = docker exec --env MC_HOST_local=http://olake:olake-testhandler@127.0.0.1:9000 olake-catalog-minio mc
 PROBE.testutils.minio = $(TESTUTILS_MC) ls local
 POST_SETUP.testutils.minio = $(TESTUTILS_MC) mb --ignore-existing local/warehouse
+# Azurite refuses the anonymous request, which still proves that it answers.
+PROBE.testutils.azurite = curl -s -o /dev/null 'http://127.0.0.1:11001/devstoreaccount1?comp=list'
 PROBE.testutils.iceberg-rest = curl -sf http://127.0.0.1:18181/v1/config
 # Probed inside the container: Docker's port proxy accepts host connections before the metastore listens.
 PROBE.testutils.hive-metastore = docker exec olake-catalog-hive-metastore bash -c 'exec 3<>/dev/tcp/127.0.0.1/9083'
