@@ -4,11 +4,13 @@ import (
 	"context"
 	"crypto/tls"
 	"crypto/x509"
+	"database/sql/driver"
 	"errors"
 	"fmt"
 	"go/ast"
 	"go/parser"
 	"go/token"
+	"io"
 	"io/fs"
 	"maps"
 	"net"
@@ -322,6 +324,11 @@ func TestStandard(t *testing.T) {
 		{name: "errno with no entry", err: &net.OpError{Op: "dial", Err: syscall.EACCES}, expectedCategory: NetworkUnreachable},
 		{name: "op error with an opaque cause", err: &net.OpError{Op: "dial", Err: errors.New("opaque")}, expectedCategory: NetworkUnreachable},
 
+		// the other end hung up, which leaves no socket error to read
+		{name: "closed while reading", err: fmt.Errorf("failed to receive message: %w", io.ErrUnexpectedEOF), expectedCategory: NetworkUnreachable, expectedCode: "connection_closed"},
+		{name: "closed during a tls handshake", err: fmt.Errorf("tls error: %w", io.EOF), expectedCategory: NetworkUnreachable, expectedCode: "connection_closed"},
+		{name: "closed before the query", err: fmt.Errorf("%w: %w", constants.ErrNonRetryable, driver.ErrBadConn), expectedCategory: NetworkUnreachable, expectedCode: "connection_closed"},
+
 		// local disk, whichever component wrote to it
 		{name: "disk full", err: &fs.PathError{Op: "write", Path: "/index/000001.log", Err: syscall.ENOSPC}, expectedCategory: ResourceExhausted, expectedCode: "no_space_left"},
 		{name: "read-only filesystem", err: &fs.PathError{Op: "open", Path: "/data", Err: syscall.EROFS}, expectedCategory: PermissionDenied, expectedCode: "read_only_filesystem"},
@@ -355,6 +362,11 @@ func TestStandard(t *testing.T) {
 		described := fmt.Errorf("%w: gtid purged on the server", constants.ErrNonRetryable)
 		got = Standard(fmt.Errorf("%w: post cdc error: %w", described, context.Canceled))
 		assert.Equal(t, Unclassified, got.Category, "the marker under its own text is that failure")
+	})
+
+	// a file another process has locked says it timed out, but no network did
+	t.Run("locked file", func(t *testing.T) {
+		assert.Equal(t, Unclassified, Standard(fmt.Errorf("failed to open pebble db: %w", syscall.EAGAIN)).Category)
 	})
 
 	t.Run("nil error", func(t *testing.T) {
@@ -525,18 +537,17 @@ func TestClassifiedByDefaultAccompaniesUnclassified(t *testing.T) {
 // calls, codeViolations applies the rules, TestCodeViolations shows the rules catch what they
 // should, and TestPreconditionCodesAreDeterministic applies them to the repository.
 
-// sourceRoots are the folders, relative to the repository root, that raise failures.
+// sourceRoots are the folders and files, relative to the repository root, that raise failures.
 var sourceRoots = []string{"connector.go", "constants", "destination", "drivers", "pkg", "protocol", "types", "utils"}
 
 // codeVariables are the files that pass a code through a variable or a helper. Each one picks the
 // code from named constants or a fixed format next to the call, so every code it can send is still
 // raised at that one call.
 var codeVariables = map[string]bool{
-	"drivers/abstract/prerequisites.go":       true, // names the one unmet check, else the shared code
-	"drivers/mssql/internal/config.go":        true, // code(main, primary) picks the primary-host variant
-	"drivers/mysql/internal/binlog/binlog.go": true, // ValidateServerUUID raises the code each caller passes
-	"utils/ssh.go":        true, // the dial failure, split by the shared rules
-	"utils/validation.go": true, // one helper raises both limits it validates
+	"drivers/abstract/prerequisites.go": true, // names the one unmet check, else the shared code
+	"drivers/mssql/internal/config.go":  true, // code(main, primary) picks the primary-host variant
+	"utils/ssh.go":                      true, // the dial failure, split by the shared rules
+	"utils/validation.go":               true, // one helper raises both limits it validates
 }
 
 // codeUse is one errs.Precondition call: where it is and the code it raises.

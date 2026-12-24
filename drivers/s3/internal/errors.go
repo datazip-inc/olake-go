@@ -7,6 +7,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"io"
 
 	"github.com/aws/smithy-go"
 	"github.com/datazip-inc/olake/drivers/s3/internal/pkg/parser"
@@ -29,6 +30,7 @@ const (
 	codeCredentialsIncomplete       = "s3.credentials_incomplete"
 	codeFileFormatMissing           = "s3.file_format_missing"
 	codeCompressionInvalid          = "s3.compression_invalid"
+	codeFilePatternInvalid          = "s3.file_pattern_invalid"
 )
 
 // Registered so ReportFailure can classify without knowing which connector ran. Only S3 evidence
@@ -46,8 +48,11 @@ func classify(err error) *errs.Failure {
 	}
 
 	// Checked last: a dropped connection and a throttled request fail inside the parser too,
-	// and both have better answers than "the file is unreadable".
-	if parser.IsDecodeFailure(err) {
+	// and both have better answers than "the file is unreadable". An EOF is the file's, empty or
+	// cut short, unless the SDK names the request it ended.
+	var request *smithy.OperationError
+	fileEnded := (errors.Is(err, io.EOF) || errors.Is(err, io.ErrUnexpectedEOF)) && !errors.As(err, &request)
+	if fileEnded || (parser.IsDecodeFailure(err) && errs.Standard(err).Category == errs.Unclassified) {
 		return &errs.Failure{Category: errs.SourceReadError, ClassifiedBy: errs.ClassifiedByPrecondition}
 	}
 

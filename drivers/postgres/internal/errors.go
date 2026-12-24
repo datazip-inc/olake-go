@@ -29,6 +29,7 @@ const (
 	codePortInvalid             = "postgres.port_invalid"
 	codeDatabaseMissing         = "postgres.database_missing"
 	codeSchemaBlank             = "postgres.schema_blank"
+	codeChunkColumnNotKey       = "postgres.chunk_column_not_primary_key"
 )
 
 // sqlStateCategories maps a PostgreSQL SQLSTATE to a failure category. SQLSTATE rather than the
@@ -59,6 +60,8 @@ var sqlStateCategories = map[string]errs.Category{
 	"42846": errs.SchemaUnsupported, // cannot_coerce
 	"42P18": errs.SchemaUnsupported, // indeterminate_datatype
 
+	"0A000": errs.UnsupportedFeature, // feature_not_supported
+
 	"53300": errs.ResourceExhausted, // too_many_connections
 	"53100": errs.ResourceExhausted, // disk_full
 	"53200": errs.ResourceExhausted, // out_of_memory
@@ -86,17 +89,21 @@ var sqlStateCategories = map[string]errs.Category{
 }
 
 // routineCategories maps a SQLSTATE that means different things in different places, keyed by
-// the server function that raised it (the error's Routine field): the same in every locale, free
-// of user data, and stable across versions. Read before sqlStateCategories. Function names are
-// from the PostgreSQL 13 to 18 sources.
+// the server function that raised it (the error's Routine field): the same in every locale and free
+// of user data. A function's name can change between major versions, so each name is listed. Read
+// before sqlStateCategories. Names are from the PostgreSQL 13 to 18 sources.
 var routineCategories = map[[2]string]errs.Category{
 	// object_not_in_prerequisite_state. The slot was invalidated, usually after passing
 	// max_slot_wal_keep_size: raised when streaming starts, by a different function per version
 	// (13-15, 16-17, 18). CreateDecodingContext also refuses a physical slot or one in another
-	// database, which Setup rejects before a sync gets here.
+	// database, which Setup rejects before a sync gets here, and from 17 a failover slot a standby
+	// is still syncing from its primary.
 	{"55000", "StartLogicalReplication"}: errs.CDCPositionLost,
 	{"55000", "CreateDecodingContext"}:   errs.CDCPositionLost,
 	{"55000", "ReplicationSlotAcquire"}:  errs.CDCPositionLost,
+	// The same slot on a job's first CDC run, which advances it before streaming. Also raised when
+	// the server is behind the slot, as after a restore: that position is gone too.
+	{"55000", "pg_replication_slot_advance"}: errs.CDCPositionLost,
 	// wal_level or max_replication_slots too low for logical decoding.
 	{"55000", "CheckLogicalDecodingRequirements"}: errs.CDCPreconditionFailed,
 	{"55000", "CheckSlotRequirements"}:            errs.CDCPreconditionFailed,

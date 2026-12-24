@@ -11,6 +11,7 @@ import (
 	"github.com/datazip-inc/olake/drivers/abstract"
 	"github.com/datazip-inc/olake/types"
 	"github.com/datazip-inc/olake/utils"
+	"github.com/datazip-inc/olake/utils/errs"
 	"github.com/datazip-inc/olake/utils/typeutils"
 	"github.com/go-mysql-org/go-mysql/mysql"
 	"github.com/go-mysql-org/go-mysql/replication"
@@ -182,8 +183,9 @@ func (f ChangeFilter) resolveColumns(ctx context.Context, e *replication.RowsEve
 		}
 		if len(meta.Columns) != n {
 			// Altered between this event and the read; refuse rather than write mismatched rows.
-			return nil, fmt.Errorf("schema drift for %s.%s: binlog has %d columns, information_schema has %d",
-				tableMap.Schema, tableMap.Table, n, len(meta.Columns))
+			return nil, errs.Precondition(errs.SchemaUnsupported, codeSchemaDrift,
+				fmt.Errorf("schema drift for %s.%s: binlog has %d columns, information_schema has %d",
+					tableMap.Schema, tableMap.Table, n, len(meta.Columns)))
 		}
 	}
 

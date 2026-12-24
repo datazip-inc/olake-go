@@ -19,7 +19,7 @@ var checkCmd = &cobra.Command{
 	PreRunE: func(_ *cobra.Command, _ []string) error {
 		// If connector is not set, we are checking the destination
 		if destinationConfigPath == "not-set" && configPath == "not-set" {
-			return errs.Precondition(errs.ConfigInvalid, codeCheckConfigMissing,
+			return errs.Precondition(errs.ConfigInvalid, codeCheckFlagsMissing,
 				fmt.Errorf("no connector config or destination config provided"))
 		}
 

@@ -26,8 +26,8 @@ func (b Binlog) Compare(other Binlog) (int, error) {
 		if other.ServerUUID != "" {
 			// Two saved checkpoints from different servers are broken state, not a server that
 			// changed under a live sync.
-			if err := b.ValidateServerUUID(other.ServerUUID, errs.StateInvalid, codeCheckpointServerUUIDMismatch); err != nil {
-				return 0, err
+			if err := b.ValidateServerUUID(other.ServerUUID); err != nil {
+				return 0, errs.Precondition(errs.StateInvalid, codeCheckpointServerUUIDMismatch, err)
 			}
 		}
 		return b.Position.Compare(other.Position), nil
@@ -131,10 +131,12 @@ func rejectUnsupported(event *replication.BinlogEvent, operation string) error {
 	switch event.Header.EventType {
 	case replication.ANONYMOUS_GTID_EVENT, replication.GTID_TAGGED_LOG_EVENT,
 		replication.XA_PREPARE_LOG_EVENT, replication.TRANSACTION_PAYLOAD_EVENT:
-		return fmt.Errorf("%w: unsupported event %s %s", constants.ErrNonRetryable, event.Header.EventType, operation)
+		return errs.Precondition(errs.UnsupportedFeature, codeBinlogEventUnsupported,
+			fmt.Errorf("%w: unsupported event %s %s", constants.ErrNonRetryable, event.Header.EventType, operation))
 	}
 	if query, ok := event.Event.(*replication.QueryEvent); ok && strings.HasPrefix(strings.ToUpper(strings.TrimSpace(string(query.Query))), "XA ") {
-		return fmt.Errorf("%w: XA transactions are not supported %s", constants.ErrNonRetryable, operation)
+		return errs.Precondition(errs.UnsupportedFeature, codeXAUnsupported,
+			fmt.Errorf("%w: XA transactions are not supported %s", constants.ErrNonRetryable, operation))
 	}
 	return nil
 }

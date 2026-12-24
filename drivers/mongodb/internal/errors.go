@@ -130,7 +130,8 @@ func fromServerSelection(err error) *errs.Failure {
 	}
 
 	// Our own context ended the wait; the shared rules already tell cancellation and deadline apart.
-	if errors.Is(err, context.Canceled) || errors.Is(err, context.DeadlineExceeded) {
+	// Only the selection is asked: a cancellation joined to it is the cleanup that followed.
+	if errors.Is(selectionErr, context.Canceled) || errors.Is(selectionErr, context.DeadlineExceeded) {
 		return nil
 	}
 

@@ -10,8 +10,10 @@ import (
 	"context"
 	"crypto/tls"
 	"crypto/x509"
+	"database/sql/driver"
 	"errors"
 	"fmt"
+	"io"
 	"io/fs"
 	"net"
 	"net/url"
@@ -29,7 +31,7 @@ type Category string
 const (
 	// User configuration and state.
 	ConfigInvalid       Category = "config_invalid"
-	ConfigDecryptFailed Category = "config_decrypt_failed"
+	ConfigDecryptFailed Category = "config_decrypt_failed" // sent only by older releases
 	StateInvalid        Category = "state_invalid"
 
 	// Reachability.
@@ -279,22 +281,18 @@ func Standard(err error) Failure {
 // standard classifies failures that never reached a server, so carry no vendor code. Identical
 // for every connector, which is why they live here rather than in each driver.
 func standard(err error) Failure {
-	stdlib := func(category Category) Failure {
-		return Failure{Category: category, ClassifiedBy: ClassifiedByStdlib}
+	stdlib := func(category Category, code string) Failure {
+		return Failure{Category: category, ClassifiedBy: ClassifiedByStdlib, Code: code}
 	}
 
 	// Checked before deadlines, which are timeouts. A cancellation joined to another failure is
 	// that failure's aftermath, as when CDC cleanup runs on a run that already failed, so it is
 	// read only when nothing else is in the error.
 	if onlyCanceled(err) {
-		f := stdlib(Canceled)
-		f.Code = "context_canceled"
-		return f
+		return stdlib(Canceled, "context_canceled")
 	}
 	if errors.Is(err, context.DeadlineExceeded) {
-		f := stdlib(Timeout)
-		f.Code = "deadline_exceeded"
-		return f
+		return stdlib(Timeout, "deadline_exceeded")
 	}
 
 	// Before the generic network case: a TLS failure arrives wrapped in a network error and
@@ -308,36 +306,38 @@ func standard(err error) Failure {
 	case errors.As(err, &certErr), errors.As(err, &unknownAuthority),
 		errors.As(err, &hostnameErr), errors.As(err, &invalidCert),
 		errors.As(err, &recordErr):
-		return stdlib(TLSFailed)
+		return stdlib(TLSFailed, "")
 	}
 
 	// Two different fixes: a name that does not exist is usually a typo, a resolver that timed
 	// out is infrastructure. The category alone cannot say which.
 	var dnsErr *net.DNSError
 	if errors.As(err, &dnsErr) {
-		f := stdlib(DNSResolutionFailed)
 		switch {
 		case dnsErr.IsNotFound:
-			f.Code = "host_not_found"
+			return stdlib(DNSResolutionFailed, "host_not_found")
 		case dnsErr.IsTimeout:
-			f.Code = "resolver_timeout"
+			return stdlib(DNSResolutionFailed, "resolver_timeout")
 		}
-		return f
+		return stdlib(DNSResolutionFailed, "")
 	}
 
-	// A network timeout reports itself as one; checked before the refused-connection case.
+	// A network timeout reports itself as one; checked before the refused-connection case. So does
+	// EAGAIN, which is no network's: a file another process has locked, a process limit reached.
 	var netErr net.Error
-	if errors.As(err, &netErr) && netErr.Timeout() {
-		f := stdlib(Timeout)
-		f.Code = "network_timeout"
-		return f
+	if errors.As(err, &netErr) && netErr.Timeout() && !errors.Is(err, syscall.EAGAIN) {
+		return stdlib(Timeout, "network_timeout")
 	}
 
 	var opErr *net.OpError
 	if errors.As(err, &opErr) {
-		f := stdlib(NetworkUnreachable)
-		f.Code = syscallCode(err)
-		return f
+		return stdlib(NetworkUnreachable, syscallCode(err))
+	}
+
+	// The other end closed the connection, which a read reports as a bare EOF and database/sql, on
+	// a connection it already lost, as ErrBadConn. Neither carries a socket error to read.
+	if errors.Is(err, io.EOF) || errors.Is(err, io.ErrUnexpectedEOF) || errors.Is(err, driver.ErrBadConn) {
+		return stdlib(NetworkUnreachable, "connection_closed")
 	}
 
 	if f := Filesystem(err); f != nil {
@@ -350,9 +350,7 @@ func standard(err error) Failure {
 	var escapeErr url.EscapeError
 	var hostErr url.InvalidHostError
 	if errors.As(err, &escapeErr) || errors.As(err, &hostErr) {
-		f := stdlib(ConfigInvalid)
-		f.Code = "url_invalid"
-		return f
+		return stdlib(ConfigInvalid, "url_invalid")
 	}
 
 	// Unclassified rather than InternalError: a missing rule is not a bug, and keeping them
@@ -393,33 +391,23 @@ func Filesystem(err error) *Failure {
 }
 
 // onlyCanceled reports whether every failure in err is a cancellation. errors.Is alone would also
-// accept a join of a real failure and the cancellation that followed it.
+// accept a join of a real failure and the cancellation that followed it. constants.ErrNonRetryable
+// joined to a cancellation only tells the retry loop to stop, so it is not a failure; under text of
+// its own it is the failure that text describes.
 func onlyCanceled(err error) bool {
-	canceled, failed := cancelLeaves(err, 0)
-	return canceled && !failed
-}
-
-// cancelLeaves walks every branch of err to its innermost error. A branch that is constants.ErrNonRetryable
-// itself only tells the retry loop to stop, so it counts as neither a cancellation nor a failure. Under text
-// of its own, the marker is the failure that text describes.
-func cancelLeaves(err error, depth int) (canceled, failed bool) {
-	if err == constants.ErrNonRetryable {
-		return false, false
+	if !errors.Is(err, context.Canceled) {
+		return false
 	}
-	for e := err; e != nil && depth < maxUnwrapDepth; e, depth = errors.Unwrap(e), depth+1 {
-		if joined, isJoined := e.(interface{ Unwrap() []error }); isJoined {
-			for _, branch := range joined.Unwrap() {
-				branchCanceled, branchFailed := cancelLeaves(branch, depth+1)
-				canceled, failed = canceled || branchCanceled, failed || branchFailed
-			}
-			return canceled, failed
+	_, failed := walk(err, 0, func(e error) (struct{}, bool) {
+		if _, joined := e.(interface{ Unwrap() []error }); joined {
+			return struct{}{}, false
 		}
-		if errors.Unwrap(e) == nil {
-			isCanceled := errors.Is(e, context.Canceled)
-			return isCanceled, !isCanceled
+		if cause := errors.Unwrap(e); cause != nil {
+			return struct{}{}, cause == constants.ErrNonRetryable
 		}
-	}
-	return false, false
+		return struct{}{}, e != constants.ErrNonRetryable && !errors.Is(e, context.Canceled)
+	})
+	return !failed
 }
 
 // syscallCode splits network_unreachable by what actually happened: a wrong port, a firewall, a

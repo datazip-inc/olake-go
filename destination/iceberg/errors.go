@@ -108,11 +108,6 @@ var restStatusCategories = map[int]errs.Category{
 	504: errs.Timeout,
 }
 
-// storageRedirects are the statuses object storage answers when the bucket is in another region
-// or behind another endpoint, fixed in the config. The JVM's clients do not follow them; the rest
-// of the statuses mean what they mean to every component, objstorage.StatusCategory.
-var storageRedirects = map[int]bool{301: true, 307: true}
-
 // storageStatusExceptions are the classes that only carry the status of an object storage answer.
 var storageStatusExceptions = map[string]bool{
 	"S3Exception":                 true,
@@ -120,13 +115,14 @@ var storageStatusExceptions = map[string]bool{
 	"GoogleJsonResponseException": true,
 }
 
-// relayedS3Codes names the S3 error a REST catalog relayed as a bare S3Exception, by the message S3
-// and S3-compatible services have always sent with that code: the catalog passes on no code.
+// relayedS3Codes names the S3 error a REST catalog relayed, by the messages S3 and S3-compatible
+// services send with that code: the writer has no vendor code to report for these.
 var relayedS3Codes = []struct{ phrase, code string }{
 	{"Access Key Id you provided does not exist", "InvalidAccessKeyId"},
 	{"request signature we calculated does not match", "SignatureDoesNotMatch"},
 	{"The provided token has expired", "ExpiredToken"},
 	{"security token included in the request is invalid", "InvalidToken"},
+	{"The provided token is malformed or otherwise invalid", "InvalidToken"},
 	{"Please use virtual hosted style to access", "SecondLevelDomainForbidden"},
 	{"must be addressed using the specified endpoint", "PermanentRedirect"},
 	{"STREAMING-UNSIGNED-PAYLOAD-TRAILER is not supported", "NotImplemented"},
@@ -261,6 +257,7 @@ var overrides = map[string]errs.Category{
 	"AwsCredentialsProviderChain.resolveCredentials": errs.AuthFailed,         // SdkClientException: no AWS credentials found
 	"Configuration.getClassByName":                   errs.UnsupportedFeature, // ClassNotFoundException: storage the writer has no file system for
 	"HiveMetaStoreClient.open":                       errs.NetworkUnreachable, // MetaException: the metastore could not be reached
+	"MetaStoreUtils.logAndThrowMetaException":        errs.ConfigInvalid,      // MetaException: hive_uri does not parse
 	"Validate.paramNotNull":                          errs.ConfigInvalid,      // NullPointerException: the AWS SDK was given no value for a setting, such as an endpoint without a scheme
 
 	// BadRequestException, which Iceberg raises for every error a token endpoint names.
@@ -285,6 +282,9 @@ var sqlStates = map[string]errs.Category{
 
 	"08004": errs.AuthFailed,       // the server answered and refused the connection: no password was given
 	"42501": errs.PermissionDenied, // insufficient privilege
+
+	"57P01": errs.NetworkUnreachable, // the server is shutting down, or an administrator ended the session
+	"57P03": errs.NetworkUnreachable, // the server is starting up or recovering
 }
 
 // sqlStateClass returns the class of a SQLSTATE, or "" for anything that is not one.
@@ -341,15 +341,18 @@ func fromJVMStart(err error) *errs.Failure {
 	if !errors.Is(err, errJVMStart) {
 		return nil
 	}
-	// Killed, or dead without naming a cause: the phase is the only thing left to report.
-	f := errs.Failure{Category: errs.Unclassified, ClassifiedBy: errs.ClassifiedByDefault, Code: codeJVMStartFailed}
 
 	match := startupCause.FindStringSubmatch(err.Error())
 	if match == nil {
+		// Killed, or dead without naming a cause: what stopped it on this side, else the phase.
+		f := errs.Standard(err)
+		if f.Category == errs.Unclassified {
+			f.Code = codeJVMStartFailed
+		}
 		return &f
 	}
 	// The line carries the fully-qualified class; the table is keyed on the simple name.
-	f.Code = match[1]
+	f := errs.Failure{Category: errs.Unclassified, ClassifiedBy: errs.ClassifiedByDefault, Code: match[1]}
 	if i := strings.LastIndex(f.Code, "."); i >= 0 {
 		f.Code = f.Code[i+1:]
 	}
@@ -429,8 +432,8 @@ func fromErrorInfo(info *errdetails.ErrorInfo) *errs.Failure {
 	if f.Code == "" {
 		f.Code = exception
 	}
-	// A catalog that relays an object storage error sends no S3 code, only S3's message for it.
-	if f.ServerErrorType == "S3Exception" {
+	// No vendor code: a catalog that relayed an object storage error may still carry S3's message.
+	if vendorCode == "" {
 		for _, relayed := range relayedS3Codes {
 			if strings.Contains(metadata[javaMetadataMessage], relayed.phrase) {
 				f.Code = relayed.code
@@ -464,7 +467,7 @@ func javaCategory(exception, sqlState string, f *errs.Failure) (errs.Category, b
 	}
 	// An S3 error a catalog relayed, its code recovered by fromErrorInfo: the code says more than
 	// the class the catalog wrapped it in.
-	if f.ServerErrorType == "S3Exception" {
+	if sqlState == "" && f.Code != exception {
 		if category, mapped := objstorage.ServiceCodeCategories[f.Code]; mapped {
 			return category, true
 		}
@@ -484,10 +487,10 @@ func javaCategory(exception, sqlState string, f *errs.Failure) (errs.Category, b
 			return category, true
 		}
 	}
-	// A 5xx is the catalog's own fault, whatever failed inside it (an IllegalStateException there
-	// is no defect here), except where its type says the request named something that is not
-	// there: "Server error: NotFoundException: Location does not exist".
-	if exception == "ServiceFailureException" && javaExceptions[f.ServerErrorType] == errs.ObjectNotFound {
+	// The catalog's error type says the request named something that is not there, whatever status
+	// it answered with: "Server error: NotFoundException: Location does not exist". Any other type
+	// behind a 5xx is the catalog's own fault (an IllegalStateException there is no defect here).
+	if javaExceptions[f.ServerErrorType] == errs.ObjectNotFound {
 		return errs.ObjectNotFound, true
 	}
 	// Iceberg rejects a schema update it cannot apply, such as a type change, with this class.
@@ -505,9 +508,6 @@ func javaCategory(exception, sqlState string, f *errs.Failure) (errs.Category, b
 	}
 	// No service code, as for a HEAD request, or a client that keeps only the status.
 	if storageStatusExceptions[exception] {
-		if storageRedirects[f.HTTPStatus] {
-			return errs.ConfigInvalid, true
-		}
 		if category := objstorage.StatusCategory(f.HTTPStatus); category != "" {
 			return category, true
 		}

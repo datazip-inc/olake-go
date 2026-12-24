@@ -7,6 +7,9 @@ import "github.com/datazip-inc/olake/utils/errs"
 // so a status means the same thing on both sides of a sync.
 func StatusCategory(status int) errs.Category {
 	switch {
+	case status == 301, status == 307:
+		// The bucket is in another region or behind another endpoint, both fixed in the config.
+		return errs.ConfigInvalid
 	case status == 401:
 		return errs.AuthFailed
 	case status == 403:
@@ -52,11 +55,12 @@ var ServiceCodeCategories = map[string]errs.Category{
 	"AuthorizationHeaderMalformed":       errs.ConfigInvalid,
 	"IllegalLocationConstraintException": errs.ConfigInvalid,
 	"InvalidBucketName":                  errs.ConfigInvalid,
-	"SecondLevelDomainForbidden":         errs.ConfigInvalid, // Alibaba OSS: path-style access refused, needs virtual-hosted style
 
 	// A header the request carries asks for something the service does not implement, such as the
 	// checksum trailer newer SDKs send by default.
 	"NotImplemented": errs.UnsupportedFeature,
+	// Alibaba OSS refuses path-style access, which OLake always uses with a custom endpoint.
+	"SecondLevelDomainForbidden": errs.UnsupportedFeature,
 
 	// Throttled, not broken.
 	"SlowDown":             errs.ResourceExhausted,

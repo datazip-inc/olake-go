@@ -131,6 +131,24 @@ func TestClassify(t *testing.T) {
 			},
 		},
 		{
+			name: "a server selection that failed before a canceled cleanup keeps its reason",
+			cause: fmt.Errorf("%w: post cdc error: %w", topology.ServerSelectionError{
+				Desc: description.Topology{
+					Servers: []description.Server{
+						{
+							LastError: &net.OpError{Op: "dial", Net: "tcp", Err: syscall.ECONNREFUSED},
+						},
+					},
+				},
+			}, context.Canceled),
+			want: errs.Failure{
+				Category:     errs.NetworkUnreachable,
+				ClassifiedBy: errs.ClassifiedByStdlib,
+				Code:         "connection_refused",
+				Component:    "mongodb",
+			},
+		},
+		{
 			name: "a command lost on the wire is read by the socket error under it, not as code 0",
 			cause: mongo.CommandError{
 				Code:    0,

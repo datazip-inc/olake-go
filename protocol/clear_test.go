@@ -35,6 +35,7 @@ func TestClearCmd(t *testing.T) {
 		dropErr          error
 		wantErr          string
 		wantErrCode      string
+		wantCategory     errs.Category
 		wantDropped      []string
 		// wantCursors are the cursors the state file holds after the run, nil for no state file
 		wantCursors map[string]string
@@ -78,6 +79,7 @@ func TestClearCmd(t *testing.T) {
 			missingState: true,
 			wantErr:      "does not exist",
 			wantErrCode:  "state.clear_unmarshaling_failed",
+			wantCategory: errs.StateInvalid,
 		},
 		{
 			name:               "a destination config that does not exist fails before anything is dropped",
@@ -146,6 +148,9 @@ func TestClearCmd(t *testing.T) {
 				require.ErrorContains(t, err, tc.wantErr)
 				if tc.wantErrCode != "" {
 					assert.Equal(t, tc.wantErrCode, errs.From(err).Code)
+				}
+				if tc.wantCategory != "" {
+					assert.Equal(t, tc.wantCategory, errs.From(err).Category)
 				}
 			} else {
 				require.NoError(t, err)

@@ -77,8 +77,8 @@ func (c *Connection) prepareMigration(target Binlog) error {
 		return errs.Precondition(errs.StateInvalid, codeMigrationFileRangeInvalid,
 			fmt.Errorf("%w: invalid file range for GTID migration", constants.ErrNonRetryable))
 	}
-	if err := c.Checkpoint().ValidateServerUUID(target.ServerUUID, errs.CDCPositionLost, codeMigrationServerUUIDMismatch); err != nil {
-		return err
+	if err := c.Checkpoint().ValidateServerUUID(target.ServerUUID); err != nil {
+		return errs.Precondition(errs.CDCPositionLost, codeMigrationServerUUIDMismatch, err)
 	}
 	set, err := parseGTIDSet(*target.GTIDSet)
 	if err != nil {

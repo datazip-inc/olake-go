@@ -111,8 +111,13 @@ func TestClassifyByRoutine(t *testing.T) {
 			want: errs.CDCPreconditionFailed,
 		},
 		{
-			name: "a code raised elsewhere keeps the code's own rule",
+			name: "slot invalidated, on the first CDC run",
 			err:  &pgconn.PgError{Code: "55000", Routine: "pg_replication_slot_advance"},
+			want: errs.CDCPositionLost,
+		},
+		{
+			name: "a code raised elsewhere keeps the code's own rule",
+			err:  &pgconn.PgError{Code: "55000", Routine: "pg_current_wal_lsn"},
 			want: errs.Unclassified,
 		},
 		{

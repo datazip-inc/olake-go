@@ -2,6 +2,7 @@ package parquet
 
 import (
 	"errors"
+	"fmt"
 	"io/fs"
 	"net"
 	"net/http"
@@ -11,6 +12,7 @@ import (
 	"testing"
 
 	"github.com/Azure/azure-sdk-for-go/sdk/azcore"
+	"github.com/Azure/azure-sdk-for-go/sdk/azidentity"
 	"github.com/aws/smithy-go"
 	smithyhttp "github.com/aws/smithy-go/transport/http"
 	"github.com/stretchr/testify/require"
@@ -76,6 +78,7 @@ func TestClassify(t *testing.T) {
 	stdlib := func(category errs.Category, code string) errs.Failure {
 		return errs.Failure{Category: category, ClassifiedBy: errs.ClassifiedByStdlib, Code: code, Component: "parquet"}
 	}
+	unanswered := fmt.Errorf("failed to list blobs: %w", &azidentity.AuthenticationFailedError{})
 	shared := errs.Standard(refused)
 	shared.Component = "parquet"
 	testCases := []struct {
@@ -160,6 +163,21 @@ func TestClassify(t *testing.T) {
 			name: "azure: a bodiless status takes the status's category",
 			err:  &azcore.ResponseError{StatusCode: 403},
 			want: vendor(errs.PermissionDenied, "http_403"),
+		},
+		{
+			name: "azure ad refusing the login is an auth failure",
+			err:  &azidentity.AuthenticationFailedError{RawResponse: &http.Response{StatusCode: 401}},
+			want: vendor(errs.AuthFailed, "AuthenticationFailedError"),
+		},
+		{
+			name: "azure ad never answering is no auth failure",
+			err:  unanswered,
+			want: errs.Standard(unanswered),
+		},
+		{
+			name: "a bodiless 301 is a bucket in another region",
+			err:  statusAnswer("", 301),
+			want: vendor(errs.ConfigInvalid, "http_301"),
 		},
 		{
 			name: "a full disk is no space left",

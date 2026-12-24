@@ -262,6 +262,7 @@ func TestSyncCmd(t *testing.T) {
 		dropErr       error
 		wantErr       string
 		wantErrCode   string
+		wantCategory  errs.Category
 		wantRows      map[string][]string
 		wantDropped   []string
 		// wantVersion and wantCursors are the saved state file's version and each stream's cursor
@@ -355,14 +356,15 @@ func TestSyncCmd(t *testing.T) {
 			wantRows:    map[string][]string{},
 		},
 		{
-			name:        "a state file that does not decode fails before connecting and is left as it was",
-			selected:    []types.StreamMetadata{selectedA},
-			stateJSON:   `{"type":5}`,
-			setupErr:    refused,
-			wantErr:     "failed to unmarshal file",
-			wantErrCode: "state.sync_unmarshaling_failed",
-			wantRows:    map[string][]string{},
-			wantCursors: map[string]string{},
+			name:         "a state file that does not decode fails before connecting and is left as it was",
+			selected:     []types.StreamMetadata{selectedA},
+			stateJSON:    `{"type":5}`,
+			setupErr:     refused,
+			wantErr:      "failed to unmarshal file",
+			wantErrCode:  "state.sync_unmarshaling_failed",
+			wantCategory: errs.StateInvalid,
+			wantRows:     map[string][]string{},
+			wantCursors:  map[string]string{},
 		},
 		{
 			name:        "a streams file that does not exist fails before connecting",
@@ -497,6 +499,9 @@ func TestSyncCmd(t *testing.T) {
 				require.ErrorContains(t, err, tc.wantErr)
 				if tc.wantErrCode != "" {
 					assert.Equal(t, tc.wantErrCode, errs.From(err).Code)
+				}
+				if tc.wantCategory != "" {
+					assert.Equal(t, tc.wantCategory, errs.From(err).Category)
 				}
 			} else {
 				require.NoError(t, err)

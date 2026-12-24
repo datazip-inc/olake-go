@@ -70,7 +70,8 @@ func (s *S3) Setup(ctx context.Context) error {
 	if s.config.FilePattern != "" {
 		pattern, err := regexp.Compile(s.config.FilePattern)
 		if err != nil {
-			return fmt.Errorf("failed to compile file_pattern regex: %w", err)
+			return errs.Precondition(errs.ConfigInvalid, codeFilePatternInvalid,
+				fmt.Errorf("failed to compile file_pattern regex: %w", err))
 		}
 		s.filePattern = pattern
 		logger.Infof("Using file pattern filter: %s", s.config.FilePattern)

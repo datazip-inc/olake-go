@@ -2,14 +2,18 @@ package driver
 
 import (
 	"compress/gzip"
+	"context"
 	"encoding/csv"
 	"encoding/json"
 	"errors"
 	"fmt"
 	"io"
+	"net"
 	"net/http"
 	"strings"
+	"syscall"
 	"testing"
+	"testing/iotest"
 
 	"github.com/aws/smithy-go"
 	smithyhttp "github.com/aws/smithy-go/transport/http"
@@ -40,6 +44,11 @@ func TestClassify(t *testing.T) {
 	var number int
 	jsonTypeErr := json.Unmarshal([]byte(`"x"`), &number)
 	_, gzipErr := gzip.NewReader(strings.NewReader("this is not a gzip stream"))
+	_, emptyGzipErr := getDecompressedReader(io.NopCloser(strings.NewReader("")), "users/a.csv.gz")
+	_, cutGzipErr := getDecompressedReader(io.NopCloser(strings.NewReader("\x1f\x8b")), "users/a.csv.gz")
+	closedErr := &smithy.OperationError{ServiceID: "S3", OperationName: "GetObject", Err: io.EOF}
+	resetErr := &net.OpError{Op: "read", Err: syscall.ECONNRESET}
+	_, resetGzipErr := getDecompressedReader(io.NopCloser(iotest.ErrReader(resetErr)), "users/a.csv.gz")
 	unknown := errors.New("something S3 never says")
 	vendor := func(category errs.Category, code string) errs.Failure {
 		return errs.Failure{Category: category, ClassifiedBy: errs.ClassifiedByVendor, Code: code, Component: "s3"}
@@ -151,6 +160,55 @@ func TestClassify(t *testing.T) {
 				ClassifiedBy: errs.ClassifiedByPrecondition,
 				Component:    "s3",
 			},
+		},
+		{
+			name: "an empty gzip file is a read error, not a dropped connection",
+			err:  emptyGzipErr,
+			want: errs.Failure{
+				Category:     errs.SourceReadError,
+				ClassifiedBy: errs.ClassifiedByPrecondition,
+				Component:    "s3",
+			},
+		},
+		{
+			name: "a gzip file cut short is a read error",
+			err:  cutGzipErr,
+			want: errs.Failure{
+				Category:     errs.SourceReadError,
+				ClassifiedBy: errs.ClassifiedByPrecondition,
+				Component:    "s3",
+			},
+		},
+		// what stopped the read from outside is not the file's fault, inside a parser or before one
+		{
+			name: "a connection reset while parsing is left to the shared rules",
+			err:  parser.DecodeFailure(resetErr),
+			want: errs.Standard(resetErr),
+		},
+		{
+			name: "a connection reset while opening a gzip file is left to the shared rules",
+			err:  resetGzipErr,
+			want: errs.Standard(resetErr),
+		},
+		{
+			name: "a connection closed before S3 answered is left to the shared rules",
+			err:  closedErr,
+			want: errs.Standard(io.EOF),
+		},
+		{
+			name: "a connection closed before S3 answered a range read is left to the shared rules",
+			err:  parser.DecodeFailure(closedErr),
+			want: errs.Standard(io.EOF),
+		},
+		{
+			name: "a timeout while parsing is left to the shared rules",
+			err:  parser.DecodeFailure(context.DeadlineExceeded),
+			want: errs.Standard(context.DeadlineExceeded),
+		},
+		{
+			name: "a stop while parsing is left to the shared rules",
+			err:  parser.DecodeFailure(context.Canceled),
+			want: errs.Standard(context.Canceled),
 		},
 		{
 			name: "an object the store reports missing without an API code is not found",

@@ -831,7 +831,8 @@ func init() {
 		}
 
 		if err := parquetConfig.Validate(); err != nil {
-			return nil, nil, fmt.Errorf("failed to validate parquet config: %w", err)
+			return nil, nil, errs.Precondition(errs.ConfigInvalid, codeConfigValidationFailed,
+				fmt.Errorf("failed to validate parquet config: %w", err))
 		}
 
 		return &Parquet{

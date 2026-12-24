@@ -9,6 +9,7 @@ import (
 
 	"github.com/datazip-inc/olake/drivers/s3/internal/pkg/parser"
 	"github.com/datazip-inc/olake/types"
+	"github.com/datazip-inc/olake/utils/errs"
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 )
@@ -362,6 +363,7 @@ func TestS3Setup(t *testing.T) {
 		// configure changes the config of the test's folder before Setup.
 		configure func(config *Config)
 		wantErr   string
+		wantCode  string
 	}{
 		{
 			name:      "connects to the bucket",
@@ -386,7 +388,8 @@ func TestS3Setup(t *testing.T) {
 			configure: func(config *Config) {
 				config.FilePattern = "("
 			},
-			wantErr: "failed to compile file_pattern regex",
+			wantErr:  "failed to compile file_pattern regex",
+			wantCode: "s3.file_pattern_invalid",
 		},
 		{
 			name: "an invalid config fails",
@@ -405,6 +408,9 @@ func TestS3Setup(t *testing.T) {
 			err := (&S3{config: config}).Setup(t.Context())
 			if tc.wantErr != "" {
 				require.ErrorContains(t, err, tc.wantErr)
+				if tc.wantCode != "" {
+					require.Equal(t, tc.wantCode, errs.From(err).Code)
+				}
 				return
 			}
 			require.NoError(t, err)

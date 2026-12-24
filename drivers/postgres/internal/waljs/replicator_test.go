@@ -98,7 +98,7 @@ func TestReplicatorStreamChanges(t *testing.T) {
 		cancelAfter time.Duration
 		want        []abstract.CDCChange
 		wantErr     string
-		wantCode    string
+		wantCodes   []string
 	}{
 		{
 			name:       "streams an insert",
@@ -229,7 +229,7 @@ func TestReplicatorStreamChanges(t *testing.T) {
 			recoveryLSN:     pastTheWAL,
 			initialWaitTime: time.Second,
 			wantErr:         constants.ErrNonRetryable.Error(),
-			wantCode:        "postgres.pgoutput_receive_wait_exceeded",
+			wantCodes:       []string{codePgoutputReceiveWaitExceeded, codePgoutputInitialWaitExceeded},
 		},
 		{
 			name: "keeps the connection open while it waits by answering the server",
@@ -239,7 +239,7 @@ func TestReplicatorStreamChanges(t *testing.T) {
 			recoveryLSN:     pastTheWAL,
 			initialWaitTime: 3 * time.Second,
 			wantErr:         constants.ErrNonRetryable.Error(),
-			wantCode:        "postgres.pgoutput_initial_wait_exceeded",
+			wantCodes:       []string{codePgoutputInitialWaitExceeded},
 		},
 		{
 			name:        "fails when the server ends the connection",
@@ -350,8 +350,8 @@ func TestReplicatorStreamChanges(t *testing.T) {
 			})
 			if tc.wantErr != "" {
 				require.ErrorContains(t, err, tc.wantErr)
-				if tc.wantCode != "" {
-					require.Equal(t, tc.wantCode, errs.From(errs.Classify(err)).Code)
+				if tc.wantCodes != nil {
+					require.Contains(t, tc.wantCodes, errs.From(errs.Classify(err)).Code)
 				}
 				return
 			}

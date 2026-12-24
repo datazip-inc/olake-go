@@ -6,16 +6,16 @@ import (
 
 	"github.com/datazip-inc/olake/utils/errs"
 	"github.com/twmb/franz-go/pkg/kerr"
+	"github.com/twmb/franz-go/pkg/kgo"
 )
 
-// Codes for conditions this driver detects itself. All but the first are state that no longer
-// lines up with the broker — visible only by comparing our destination metadata against Kafka.
+// Codes for conditions this driver detects itself.
 const (
 	codeNullDedupKeys                     = "kafka.null_dedup_keys"
 	codeBackfillUnsupported               = "kafka.backfill_unsupported"
 	codeChunkIteratorUnsupported          = "kafka.chunk_iterator_unsupported"
 	codeMetadataStateInvalid              = "kafka.metadata_state_invalid"
-	codeMetadataStateUndecodable          = "kafka.metadata_state_undecodable"
+	codeMetadataStateUnreadable           = "kafka.metadata_state_unreadable"
 	codeConsumerGroupMismatch             = "kafka.consumer_group_mismatch"
 	codeOffsetMismatch                    = "kafka.offset_mismatch"
 	codeBrokerOffsetAhead                 = "kafka.broker_offset_ahead"
@@ -26,10 +26,14 @@ const (
 	codeSecurityProtocolMissing           = "kafka.security_protocol_missing"
 	codeSASLMechanismMissing              = "kafka.sasl_mechanism_missing"
 	codeSASLJAASConfigMissing             = "kafka.sasl_jaas_config_missing"
+	codeSASLJAASConfigInvalid             = "kafka.sasl_jaas_config_invalid"
 	codeServerCAMissing                   = "kafka.server_ca_missing"
+	codeServerCAInvalid                   = "kafka.server_ca_invalid"
 	codeClientKeypairIncomplete           = "kafka.client_keypair_incomplete"
+	codeClientKeypairInvalid              = "kafka.client_keypair_invalid"
 	codeSchemaRegistryEndpointMissing     = "kafka.schema_registry_endpoint_missing"
 	codeConfigValidationFailed            = "kafka.config_validation_failed"
+	codeTopicPatternInvalid               = "kafka.topic_pattern_invalid"
 )
 
 // kerrCategories maps a Kafka protocol error code to a failure category; trailing names are as
@@ -99,9 +103,22 @@ var kerrCategories = map[int16]errs.Category{
 // protocol evidence lives here; DNS, TLS and socket failures belong to utils/errs.
 func init() { errs.Register("kafka", classify) }
 
-// classify reads Kafka's protocol error code, returning nil for anything else so the shared
-// rules get their chance. The category comes from the error, never the call site.
+// classify reads franz-go's first-read error and Kafka's protocol error code, returning nil for
+// anything else so the shared rules get their chance. The category comes from the error, never
+// the call site.
 func classify(err error) *errs.Failure {
+	// The broker hung up before its first answer. franz-go's guess is that the client's TLS or SASL
+	// settings are not what the listener expects; a broker that died just then looks the same. It
+	// wraps io.EOF, which alone reads as a dropped connection.
+	var firstReadErr *kgo.ErrFirstReadEOF
+	if errors.As(err, &firstReadErr) {
+		return &errs.Failure{
+			Category:     errs.ConfigInvalid,
+			ClassifiedBy: errs.ClassifiedByVendor,
+			Code:         "first_read_eof",
+		}
+	}
+
 	var protocolErr *kerr.Error
 	if !errors.As(err, &protocolErr) {
 		return nil

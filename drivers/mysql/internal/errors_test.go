@@ -65,6 +65,16 @@ func TestClassify(t *testing.T) {
 			},
 		},
 		{
+			name:  "a binlog connection that died is unreachable",
+			cause: binlogmysql.ErrBadConn,
+			want: errs.Failure{
+				Category:     errs.NetworkUnreachable,
+				ClassifiedBy: errs.ClassifiedByVendor,
+				Code:         "invalid_connection",
+				Component:    "mysql",
+			},
+		},
+		{
 			name:  "an error that is not MySQL's is left to the shared rules",
 			cause: context.Canceled,
 			want: errs.Failure{

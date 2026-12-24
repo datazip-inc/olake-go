@@ -482,6 +482,36 @@ func TestMaskMessage(t *testing.T) {
 			message:           `User: arn:aws:iam::123456789012:user/carol is not authorized to perform: glue:GetDatabase on resource: arn:aws:glue:us-east-1:123456789012:catalog`,
 			expected:          `User: xxx is not authorized to perform: glue:GetDatabase on resource: xxx`,
 		},
+		{
+			name:              "google storage object, named without a scheme",
+			destinationConfig: configured,
+			message:           `Permission 'storage.objects.create' denied on resource '//storage.googleapis.com/projects/_/buckets/lake-bucket/objects/db/orders/f.parquet' (or it may not exist).`,
+			expected:          `Permission 'storage.objects.create' denied on resource '<URL> (or it may not exist).`,
+		},
+		{
+			name:              "path beside the configured one",
+			destinationConfig: configured,
+			message:           `File s3://lake-bucket/prod-v2/orders/metadata/00000.json does not exist`,
+			expected:          `File <URL> does not exist`,
+		},
+		{
+			name:              "path beside the configured one, named with a dot",
+			destinationConfig: configured,
+			message:           `File s3://lake-bucket/prod.bak/orders/metadata/00000.json does not exist`,
+			expected:          `File <URL> does not exist`,
+		},
+		{
+			name:              "storage path on a file system",
+			destinationConfig: configured,
+			message:           `Failed to open input stream for file: /lake/db/orders/metadata/00000.json <- File /lake/db/orders/metadata/00000.json does not exist`,
+			expected:          `Failed to open input stream for file: <URL> <- File <URL> does not exist`,
+		},
+		{
+			name:              "client id of the configured credential",
+			destinationConfig: configured,
+			message:           `Unable to process: {"error":{"message":"Failed to retrieve principal secrets for clientId: 4f1c09ab77d2e6b3","type":"RuntimeException","code":500}}`,
+			expected:          `Unable to process: {"error":{"message":"Failed to retrieve principal secrets for clientId: xxx","type":"RuntimeException","code":500}}`,
+		},
 		// record values, at the places the writers quote them
 		{
 			name:              "java writer value",
@@ -532,6 +562,12 @@ func TestMaskMessage(t *testing.T) {
 			destinationConfig: configured,
 			message:           `software.amazon.awssdk.core.exception.SdkClientException: Unable to load region (Service: S3, Status Code: 403)`,
 			expected:          `software.amazon.awssdk.core.exception.SdkClientException: Unable to load region (Service: S3, Status Code: 403)`,
+		},
+		{
+			name:              "path of an api, not of a file",
+			destinationConfig: configured,
+			message:           `each table bucket is a separate catalog, select one with /v1/<table-bucket>/`,
+			expected:          `each table bucket is a separate catalog, select one with /v1/<table-bucket>/`,
 		},
 		{
 			name:              "whitespace is collapsed",

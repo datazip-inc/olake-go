@@ -13,6 +13,7 @@ import (
 	"github.com/datazip-inc/olake/constants"
 	"github.com/datazip-inc/olake/destination"
 	"github.com/datazip-inc/olake/types"
+	"github.com/datazip-inc/olake/utils/errs"
 	"github.com/datazip-inc/olake/utils/testutils/testhandler"
 )
 
@@ -46,6 +47,7 @@ func TestPostgresGetOrSplitChunks(t *testing.T) {
 		// wantChunks, when set, is the exact chunk set; ctid chunks sized from page counts leave it nil.
 		wantChunks []types.Chunk
 		wantErr    string
+		wantCode   string
 	}{
 		{
 			name: "a table without a primary key is one ctid chunk over every page",
@@ -205,6 +207,7 @@ func TestPostgresGetOrSplitChunks(t *testing.T) {
 			table:       "notes",
 			chunkColumn: "author",
 			wantErr:     "provided split column is not a primary key",
+			wantCode:    codeChunkColumnNotKey,
 		},
 		{
 			name:    "a table that does not exist fails",
@@ -234,6 +237,10 @@ func TestPostgresGetOrSplitChunks(t *testing.T) {
 			chunks, err := p.GetOrSplitChunks(t.Context(), pool, stream)
 			if tc.wantErr != "" {
 				require.ErrorContains(t, err, tc.wantErr)
+				require.Equal(t, tc.wantCode, errs.From(err).Code)
+				if tc.wantCode != "" {
+					require.Equal(t, errs.ConfigInvalid, errs.From(err).Category)
+				}
 				return
 			}
 			require.NoError(t, err)

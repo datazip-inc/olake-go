@@ -106,12 +106,13 @@ var RootCmd = &cobra.Command{
 
 		// Checked last so a resolution failure is reported through the
 		// now-initialized logger instead of being silently discarded.
-		return s3Err
+		return errs.Precondition(s3JobCategory(s3Err), codeS3DownloadFailed, s3Err)
 	},
 	// After a successful subcommand (sync/discover/clear). Cobra skips this hook when
 	// RunE failed, which matches FinalizeS3Upload's "do not upload a failed run" rule.
 	PersistentPostRunE: func(cmd *cobra.Command, _ []string) error {
-		return utils.FinalizeS3Upload(cmd.Context(), noSave)
+		err := utils.FinalizeS3Upload(cmd.Context(), noSave)
+		return errs.Precondition(s3JobCategory(err), codeS3UploadFailed, err)
 	},
 	RunE: func(cmd *cobra.Command, args []string) error {
 		if len(args) == 0 {
@@ -217,7 +218,7 @@ const (
 	codeDiscoverConfigMissing        = "config.discover_config_flag_missing"
 	codeConvertStreamsWithoutStreams = "config.convert_streams_without_streams"
 	codeClearDestinationMissing      = "config.clear_destination_flag_missing"
-	codeCheckConfigMissing           = "config.check_config_missing"
+	codeCheckFlagsMissing            = "config.check_flags_missing"
 	codeConflictingCatalogFlags      = "config.conflicting_catalog_flags"
 	codeConflictingDifferenceFlags   = "config.conflicting_difference_flags"
 	codeIncompleteCatalogFlagPair    = "config.incomplete_catalog_flag_pair"
@@ -230,6 +231,9 @@ const (
 	codeUpdateTypeInvalid = "catalog.update_type_invalid"
 	// codeDestinationConfigInvalid marks a destination config discover cannot read.
 	codeDestinationConfigInvalid = "config.destination_invalid"
+	// Codes for an S3 job's files that could not be read before the command or saved after it.
+	codeS3DownloadFailed = "config.s3_download_failed"
+	codeS3UploadFailed   = "config.s3_upload_failed"
 	// recovered panic as an internal error
 	codePanicRecovered = "sync.panic_recovered"
 
@@ -286,6 +290,16 @@ func validateDifferenceFlags() error {
 		logger.Warn("--difference is deprecated and will be removed in a future release; use --difference-available-streams and --difference-selected-streams instead")
 	}
 	return nil
+}
+
+// s3JobCategory is the category the shared rules give err, such as canceled, timeout, network or
+// local disk, and config_invalid where they give none: usually the bucket, credentials or path the
+// job was given.
+func s3JobCategory(err error) errs.Category {
+	if category := errs.Standard(err).Category; category != errs.Unclassified {
+		return category
+	}
+	return errs.ConfigInvalid
 }
 
 // configPassed reports whether --config was set; its default is "not-set".
@@ -349,7 +363,7 @@ func ReportFailure(err error) {
 	// The source only when one was configured: the UI tests a destination by running check in
 	// any source's image, and that image's driver is not the failure's source.
 	var sourceType string
-	if connector != nil && configPath != "not-set" && configPath != "" {
+	if connector != nil && configPassed() {
 		sourceType = connector.Type()
 	}
 	// Set only by sync, which is what makes this event joinable to the rest of the run's shape.

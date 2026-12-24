@@ -581,7 +581,7 @@ func (k *Kafka) syncCommittedOffsetsWithMetadata(ctx context.Context, readerID i
 				decoder := json.NewDecoder(bytes.NewReader([]byte(mtStateStr)))
 				decoder.UseNumber()
 				if err := decoder.Decode(&parsedMetadataStateValue); err != nil {
-					return false, errs.Precondition(errs.StateInvalid, codeMetadataStateUndecodable,
+					return false, errs.Precondition(errs.StateInvalid, codeMetadataStateUnreadable,
 						fmt.Errorf("stream[%s]: failed to unmarshal metadata state: %w", streamID, err))
 				}
 

@@ -430,7 +430,7 @@ func TestKafkaStreamChanges(t *testing.T) {
 			messages: [][]byte{alice},
 			metadata: "partition_0",
 			wantErr:  "failed to unmarshal metadata state",
-			wantCode: "kafka.metadata_state_undecodable",
+			wantCode: "kafka.metadata_state_unreadable",
 		},
 		{
 			name:     "destination metadata that is not text fails",
@@ -537,6 +537,7 @@ func TestKafkaStreamChanges(t *testing.T) {
 			messages:  [][]byte{alice, bob},
 			takenOver: true,
 			wantErr:   "partition loss during consumer group rebalance",
+			wantCode:  "kafka.partitions_lost",
 		},
 		{
 			name:     "fails when the broker cannot be asked which partitions the reader holds",

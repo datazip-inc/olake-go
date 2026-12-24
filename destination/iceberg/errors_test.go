@@ -4,8 +4,10 @@ import (
 	"errors"
 	"fmt"
 	"os"
+	"os/exec"
 	"path/filepath"
 	"strings"
+	"syscall"
 	"testing"
 
 	"github.com/datazip-inc/olake/destination"
@@ -277,6 +279,17 @@ func TestClassifyJavaFailure(t *testing.T) {
 				Operation: "GET_OR_CREATE_TABLE", HTTPStatus: 500, ServerErrorType: "NotFoundException",
 			},
 		},
+		{
+			name: "rest bad request naming a missing location",
+			err: javaError(t, "org.apache.iceberg.exceptions.BadRequestException", map[string]string{
+				javaMetadataHTTPStatus:  "400",
+				javaMetadataServerError: "NotFoundException",
+			}),
+			expected: errs.Failure{
+				Category: errs.ObjectNotFound, ClassifiedBy: errs.ClassifiedByVendor, Code: "BadRequestException",
+				HTTPStatus: 400, ServerErrorType: "NotFoundException",
+			},
+		},
 		// a defect inside the catalog server is the catalog's, not this writer's
 		{
 			name: "rest server error from a fault inside the catalog",
@@ -290,7 +303,7 @@ func TestClassifyJavaFailure(t *testing.T) {
 				Operation: "STARTUP", HTTPStatus: 500, ServerErrorType: "IllegalStateException",
 			},
 		},
-		// a catalog relays an object storage error as a bare S3Exception: S3's message names the code
+		// a catalog relays an object storage error without its code: S3's message names it
 		{
 			name: "catalog relays an unknown s3 access key",
 			err: javaError(t, "org.apache.iceberg.exceptions.ForbiddenException", map[string]string{
@@ -317,6 +330,19 @@ func TestClassifyJavaFailure(t *testing.T) {
 				HTTPStatus: 400, ServerErrorType: "S3Exception",
 			},
 			message: "STREAMING-UNSIGNED-PAYLOAD-TRAILER is not supported",
+		},
+		{
+			name: "catalog relays a wrong s3 secret key under its own class",
+			err: javaError(t, "org.apache.iceberg.exceptions.ForbiddenException", map[string]string{
+				javaMetadataHTTPStatus:  "403",
+				javaMetadataServerError: "ForbiddenException",
+				javaMetadataMessage:     "Forbidden: The request signature we calculated does not match the signature you provided.",
+			}),
+			expected: errs.Failure{
+				Category: errs.AuthFailed, ClassifiedBy: errs.ClassifiedByVendor, Code: "SignatureDoesNotMatch",
+				HTTPStatus: 403, ServerErrorType: "ForbiddenException",
+			},
+			message: "request signature we calculated does not match",
 		},
 		// a relayed message no entry names keeps the class's category
 		{
@@ -387,7 +413,16 @@ func TestClassifyJavaFailure(t *testing.T) {
 				javaMetadataHTTPStatus: "403",
 			}),
 			expected: errs.Failure{
-				Category: errs.ConfigInvalid, ClassifiedBy: errs.ClassifiedByVendor, Code: "SecondLevelDomainForbidden", HTTPStatus: 403,
+				Category: errs.UnsupportedFeature, ClassifiedBy: errs.ClassifiedByVendor, Code: "SecondLevelDomainForbidden", HTTPStatus: 403,
+			},
+		},
+		{
+			name: "storage redirect to another region",
+			err: javaError(t, "software.amazon.awssdk.services.s3.model.S3Exception", map[string]string{
+				javaMetadataHTTPStatus: "301",
+			}),
+			expected: errs.Failure{
+				Category: errs.ConfigInvalid, ClassifiedBy: errs.ClassifiedByVendor, Code: "S3Exception", HTTPStatus: 301,
 			},
 		},
 		{
@@ -510,12 +545,32 @@ func TestClassifyJavaFailure(t *testing.T) {
 			},
 		},
 		{
+			name: "a code the writer sent outranks the message",
+			err: javaError(t, "software.amazon.awssdk.services.glue.model.GlueException", map[string]string{
+				javaMetadataCode:    "UnrecognizedClientException",
+				javaMetadataMessage: "The security token included in the request is invalid. (Service: Glue, Status Code: 400)",
+			}),
+			expected: errs.Failure{
+				Category: errs.AuthFailed, ClassifiedBy: errs.ClassifiedByVendor, Code: "UnrecognizedClientException",
+			},
+			message: "The security token included in the request is invalid",
+		},
+		{
 			name: "sqlstate",
 			err: javaError(t, "org.postgresql.util.PSQLException", map[string]string{
 				javaMetadataCode: "28P01",
 			}),
 			expected: errs.Failure{
 				Category: errs.AuthFailed, ClassifiedBy: errs.ClassifiedByVendor, Code: "28P01",
+			},
+		},
+		{
+			name: "jdbc catalog still starting up",
+			err: javaError(t, "org.postgresql.util.PSQLException", map[string]string{
+				javaMetadataCode: "57P03",
+			}),
+			expected: errs.Failure{
+				Category: errs.NetworkUnreachable, ClassifiedBy: errs.ClassifiedByVendor, Code: "57P03",
 			},
 		},
 		// a class or code shared with unrelated failures: the throw site or the full code decides
@@ -646,6 +701,16 @@ func TestClassifyJavaFailure(t *testing.T) {
 			},
 		},
 		{
+			name: "hive uri that does not parse",
+			err: javaError(t, "org.apache.hadoop.hive.metastore.api.MetaException", map[string]string{
+				javaMetadataOrigin: "org.apache.hadoop.hive.metastore.utils.MetaStoreUtils.logAndThrowMetaException",
+			}),
+			expected: errs.Failure{
+				Category: errs.ConfigInvalid, ClassifiedBy: errs.ClassifiedByVendor, Code: "MetaException",
+				Origin: "MetaStoreUtils.logAndThrowMetaException",
+			},
+		},
+		{
 			name: "hive metastore refused the request",
 			err: javaError(t, "org.apache.hadoop.hive.metastore.api.MetaException", map[string]string{
 				javaMetadataOrigin: "org.apache.hadoop.hive.metastore.api.ThriftHiveMetastore$create_database_result$create_database_resultStandardScheme.read",
@@ -684,9 +749,16 @@ func TestClassifyJavaFailure(t *testing.T) {
 		},
 		{
 			name: "startup without the line",
-			err:  startupError("killed"),
+			err:  fmt.Errorf("%w: %w", errJVMStart, &exec.ExitError{}),
 			expected: errs.Failure{
-				Category: errs.Unclassified, ClassifiedBy: errs.ClassifiedByDefault, Code: codeJVMStartFailed,
+				Category: errs.Unclassified, ClassifiedBy: errs.ClassifiedByDefault, Code: codeJVMStartFailed, ErrorType: "*exec.ExitError",
+			},
+		},
+		{
+			name: "startup stopped by this machine",
+			err:  fmt.Errorf("%w: %w", errJVMStart, &os.PathError{Op: "fork/exec", Path: "/usr/bin/java", Err: syscall.EACCES}),
+			expected: errs.Failure{
+				Category: errs.PermissionDenied, ClassifiedBy: errs.ClassifiedByStdlib, Code: "permission_denied",
 			},
 		},
 		// the transport's own answers, for calls the writer never handled

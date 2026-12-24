@@ -16,10 +16,13 @@ import (
 )
 
 // Codes for conditions this writer detects itself, where no vendor error exists to read.
-const codeNoDestinationConfigured = "parquet.no_destination_configured"
+const (
+	codeNoDestinationConfigured = "parquet.no_destination_configured"
+	codeConfigValidationFailed  = "parquet.config_validation_failed"
+)
 
-// Registered so ReportFailure can classify without knowing which connector ran. Only S3, Azure
-// and filesystem evidence lives here; DNS, TLS and socket failures belong to utils/errs.
+// Registered so ReportFailure can classify without knowing which connector ran. Only S3 and Azure
+// evidence lives here; disk, DNS, TLS and socket failures belong to utils/errs.
 func init() { errs.Register("parquet", classify) }
 
 // inUse is set when this run builds a Parquet writer. Every binary links both writers, and S3,
@@ -152,10 +155,11 @@ var azureCodeCategories = map[bloberror.Code]errs.Category{
 }
 
 // fromAzureError classifies an Azure Blob Storage response by its error code, then its status,
-// and a credential Azure AD refused before any request was sent.
+// and a credential Azure AD refused before any request was sent. The error of a login Azure AD
+// never answered carries no response and is left to the shared rules.
 func fromAzureError(err error) *errs.Failure {
 	var authErr *azidentity.AuthenticationFailedError
-	if errors.As(err, &authErr) {
+	if errors.As(err, &authErr) && authErr.RawResponse != nil {
 		return &errs.Failure{Category: errs.AuthFailed, ClassifiedBy: errs.ClassifiedByVendor, Code: "AuthenticationFailedError"}
 	}
 	var respErr *azcore.ResponseError
