@@ -130,55 +130,61 @@ func (th *TestHandler) testExternalSpecChangeFailsSync(ctx context.Context, t *t
 	return nil
 }
 
-// testPartitionEvolutionAcrossSyncs runs from TestSync on every driver's own table: it full-loads the table as an append-only stream, adds a partition
-// field to partition_regex, and full-loads it again. The second load must append to the same
-// table, write its files under the evolved spec and leave the first load's files under the old one,
-// which proves the partition values each driver's column types produce fit both specs.
-func (th *TestHandler) testPartitionEvolutionAcrossSyncs(ctx context.Context, t *testing.T, testTable string) error {
-	th.resetTable(ctx, t)
+// testPartitionEvolutionAcrossSyncs runs from TestSync on every table of the driver's suite: it full-loads each
+// table as an append-only stream, adds a partition field to its partition_regex, and full-loads it again. The
+// second load must append to the same table, write its files under the evolved spec and leave the first load's
+// files under the old one, which proves the partition values each driver's column types produce fit both specs.
+func (th *TestHandler) testPartitionEvolutionAcrossSyncs(ctx context.Context, t *testing.T) error {
+	th.resetTable(ctx, t, "iceberg")
+	defer testutils.DropIcebergTables(t, th.TableNames(), th.DestinationDB)
 	// not full_refresh: a sync drops a full_refresh stream's table before loading it, so its spec
 	// never evolves. A cdc or incremental stream run without state full-loads into the same table.
-	syncMode, cursorField := "cdc", ""
-	if slices.Contains(constants.SkipCDCDrivers, constants.DriverType(th.Driver)) {
-		syncMode, cursorField = "incremental", th.CursorField
-	}
-	if err := updateStreamConfig(th.TestConfig, th.Namespace, testTable, syncMode, cursorField); err != nil {
+	syncMode := testutils.Ternary(slices.Contains(constants.SkipCDCDrivers, constants.DriverType(th.Driver)), "incremental", "cdc").(string)
+	if err := th.updateStreamsConfig(syncMode); err != nil {
 		return fmt.Errorf("failed to set sync_mode %s: %w", syncMode, err)
 	}
-	if err := editSelectedStream(th.TestConfig, th.Namespace, testTable, func(entry map[string]interface{}) {
-		entry["append_mode"] = true
-	}); err != nil {
-		return fmt.Errorf("failed to make the stream append-only: %w", err)
+	specs := th.TableSpecs()
+	for _, spec := range specs {
+		if err := editSelectedStream(th.TestConfig, th.Namespace, th.TableName(spec.TableKey), func(entry map[string]interface{}) {
+			entry["append_mode"] = true
+		}); err != nil {
+			return fmt.Errorf("failed to make stream %s append-only: %w", spec.TableKey, err)
+		}
 	}
-	defer testutils.DropIcebergTable(t, testTable, th.DestinationDB)
 
 	destinationFile := th.destinationFile("iceberg")
 	if err := testutils.RunSync(ctx, t, th.TestConfig, destinationFile, false); err != nil {
 		return fmt.Errorf("first full load failed: %w", err)
 	}
 	spark := getSparkSession(ctx, t)
-	full := fmt.Sprintf("%s.%s.%s", testutils.IcebergCatalog, th.DestinationDB, testTable)
-	loaded := rowCount(ctx, t, spark, full)
-	require.Greaterf(t, loaded, int64(0), "first full load wrote no rows")
-	require.Equal(t, "0", appliedSpecID(ctx, t, spark, full), "a table OLake creates records its spec id")
+	loaded := make(map[string]int64, len(specs))
+	for _, spec := range specs {
+		full := fmt.Sprintf("%s.%s.%s", testutils.IcebergCatalog, th.DestinationDB, th.TableName(spec.TableKey))
+		loaded[spec.TableKey] = rowCount(ctx, t, spark, full)
+		require.Greaterf(t, loaded[spec.TableKey], int64(0), "first full load wrote no rows to %s", full)
+		require.Equalf(t, "0", appliedSpecID(ctx, t, spark, full), "a table OLake creates records its spec id: %s", full)
 
-	// _olake_id exists on every driver's table, so the added field works whatever the driver's regex is
-	evolved := th.PartitionRegex + "/{_olake_id,bucket[4]}"
-	if err := editSelectedStream(th.TestConfig, th.Namespace, testTable, func(entry map[string]interface{}) {
-		entry["partition_regex"] = evolved
-	}); err != nil {
-		return fmt.Errorf("failed to change partition_regex: %w", err)
+		// _olake_id exists on every driver's table, so the added field works whatever the table's regex is
+		evolved := spec.IcebergPartitionRegex + "/{_olake_id,bucket[4]}"
+		if err := editSelectedStream(th.TestConfig, th.Namespace, th.TableName(spec.TableKey), func(entry map[string]interface{}) {
+			entry["partition_regex"] = evolved
+		}); err != nil {
+			return fmt.Errorf("failed to change partition_regex of %s: %w", spec.TableKey, err)
+		}
 	}
-	// without state the stream full-loads again, appending every row a second time
+	// without state each stream full-loads again, appending every row a second time
 	if err := testutils.RunSync(ctx, t, th.TestConfig, destinationFile, false); err != nil {
 		return fmt.Errorf("full load after the partition_regex change failed: %w", err)
 	}
 
-	require.Equal(t, 2*loaded, rowCount(ctx, t, spark, full), "the second load must append to the same table")
-	files := filesBySpecID(ctx, t, spark, full)
-	require.Greaterf(t, files["0"], int64(0), "files of the first load keep spec 0: %v", files)
-	require.Greaterf(t, files["1"], int64(0), "files of the second load use spec 1: %v", files)
-	require.Equal(t, "1", appliedSpecID(ctx, t, spark, full), "the evolved spec id is recorded")
+	for _, spec := range specs {
+		full := fmt.Sprintf("%s.%s.%s", testutils.IcebergCatalog, th.DestinationDB, th.TableName(spec.TableKey))
+		require.Equalf(t, 2*loaded[spec.TableKey], rowCount(ctx, t, spark, full), "the second load must append to the same table: %s", full)
+		files := filesBySpecID(ctx, t, spark, full)
+		require.Greaterf(t, files["0"], int64(0), "files of the first load keep spec 0 in %s: %v", full, files)
+		require.Greaterf(t, files["1"], int64(0), "files of the second load use spec 1 in %s: %v", full, files)
+		require.Equalf(t, "1", appliedSpecID(ctx, t, spark, full), "the evolved spec id is recorded: %s", full)
+	}
 	return nil
 }
 

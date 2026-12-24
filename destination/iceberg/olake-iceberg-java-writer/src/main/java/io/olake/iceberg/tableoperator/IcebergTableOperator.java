@@ -657,8 +657,15 @@ public class IcebergTableOperator {
                return partitionData;
           }
 
-          for (int i = 0; i < partitionValues.size() && i < spec.fields().size(); i++) {
-               ArrowPayload.FileMetadata.PartitionValue protoValue = partitionValues.get(i);
+          // Values follow the spec's non-void fields, the order GET_OR_CREATE_TABLE reports them in
+          // (IcebergUtil.partitionFields). A void field, which removing a field from a format v1 table
+          // leaves behind, takes no value and stays null.
+          int next = 0;
+          for (int i = 0; i < spec.fields().size() && next < partitionValues.size(); i++) {
+               if (spec.fields().get(i).transform().isVoid()) {
+                    continue;
+               }
+               ArrowPayload.FileMetadata.PartitionValue protoValue = partitionValues.get(next++);
                Object value = switch (protoValue.getValueCase()) {
                     case INT_VALUE -> protoValue.getIntValue();
                     case LONG_VALUE -> protoValue.getLongValue();

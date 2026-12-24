@@ -49,7 +49,7 @@ func (th *TestHandler) TestSync(t *testing.T, runs []SyncRun) {
 			{"Arrow", true},
 		} {
 			t.Run(fmt.Sprintf("Iceberg (%s) Partition Evolution", wt.name), func(t *testing.T) {
-				if err := th.IcebergWriter(ctx, t, testTable, wt.useArrow, th.testPartitionEvolutionAcrossSyncs); err != nil {
+				if err := th.IcebergWriter(ctx, t, wt.useArrow, th.testPartitionEvolutionAcrossSyncs); err != nil {
 					t.Fatalf("Iceberg (%s) Partition Evolution test failed: %v", wt.name, err)
 				}
 			})

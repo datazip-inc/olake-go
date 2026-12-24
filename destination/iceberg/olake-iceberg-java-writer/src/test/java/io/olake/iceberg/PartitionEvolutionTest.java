@@ -3,6 +3,7 @@ package io.olake.iceberg;
 import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertFalse;
 import static org.junit.jupiter.api.Assertions.assertNotNull;
+import static org.junit.jupiter.api.Assertions.assertNull;
 import static org.junit.jupiter.api.Assertions.assertThrows;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 
@@ -21,6 +22,7 @@ import org.apache.hadoop.conf.Configuration;
 import org.apache.iceberg.DataFile;
 import org.apache.iceberg.FileFormat;
 import org.apache.iceberg.FileMetadata;
+import org.apache.iceberg.PartitionData;
 import org.apache.iceberg.PartitionSpec;
 import org.apache.iceberg.Schema;
 import org.apache.iceberg.Table;
@@ -276,6 +278,23 @@ class PartitionEvolutionTest {
         assertEquals(1, added.size());
         assertEquals(0, added.get(0).specId(), "the file keeps the spec its partition values were computed for");
         assertEquals(7L, (Long) added.get(0).partition().get(0, Long.class));
+    }
+
+    @Test
+    void partitionValuesSkipVoidFieldsOfAFormatV1Spec() {
+        Table table = new HadoopTables(new Configuration()).create(SCHEMA,
+                PartitionSpec.builderFor(SCHEMA).identity("id").month("created_at").build(),
+                Map.of("format-version", "1"), dir.resolve("v1").toString());
+        // format v1 keeps a removed field in the spec as void(id)
+        table.updateSpec().removeField("id").commit();
+        PartitionSpec spec = table.spec();
+        assertTrue(spec.fields().get(0).transform().isVoid());
+
+        PartitionData data = new IcebergTableOperator(false).partitionDataFromTypedValues(spec,
+                List.of(ArrowPayload.FileMetadata.PartitionValue.newBuilder().setIntValue(650).build()));
+
+        assertNull(data.get(0, Object.class), "the void field takes no value");
+        assertEquals(650, data.get(1, Integer.class), "the value goes to the first non-void field");
     }
 
     private String writeDataFile(Table table, PartitionSpec spec, long id) throws Exception {
