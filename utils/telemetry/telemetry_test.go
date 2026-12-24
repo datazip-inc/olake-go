@@ -109,6 +109,7 @@ func TestSendEventCommonProperties(t *testing.T) {
 	for _, key := range []string{
 		"os", "arch", "olake_version", "num_cpu", "service", "ip_address",
 		"location", "distinct_id", "time", "event_original_name", "is_ai_agent", "ai_agent_name",
+		"id_source",
 	} {
 		assert.Contains(t, props, key, "common property %q is missing", key)
 	}
@@ -797,49 +798,57 @@ func TestSendEventRejectsUnmarshalableProperties(t *testing.T) {
 // so the trimming and the generated fallback both have to hold: a changed id splits one user
 // into two in every dashboard.
 func TestGetUserID(t *testing.T) {
+	hostID := hashID("k8s\x00" + testSAUID)
 	testCases := []struct {
 		name          string
 		fileBody      string // written to <config folder>/user_id.txt; empty means no file
 		writeFile     bool
 		eventProps    map[string]any
 		telemetryJSON string
+		hostUID       string // the pod's ServiceAccount UID; empty means no trusted machine value
 		expectedID    string // empty means a fresh id is generated instead
 		generated     bool
 		checkNoIDFile bool
+		wantSource    string
 	}{
 		// the file is written by a previous run and read back verbatim
-		{name: "plain id from file", fileBody: "abc123", writeFile: true, expectedID: "abc123"},
+		{name: "plain id from file", fileBody: "abc123", writeFile: true, expectedID: "abc123", wantSource: idSourceUserIDFile},
 		// logger.FileLogger writes JSON, so the id comes back quoted and must be trimmed
-		{name: "quoted id is trimmed", fileBody: `"abc123"`, writeFile: true, expectedID: "abc123"},
+		{name: "quoted id is trimmed", fileBody: `"abc123"`, writeFile: true, expectedID: "abc123", wantSource: idSourceUserIDFile},
 		// an empty file is still a successful read, so it is honored rather than regenerated
-		{name: "empty file", fileBody: "", writeFile: true, expectedID: ""},
-		// first run on this machine
-		{name: "no file, id is generated", generated: true},
+		{name: "empty file", fileBody: "", writeFile: true, expectedID: "", wantSource: idSourceUserIDFile},
+		// first run on a machine with no trusted machine value
+		{name: "no file, id is generated", generated: true, wantSource: idSourceRandom},
+		// first run in this folder on a machine with a trusted machine value: every folder gets the same id
+		{name: "no file, host id is used", hostUID: testSAUID, expectedID: hostID, wantSource: idSourceK8s},
+		// an id already on disk is kept, so no existing user changes id
+		{name: "file wins over the host id", fileBody: `"from-file"`, writeFile: true, hostUID: testSAUID, expectedID: "from-file", wantSource: idSourceUserIDFile},
 		// telemetry.json distinct_id is the caller identity, user_id.txt is a per-machine guess
-		{name: "distinct_id wins over the file", fileBody: "from-file", writeFile: true, eventProps: map[string]any{distinctIDKey: "from-ui"}, expectedID: "from-ui"},
+		{name: "distinct_id wins over the file", fileBody: "from-file", writeFile: true, eventProps: map[string]any{distinctIDKey: "from-ui"}, expectedID: "from-ui", wantSource: idSourceTelemetryJSON},
 		// a caller that sends context but no identity still leaves user_id.txt in charge
-		{name: "absent distinct_id falls back", fileBody: "from-file", writeFile: true, eventProps: map[string]any{"job_id": 12}, expectedID: "from-file"},
+		{name: "absent distinct_id falls back", fileBody: "from-file", writeFile: true, eventProps: map[string]any{"job_id": 12}, expectedID: "from-file", wantSource: idSourceUserIDFile},
 		// "" is not an identity: attributing to it merges every such deployment into one user
-		{name: "empty distinct_id falls back", fileBody: "from-file", writeFile: true, eventProps: map[string]any{distinctIDKey: ""}, expectedID: "from-file"},
+		{name: "empty distinct_id falls back", fileBody: "from-file", writeFile: true, eventProps: map[string]any{distinctIDKey: ""}, expectedID: "from-file", wantSource: idSourceUserIDFile},
 		// whitespace-only is treated as missing, same as empty
-		{name: "whitespace distinct_id falls back", fileBody: "from-file", writeFile: true, eventProps: map[string]any{distinctIDKey: "  "}, expectedID: "from-file"},
+		{name: "whitespace distinct_id falls back", fileBody: "from-file", writeFile: true, eventProps: map[string]any{distinctIDKey: "  "}, expectedID: "from-file", wantSource: idSourceUserIDFile},
 		// the file is written by another process, so the type is not guaranteed
-		{name: "non-string distinct_id falls back", fileBody: "from-file", writeFile: true, eventProps: map[string]any{distinctIDKey: 42}, expectedID: "from-file"},
+		{name: "non-string distinct_id falls back", fileBody: "from-file", writeFile: true, eventProps: map[string]any{distinctIDKey: 42}, expectedID: "from-file", wantSource: idSourceUserIDFile},
 		// no telemetry.json at all: a standalone CLI run
-		{name: "nil props fall back", fileBody: "from-file", writeFile: true, expectedID: "from-file"},
+		{name: "nil props fall back", fileBody: "from-file", writeFile: true, expectedID: "from-file", wantSource: idSourceUserIDFile},
 		// both files present: telemetry.json owns the identity
-		{name: "telemetry.json wins over user_id.txt", fileBody: "from-file", writeFile: true, telemetryJSON: `{"distinct_id":"from-ui","service":"ui"}`, expectedID: "from-ui"},
+		{name: "telemetry.json wins over user_id.txt", fileBody: "from-file", writeFile: true, telemetryJSON: `{"distinct_id":"from-ui","service":"ui"}`, expectedID: "from-ui", wantSource: idSourceTelemetryJSON},
 		// a caller that has dropped user_id.txt entirely
-		{name: "telemetry.json alone", telemetryJSON: `{"distinct_id":"from-ui"}`, expectedID: "from-ui", checkNoIDFile: true},
+		{name: "telemetry.json alone", telemetryJSON: `{"distinct_id":"from-ui"}`, expectedID: "from-ui", checkNoIDFile: true, wantSource: idSourceTelemetryJSON},
 		// a corrupt telemetry.json must not lose the identity user_id.txt already holds
-		{name: "malformed telemetry.json falls back", fileBody: "from-file", writeFile: true, telemetryJSON: `{"distinct_id":`, expectedID: "from-file"},
+		{name: "malformed telemetry.json falls back", fileBody: "from-file", writeFile: true, telemetryJSON: `{"distinct_id":`, expectedID: "from-file", wantSource: idSourceUserIDFile},
 	}
 
 	for _, tc := range testCases {
 		t.Run(tc.name, func(t *testing.T) {
 			dir := t.TempDir()
-			viper.Set(constants.ConfigFolder, dir)
-			t.Cleanup(func() { viper.Set(constants.ConfigFolder, "") })
+			viper.Set(constants.TelemetryFolder, dir)
+			t.Cleanup(func() { viper.Set(constants.TelemetryFolder, "") })
+			stubHost(t, tc.hostUID)
 
 			if tc.writeFile {
 				require.NoError(t, os.WriteFile(filepath.Join(dir, userIDFile+".txt"), []byte(tc.fileBody), 0o600))
@@ -853,8 +862,9 @@ func TestGetUserID(t *testing.T) {
 				props = loadEventProps()
 			}
 
-			got := getUserID(props)
+			got, source := getUserID(props)
 
+			assert.Equal(t, tc.wantSource, source)
 			if tc.generated {
 				assert.Regexp(t, "^[0-9a-f]{32}$", got)
 				return
@@ -872,17 +882,21 @@ func TestGetUserID(t *testing.T) {
 // TestGeneratedUserIDPersists covers the round trip that keeps one machine one user: the first call generates and writes the id, later calls read it back through logger.FileLogger's JSON quotes.
 func TestGeneratedUserIDPersists(t *testing.T) {
 	dir := t.TempDir()
-	viper.Set(constants.ConfigFolder, dir)
-	t.Cleanup(func() { viper.Set(constants.ConfigFolder, "") })
+	viper.Set(constants.TelemetryFolder, dir)
+	t.Cleanup(func() { viper.Set(constants.TelemetryFolder, "") })
+	stubHost(t, "")
 
-	generated := getUserID(nil)
+	generated, source := getUserID(nil)
 	require.Regexp(t, "^[0-9a-f]{32}$", generated)
+	assert.Equal(t, idSourceRandom, source)
 
 	written, err := os.ReadFile(filepath.Join(dir, userIDFile+".txt"))
 	require.NoError(t, err, "the id must be written for the next run to find")
 	assert.Equal(t, generated, strings.Trim(string(written), `"`), "what is written is what was returned")
 
-	assert.Equal(t, generated, getUserID(nil), "a later call must read the file, not generate a new id")
+	again, source := getUserID(nil)
+	assert.Equal(t, generated, again, "a later call must read the file, not generate a new id")
+	assert.Equal(t, idSourceUserIDFile, source)
 }
 
 func TestGetService(t *testing.T) {
@@ -916,8 +930,8 @@ func TestGetService(t *testing.T) {
 			props := tc.eventProps
 			if tc.telemetryJSON != "" {
 				dir := t.TempDir()
-				viper.Set(constants.ConfigFolder, dir)
-				t.Cleanup(func() { viper.Set(constants.ConfigFolder, "") })
+				viper.Set(constants.TelemetryFolder, dir)
+				t.Cleanup(func() { viper.Set(constants.TelemetryFolder, "") })
 				require.NoError(t, os.WriteFile(filepath.Join(dir, eventPropsFile), []byte(tc.telemetryJSON), 0o600))
 				props = loadEventProps()
 			}
@@ -976,18 +990,18 @@ func TestLoadEventProps(t *testing.T) {
 		t.Run(tc.name, func(t *testing.T) {
 			switch tc.setup {
 			case "no-folder":
-				viper.Set(constants.ConfigFolder, "")
-				t.Cleanup(func() { viper.Set(constants.ConfigFolder, "") })
+				viper.Set(constants.TelemetryFolder, "")
+				t.Cleanup(func() { viper.Set(constants.TelemetryFolder, "") })
 			case "unopenable":
 				dir := t.TempDir()
 				notADir := filepath.Join(dir, "not-a-dir")
 				require.NoError(t, os.WriteFile(notADir, []byte("x"), 0o600))
-				viper.Set(constants.ConfigFolder, notADir)
-				t.Cleanup(func() { viper.Set(constants.ConfigFolder, "") })
+				viper.Set(constants.TelemetryFolder, notADir)
+				t.Cleanup(func() { viper.Set(constants.TelemetryFolder, "") })
 			default:
 				dir := t.TempDir()
-				viper.Set(constants.ConfigFolder, dir)
-				t.Cleanup(func() { viper.Set(constants.ConfigFolder, "") })
+				viper.Set(constants.TelemetryFolder, dir)
+				t.Cleanup(func() { viper.Set(constants.TelemetryFolder, "") })
 				path := filepath.Join(dir, eventPropsFile)
 				switch tc.setup {
 				case "file":

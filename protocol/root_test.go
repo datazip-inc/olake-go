@@ -450,6 +450,7 @@ func TestRootCmd(t *testing.T) {
 			rootHook: true,
 			wantSettings: map[string]string{
 				constants.ConfigFolder:                   testLogDir,
+				constants.TelemetryFolder:                testLogDir,
 				constants.StatePath:                      filepath.Join(testLogDir, "state.json"),
 				constants.StreamsPath:                    filepath.Join(testLogDir, "streams.json"),
 				constants.AvailableStreamsPath:           filepath.Join(catalogFolder, "available.json"),

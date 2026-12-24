@@ -86,14 +86,14 @@ func TestInit(t *testing.T) {
 		t.Run(tc.name, func(t *testing.T) {
 			configFolder := t.TempDir()
 			require.NoError(t, os.WriteFile(filepath.Join(configFolder, eventPropsFile), []byte(tc.eventProps), 0o600))
-			previousFolder := viper.Get(constants.ConfigFolder)
-			viper.Set(constants.ConfigFolder, configFolder)
+			previousFolder := viper.Get(constants.TelemetryFolder)
+			viper.Set(constants.TelemetryFolder, configFolder)
 			lookups := &ipLookupTransport{ip: tc.ip, location: tc.location}
 			previousTransport, previousClient := http.DefaultTransport, telemetry
 			http.DefaultTransport = lookups
 			t.Cleanup(func() {
 				http.DefaultTransport = previousTransport
-				viper.Set(constants.ConfigFolder, previousFolder)
+				viper.Set(constants.TelemetryFolder, previousFolder)
 				// Init's client posts to the real endpoint, so no later test may find it
 				telemetry = previousClient
 			})
@@ -115,6 +115,7 @@ func TestInit(t *testing.T) {
 			assert.Equal(t, tc.ip, telemetry.ipAddress)
 			assert.Equal(t, tc.wantLocation, telemetry.locationInfo)
 			assert.Equal(t, tc.wantUserID, telemetry.userID)
+			assert.Equal(t, idSourceTelemetryJSON, telemetry.idSource)
 			assert.Equal(t, tc.wantService, telemetry.service)
 			assert.Equal(t, tc.wantAIAgent, telemetry.isAIAgent)
 			assert.Equal(t, runtime.GOOS, telemetry.platform.OS)
