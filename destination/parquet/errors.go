@@ -3,9 +3,11 @@ package parquet
 import (
 	"errors"
 	"fmt"
-	"io/fs"
-	"syscall"
+	"sync/atomic"
 
+	"github.com/Azure/azure-sdk-for-go/sdk/azcore"
+	"github.com/Azure/azure-sdk-for-go/sdk/azidentity"
+	"github.com/Azure/azure-sdk-for-go/sdk/storage/azblob/bloberror"
 	"github.com/aws/smithy-go"
 	smithyhttp "github.com/aws/smithy-go/transport/http"
 	"github.com/datazip-inc/olake/destination"
@@ -14,20 +16,34 @@ import (
 )
 
 // Codes for conditions this writer detects itself, where no vendor error exists to read.
-const codeNoDestinationConfigured = "parquet.no_destination_configured"
+const (
+	codeNoDestinationConfigured = "parquet.no_destination_configured"
+	codeConfigValidationFailed  = "parquet.config_validation_failed"
+)
 
-// Registered so ReportFailure can classify without knowing which connector ran. Only S3 and
-// filesystem evidence lives here; DNS, TLS and socket failures belong to utils/errs.
+// Registered so ReportFailure can classify without knowing which connector ran. Only S3 and Azure
+// evidence lives here; disk, DNS, TLS and socket failures belong to utils/errs.
 func init() { errs.Register("parquet", classify) }
 
-// classify reads S3 (aws-sdk-go-v2) and the local filesystem, then the writer marker. Order is
-// the substance: a write can fail on a full disk, refused credentials or an unencodable value,
+// inUse is set when this run builds a Parquet writer. Every binary links both writers, and S3,
+// disk and write-marker errors do not say which one raised them: without it, a full disk under
+// the Iceberg writer's index would be reported as Parquet's.
+var inUse atomic.Bool
+
+// classify reads S3 (aws-sdk-go-v2), Azure and the local filesystem, then the writer marker. Order
+// is the substance: a write can fail on a full disk, refused credentials or an unencodable value,
 // and only the last is a write error, so the specific causes are checked first.
 func classify(err error) *errs.Failure {
+	if !inUse.Load() {
+		return nil
+	}
 	if f := fromS3Error(err); f != nil {
 		return f
 	}
-	if f := fromFilesystem(err); f != nil {
+	if f := fromAzureError(err); f != nil {
+		return f
+	}
+	if f := errs.Filesystem(err); f != nil {
 		return f
 	}
 	// Nothing more specific explained it, and the writer raised it.
@@ -70,7 +86,7 @@ func classifyS3(err error, depth int) *errs.Failure {
 	// endpoints classify at all.
 	var respErr *smithyhttp.ResponseError
 	if errors.As(err, &respErr) {
-		if category := categoryForStatus(respErr.HTTPStatusCode()); category != "" {
+		if category := objstorage.StatusCategory(respErr.HTTPStatusCode()); category != "" {
 			code := ""
 			if hasAPI {
 				code = apiErr.ErrorCode()
@@ -112,49 +128,56 @@ func classifyS3(err error, depth int) *errs.Failure {
 	}
 }
 
-// fromFilesystem classifies a failure writing to local disk, the other half of what this writer
-// does. All standard-library values, so they cannot be confused with a service error.
-func fromFilesystem(err error) *errs.Failure {
-	var category errs.Category
-	var code string
+// azureCodeCategories maps the error code Azure Blob Storage returns (x-ms-error-code) to a
+// category. Read before the status: Azure answers 403 for a rejected signature as well as for a
+// missing role, and only the code tells them apart.
+var azureCodeCategories = map[bloberror.Code]errs.Category{
+	bloberror.AuthenticationFailed:        errs.AuthFailed,
+	bloberror.InvalidAuthenticationInfo:   errs.AuthFailed,
+	bloberror.NoAuthenticationInformation: errs.AuthFailed,
 
-	// Errno first: os wraps one in a *PathError that can also satisfy fs.ErrPermission, and the
-	// errno is the more specific answer.
-	switch {
-	case errors.Is(err, syscall.ENOSPC):
-		category, code = errs.ResourceExhausted, "no_space_left"
-	case errors.Is(err, syscall.EDQUOT):
-		category, code = errs.ResourceExhausted, "quota_exceeded"
-	case errors.Is(err, syscall.EMFILE), errors.Is(err, syscall.ENFILE):
-		category, code = errs.ResourceExhausted, "too_many_open_files"
-	case errors.Is(err, syscall.EROFS):
-		category, code = errs.PermissionDenied, "read_only_filesystem"
-	case errors.Is(err, fs.ErrPermission):
-		category, code = errs.PermissionDenied, "permission_denied"
-	case errors.Is(err, fs.ErrNotExist):
-		category, code = errs.ConfigInvalid, "path_not_found"
-	default:
-		return nil
-	}
-	return &errs.Failure{Category: category, ClassifiedBy: errs.ClassifiedByStdlib, Code: code}
+	bloberror.AuthorizationFailure:              errs.PermissionDenied,
+	bloberror.AuthorizationPermissionMismatch:   errs.PermissionDenied,
+	bloberror.AuthorizationSourceIPMismatch:     errs.PermissionDenied,
+	bloberror.AuthorizationResourceTypeMismatch: errs.PermissionDenied,
+	bloberror.InsufficientAccountPermissions:    errs.PermissionDenied,
+	bloberror.AccountIsDisabled:                 errs.PermissionDenied,
+
+	bloberror.ContainerNotFound: errs.ObjectNotFound,
+	bloberror.BlobNotFound:      errs.ObjectNotFound,
+
+	bloberror.InvalidResourceName: errs.ConfigInvalid,
+	bloberror.InvalidURI:          errs.ConfigInvalid,
+
+	bloberror.ServerBusy:        errs.ResourceExhausted,
+	bloberror.OperationTimedOut: errs.Timeout,
+	bloberror.InternalError:     errs.NetworkUnreachable,
 }
 
-// categoryForStatus maps an HTTP response status to a category, or "" where it says nothing
-// useful. Matches the S3 source, so a status means the same thing on both sides of a sync.
-func categoryForStatus(status int) errs.Category {
-	switch {
-	case status == 401:
-		return errs.AuthFailed
-	case status == 403:
-		return errs.PermissionDenied
-	case status == 404:
-		return errs.ObjectNotFound
-	case status == 408:
-		return errs.Timeout
-	case status == 429:
-		return errs.ResourceExhausted
-	case status >= 500:
-		return errs.NetworkUnreachable
+// fromAzureError classifies an Azure Blob Storage response by its error code, then its status,
+// and a credential Azure AD refused before any request was sent. The error of a login Azure AD
+// never answered carries no response and is left to the shared rules.
+func fromAzureError(err error) *errs.Failure {
+	var authErr *azidentity.AuthenticationFailedError
+	if errors.As(err, &authErr) && authErr.RawResponse != nil {
+		return &errs.Failure{Category: errs.AuthFailed, ClassifiedBy: errs.ClassifiedByVendor, Code: "AuthenticationFailedError"}
 	}
-	return ""
+	var respErr *azcore.ResponseError
+	if !errors.As(err, &respErr) {
+		return nil
+	}
+	f := &errs.Failure{ClassifiedBy: errs.ClassifiedByVendor, Code: respErr.ErrorCode}
+	if category, ok := azureCodeCategories[bloberror.Code(respErr.ErrorCode)]; ok {
+		f.Category = category
+		return f
+	}
+	if category := objstorage.StatusCategory(respErr.StatusCode); category != "" {
+		if f.Code == "" {
+			f.Code = fmt.Sprintf("http_%d", respErr.StatusCode)
+		}
+		f.Category = category
+		return f
+	}
+	f.Category, f.ClassifiedBy = errs.Unclassified, errs.ClassifiedByDefault
+	return f
 }

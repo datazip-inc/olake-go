@@ -227,7 +227,7 @@ func BuildTLSConfig(host string, sc *SSLConfig) (*tls.Config, error) {
 		clientCert, err := tls.X509KeyPair(clientCertPEM, clientKeyPEM)
 		if err != nil {
 			return nil, errs.Precondition(errs.ConfigInvalid, codeSSLClientKeypairInvalid,
-				fmt.Errorf("failed to load client certificate and key: %s", err))
+				fmt.Errorf("failed to load client certificate and key: %w", err))
 		}
 		tlsConfig.Certificates = []tls.Certificate{clientCert}
 	}

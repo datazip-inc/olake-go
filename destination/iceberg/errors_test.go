@@ -4,8 +4,10 @@ import (
 	"errors"
 	"fmt"
 	"os"
+	"os/exec"
 	"path/filepath"
 	"strings"
+	"syscall"
 	"testing"
 
 	"github.com/datazip-inc/olake/destination"
@@ -73,6 +75,8 @@ func setupError(t *testing.T, edit func(metadata *types.StreamMetadata)) error {
 }
 
 func TestClassifyJavaFailure(t *testing.T) {
+	inUse.Store(true)
+	t.Cleanup(func() { inUse.Store(false) })
 	testCases := []struct {
 		name     string
 		err      error
@@ -225,6 +229,258 @@ func TestClassifyJavaFailure(t *testing.T) {
 				Category: errs.ObjectNotFound, ClassifiedBy: errs.ClassifiedByVendor, Code: "NoSuchTableException", HTTPStatus: 404,
 			},
 		},
+		// a redirect means the address has the wrong scheme or host
+		{
+			name: "rest redirect",
+			err: javaError(t, "org.apache.iceberg.exceptions.RESTException", map[string]string{
+				javaMetadataHTTPStatus: "308",
+				javaMetadataOperation:  "GET_OR_CREATE_TABLE",
+			}),
+			expected: errs.Failure{
+				Category: errs.ConfigInvalid, ClassifiedBy: errs.ClassifiedByVendor, Code: "RESTException",
+				Operation: "GET_OR_CREATE_TABLE", HTTPStatus: 308,
+			},
+		},
+		// while starting only the address and warehouse are read: a 404 is a wrong one whatever the type
+		{
+			name: "rest warehouse missing at startup, named not found",
+			err: javaError(t, "org.apache.iceberg.exceptions.RESTException", map[string]string{
+				javaMetadataHTTPStatus:  "404",
+				javaMetadataServerError: "NotFoundException",
+				javaMetadataOperation:   "STARTUP",
+			}),
+			expected: errs.Failure{
+				Category: errs.ConfigInvalid, ClassifiedBy: errs.ClassifiedByVendor, Code: "RESTException",
+				Operation: "STARTUP", HTTPStatus: 404, ServerErrorType: "NotFoundException",
+			},
+		},
+		{
+			name: "rest warehouse missing at startup, raised as not found",
+			err: javaError(t, "org.apache.iceberg.exceptions.NotFoundException", map[string]string{
+				javaMetadataHTTPStatus:  "404",
+				javaMetadataServerError: "NotFoundException",
+				javaMetadataOperation:   "STARTUP",
+			}),
+			expected: errs.Failure{
+				Category: errs.ConfigInvalid, ClassifiedBy: errs.ClassifiedByVendor, Code: "NotFoundException",
+				Operation: "STARTUP", HTTPStatus: 404, ServerErrorType: "NotFoundException",
+			},
+		},
+		// a 500 whose type names what the catalog could not find is that, not a catalog fault
+		{
+			name: "rest server error naming a missing location",
+			err: javaError(t, "org.apache.iceberg.exceptions.ServiceFailureException", map[string]string{
+				javaMetadataHTTPStatus:  "500",
+				javaMetadataServerError: "NotFoundException",
+				javaMetadataOperation:   "GET_OR_CREATE_TABLE",
+			}),
+			expected: errs.Failure{
+				Category: errs.ObjectNotFound, ClassifiedBy: errs.ClassifiedByVendor, Code: "ServiceFailureException",
+				Operation: "GET_OR_CREATE_TABLE", HTTPStatus: 500, ServerErrorType: "NotFoundException",
+			},
+		},
+		{
+			name: "rest bad request naming a missing location",
+			err: javaError(t, "org.apache.iceberg.exceptions.BadRequestException", map[string]string{
+				javaMetadataHTTPStatus:  "400",
+				javaMetadataServerError: "NotFoundException",
+			}),
+			expected: errs.Failure{
+				Category: errs.ObjectNotFound, ClassifiedBy: errs.ClassifiedByVendor, Code: "BadRequestException",
+				HTTPStatus: 400, ServerErrorType: "NotFoundException",
+			},
+		},
+		// a defect inside the catalog server is the catalog's, not this writer's
+		{
+			name: "rest server error from a fault inside the catalog",
+			err: javaError(t, "org.apache.iceberg.exceptions.ServiceFailureException", map[string]string{
+				javaMetadataHTTPStatus:  "500",
+				javaMetadataServerError: "IllegalStateException",
+				javaMetadataOperation:   "STARTUP",
+			}),
+			expected: errs.Failure{
+				Category: errs.CatalogError, ClassifiedBy: errs.ClassifiedByVendor, Code: "ServiceFailureException",
+				Operation: "STARTUP", HTTPStatus: 500, ServerErrorType: "IllegalStateException",
+			},
+		},
+		// a catalog relays an object storage error without its code: S3's message names it
+		{
+			name: "catalog relays an unknown s3 access key",
+			err: javaError(t, "org.apache.iceberg.exceptions.ForbiddenException", map[string]string{
+				javaMetadataHTTPStatus:  "403",
+				javaMetadataServerError: "S3Exception",
+				javaMetadataOperation:   "GET_OR_CREATE_TABLE",
+				javaMetadataMessage:     "Forbidden: The Access Key Id you provided does not exist in our records.",
+			}),
+			expected: errs.Failure{
+				Category: errs.AuthFailed, ClassifiedBy: errs.ClassifiedByVendor, Code: "InvalidAccessKeyId",
+				Operation: "GET_OR_CREATE_TABLE", HTTPStatus: 403, ServerErrorType: "S3Exception",
+			},
+			message: "Access Key Id you provided does not exist",
+		},
+		{
+			name: "catalog relays an s3 checksum trailer the storage lacks",
+			err: javaError(t, "org.apache.iceberg.exceptions.BadRequestException", map[string]string{
+				javaMetadataHTTPStatus:  "400",
+				javaMetadataServerError: "S3Exception",
+				javaMetadataMessage:     "Malformed request: Aws MultiChunkedEncoding STREAMING-UNSIGNED-PAYLOAD-TRAILER is not supported.",
+			}),
+			expected: errs.Failure{
+				Category: errs.UnsupportedFeature, ClassifiedBy: errs.ClassifiedByVendor, Code: "NotImplemented",
+				HTTPStatus: 400, ServerErrorType: "S3Exception",
+			},
+			message: "STREAMING-UNSIGNED-PAYLOAD-TRAILER is not supported",
+		},
+		{
+			name: "catalog relays a wrong s3 secret key under its own class",
+			err: javaError(t, "org.apache.iceberg.exceptions.ForbiddenException", map[string]string{
+				javaMetadataHTTPStatus:  "403",
+				javaMetadataServerError: "ForbiddenException",
+				javaMetadataMessage:     "Forbidden: The request signature we calculated does not match the signature you provided.",
+			}),
+			expected: errs.Failure{
+				Category: errs.AuthFailed, ClassifiedBy: errs.ClassifiedByVendor, Code: "SignatureDoesNotMatch",
+				HTTPStatus: 403, ServerErrorType: "ForbiddenException",
+			},
+			message: "request signature we calculated does not match",
+		},
+		// a relayed message no entry names keeps the class's category
+		{
+			name: "catalog relays an s3 error no entry names",
+			err: javaError(t, "org.apache.iceberg.exceptions.ForbiddenException", map[string]string{
+				javaMetadataHTTPStatus:  "403",
+				javaMetadataServerError: "S3Exception",
+				javaMetadataMessage:     "Forbidden: Access Denied.",
+			}),
+			expected: errs.Failure{
+				Category: errs.PermissionDenied, ClassifiedBy: errs.ClassifiedByVendor, Code: "ForbiddenException",
+				HTTPStatus: 403, ServerErrorType: "S3Exception",
+			},
+			message: "Access Denied",
+		},
+		// object storage answers that carry only a status
+		{
+			name: "s3 head request denied",
+			err: javaError(t, "software.amazon.awssdk.services.s3.model.S3Exception", map[string]string{
+				javaMetadataOrigin:     "org.apache.iceberg.aws.s3.BaseS3File.getObjectMetadata",
+				javaMetadataHTTPStatus: "403",
+				javaMetadataOperation:  "COMMIT",
+			}),
+			expected: errs.Failure{
+				Category: errs.PermissionDenied, ClassifiedBy: errs.ClassifiedByVendor, Code: "S3Exception",
+				Origin: "BaseS3File.getObjectMetadata", Operation: "COMMIT", HTTPStatus: 403,
+			},
+		},
+		{
+			name: "gcs denied",
+			err: javaError(t, "com.google.api.client.http.HttpResponseException", map[string]string{
+				javaMetadataOrigin:     "com.google.api.client.http.HttpRequest.execute",
+				javaMetadataHTTPStatus: "403",
+				javaMetadataOperation:  "COMMIT",
+			}),
+			expected: errs.Failure{
+				Category: errs.PermissionDenied, ClassifiedBy: errs.ClassifiedByVendor, Code: "HttpResponseException",
+				Origin: "HttpRequest.execute", Operation: "COMMIT", HTTPStatus: 403,
+			},
+		},
+		// the JSON client's subclass reads the same way, and a server error means what it does elsewhere
+		{
+			name: "gcs json api backend error",
+			err: javaError(t, "com.google.api.client.googleapis.json.GoogleJsonResponseException", map[string]string{
+				javaMetadataHTTPStatus: "503",
+				javaMetadataOperation:  "COMMIT",
+			}),
+			expected: errs.Failure{
+				Category: errs.NetworkUnreachable, ClassifiedBy: errs.ClassifiedByVendor, Code: "GoogleJsonResponseException",
+				Operation: "COMMIT", HTTPStatus: 503,
+			},
+		},
+		// an old writer sends no status for the Google client: nothing to classify on
+		{
+			name: "gcs without a status",
+			err: javaError(t, "com.google.api.client.http.HttpResponseException", map[string]string{
+				javaMetadataOperation: "COMMIT",
+			}),
+			expected: errs.Failure{
+				Category: errs.Unclassified, ClassifiedBy: errs.ClassifiedByDefault, Code: "HttpResponseException",
+				ErrorType: "com.google.api.client.http.HttpResponseException", Operation: "COMMIT",
+			},
+		},
+		{
+			name: "oss path-style access refused",
+			err: javaError(t, "software.amazon.awssdk.services.s3.model.S3Exception", map[string]string{
+				javaMetadataCode:       "SecondLevelDomainForbidden",
+				javaMetadataHTTPStatus: "403",
+			}),
+			expected: errs.Failure{
+				Category: errs.UnsupportedFeature, ClassifiedBy: errs.ClassifiedByVendor, Code: "SecondLevelDomainForbidden", HTTPStatus: 403,
+			},
+		},
+		{
+			name: "storage redirect to another region",
+			err: javaError(t, "software.amazon.awssdk.services.s3.model.S3Exception", map[string]string{
+				javaMetadataHTTPStatus: "301",
+			}),
+			expected: errs.Failure{
+				Category: errs.ConfigInvalid, ClassifiedBy: errs.ClassifiedByVendor, Code: "S3Exception", HTTPStatus: 301,
+			},
+		},
+		{
+			name: "table metadata file gone",
+			err: javaError(t, "java.io.FileNotFoundException", map[string]string{
+				javaMetadataOrigin:    "org.apache.hadoop.fs.RawLocalFileSystem.deprecatedGetFileStatus",
+				javaMetadataOperation: "GET_OR_CREATE_TABLE",
+			}),
+			expected: errs.Failure{
+				Category: errs.ObjectNotFound, ClassifiedBy: errs.ClassifiedByVendor, Code: "FileNotFoundException",
+				Origin: "RawLocalFileSystem.deprecatedGetFileStatus", Operation: "GET_OR_CREATE_TABLE",
+			},
+		},
+		{
+			name: "storage scheme without a file system",
+			err: javaError(t, "org.apache.hadoop.fs.UnsupportedFileSystemException", map[string]string{
+				javaMetadataOrigin:    "org.apache.hadoop.fs.FileSystem.getFileSystemClass",
+				javaMetadataOperation: "RECORDS",
+			}),
+			expected: errs.Failure{
+				Category: errs.UnsupportedFeature, ClassifiedBy: errs.ClassifiedByVendor, Code: "UnsupportedFileSystemException",
+				Origin: "FileSystem.getFileSystemClass", Operation: "RECORDS",
+			},
+		},
+		{
+			name: "aws sdk given no value for a setting",
+			err: javaError(t, "java.lang.NullPointerException", map[string]string{
+				javaMetadataOrigin:    "software.amazon.awssdk.utils.Validate.paramNotNull",
+				javaMetadataOperation: "GET_OR_CREATE_TABLE",
+			}),
+			expected: errs.Failure{
+				Category: errs.ConfigInvalid, ClassifiedBy: errs.ClassifiedByVendor, Code: "NullPointerException",
+				Origin: "Validate.paramNotNull", Operation: "GET_OR_CREATE_TABLE",
+			},
+		},
+		// a schema update Iceberg refuses is the table's schema, not a defect in the writer
+		{
+			name: "schema update iceberg refuses",
+			err: javaError(t, "java.lang.IllegalArgumentException", map[string]string{
+				javaMetadataOrigin:    "org.apache.iceberg.relocated.com.google.common.base.Preconditions.checkArgument",
+				javaMetadataOperation: "EVOLVE_SCHEMA",
+			}),
+			expected: errs.Failure{
+				Category: errs.SchemaUnsupported, ClassifiedBy: errs.ClassifiedByVendor, Code: "IllegalArgumentException",
+				Origin: "Preconditions.checkArgument", Operation: "EVOLVE_SCHEMA",
+			},
+		},
+		{
+			name: "same class elsewhere stays a writer defect",
+			err: javaError(t, "java.lang.IllegalArgumentException", map[string]string{
+				javaMetadataOrigin:    "org.apache.iceberg.relocated.com.google.common.base.Preconditions.checkArgument",
+				javaMetadataOperation: "GET_OR_CREATE_TABLE",
+			}),
+			expected: errs.Failure{
+				Category: errs.InternalError, ClassifiedBy: errs.ClassifiedByVendor, Code: "IllegalArgumentException",
+				Origin: "Preconditions.checkArgument", Operation: "GET_OR_CREATE_TABLE",
+			},
+		},
 		// the startup path: no gRPC call, so the writer leaves the same facts in a file
 		{
 			name: "startup report",
@@ -289,12 +545,32 @@ func TestClassifyJavaFailure(t *testing.T) {
 			},
 		},
 		{
+			name: "a code the writer sent outranks the message",
+			err: javaError(t, "software.amazon.awssdk.services.glue.model.GlueException", map[string]string{
+				javaMetadataCode:    "UnrecognizedClientException",
+				javaMetadataMessage: "The security token included in the request is invalid. (Service: Glue, Status Code: 400)",
+			}),
+			expected: errs.Failure{
+				Category: errs.AuthFailed, ClassifiedBy: errs.ClassifiedByVendor, Code: "UnrecognizedClientException",
+			},
+			message: "The security token included in the request is invalid",
+		},
+		{
 			name: "sqlstate",
 			err: javaError(t, "org.postgresql.util.PSQLException", map[string]string{
 				javaMetadataCode: "28P01",
 			}),
 			expected: errs.Failure{
 				Category: errs.AuthFailed, ClassifiedBy: errs.ClassifiedByVendor, Code: "28P01",
+			},
+		},
+		{
+			name: "jdbc catalog still starting up",
+			err: javaError(t, "org.postgresql.util.PSQLException", map[string]string{
+				javaMetadataCode: "57P03",
+			}),
+			expected: errs.Failure{
+				Category: errs.NetworkUnreachable, ClassifiedBy: errs.ClassifiedByVendor, Code: "57P03",
 			},
 		},
 		// a class or code shared with unrelated failures: the throw site or the full code decides
@@ -425,6 +701,16 @@ func TestClassifyJavaFailure(t *testing.T) {
 			},
 		},
 		{
+			name: "hive uri that does not parse",
+			err: javaError(t, "org.apache.hadoop.hive.metastore.api.MetaException", map[string]string{
+				javaMetadataOrigin: "org.apache.hadoop.hive.metastore.utils.MetaStoreUtils.logAndThrowMetaException",
+			}),
+			expected: errs.Failure{
+				Category: errs.ConfigInvalid, ClassifiedBy: errs.ClassifiedByVendor, Code: "MetaException",
+				Origin: "MetaStoreUtils.logAndThrowMetaException",
+			},
+		},
+		{
 			name: "hive metastore refused the request",
 			err: javaError(t, "org.apache.hadoop.hive.metastore.api.MetaException", map[string]string{
 				javaMetadataOrigin: "org.apache.hadoop.hive.metastore.api.ThriftHiveMetastore$create_database_result$create_database_resultStandardScheme.read",
@@ -463,9 +749,16 @@ func TestClassifyJavaFailure(t *testing.T) {
 		},
 		{
 			name: "startup without the line",
-			err:  startupError("killed"),
+			err:  fmt.Errorf("%w: %w", errJVMStart, &exec.ExitError{}),
 			expected: errs.Failure{
-				Category: errs.Unclassified, ClassifiedBy: errs.ClassifiedByDefault, Code: codeJVMStartFailed,
+				Category: errs.Unclassified, ClassifiedBy: errs.ClassifiedByDefault, Code: codeJVMStartFailed, ErrorType: "*exec.ExitError",
+			},
+		},
+		{
+			name: "startup stopped by this machine",
+			err:  fmt.Errorf("%w: %w", errJVMStart, &os.PathError{Op: "fork/exec", Path: "/usr/bin/java", Err: syscall.EACCES}),
+			expected: errs.Failure{
+				Category: errs.PermissionDenied, ClassifiedBy: errs.ClassifiedByStdlib, Code: "permission_denied",
 			},
 		},
 		// the transport's own answers, for calls the writer never handled
@@ -509,6 +802,13 @@ func TestClassifyJavaFailure(t *testing.T) {
 			},
 		},
 	}
+
+	// Every binary links both writers: a write failure in a Parquet run is not Iceberg's.
+	t.Run("a write failure in a run without an iceberg writer", func(t *testing.T) {
+		inUse.Store(false)
+		defer inUse.Store(true)
+		assert.Nil(t, classify(destination.WriteFailure(errors.New("failed to write in parquet file"))))
+	})
 
 	for _, tc := range testCases {
 		t.Run(tc.name, func(t *testing.T) {

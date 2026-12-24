@@ -4,6 +4,8 @@ import (
 	"bytes"
 	"context"
 	"errors"
+	"fmt"
+	"net"
 	"os"
 	"os/exec"
 	"path/filepath"
@@ -17,6 +19,7 @@ import (
 	"github.com/datazip-inc/olake/constants"
 	"github.com/datazip-inc/olake/types"
 	"github.com/datazip-inc/olake/utils/errs"
+	"github.com/datazip-inc/olake/utils/s3"
 	"github.com/spf13/viper"
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
@@ -492,6 +495,40 @@ func TestRootCmd(t *testing.T) {
 			for key, want := range tc.wantSettings {
 				assert.Equal(t, want, viper.GetString(key), key)
 			}
+		})
+	}
+}
+
+// An S3 job saves its files after the command succeeded, so a failed save is neither connector's fault.
+func TestS3JobUploadFailure(t *testing.T) {
+	registerCommandTestDestination(t, &commandTestTables{})
+	// this process never read a file from S3, so there is no client to upload with
+	s3.JobBucket = "job"
+	t.Cleanup(func() { s3.JobBucket = "" })
+	configDir := t.TempDir()
+	writeTestFile(t, configDir, "state.json", map[string]any{})
+	destination := writeTestFile(t, configDir, "destination.json", map[string]any{"type": commandTestDestination, "writer": map[string]any{}})
+
+	err := runCLI(t, &commandTestSource{}, configDir, "check", "--destination", destination)
+
+	require.ErrorContains(t, err, "failed to upload config folder artifacts to S3")
+	assert.Equal(t, "config.s3_upload_failed", errs.From(err).Code)
+	assert.Equal(t, errs.ConfigInvalid, errs.From(err).Category)
+}
+
+func TestS3JobCategory(t *testing.T) {
+	testCases := []struct {
+		name string
+		err  error
+		want errs.Category
+	}{
+		{name: "an unreachable endpoint", err: &net.OpError{Op: "dial", Err: syscall.ECONNREFUSED}, want: errs.NetworkUnreachable},
+		{name: "a stopped run", err: fmt.Errorf("failed to upload: %w", context.Canceled), want: errs.Canceled},
+		{name: "a failure only the job's settings explain", err: errors.New("AccessDenied"), want: errs.ConfigInvalid},
+	}
+	for _, tc := range testCases {
+		t.Run(tc.name, func(t *testing.T) {
+			assert.Equal(t, tc.want, s3JobCategory(tc.err))
 		})
 	}
 }

@@ -13,7 +13,7 @@ import (
 func parseGTIDSet(value string) (mysql.GTIDSet, error) {
 	set, err := mysql.ParseGTIDSet("mysql", value)
 	if err != nil {
-		return nil, errs.Precondition(errs.StateInvalid, "mysql.gtid_invalid",
+		return nil, errs.Precondition(errs.StateInvalid, codeGTIDInvalid,
 			fmt.Errorf("%w: unsupported or invalid MySQL GTID set: %w", constants.ErrNonRetryable, err))
 	}
 	return set, nil
@@ -24,8 +24,10 @@ func (b Binlog) Compare(other Binlog) (int, error) {
 	if b.GTIDSet == nil || other.GTIDSet == nil {
 		// Mixed modes are compared during the first migration, before source state adopts GTIDs.
 		if other.ServerUUID != "" {
+			// Two saved checkpoints from different servers are broken state, not a server that
+			// changed under a live sync.
 			if err := b.ValidateServerUUID(other.ServerUUID); err != nil {
-				return 0, err
+				return 0, errs.Precondition(errs.StateInvalid, codeCheckpointServerUUIDMismatch, err)
 			}
 		}
 		return b.Position.Compare(other.Position), nil
@@ -46,14 +48,14 @@ func (b Binlog) Compare(other Binlog) (int, error) {
 	case otherSet.Contain(set):
 		return -1, nil
 	default:
-		return 0, errs.Precondition(errs.StateInvalid, "mysql.gtid_incomparable",
+		return 0, errs.Precondition(errs.StateInvalid, codeGTIDIncomparable,
 			fmt.Errorf("%w: MySQL checkpoints contain different transaction histories", constants.ErrNonRetryable))
 	}
 }
 
 func validateGTIDHistory(saved, target mysql.GTIDSet, mode, executed, purged string) error {
 	if mode != "ON" {
-		return errs.Precondition(errs.CDCPositionLost, "mysql.gtid_disabled",
+		return errs.Precondition(errs.CDCPositionLost, codeGTIDDisabled,
 			fmt.Errorf("%w: a GTID checkpoint requires gtid_mode=ON on the source", constants.ErrNonRetryable))
 	}
 	executedSet, err := parseGTIDSet(executed)
@@ -65,11 +67,11 @@ func validateGTIDHistory(saved, target mysql.GTIDSet, mode, executed, purged str
 		return err
 	}
 	if !executedSet.Contain(saved) || !executedSet.Contain(target) {
-		return errs.Precondition(errs.CDCPositionLost, "mysql.gtid_history_missing",
+		return errs.Precondition(errs.CDCPositionLost, codeGTIDHistoryMissing,
 			fmt.Errorf("%w: the source has not executed the saved checkpoint or sync target; reconnect to a source with the required transaction history", constants.ErrNonRetryable))
 	}
 	if !saved.Contain(purgedSet) {
-		return errs.Precondition(errs.CDCPositionLost, "mysql.gtid_purged",
+		return errs.Precondition(errs.CDCPositionLost, codeGTIDPurged,
 			fmt.Errorf("%w: transactions needed after the saved GTID checkpoint have been purged; restore the required binlogs or resync", constants.ErrNonRetryable))
 	}
 	return nil
@@ -129,10 +131,12 @@ func rejectUnsupported(event *replication.BinlogEvent, operation string) error {
 	switch event.Header.EventType {
 	case replication.ANONYMOUS_GTID_EVENT, replication.GTID_TAGGED_LOG_EVENT,
 		replication.XA_PREPARE_LOG_EVENT, replication.TRANSACTION_PAYLOAD_EVENT:
-		return fmt.Errorf("%w: unsupported event %s %s", constants.ErrNonRetryable, event.Header.EventType, operation)
+		return errs.Precondition(errs.UnsupportedFeature, codeBinlogEventUnsupported,
+			fmt.Errorf("%w: unsupported event %s %s", constants.ErrNonRetryable, event.Header.EventType, operation))
 	}
 	if query, ok := event.Event.(*replication.QueryEvent); ok && strings.HasPrefix(strings.ToUpper(strings.TrimSpace(string(query.Query))), "XA ") {
-		return fmt.Errorf("%w: XA transactions are not supported %s", constants.ErrNonRetryable, operation)
+		return errs.Precondition(errs.UnsupportedFeature, codeXAUnsupported,
+			fmt.Errorf("%w: XA transactions are not supported %s", constants.ErrNonRetryable, operation))
 	}
 	return nil
 }

@@ -113,13 +113,15 @@ func (a *AbstractDriver) Incremental(mainCtx context.Context, pool *destination.
 				stateString, ok := prevMetadataState.State.(string)
 				if !ok {
 					return errs.Precondition(errs.StateInvalid,
-						fmt.Sprintf("%s.metadata_state_invalid", a.driver.Type()),
+						fmt.Sprintf("%s.incremental_metadata_state_not_string", a.driver.Type()),
 						fmt.Errorf("failed to unmarshal previous metadata state of type[%T]", prevMetadataState.State))
 				}
 
 				var mtState map[string]any
 				if err := json.Unmarshal([]byte(stateString), &mtState); err != nil {
-					return fmt.Errorf("failed to unmarshal previous metadata state: %w", err)
+					return errs.Precondition(errs.StateInvalid,
+						fmt.Sprintf("%s.incremental_metadata_state_unreadable", a.driver.Type()),
+						fmt.Errorf("failed to unmarshal previous metadata state: %w", err))
 				}
 
 				// detect cursor value difference

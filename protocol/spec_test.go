@@ -7,6 +7,7 @@ import (
 	"testing"
 
 	"github.com/datazip-inc/olake/types"
+	"github.com/datazip-inc/olake/utils/errs"
 	"github.com/datazip-inc/olake/utils/spec"
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
@@ -31,6 +32,7 @@ func TestSpecCmd(t *testing.T) {
 		// specFile is where the json schema sits, relative to the OLake root
 		specFile   string
 		wantErr    string
+		wantCode   string
 		wantOutput map[string]any
 	}{
 		{
@@ -59,9 +61,10 @@ func TestSpecCmd(t *testing.T) {
 			},
 		},
 		{
-			name:    "a missing spec file fails",
-			args:    []string{"spec"},
-			wantErr: "failed to read spec file",
+			name:     "a missing spec file fails",
+			args:     []string{"spec"},
+			wantErr:  "failed to read spec file",
+			wantCode: "spec.unmarshaling_failed",
 		},
 		{
 			name:     "a destination with no ui schema fails",
@@ -88,6 +91,9 @@ func TestSpecCmd(t *testing.T) {
 
 			if tc.wantErr != "" {
 				require.ErrorContains(t, err, tc.wantErr)
+				if tc.wantCode != "" {
+					assert.Equal(t, tc.wantCode, errs.From(err).Code)
+				}
 				assert.Empty(t, loggedMessages(t, logOffset))
 				return
 			}

@@ -18,6 +18,7 @@ import (
 	"github.com/datazip-inc/olake/drivers/abstract"
 	"github.com/datazip-inc/olake/types"
 	"github.com/datazip-inc/olake/utils"
+	"github.com/datazip-inc/olake/utils/errs"
 	"github.com/datazip-inc/olake/utils/logger"
 	"github.com/datazip-inc/olake/utils/typeutils"
 	"github.com/twmb/franz-go/pkg/kadm"
@@ -101,7 +102,8 @@ func (k *Kafka) Setup(ctx context.Context) error {
 	if k.config.TopicPattern != "" {
 		pattern, err := regexp2.Compile(k.config.TopicPattern, 0)
 		if err != nil {
-			return fmt.Errorf("failed to compile topic_pattern regex: %s", err)
+			return errs.Precondition(errs.ConfigInvalid, codeTopicPatternInvalid,
+				fmt.Errorf("failed to compile topic_pattern regex: %w", err))
 		}
 		k.topicPattern = pattern
 		logger.Infof("Using topic pattern filter: %s", k.config.TopicPattern)
@@ -176,7 +178,7 @@ func (k *Kafka) GetStreamNames(ctx context.Context) ([]types.StreamID, error) {
 		if k.topicPattern != nil {
 			matched, err := k.topicPattern.MatchString(topicName)
 			if err != nil {
-				return nil, fmt.Errorf("failed to match topic %s against topic_pattern: %s", topicName, err)
+				return nil, fmt.Errorf("failed to match topic %s against topic_pattern: %w", topicName, err)
 			}
 			if !matched {
 				logger.Infof("Skipping topic %s (does not match topic_pattern: %s)", topicName, k.config.TopicPattern)
@@ -356,7 +358,8 @@ func parseSASLPlain(jassConfig string) (string, string, error) {
 	re := regexp.MustCompile(`username="([^"]+)"\s+password="([^"]+)"`)
 	matches := re.FindStringSubmatch(jassConfig)
 	if len(matches) != 3 {
-		return "", "", fmt.Errorf("invalid sasl_jaas_config for PLAIN")
+		return "", "", errs.Precondition(errs.ConfigInvalid, codeSASLJAASConfigInvalid,
+			fmt.Errorf("invalid sasl_jaas_config for PLAIN"))
 	}
 	return matches[1], matches[2], nil
 }
@@ -376,7 +379,8 @@ func (k *Kafka) buildTLSConfig() (*tls.Config, error) {
 		if k.config.Protocol.SSL.ServerCA != "" {
 			caCertPool := x509.NewCertPool()
 			if !caCertPool.AppendCertsFromPEM([]byte(k.config.Protocol.SSL.ServerCA)) {
-				return nil, fmt.Errorf("failed to parse CA certificate")
+				return nil, errs.Precondition(errs.ConfigInvalid, codeServerCAInvalid,
+					fmt.Errorf("failed to parse CA certificate"))
 			}
 			tlsConfig.RootCAs = caCertPool
 		}
@@ -385,7 +389,8 @@ func (k *Kafka) buildTLSConfig() (*tls.Config, error) {
 		if k.config.Protocol.SSL.ClientCert != "" && k.config.Protocol.SSL.ClientKey != "" {
 			cert, err := tls.X509KeyPair([]byte(k.config.Protocol.SSL.ClientCert), []byte(k.config.Protocol.SSL.ClientKey))
 			if err != nil {
-				return nil, fmt.Errorf("failed to load client certificate/key: %w", err)
+				return nil, errs.Precondition(errs.ConfigInvalid, codeClientKeypairInvalid,
+					fmt.Errorf("failed to load client certificate/key: %w", err))
 			}
 			tlsConfig.Certificates = []tls.Certificate{cert}
 		}

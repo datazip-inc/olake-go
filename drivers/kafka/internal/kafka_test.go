@@ -17,6 +17,7 @@ import (
 	kafkapkg "github.com/datazip-inc/olake/pkg/kafka"
 	"github.com/datazip-inc/olake/types"
 	"github.com/datazip-inc/olake/utils"
+	"github.com/datazip-inc/olake/utils/errs"
 	"github.com/datazip-inc/olake/utils/testutils"
 	"github.com/datazip-inc/olake/utils/testutils/testhandler"
 )
@@ -170,6 +171,7 @@ func TestKafkaSetup(t *testing.T) {
 		// registryURL, when set, formats the address of the schema registry into the endpoint to use.
 		registryURL string
 		wantErr     string
+		wantCode    string
 	}{
 		{
 			name:         "connects to a plaintext broker with a topic pattern",
@@ -181,6 +183,7 @@ func TestKafkaSetup(t *testing.T) {
 			protocol:     ProtocolConfig{SecurityProtocol: "PLAINTEXT"},
 			topicPattern: "(",
 			wantErr:      "failed to compile topic_pattern regex",
+			wantCode:     "kafka.topic_pattern_invalid",
 		},
 		{
 			name:        "connects to a schema registry",
@@ -208,6 +211,7 @@ func TestKafkaSetup(t *testing.T) {
 			name:     "fails on a jaas config without a username and password",
 			protocol: ProtocolConfig{SecurityProtocol: "SASL_PLAINTEXT", SASLMechanism: "PLAIN", SASLJAASConfig: "PlainLoginModule required;"},
 			wantErr:  "invalid sasl_jaas_config for PLAIN",
+			wantCode: "kafka.sasl_jaas_config_invalid",
 		},
 		{
 			name:     "fails on an unsupported sasl mechanism",
@@ -228,6 +232,7 @@ func TestKafkaSetup(t *testing.T) {
 			name:     "fails on a server ca it cannot parse",
 			protocol: ProtocolConfig{SecurityProtocol: "SSL", SSL: &utils.SSLConfig{ServerCA: "not a certificate"}},
 			wantErr:  "failed to parse CA certificate",
+			wantCode: "kafka.server_ca_invalid",
 		},
 		{
 			name: "fails on a server ca it cannot parse over sasl",
@@ -245,7 +250,8 @@ func TestKafkaSetup(t *testing.T) {
 				SecurityProtocol: "SSL",
 				SSL:              &utils.SSLConfig{ServerCA: certs.CACert, ClientCert: "not a certificate", ClientKey: "not a key"},
 			},
-			wantErr: "failed to load client certificate/key",
+			wantErr:  "failed to load client certificate/key",
+			wantCode: "kafka.client_keypair_invalid",
 		},
 		{
 			name: "fails to reach a plaintext broker over mutual tls",
@@ -305,6 +311,9 @@ func TestKafkaSetup(t *testing.T) {
 			err := k.Setup(ctx)
 			if tc.wantErr != "" {
 				require.ErrorContains(t, err, tc.wantErr)
+				if tc.wantCode != "" {
+					require.Equal(t, tc.wantCode, errs.From(err).Code)
+				}
 				return
 			}
 			require.NoError(t, err)

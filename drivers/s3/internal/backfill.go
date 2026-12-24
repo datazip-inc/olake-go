@@ -247,7 +247,7 @@ func (s *S3) parseFileWithReader(ctx context.Context, stream types.StreamInterfa
 		xmlParser := parser.NewXMLParser(xmlCfg, underlyingStream)
 		parseErr = xmlParser.StreamRecords(ctx, reader, callback)
 	default:
-		return errs.Precondition(errs.ConfigInvalid, codeUnsupportedFileFormat,
+		return errs.Precondition(errs.ConfigInvalid, codeReadFileFormatUnsupported,
 			fmt.Errorf("unsupported file format: %s", s.config.FileFormat))
 	}
 

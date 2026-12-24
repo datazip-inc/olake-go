@@ -7,6 +7,7 @@ import (
 
 	"github.com/datazip-inc/olake/types"
 	"github.com/datazip-inc/olake/utils"
+	"github.com/datazip-inc/olake/utils/errs"
 	"github.com/datazip-inc/olake/utils/logger"
 	"github.com/datazip-inc/olake/utils/spec"
 	"github.com/spf13/cobra"
@@ -30,7 +31,8 @@ var specCmd = &cobra.Command{
 
 		var specData map[string]interface{}
 		if err := utils.UnmarshalFile(specPath, &specData, false); err != nil {
-			return fmt.Errorf("failed to read spec file %s: %w", specPath, err)
+			return errs.Precondition(errs.InternalError, codeSpecUnmarshalingFailed,
+				fmt.Errorf("failed to read spec file %s: %w", specPath, err))
 		}
 
 		schemaType := utils.Ternary(destinationType == "not-set", connector.Type(), destinationType).(string)

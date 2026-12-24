@@ -107,7 +107,7 @@ func TestRequireCDCPrerequisites(t *testing.T) {
 				{Name: "log_bin", Required: true, Passed: true},
 			},
 			wantCategory: errs.CDCPreconditionFailed,
-			wantCode:     "mysql.cdc_prerequisites_failed",
+			wantCode:     "mysql.prerequisite_binlog_format_unmet",
 			wantMessage:  []string{"binlog_format"},
 			notInMessage: []string{"binlog_retention", "log_bin"},
 		},
@@ -128,8 +128,18 @@ func TestRequireCDCPrerequisites(t *testing.T) {
 				{Name: "binlog_format", Required: true, Passed: false, CurrentValue: "unavailable", Err: timeout},
 			},
 			wantCategory: errs.CDCPreconditionFailed,
-			wantCode:     "mysql.cdc_prerequisites_failed",
+			wantCode:     "mysql.prerequisite_log_bin_unmet",
 			wantMessage:  []string{"log_bin", "binlog_format (could not evaluate: "},
+		},
+		{
+			name: "several failed checks share one code",
+			prerequisites: types.PrerequisiteResults{
+				{Name: "log_bin", Required: true, Passed: false},
+				{Name: "binlog_format", Required: true, Passed: false},
+			},
+			wantCategory: errs.CDCPreconditionFailed,
+			wantCode:     "mysql.cdc_prerequisites_failed",
+			wantMessage:  []string{"log_bin", "binlog_format"},
 		},
 		{
 			// only optional checks failed: CDC may still run

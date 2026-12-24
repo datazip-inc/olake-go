@@ -7,6 +7,7 @@ import (
 	"regexp"
 	"strconv"
 	"strings"
+	"sync/atomic"
 
 	"github.com/datazip-inc/olake/destination"
 	"github.com/datazip-inc/olake/pkg/objstorage"
@@ -24,21 +25,26 @@ const component = "iceberg"
 // Stamped by the writer on every ErrorInfo it attaches, so details from other libraries
 // passing through are ignored.
 const (
-	javaErrorDomain            = "olake.iceberg"
-	javaMetadataCode           = "code"
-	javaMetadataOrigin         = "origin"
-	javaMetadataOperation      = "operation"
-	javaMetadataHTTPStatus     = "http_status"
-	javaMetadataServerError    = "server_error_type"
-	javaMetadataMessage        = "message"
-	codeS3PathMissing          = "iceberg.s3_path_missing"
-	codeJDBCURLMissing         = "iceberg.jdbc_url_missing"
-	codeRestCatalogURLMissing  = "iceberg.rest_catalog_url_missing"
-	codeHiveURIMissing         = "iceberg.hive_uri_missing"
-	codeUnsupportedCatalogType = "iceberg.unsupported_catalog_type"
-	codeJarNotFound            = "iceberg.jar_not_found"
-	codeJVMStartFailed         = "iceberg.jvm_start_failed"
-	codePartitionRegexNoMatch  = "iceberg.partition_regex_no_match"
+	javaErrorDomain                      = "olake.iceberg"
+	javaMetadataCode                     = "code"
+	javaMetadataOrigin                   = "origin"
+	javaMetadataOperation                = "operation"
+	javaMetadataHTTPStatus               = "http_status"
+	javaMetadataServerError              = "server_error_type"
+	javaMetadataMessage                  = "message"
+	codeS3PathMissing                    = "iceberg.s3_path_missing"
+	codeJDBCURLMissing                   = "iceberg.jdbc_url_missing"
+	codeRestCatalogURLMissing            = "iceberg.rest_catalog_url_missing"
+	codeHiveURIMissing                   = "iceberg.hive_uri_missing"
+	codeUnsupportedCatalogType           = "iceberg.unsupported_catalog_type"
+	codeJavaClientCatalogTypeUnsupported = "iceberg.java_client_catalog_type_unsupported"
+	codeJarNotFound                      = "iceberg.jar_not_found"
+	codeJVMStartFailed                   = "iceberg.jvm_start_failed"
+	codePartitionRegexNoMatch            = "iceberg.partition_regex_no_match"
+
+	// Operations the writer reports, where one decides the category.
+	operationStartup      = "STARTUP"
+	operationEvolveSchema = "EVOLVE_SCHEMA"
 )
 
 // errJVMStart marks the startup path so the classifier can find it with errors.Is, not message text.
@@ -88,6 +94,11 @@ func withStartupReport(err error, path string) (out error) {
 // restStatusCategories classifies a RESTException, Iceberg's exception for a status it has no class
 // of its own for, by the HTTP status the catalog answered with.
 var restStatusCategories = map[int]errs.Category{
+	// A redirect the client does not follow: the address has the wrong scheme or host.
+	301: errs.ConfigInvalid,
+	302: errs.ConfigInvalid,
+	307: errs.ConfigInvalid,
+	308: errs.ConfigInvalid,
 	401: errs.AuthFailed,
 	403: errs.PermissionDenied,
 	404: errs.ConfigInvalid, // the configured address serves nothing at that path
@@ -95,6 +106,26 @@ var restStatusCategories = map[int]errs.Category{
 	429: errs.ResourceExhausted,
 	502: errs.NetworkUnreachable,
 	504: errs.Timeout,
+}
+
+// storageStatusExceptions are the classes that only carry the status of an object storage answer.
+var storageStatusExceptions = map[string]bool{
+	"S3Exception":                 true,
+	"HttpResponseException":       true,
+	"GoogleJsonResponseException": true,
+}
+
+// relayedS3Codes names the S3 error a REST catalog relayed, by the messages S3 and S3-compatible
+// services send with that code: the writer has no vendor code to report for these.
+var relayedS3Codes = []struct{ phrase, code string }{
+	{"Access Key Id you provided does not exist", "InvalidAccessKeyId"},
+	{"request signature we calculated does not match", "SignatureDoesNotMatch"},
+	{"The provided token has expired", "ExpiredToken"},
+	{"security token included in the request is invalid", "InvalidToken"},
+	{"The provided token is malformed or otherwise invalid", "InvalidToken"},
+	{"Please use virtual hosted style to access", "SecondLevelDomainForbidden"},
+	{"must be addressed using the specified endpoint", "PermanentRedirect"},
+	{"STREAMING-UNSIGNED-PAYLOAD-TRAILER is not supported", "NotImplemented"},
 }
 
 // javaExceptions maps the exception the Iceberg JVM caught to a failure category.
@@ -110,6 +141,7 @@ var javaExceptions = map[string]errs.Category{
 	"NotFoundException":           errs.ObjectNotFound,
 	"NoSuchIcebergTableException": errs.ObjectNotFound,
 	"NoSuchIcebergViewException":  errs.ObjectNotFound,
+	"FileNotFoundException":       errs.ObjectNotFound, // a metadata or data file the table points to is gone
 
 	// At the catalog or at object storage.
 	"NotAuthorizedException": errs.AuthFailed,
@@ -183,7 +215,6 @@ var javaExceptions = map[string]errs.Category{
 	"MetaException":                            errs.CatalogError, // unreachable only where overrides says so
 	"TApplicationException":                    errs.CatalogError,
 	"UncheckedSQLException":                    errs.CatalogError,
-	"GoogleJsonResponseException":              errs.CatalogError,
 	"InvalidInputException":                    errs.ConfigInvalid,
 	"InternalServiceException":                 errs.NetworkUnreachable,
 	"OperationTimeoutException":                errs.Timeout,
@@ -203,6 +234,8 @@ var javaExceptions = map[string]errs.Category{
 
 	// It understood the request and will not serve it.
 	"UnsupportedOperationException": errs.UnsupportedFeature,
+	// A storage scheme the writer has no file system for, such as oss://.
+	"UnsupportedFileSystemException": errs.UnsupportedFeature,
 
 	// Defects in the writer, not conditions a user can fix.
 	"NoClassDefFoundError":        errs.InternalError,
@@ -224,6 +257,8 @@ var overrides = map[string]errs.Category{
 	"AwsCredentialsProviderChain.resolveCredentials": errs.AuthFailed,         // SdkClientException: no AWS credentials found
 	"Configuration.getClassByName":                   errs.UnsupportedFeature, // ClassNotFoundException: storage the writer has no file system for
 	"HiveMetaStoreClient.open":                       errs.NetworkUnreachable, // MetaException: the metastore could not be reached
+	"MetaStoreUtils.logAndThrowMetaException":        errs.ConfigInvalid,      // MetaException: hive_uri does not parse
+	"Validate.paramNotNull":                          errs.ConfigInvalid,      // NullPointerException: the AWS SDK was given no value for a setting, such as an endpoint without a scheme
 
 	// BadRequestException, which Iceberg raises for every error a token endpoint names.
 	"invalid_grant":       errs.AuthFailed,       // the credential is invalid or has expired
@@ -247,6 +282,9 @@ var sqlStates = map[string]errs.Category{
 
 	"08004": errs.AuthFailed,       // the server answered and refused the connection: no password was given
 	"42501": errs.PermissionDenied, // insufficient privilege
+
+	"57P01": errs.NetworkUnreachable, // the server is shutting down, or an administrator ended the session
+	"57P03": errs.NetworkUnreachable, // the server is starting up or recovering
 }
 
 // sqlStateClass returns the class of a SQLSTATE, or "" for anything that is not one.
@@ -275,6 +313,10 @@ var grpcCategories = map[codes.Code]errs.Category{
 // evidence lives here; DNS, TLS and socket failures are shared and belong to utils/errs.
 func init() { errs.Register(component, classify) }
 
+// inUse is set when this run builds an Iceberg writer. Every binary links both writers and the
+// write marker does not say which one raised it, so the marker is read only by the writer in use.
+var inUse atomic.Bool
+
 // classify reads the gRPC status from the Iceberg JVM, then the writer marker. Order matters: a
 // JVM that is not listening explains a write failure better than the write failure does.
 func classify(err error) *errs.Failure {
@@ -284,7 +326,7 @@ func classify(err error) *errs.Failure {
 	if f := fromJVMStart(err); f != nil {
 		return f
 	}
-	if destination.IsWriteFailure(err) {
+	if inUse.Load() && destination.IsWriteFailure(err) {
 		return &errs.Failure{
 			Category:     errs.DestinationWriteError,
 			ClassifiedBy: errs.ClassifiedByPrecondition,
@@ -299,15 +341,18 @@ func fromJVMStart(err error) *errs.Failure {
 	if !errors.Is(err, errJVMStart) {
 		return nil
 	}
-	// Killed, or dead without naming a cause: the phase is the only thing left to report.
-	f := errs.Failure{Category: errs.Unclassified, ClassifiedBy: errs.ClassifiedByDefault, Code: codeJVMStartFailed}
 
 	match := startupCause.FindStringSubmatch(err.Error())
 	if match == nil {
+		// Killed, or dead without naming a cause: what stopped it on this side, else the phase.
+		f := errs.Standard(err)
+		if f.Category == errs.Unclassified {
+			f.Code = codeJVMStartFailed
+		}
 		return &f
 	}
 	// The line carries the fully-qualified class; the table is keyed on the simple name.
-	f.Code = match[1]
+	f := errs.Failure{Category: errs.Unclassified, ClassifiedBy: errs.ClassifiedByDefault, Code: match[1]}
 	if i := strings.LastIndex(f.Code, "."); i >= 0 {
 		f.Code = f.Code[i+1:]
 	}
@@ -387,6 +432,15 @@ func fromErrorInfo(info *errdetails.ErrorInfo) *errs.Failure {
 	if f.Code == "" {
 		f.Code = exception
 	}
+	// No vendor code: a catalog that relayed an object storage error may still carry S3's message.
+	if vendorCode == "" {
+		for _, relayed := range relayedS3Codes {
+			if strings.Contains(metadata[javaMetadataMessage], relayed.phrase) {
+				f.Code = relayed.code
+				break
+			}
+		}
+	}
 	// The writer sends "package.Class.method"; Class.method is enough to name the throw site.
 	if parts := strings.Split(metadata[javaMetadataOrigin], "."); len(parts) >= 2 {
 		f.Origin = strings.Join(parts[len(parts)-2:], ".")
@@ -411,6 +465,18 @@ func javaCategory(exception, sqlState string, f *errs.Failure) (errs.Category, b
 			return category, true
 		}
 	}
+	// An S3 error a catalog relayed, its code recovered by fromErrorInfo: the code says more than
+	// the class the catalog wrapped it in.
+	if sqlState == "" && f.Code != exception {
+		if category, mapped := objstorage.ServiceCodeCategories[f.Code]; mapped {
+			return category, true
+		}
+	}
+	// Nothing but the configured address and warehouse is read while the writer starts, so a 404
+	// then is a wrong address or warehouse, whatever class or type the catalog gave it.
+	if f.Operation == operationStartup && f.HTTPStatus == 404 {
+		return errs.ConfigInvalid, true
+	}
 	// Iceberg's catch-all for a status it has no class for. The server's error type says what it
 	// was where it names an exception the table knows; otherwise the status does.
 	if exception == "RESTException" {
@@ -421,6 +487,16 @@ func javaCategory(exception, sqlState string, f *errs.Failure) (errs.Category, b
 			return category, true
 		}
 	}
+	// The catalog's error type says the request named something that is not there, whatever status
+	// it answered with: "Server error: NotFoundException: Location does not exist". Any other type
+	// behind a 5xx is the catalog's own fault (an IllegalStateException there is no defect here).
+	if javaExceptions[f.ServerErrorType] == errs.ObjectNotFound {
+		return errs.ObjectNotFound, true
+	}
+	// Iceberg rejects a schema update it cannot apply, such as a type change, with this class.
+	if exception == "IllegalArgumentException" && f.Operation == operationEvolveSchema {
+		return errs.SchemaUnsupported, true
+	}
 	if category, mapped := javaExceptions[exception]; mapped {
 		return category, true
 	}
@@ -429,6 +505,12 @@ func javaCategory(exception, sqlState string, f *errs.Failure) (errs.Category, b
 	// the S3 source and the parquet destination read.
 	if category, mapped := objstorage.ServiceCodeCategories[f.Code]; mapped {
 		return category, true
+	}
+	// No service code, as for a HEAD request, or a client that keeps only the status.
+	if storageStatusExceptions[exception] {
+		if category := objstorage.StatusCategory(f.HTTPStatus); category != "" {
+			return category, true
+		}
 	}
 	// A JDBC catalog raises classes this table cannot enumerate, but supplies a SQLSTATE
 	// whose class is standardized — the same code space the SQL sources report.

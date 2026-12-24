@@ -121,20 +121,20 @@ func FileLoggerWithPath(content any, path string) error {
 	// Marshal content to JSON
 	contentBytes, err := json.Marshal(content)
 	if err != nil {
-		return fmt.Errorf("failed to marshal content: %s", err)
+		return fmt.Errorf("failed to marshal content: %w", err)
 	}
 
 	// Create or truncate the file
 	file, err := os.OpenFile(path, os.O_CREATE|os.O_WRONLY|os.O_TRUNC, 0644)
 	if err != nil {
-		return fmt.Errorf("failed to create or open file: %s", err)
+		return fmt.Errorf("failed to create or open file: %w", err)
 	}
 	defer file.Close()
 
 	// Write data to the file
 	_, err = file.Write(contentBytes)
 	if err != nil {
-		return fmt.Errorf("failed to write data to file: %s", err)
+		return fmt.Errorf("failed to write data to file: %w", err)
 	}
 
 	return nil
@@ -305,7 +305,7 @@ type ProcessOutputReader struct {
 func NewProcessLogger(name string, isError bool) (*ProcessOutputReader, *os.File, error) {
 	r, w, err := os.Pipe()
 	if err != nil {
-		return nil, nil, fmt.Errorf("failed to create pipe: %v", err)
+		return nil, nil, fmt.Errorf("failed to create pipe: %w", err)
 	}
 
 	reader := &ProcessOutputReader{
@@ -383,7 +383,7 @@ func SetupProcessLogger(processName string) (*ProcessOutputReader, *ProcessOutpu
 	// Setup stdout reader
 	stdoutReader, stdoutWriter, err := NewProcessLogger(processName, false)
 	if err != nil {
-		return nil, nil, nil, nil, fmt.Errorf("failed to create stdout reader: %s", err)
+		return nil, nil, nil, nil, fmt.Errorf("failed to create stdout reader: %w", err)
 	}
 
 	// Setup stderr reader
@@ -393,7 +393,7 @@ func SetupProcessLogger(processName string) (*ProcessOutputReader, *ProcessOutpu
 		if stdoutWriter != nil {
 			stdoutWriter.Close()
 		}
-		return nil, nil, nil, nil, fmt.Errorf("failed to create stderr reader: %s", err)
+		return nil, nil, nil, nil, fmt.Errorf("failed to create stderr reader: %w", err)
 	}
 
 	return stdoutReader, stderrReader, stdoutWriter, stderrWriter, nil
@@ -411,7 +411,7 @@ func SetupAndStartProcess(processName string, cmd *exec.Cmd) error {
 	stdoutReader, stderrReader, stdoutWriter, stderrWriter, err := SetupProcessLogger(processName)
 	stopPipes()
 	if err != nil {
-		return fmt.Errorf("failed to set up process output capture: %s", err)
+		return fmt.Errorf("failed to set up process output capture: %w", err)
 	}
 
 	// Channels to coordinate readiness or early startup failure
@@ -440,7 +440,7 @@ func SetupAndStartProcess(processName string, cmd *exec.Cmd) error {
 		stderrReader.Close()
 		stdoutWriter.Close()
 		stderrWriter.Close()
-		return fmt.Errorf("failed to start process: %s", startErr)
+		return fmt.Errorf("failed to start process: %w", startErr)
 	}
 
 	// Start reading from the process output
@@ -475,7 +475,7 @@ func SetupAndStartProcess(processName string, cmd *exec.Cmd) error {
 		default:
 			if wErr != nil {
 				select {
-				case errCh <- fmt.Errorf("%s exited before ready: %s", processName, wErr):
+				case errCh <- fmt.Errorf("%s exited before ready: %w", processName, wErr):
 				default:
 				}
 			} else {
@@ -510,9 +510,9 @@ func SetupAndStartProcess(processName string, cmd *exec.Cmd) error {
 		// Include captured error tail from stderr only
 		stderrTail := getFirstErrorLine(processName)
 		if stderrTail == "" {
-			return fmt.Errorf("failed to start iceberg writer: %s", e)
+			return fmt.Errorf("failed to start iceberg writer: %w", e)
 		}
-		return fmt.Errorf("failed to start iceberg writer: %s: %s", e, stderrTail)
+		return fmt.Errorf("failed to start iceberg writer: %w: %s", e, stderrTail)
 	case <-ctx.Done():
 		stopAwait()
 		close(done)

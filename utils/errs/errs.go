@@ -10,12 +10,18 @@ import (
 	"context"
 	"crypto/tls"
 	"crypto/x509"
+	"database/sql/driver"
 	"errors"
 	"fmt"
+	"io"
+	"io/fs"
 	"net"
+	"net/url"
 	"strings"
 	"sync"
 	"syscall"
+
+	"github.com/datazip-inc/olake/constants"
 )
 
 // Category is the closed set of failure buckets. Values are contract — they appear in telemetry
@@ -25,7 +31,7 @@ type Category string
 const (
 	// User configuration and state.
 	ConfigInvalid       Category = "config_invalid"
-	ConfigDecryptFailed Category = "config_decrypt_failed"
+	ConfigDecryptFailed Category = "config_decrypt_failed" // sent only by older releases
 	StateInvalid        Category = "state_invalid"
 
 	// Reachability.
@@ -80,7 +86,7 @@ type Failure struct {
 
 	// Code is the vendor's own code where the server gave one ("28P01", "AccessDenied"),
 	// otherwise a constant for a condition the driver detected itself
-	// ("postgres.replication_slot_missing"). One field: the two are mutually exclusive.
+	// ("postgres.publication_not_found"). One field: the two are mutually exclusive.
 	Code string `json:"code,omitempty"`
 
 	// ErrorType is the root cause's concrete type, recorded only when nothing classified the
@@ -275,16 +281,18 @@ func Standard(err error) Failure {
 // standard classifies failures that never reached a server, so carry no vendor code. Identical
 // for every connector, which is why they live here rather than in each driver.
 func standard(err error) Failure {
-	stdlib := func(category Category) Failure {
-		return Failure{Category: category, ClassifiedBy: ClassifiedByStdlib}
+	stdlib := func(category Category, code string) Failure {
+		return Failure{Category: category, ClassifiedBy: ClassifiedByStdlib, Code: code}
 	}
 
-	// Checked before deadlines, which are timeouts.
-	if errors.Is(err, context.Canceled) {
-		return stdlib(Canceled)
+	// Checked before deadlines, which are timeouts. A cancellation joined to another failure is
+	// that failure's aftermath, as when CDC cleanup runs on a run that already failed, so it is
+	// read only when nothing else is in the error.
+	if onlyCanceled(err) {
+		return stdlib(Canceled, "context_canceled")
 	}
 	if errors.Is(err, context.DeadlineExceeded) {
-		return stdlib(Timeout)
+		return stdlib(Timeout, "deadline_exceeded")
 	}
 
 	// Before the generic network case: a TLS failure arrives wrapped in a network error and
@@ -298,34 +306,51 @@ func standard(err error) Failure {
 	case errors.As(err, &certErr), errors.As(err, &unknownAuthority),
 		errors.As(err, &hostnameErr), errors.As(err, &invalidCert),
 		errors.As(err, &recordErr):
-		return stdlib(TLSFailed)
+		return stdlib(TLSFailed, "")
 	}
 
 	// Two different fixes: a name that does not exist is usually a typo, a resolver that timed
 	// out is infrastructure. The category alone cannot say which.
 	var dnsErr *net.DNSError
 	if errors.As(err, &dnsErr) {
-		f := stdlib(DNSResolutionFailed)
 		switch {
 		case dnsErr.IsNotFound:
-			f.Code = "host_not_found"
+			return stdlib(DNSResolutionFailed, "host_not_found")
 		case dnsErr.IsTimeout:
-			f.Code = "resolver_timeout"
+			return stdlib(DNSResolutionFailed, "resolver_timeout")
 		}
-		return f
+		return stdlib(DNSResolutionFailed, "")
 	}
 
-	// A network timeout reports itself as one; checked before the refused-connection case.
+	// A network timeout reports itself as one; checked before the refused-connection case. So does
+	// EAGAIN, which is no network's: a file another process has locked, a process limit reached.
 	var netErr net.Error
-	if errors.As(err, &netErr) && netErr.Timeout() {
-		return stdlib(Timeout)
+	if errors.As(err, &netErr) && netErr.Timeout() && !errors.Is(err, syscall.EAGAIN) {
+		return stdlib(Timeout, "network_timeout")
 	}
 
 	var opErr *net.OpError
 	if errors.As(err, &opErr) {
-		f := stdlib(NetworkUnreachable)
-		f.Code = syscallCode(err)
-		return f
+		return stdlib(NetworkUnreachable, syscallCode(err))
+	}
+
+	// The other end closed the connection, which a read reports as a bare EOF and database/sql, on
+	// a connection it already lost, as ErrBadConn. Neither carries a socket error to read.
+	if errors.Is(err, io.EOF) || errors.Is(err, io.ErrUnexpectedEOF) || errors.Is(err, driver.ErrBadConn) {
+		return stdlib(NetworkUnreachable, "connection_closed")
+	}
+
+	if f := Filesystem(err); f != nil {
+		return *f
+	}
+
+	// Raised only by parsing, so always a malformed host or credential in the config: a host with
+	// a space in it, a stray percent sign. *url.Error alone is not enough: net/http wraps every
+	// network failure in one.
+	var escapeErr url.EscapeError
+	var hostErr url.InvalidHostError
+	if errors.As(err, &escapeErr) || errors.As(err, &hostErr) {
+		return stdlib(ConfigInvalid, "url_invalid")
 	}
 
 	// Unclassified rather than InternalError: a missing rule is not a bug, and keeping them
@@ -335,6 +360,54 @@ func standard(err error) Failure {
 		ClassifiedBy: ClassifiedByDefault,
 		ErrorType:    rootType(err),
 	}
+}
+
+// Filesystem classifies a failure on local disk: a full disk, a folder OLake may not write to, a
+// path that does not exist. All standard-library values, so they cannot be confused with a
+// service error. Exported for a writer that owns the disk it writes to, so it can name itself.
+func Filesystem(err error) *Failure {
+	var category Category
+	var code string
+
+	// Errno first: os wraps one in a *PathError that can also satisfy fs.ErrPermission, and the
+	// errno is the more specific answer.
+	switch {
+	case errors.Is(err, syscall.ENOSPC):
+		category, code = ResourceExhausted, "no_space_left"
+	case errors.Is(err, syscall.EDQUOT):
+		category, code = ResourceExhausted, "quota_exceeded"
+	case errors.Is(err, syscall.EMFILE), errors.Is(err, syscall.ENFILE):
+		category, code = ResourceExhausted, "too_many_open_files"
+	case errors.Is(err, syscall.EROFS):
+		category, code = PermissionDenied, "read_only_filesystem"
+	case errors.Is(err, fs.ErrPermission):
+		category, code = PermissionDenied, "permission_denied"
+	case errors.Is(err, fs.ErrNotExist):
+		category, code = ConfigInvalid, "path_not_found"
+	default:
+		return nil
+	}
+	return &Failure{Category: category, ClassifiedBy: ClassifiedByStdlib, Code: code}
+}
+
+// onlyCanceled reports whether every failure in err is a cancellation. errors.Is alone would also
+// accept a join of a real failure and the cancellation that followed it. constants.ErrNonRetryable
+// joined to a cancellation only tells the retry loop to stop, so it is not a failure; under text of
+// its own it is the failure that text describes.
+func onlyCanceled(err error) bool {
+	if !errors.Is(err, context.Canceled) {
+		return false
+	}
+	_, failed := walk(err, 0, func(e error) (struct{}, bool) {
+		if _, joined := e.(interface{ Unwrap() []error }); joined {
+			return struct{}{}, false
+		}
+		if cause := errors.Unwrap(e); cause != nil {
+			return struct{}{}, cause == constants.ErrNonRetryable
+		}
+		return struct{}{}, e != constants.ErrNonRetryable && !errors.Is(e, context.Canceled)
+	})
+	return !failed
 }
 
 // syscallCode splits network_unreachable by what actually happened: a wrong port, a firewall, a

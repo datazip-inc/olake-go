@@ -54,7 +54,7 @@ func ReformatRecord(fields Fields, record types.Record) error {
 		}
 		updated, err := ReformatValue(field.getType(), val)
 		if err != nil && err != ErrNullValue {
-			return fmt.Errorf("failed to reformat value[%s] to datatype[%s] for key[%s]: %s", val, field.getType(), key, err)
+			return fmt.Errorf("failed to reformat value[%s] to datatype[%s] for key[%s]: %w", val, field.getType(), key, err)
 		}
 		record[key] = updated
 	}
@@ -223,7 +223,7 @@ func ReformatDate(v interface{}, isTimestampInDB bool) (time.Time, error) {
 			// the driver hands the text back as signed chars, so lay them back out as raw bytes
 			b, err := binary.Append(nil, binary.NativeEndian, v)
 			if err != nil {
-				return time.Time{}, fmt.Errorf("failed to read date text: %s", err)
+				return time.Time{}, fmt.Errorf("failed to read date text: %w", err)
 			}
 			strVal := string(b)
 			return parseStringTimestamp(strVal, isTimestampInDB)
@@ -346,7 +346,7 @@ func parseStringTimestamp(value string, isTimestampInDB bool) (time.Time, error)
 
 	// time unable to be parsed string will be returned as it is for state version != 0 (backward compatibility)
 	if !isTimestampInDB && constants.LoadedStateVersion != 0 {
-		return time.Time{}, fmt.Errorf("failed to parse datetime from available formats: %s", err)
+		return time.Time{}, fmt.Errorf("failed to parse datetime from available formats: %w", err)
 	}
 	logger.Debugf("Failed to parse datetime from available formats: %s", err)
 	return time.Unix(0, 0).UTC(), nil
@@ -391,7 +391,7 @@ func ReformatInt64(v any) (int64, error) {
 	case string:
 		intValue, err := strconv.ParseInt(v, 10, 64)
 		if err != nil {
-			return int64(0), fmt.Errorf("failed to change string %v to int64: %v", v, err)
+			return int64(0), fmt.Errorf("failed to change string %v to int64: %w", v, err)
 		}
 		return intValue, nil
 	case *any:
@@ -453,7 +453,7 @@ func ReformatInt32(v any) (int32, error) {
 	case string:
 		intValue, err := strconv.ParseInt(v, 10, 32)
 		if err != nil {
-			return 0, fmt.Errorf("failed to change string %v to int32: %v", v, err)
+			return 0, fmt.Errorf("failed to change string %v to int32: %w", v, err)
 		}
 		return int32(intValue), nil
 	case json.Number:
@@ -484,7 +484,7 @@ func ReformatFloat64(v interface{}) (float64, error) {
 		strVal := string(v)
 		f, err := strconv.ParseFloat(strVal, 64)
 		if err != nil {
-			return float64(0), fmt.Errorf("failed to change []byte %v to float64: %v", v, err)
+			return float64(0), fmt.Errorf("failed to change []byte %v to float64: %w", v, err)
 		}
 		return f, nil
 	case float32:
@@ -519,7 +519,7 @@ func ReformatFloat64(v interface{}) (float64, error) {
 	case string:
 		f, err := strconv.ParseFloat(v, 64)
 		if err != nil {
-			return float64(0), fmt.Errorf("failed to change string %v to float64: %v", v, err)
+			return float64(0), fmt.Errorf("failed to change string %v to float64: %w", v, err)
 		}
 		return f, nil
 	case Decimal:
@@ -543,7 +543,7 @@ func ReformatFloat32(v interface{}) (float32, error) {
 		f64, err := strconv.ParseFloat(strVal, 32)
 		f := float32(f64)
 		if err != nil {
-			return float32(0), fmt.Errorf("failed to change []byte %v to float32: %v", v, err)
+			return float32(0), fmt.Errorf("failed to change []byte %v to float32: %w", v, err)
 		}
 		return f, nil
 	case float32:
@@ -578,7 +578,7 @@ func ReformatFloat32(v interface{}) (float32, error) {
 	case string:
 		f64, err := strconv.ParseFloat(v, 32)
 		if err != nil {
-			return float32(0), fmt.Errorf("failed to change string %s to float32: %v", v, err)
+			return float32(0), fmt.Errorf("failed to change string %s to float32: %w", v, err)
 		}
 		return float32(f64), nil
 	}

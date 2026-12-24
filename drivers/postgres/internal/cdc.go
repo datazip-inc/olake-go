@@ -50,11 +50,11 @@ func fetchPublicationTables(ctx context.Context, conn *sqlx.DB, publication stri
 // checkStreamsInPublication warns on deferrable primary keys and rejects streams missing from the publication.
 func checkStreamsInPublication(publication string, pubTables []pubTable, streams []types.StreamInterface) error {
 	if len(pubTables) == 0 {
-		return fmt.Errorf(
+		return errs.Precondition(errs.CDCPreconditionFailed, codePublicationEmpty, fmt.Errorf(
 			"%w: publication %q exists but contains no tables; "+
 				"add the required tables with: ALTER PUBLICATION %s ADD TABLE <schema>.<table>",
 			constants.ErrNonRetryable, publication, publication,
-		)
+		))
 	}
 
 	deferrablePK := make(map[string]bool, len(pubTables))
@@ -74,7 +74,7 @@ func checkStreamsInPublication(publication string, pubTables []pubTable, streams
 	}
 
 	if len(missing) > 0 {
-		return fmt.Errorf(
+		return errs.Precondition(errs.CDCPreconditionFailed, codePublicationTablesAbsent, fmt.Errorf(
 			"%w: the following tables are selected in streams.json but are NOT tracked by "+
 				"publication %q — add them before starting the sync:\n  %s\n"+
 				"Run: ALTER PUBLICATION %s ADD TABLE %s",
@@ -83,7 +83,7 @@ func checkStreamsInPublication(publication string, pubTables []pubTable, streams
 			strings.Join(missing, "\n  "),
 			publication,
 			strings.Join(missing, ", "),
-		)
+		))
 	}
 	return nil
 }
@@ -108,11 +108,11 @@ func validatePublicationContainsStreams(ctx context.Context, conn *sqlx.DB, publ
 		return fmt.Errorf("failed to verify publication existence: %w", err)
 	}
 	if !exists {
-		return fmt.Errorf(
+		return errs.Precondition(errs.CDCPreconditionFailed, codePublicationNotFound, fmt.Errorf(
 			"%w: publication %q does not exist; "+
 				"please create it with: CREATE PUBLICATION %s FOR TABLE <schema>.<table>",
 			constants.ErrNonRetryable, publication, publication,
-		)
+		))
 	}
 
 	pubTables, err := fetchPublicationTables(ctx, conn, publication)
@@ -124,7 +124,7 @@ func validatePublicationContainsStreams(ctx context.Context, conn *sqlx.DB, publ
 
 func (p *Postgres) prepareWALJSConfig(streams ...types.StreamInterface) (*waljs.Config, error) {
 	if !p.CDCSupport {
-		return nil, errs.Precondition(errs.CDCPreconditionFailed, codeCDCNotConfigured,
+		return nil, errs.Precondition(errs.CDCPreconditionFailed, codeWALConfigWithoutCDC,
 			fmt.Errorf("invalid call; %s not running in CDC mode", p.Type()))
 	}
 
@@ -229,7 +229,7 @@ func (p *Postgres) StreamChanges(ctx context.Context, _ int, metadataStates map[
 		// recovery sync required: read up to the LSN stored in the Iceberg metadata
 		parsed, err := pglogrepl.ParseLSN(metadataCommittedLSN)
 		if err != nil {
-			return nil, errs.Precondition(errs.StateInvalid, codeMetadataLSNUnparseable,
+			return nil, errs.Precondition(errs.StateInvalid, codeRecoveryLSNUnparseable,
 				fmt.Errorf("failed to parse recovery LSN %q: %w", metadataCommittedLSN, err))
 		}
 		recoveryLSN = &parsed
@@ -360,7 +360,7 @@ func validateGlobalState(postgresGlobalState waljs.WALState, confirmedFlushLSN p
 	}
 	parsed, err := pglogrepl.ParseLSN(postgresGlobalState.LSN)
 	if err != nil {
-		return errs.Precondition(errs.StateInvalid, codeGlobalLSNUnparseable,
+		return errs.Precondition(errs.StateInvalid, codeStoredLSNUnparseable,
 			fmt.Errorf("failed to parse stored lsn[%s]: %w", postgresGlobalState.LSN, err))
 	}
 	// failing sync when lsn mismatch found (from state and confirmed flush lsn), as otherwise on backfill, duplication of data will occur

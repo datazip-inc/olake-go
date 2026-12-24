@@ -110,7 +110,7 @@ func TestReformatRecord(t *testing.T) {
 			err := ReformatRecord(tc.fields, tc.record)
 
 			if tc.expectedErr != nil {
-				assert.Equal(t, tc.expectedErr, err)
+				assert.EqualError(t, err, tc.expectedErr.Error())
 			} else {
 				assert.NoError(t, err)
 			}
@@ -670,7 +670,7 @@ func TestReformatValue(t *testing.T) {
 			result, err := ReformatValue(tc.dataType, tc.value)
 
 			if tc.expectedErr != nil {
-				assert.Equal(t, tc.expectedErr, err)
+				assert.EqualError(t, err, tc.expectedErr.Error())
 			} else {
 				assert.NoError(t, err)
 			}
@@ -844,7 +844,7 @@ func TestParseFilterValue(t *testing.T) {
 			result, err := ParseFilterValue(tc.dataType, tc.value)
 
 			if tc.expectedErr != nil {
-				assert.Equal(t, tc.expectedErr, err)
+				assert.EqualError(t, err, tc.expectedErr.Error())
 			} else {
 				assert.NoError(t, err)
 			}
@@ -1239,7 +1239,7 @@ func TestReformatBool(t *testing.T) {
 		t.Run(tc.name, func(t *testing.T) {
 			result, err := ReformatBool(tc.v)
 			if tc.expectedErr != nil {
-				assert.Equal(t, tc.expectedErr, err)
+				assert.EqualError(t, err, tc.expectedErr.Error())
 			} else {
 				assert.NoError(t, err)
 			}
@@ -1773,7 +1773,7 @@ func TestParseStringTimestamp(t *testing.T) {
 			result, err := parseStringTimestamp(tc.value, tc.isTimestampInDB)
 
 			if tc.expectedErr != nil {
-				assert.Equal(t, tc.expectedErr, err)
+				assert.EqualError(t, err, tc.expectedErr.Error())
 			} else {
 				assert.NoError(t, err)
 			}
@@ -2086,7 +2086,7 @@ func TestReformatInt64(t *testing.T) {
 			result, err := ReformatInt64(tc.v)
 
 			if tc.expectedErr != nil {
-				assert.Equal(t, tc.expectedErr, err)
+				assert.EqualError(t, err, tc.expectedErr.Error())
 			} else {
 				assert.NoError(t, err)
 			}
@@ -2373,7 +2373,7 @@ func TestReformatInt32(t *testing.T) {
 			result, err := ReformatInt32(tc.v)
 
 			if tc.expectedErr != nil {
-				assert.Equal(t, tc.expectedErr, err)
+				assert.EqualError(t, err, tc.expectedErr.Error())
 			} else {
 				assert.NoError(t, err)
 			}
@@ -2677,7 +2677,7 @@ func TestReformatFloat64(t *testing.T) {
 			result, err := ReformatFloat64(tc.v)
 
 			if tc.expectedErr != nil {
-				assert.Equal(t, tc.expectedErr, err)
+				assert.EqualError(t, err, tc.expectedErr.Error())
 			} else {
 				assert.NoError(t, err)
 			}
@@ -2954,7 +2954,7 @@ func TestReformatFloat32(t *testing.T) {
 			result, err := ReformatFloat32(tc.v)
 
 			if tc.expectedErr != nil {
-				assert.Equal(t, tc.expectedErr, err)
+				assert.EqualError(t, err, tc.expectedErr.Error())
 			} else {
 				assert.NoError(t, err)
 			}
@@ -3073,7 +3073,7 @@ func TestReformatGeoType(t *testing.T) {
 			result, err := ReformatGeoType(tc.input)
 
 			if tc.expectedErr != nil {
-				assert.Equal(t, tc.expectedErr, err)
+				assert.EqualError(t, err, tc.expectedErr.Error())
 			} else {
 				assert.NoError(t, err)
 			}
@@ -3169,7 +3169,7 @@ func TestReformatTimeValue(t *testing.T) {
 			result, err := ReformatTimeValue(tc.input)
 
 			if tc.expectedErr != nil {
-				assert.Equal(t, tc.expectedErr, err)
+				assert.EqualError(t, err, tc.expectedErr.Error())
 			} else {
 				assert.NoError(t, err)
 			}

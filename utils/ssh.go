@@ -5,6 +5,7 @@ import (
 	"fmt"
 	"net"
 	"strconv"
+	"strings"
 	"time"
 
 	"github.com/datazip-inc/olake/utils/errs"
@@ -20,7 +21,33 @@ const (
 	codeSSHHostNotFound  = "ssh.host_not_found"
 	codeSSHDialTimeout   = "ssh.dial_timeout"
 	codeSSHUnreachable   = "ssh.unreachable"
+	codeSSHAuthFailed    = "ssh.auth_failed"
+
+	// The bastion is up and refused to forward to the database.
+	codeSSHForwardProhibited    = "ssh.forward_prohibited"
+	codeSSHForwardConnectFailed = "ssh.forward_connect_failed"
+	codeSSHForwardRefused       = "ssh.forward_refused"
 )
+
+// Registered so ReportFailure can classify a forward the bastion refused, which a driver's dialer
+// returns from deep inside its connection setup.
+func init() { errs.Register("ssh", classifySSH) }
+
+// classifySSH reads the reason the bastion gave for refusing to open a channel to the database.
+func classifySSH(err error) *errs.Failure {
+	var channelErr *ssh.OpenChannelError
+	if !errors.As(err, &channelErr) {
+		return nil
+	}
+	code := codeSSHForwardRefused
+	switch channelErr.Reason {
+	case ssh.Prohibited:
+		code = codeSSHForwardProhibited // AllowTcpForwarding is off
+	case ssh.ConnectionFailed:
+		code = codeSSHForwardConnectFailed // the bastion cannot reach the database host and port
+	}
+	return &errs.Failure{Category: errs.SSHTunnelFailed, ClassifiedBy: errs.ClassifiedByVendor, Code: code}
+}
 
 type SSHConfig struct {
 	Host       string `json:"host,omitempty"`
@@ -87,6 +114,11 @@ func (c *SSHConfig) SetupSSHConnection() (*ssh.Client, error) {
 		// Splits ssh_tunnel_failed by what the dial error hit.
 		code := codeSSHDialFailed
 		switch errs.Standard(err).Category {
+		case errs.Unclassified:
+			// x/crypto/ssh names a rejected login only in its message.
+			if strings.Contains(err.Error(), "unable to authenticate") {
+				code = codeSSHAuthFailed
+			}
 		case errs.DNSResolutionFailed:
 			code = codeSSHHostNotFound
 		case errs.Timeout:

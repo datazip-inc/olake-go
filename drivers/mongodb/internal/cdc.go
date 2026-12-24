@@ -305,7 +305,7 @@ func decodeResumeTokenOpTime(dataStr string) (primitive.Timestamp, error) {
 func GetResumeToken(cursor *mongo.ChangeStream, streamID string) (string, error) {
 	finalToken := cursor.ResumeToken()
 	if finalToken == nil {
-		return "", errs.Precondition(errs.StateInvalid, codeResumeTokenMissing,
+		return "", errs.Precondition(errs.StateInvalid, codeStreamResumeTokenMissing,
 			fmt.Errorf("no resume token available for stream %s", streamID))
 	}
 
@@ -317,7 +317,7 @@ func GetResumeToken(cursor *mongo.ChangeStream, streamID string) (string, error)
 
 	token := rawToken.StringValue()
 	if token == "" {
-		return "", errs.Precondition(errs.StateInvalid, codeResumeTokenInvalid,
+		return "", errs.Precondition(errs.StateInvalid, codeStreamResumeTokenEmpty,
 			fmt.Errorf("empty resume token value for stream %s", streamID))
 	}
 

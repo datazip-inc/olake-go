@@ -10,6 +10,7 @@ import (
 	"github.com/datazip-inc/olake/constants"
 	"github.com/datazip-inc/olake/drivers/abstract"
 	"github.com/datazip-inc/olake/utils"
+	"github.com/datazip-inc/olake/utils/errs"
 	"github.com/datazip-inc/olake/utils/logger"
 	"github.com/jackc/pglogrepl"
 	"github.com/jackc/pgx/v5/pgconn"
@@ -25,6 +26,14 @@ const (
 		"CASE WHEN pg_is_in_recovery() THEN pg_last_wal_replay_lsn() ELSE pg_current_wal_lsn() END as current_lsn " +
 		"FROM pg_replication_slots WHERE slot_name = '%s'"
 	CDCLSN = "_cdc_lsn" // Postgres LSN
+)
+
+// Codes for conditions the replication stream detects itself, where the server never named the failure.
+const (
+	codePgoutputInitialWaitExceeded = "postgres.pgoutput_initial_wait_exceeded"
+	codePgoutputReceiveWaitExceeded = "postgres.pgoutput_receive_wait_exceeded"
+	codeWal2jsonInitialWaitExceeded = "postgres.wal2json_initial_wait_exceeded"
+	codeSlotAckTimeout              = "postgres.slot_ack_timeout"
 )
 
 // Socket represents a connection to PostgreSQL's logical replication stream
@@ -191,8 +200,13 @@ func AcknowledgeLSN(ctx context.Context, db *sqlx.DB, socket *Socket, fakeAck bo
 	for {
 		select {
 		case <-timeoutCtx.Done():
-			// stop waiting after 5 minutes or if parent ctx is canceled
-			return fmt.Errorf("%w: %s", constants.ErrNonRetryable, "LSN not updated after 5 minutes")
+			// A stopped sync is not a slot that failed to confirm: still not retried, and reported
+			// as what ended it.
+			if err := ctx.Err(); err != nil {
+				return fmt.Errorf("%w: stopped waiting for the slot to confirm LSN[%s]: %w", constants.ErrNonRetryable, walPosition, err)
+			}
+			return errs.Precondition(errs.Timeout, codeSlotAckTimeout,
+				fmt.Errorf("%w: %s", constants.ErrNonRetryable, "LSN not updated after 5 minutes"))
 		case <-ticker.C:
 			slot, err := GetSlotPosition(ctx, db, socket.ReplicationSlot)
 			if err != nil {

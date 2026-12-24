@@ -2,6 +2,30 @@ package objstorage
 
 import "github.com/datazip-inc/olake/utils/errs"
 
+// StatusCategory maps the HTTP status of an object storage answer that names no error code, as a
+// HEAD request gets, to a category, or "" where the status says nothing useful on its own. Shared
+// so a status means the same thing on both sides of a sync.
+func StatusCategory(status int) errs.Category {
+	switch {
+	case status == 301, status == 307:
+		// The bucket is in another region or behind another endpoint, both fixed in the config.
+		return errs.ConfigInvalid
+	case status == 401:
+		return errs.AuthFailed
+	case status == 403:
+		return errs.PermissionDenied
+	case status == 404:
+		return errs.ObjectNotFound
+	case status == 408:
+		return errs.Timeout
+	case status == 429:
+		return errs.ResourceExhausted
+	case status >= 500:
+		return errs.NetworkUnreachable
+	}
+	return ""
+}
+
 // ServiceCodeCategories maps the error code S3 returns to a failure category. The code is the
 // service's own identifier, reported unchanged:
 // https://docs.aws.amazon.com/AmazonS3/latest/API/ErrorResponses.html
@@ -31,6 +55,12 @@ var ServiceCodeCategories = map[string]errs.Category{
 	"AuthorizationHeaderMalformed":       errs.ConfigInvalid,
 	"IllegalLocationConstraintException": errs.ConfigInvalid,
 	"InvalidBucketName":                  errs.ConfigInvalid,
+
+	// A header the request carries asks for something the service does not implement, such as the
+	// checksum trailer newer SDKs send by default.
+	"NotImplemented": errs.UnsupportedFeature,
+	// Alibaba OSS refuses path-style access, which OLake always uses with a custom endpoint.
+	"SecondLevelDomainForbidden": errs.UnsupportedFeature,
 
 	// Throttled, not broken.
 	"SlowDown":             errs.ResourceExhausted,

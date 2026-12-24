@@ -305,10 +305,11 @@ var (
 	credentialKeys = []string{"jdbc_username", "jdbc_password"}
 )
 
-// address is a URL of any scheme: a catalog, a storage path or a JDBC address, which can carry a
-// user and password. Also what follows a configured value already replaced, so a path under the
-// configured storage path goes with it.
-var address = regexp.MustCompile(`(?:jdbc:|[A-Za-z][\w+.-]*://)\S*|` + urlMask + `/\S*`)
+// address is a URL: a catalog, a storage path or a JDBC address, which can carry a user and
+// password. The scheme can be missing, as in Google's //storage.googleapis.com/... Also what follows
+// a configured value already replaced, so a path under the configured storage path, or beside it,
+// goes with it.
+var address = regexp.MustCompile(`(?:jdbc:|(?:[A-Za-z][\w+.-]*:)?//)\S*|` + urlMask + `[\w.-]*/\S*`)
 
 // hostIn finds the host in one address: after the scheme and any user:password@, up to the port
 // or path.
@@ -327,6 +328,10 @@ var shapeMasks = []struct {
 	{regexp.MustCompile(`\b(?:\d{1,3}(?:\.\d{1,3}){3}|(?:[0-9A-Fa-f]{1,4}:){7}[0-9A-Fa-f]{1,4})\b`), hostMask},
 	// The user or role Postgres rejected.
 	{regexp.MustCompile(`((?:user|role) )"[^"]*"`), "${1}" + valueMask},
+	// The client id a REST catalog could not look up, half of the configured credential.
+	{regexp.MustCompile(`(clientId: )[\w-]+`), "${1}" + valueMask},
+	// A storage path with no scheme, as a local file system names it.
+	{regexp.MustCompile(`((?i:file):? )/\S+`), "${1}" + urlMask},
 	// An AWS resource name, which holds the account and, in a denial, the user.
 	{regexp.MustCompile(`arn:aws[\w-]*:[^\s,)]+`), valueMask},
 }
@@ -378,10 +383,10 @@ func maskMessage(message string, destinationConfig *types.WriterConfig) string {
 }
 
 // TrackFailure reports why a command failed. Every field but the message is a constant from this
-// repo or a code the vendor defines. The message is the error text the Iceberg writer raised,
-// masked by maskMessage. Absent fields are normal.
-func TrackFailure(command, errorSource, syncID string, destinationConfig *types.WriterConfig, f errs.Failure) {
-	_, catalogType := destinationShape(destinationConfig)
+// repo, a code the vendor defines, or a type named in the destination config. The message is the
+// error text the Iceberg writer raised, masked by maskMessage. Absent fields are normal.
+func TrackFailure(command, errorSource, sourceType, syncID string, destinationConfig *types.WriterConfig, f errs.Failure) {
+	destinationType, catalogType := destinationShape(destinationConfig)
 
 	send("failure - cli", func() {
 		// The rest of the run's shape is on the sync events, reachable through sync_id.
@@ -390,6 +395,12 @@ func TrackFailure(command, errorSource, syncID string, destinationConfig *types.
 			"error_source":  errorSource,
 			"category":      string(f.Category),
 			"classified_by": f.ClassifiedBy,
+		}
+		if sourceType != "" {
+			props["source_type"] = sourceType
+		}
+		if destinationType != "" {
+			props["destination_type"] = destinationType
 		}
 		// Absent for every command except sync.
 		if syncID != "" {

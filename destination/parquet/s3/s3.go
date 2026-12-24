@@ -155,7 +155,7 @@ func (s *Store) DeletePrefix(ctx context.Context, prefix string) error {
 	if err != nil {
 		logger.Warnf("batch delete failed for prefix %s, falling back to individual deletes: %v", prefix, err)
 		if fallbackErr := s.deletePrefixIndividually(ctx, prefix); fallbackErr != nil {
-			return fmt.Errorf("batch delete failed: %v, fallback individual delete also failed: %w", err, fallbackErr)
+			return fmt.Errorf("batch delete failed: %v, fallback individual delete also failed: %w", err, fallbackErr) //nolint:errorlint // the fallback's failure is the cause: the batch failure stays out of the chain telemetry classifies
 		}
 	}
 	return nil

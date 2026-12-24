@@ -19,6 +19,8 @@ import org.junit.jupiter.params.ParameterizedTest;
 import org.junit.jupiter.params.provider.Arguments;
 import org.junit.jupiter.params.provider.MethodSource;
 
+import com.google.api.client.http.HttpHeaders;
+import com.google.api.client.http.HttpResponseException;
 import com.google.protobuf.InvalidProtocolBufferException;
 import com.google.rpc.Code;
 import com.google.rpc.ErrorInfo;
@@ -209,12 +211,15 @@ class OlakeFailuresTest {
         // OlakeRESTCatalog attaches it to what Iceberg's REST client raises
         RuntimeException restFailure = new RuntimeException("Unable to process: m");
         restFailure.addSuppressed(new OlakeFailures.HttpError(502, null));
+        // the Google HTTP client, which GCS uses, keeps it on its own exception
+        HttpResponseException gcsForbidden = new HttpResponseException.Builder(403, "Forbidden", new HttpHeaders()).build();
 
         return Stream.of(
                 Arguments.of("aws service exception", headForbidden, "403"),
                 Arguments.of("aws service exception below a wrapper", new RuntimeException("x", headForbidden), "403"),
                 Arguments.of("recorded by the REST client", restFailure, "502"),
                 Arguments.of("recorded below a wrapper", new IllegalStateException("x", restFailure), "502"),
+                Arguments.of("google http client", new java.io.UncheckedIOException(new java.io.IOException(gcsForbidden)), "403"),
                 // not every failure is an HTTP response
                 Arguments.of("no response", new IllegalStateException("x"), null),
                 Arguments.of("aws exception without a status", s3Exception("AccessDenied"), null));
