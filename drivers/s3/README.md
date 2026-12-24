@@ -31,6 +31,8 @@ Production-ready S3 source connector for Olake that ingests data directly from A
 
 ### CSV-specific tuning
 Use the nested `csv` block to customize parsing.
+The defaults below apply only when the whole `csv` block is missing, so a `csv` block must set every field.
+In a partial block, a missing `delimiter` crashes the driver and a missing `has_header` means `false`.
 | Field | Type | Default | Description |
 | --- | --- | --- | --- |
 | `delimiter` | string | `","` | Field delimiter |
@@ -88,7 +90,7 @@ Use these as a starting point; substitute your bucket, path, and authentication 
   "region": "us-east-1",
   "path_prefix": "data/csv/",
   "file_format": "csv",
-  "csv": { "has_header": true, "delimiter": "," },
+  "csv": { "delimiter": ",", "has_header": true, "skip_rows": 0, "quote_character": "\"" },
   "max_threads": 5,
   "retry_count": 3
 }
