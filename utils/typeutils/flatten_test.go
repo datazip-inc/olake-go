@@ -604,7 +604,8 @@ func TestFlattenColumnNameClash(t *testing.T) {
 				assert.NoError(t, err)
 				return
 			}
-			assert.ErrorContains(t, err, "are both named [order_id]")
+			assert.ErrorIs(t, err, constants.ErrNonRetryable)
+			assert.ErrorContains(t, err, "both resolve to [order_id]")
 		})
 	}
 }

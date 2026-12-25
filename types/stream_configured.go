@@ -200,7 +200,7 @@ func (s *ConfiguredStream) DestinationSchema() (*TypeSchema, error) {
 	if len(clashes) > 0 {
 		slices.Sort(clashes)
 		return nil, errs.Precondition(errs.ConfigInvalid, codeColumnNameClash,
-			fmt.Errorf("selected columns share a destination name: %s; unselect all but one, or set use_source_column_names", strings.Join(clashes, "; ")))
+			fmt.Errorf("selected columns share a destination name: %s; unselect all but one, or enable \"Source Naming Convention\" (use_source_column_names)", strings.Join(clashes, "; ")))
 	}
 	return schema, nil
 }

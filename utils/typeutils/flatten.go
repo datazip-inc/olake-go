@@ -56,7 +56,7 @@ func (f *FlattenerImpl) resolveKey(key string) (string, error) {
 	}
 	resolved := f.resolveColumnName(key)
 	if source, taken := f.sourceByKey.LoadOrStore(resolved, key); taken && source != key {
-		return "", fmt.Errorf("%w: columns %q and %q are both named [%s]; run discover and unselect one of them, or set use_source_column_names", constants.ErrNonRetryable, source, key, resolved)
+		return "", fmt.Errorf("%w: columns %q and %q both resolve to [%s]; run discover and unselect one of them, or enable \"Source Naming Convention\" (use_source_column_names)", constants.ErrNonRetryable, source, key, resolved)
 	}
 	f.keyCache.Store(key, resolved)
 	return resolved, nil
