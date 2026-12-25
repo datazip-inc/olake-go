@@ -40,18 +40,21 @@ func TestAbstractDriverRunChangeStream(t *testing.T) {
 		mode           string
 		syncMode       types.SyncMode
 		maxConnections int
+		maxRetries     int
 		stateJSON      string
 		// steadyState marks both tables as past the backfill overlap window
 		steadyState bool
 		// upsert gives both streams dedup keys: the source cannot tell an insert from an update
-		upsert     bool
-		preCDCErr  error
-		splitErr   error
-		failCommit string
-		wantErr    string
-		wantReads  []string
-		wantAcks   []string
-		wantRows   map[string][]string
+		upsert             bool
+		preCDCErr          error
+		splitErr           error
+		failSetup          func(streamID string, attempt int) error
+		failCommit         string
+		wantErr            string
+		wantReads          []string
+		wantAcks           []string
+		wantClosedCanceled []string
+		wantRows           map[string][]string
 		// wantBackfilled are the streams global state lists as backfilled
 		wantBackfilled []string
 	}{
@@ -167,6 +170,56 @@ func TestAbstractDriverRunChangeStream(t *testing.T) {
 			wantErr:  constants.ErrNonRetryable.Error() + ": failed to run backfill: failed to get or split chunks: " + splitErr.Error(),
 			wantRows: map[string][]string{},
 		},
+		{
+			name:     "a failed writer setup closes opened writers and leaves the position unacked",
+			mode:     "sequential",
+			syncMode: types.STRICTCDC,
+			failSetup: func(streamID string, _ int) error {
+				if streamID == "db.s1" {
+					return errors.New("table setup failed")
+				}
+				return nil
+			},
+			wantErr:            "failed to create CDC writer for stream db.s1: failed to setup writer thread: failed to create writer thread: table setup failed",
+			wantAcks:           []string{"0:canceled"},
+			wantClosedCanceled: []string{"db.s0"},
+			wantRows:           map[string][]string{},
+			wantBackfilled:     []string{"db.s0", "db.s1"},
+		},
+		{
+			name:       "a failed writer setup on retry leaves the uncommitted position unacked",
+			mode:       "sequential",
+			syncMode:   types.STRICTCDC,
+			maxRetries: 1,
+			failCommit: "db.s",
+			failSetup: func(streamID string, attempt int) error {
+				if streamID == "db.s0" && attempt == 2 {
+					return errors.New("table setup failed")
+				}
+				return nil
+			},
+			wantErr:        "failed to create CDC writer for stream db.s0: failed to setup writer thread: failed to create writer thread: table setup failed",
+			wantReads:      []string{"0:db.s0,db.s1"},
+			wantAcks:       []string{"0:canceled", "0:canceled"},
+			wantRows:       map[string][]string{},
+			wantBackfilled: []string{"db.s0", "db.s1"},
+		},
+		{
+			name:     "a panicking writer setup closes opened writers and leaves the position unacked",
+			mode:     "sequential",
+			syncMode: types.STRICTCDC,
+			failSetup: func(streamID string, _ int) error {
+				if streamID == "db.s1" {
+					panic("setup boom")
+				}
+				return nil
+			},
+			wantErr:            "panic recovered: setup boom",
+			wantAcks:           []string{"0:canceled"},
+			wantClosedCanceled: []string{"db.s0"},
+			wantRows:           map[string][]string{},
+			wantBackfilled:     []string{"db.s0", "db.s1"},
+		},
 	}
 
 	for _, tc := range testCases {
@@ -180,8 +233,14 @@ func TestAbstractDriverRunChangeStream(t *testing.T) {
 				}
 			}
 			state := newSyncTestState(t, tc.stateJSON)
+			if tc.maxRetries > 0 {
+				prevRetryWait := constants.RetryWait
+				constants.RetryWait = 0
+				t.Cleanup(func() { constants.RetryWait = prevRetryWait })
+			}
 			tables := newSyncTestTables()
 			tables.failCommit = tc.failCommit
+			tables.failSetup = tc.failSetup
 			if tc.steadyState {
 				steady := false
 				for id := range byID {
@@ -195,6 +254,7 @@ func TestAbstractDriverRunChangeStream(t *testing.T) {
 				typ:              "postgres",
 				cdcSupported:     true,
 				maxConnections:   tc.maxConnections,
+				maxRetries:       tc.maxRetries,
 				changeStreamMode: tc.mode,
 				preCDCErr:        tc.preCDCErr,
 				chunks: func() (*types.Set[types.Chunk], error) {
@@ -262,6 +322,9 @@ func TestAbstractDriverRunChangeStream(t *testing.T) {
 			}
 			assert.ElementsMatch(t, tc.wantReads, log.reads)
 			assert.ElementsMatch(t, tc.wantAcks, log.acks)
+			if tc.wantClosedCanceled != nil {
+				assert.ElementsMatch(t, tc.wantClosedCanceled, tables.closedCanceled)
+			}
 			gotRows := map[string][]string{}
 			for id := range byID {
 				if rows := tables.rowsOf(id); rows != nil {
