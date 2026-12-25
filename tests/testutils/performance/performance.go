@@ -1,11 +1,17 @@
 package performance
 
 import (
+	"bytes"
 	"context"
 	"fmt"
+	"maps"
 	"os"
 	"os/exec"
+	"path/filepath"
+	"regexp"
+	"slices"
 	"strings"
+	"sync"
 	"testing"
 	"time"
 
@@ -22,11 +28,22 @@ const (
 	maxRPSHistorySize  = 5
 )
 
+const (
+	// DebugDirEnv names the folder a run copies its debug output into: the olake logs, the stats
+	// samples, the state and the catalog. CI uploads it as an artifact. Unset, nothing is kept.
+	DebugDirEnv = "OLAKE_PERF_DEBUG_DIR"
+	// statsSampleInterval is how often a debug run records the sync's stats.json.
+	statsSampleInterval = 10 * time.Second
+)
+
 // TestHandler is one driver's benchmark: the streams it reads and the config that names where they live.
 type TestHandler struct {
 	*testutils.TestConfig
 	BackfillStreams []string
 	CDCStreams      []string
+
+	// debugDir is the value of DebugDirEnv; empty means no debug output is kept.
+	debugDir string
 }
 
 // validate checks the fields the benchmark itself needs; NewTestConfig has already validated the
@@ -61,6 +78,11 @@ func GetBackfillStreamsFromCDC(cdcStreams []string) []string {
 func (th *TestHandler) TestPerformance(t *testing.T) {
 	th.validate(t)
 	ctx := t.Context()
+
+	// Registered after the working directory's own cleanup, so it runs first and the files still exist.
+	if th.debugDir = os.Getenv(DebugDirEnv); th.debugDir != "" {
+		t.Cleanup(func() { th.saveDebugFiles(t) })
+	}
 
 	// The CDC configuration a previous run left behind (a slot holding its own WAL, a binlog
 	// position) is what the next backfill would have to read past, so start from a clean one.
@@ -104,7 +126,7 @@ func (th *TestHandler) runBackfill(ctx context.Context, t *testing.T) error {
 	}
 
 	defer testutils.TrackPhaseTiming(t, th.Driver, "backfill sync")()
-	if out, err := th.timedSync(ctx, usePreChunkedState); err != nil {
+	if out, err := th.timedSync(ctx, t, "backfill", usePreChunkedState); err != nil {
 		return fmt.Errorf("backfill sync failed: %s\n%s", err, out)
 	}
 
@@ -127,7 +149,7 @@ func (th *TestHandler) runCDC(ctx context.Context, t *testing.T) error {
 	th.ExecuteQuery(ctx, t, th.TestConfig, "bulk_cdc_data_insert")
 
 	defer testutils.TrackPhaseTiming(t, th.Driver, "cdc sync")()
-	if out, err := th.timedSync(ctx, true); err != nil {
+	if out, err := th.timedSync(ctx, t, "cdc", true); err != nil {
 		return fmt.Errorf("cdc sync failed: %s\n%s", err, out)
 	}
 
@@ -180,7 +202,7 @@ func (th *TestHandler) runOlake(ctx context.Context, olakeArgs ...string) (int, 
 // whatever it managed reads out of stats.json. The previous sync's stats.json is removed first: a
 // sync writes it only on its stats ticker, so one that never reports would otherwise be credited
 // with the last phase's rate.
-func (th *TestHandler) timedSync(ctx context.Context, useState bool) ([]byte, error) {
+func (th *TestHandler) timedSync(ctx context.Context, t *testing.T, phase string, useState bool) ([]byte, error) {
 	// Named, so a sync that outlives its window can be stopped rather than hunted for.
 	name := fmt.Sprintf("olake-perf-%s", th.Driver)
 	_ = exec.Command("docker", "rm", "-f", name).Run() // drop any stale container from a previous run
@@ -189,9 +211,18 @@ func (th *TestHandler) timedSync(ctx context.Context, useState bool) ([]byte, er
 	timedCtx, cancel := context.WithTimeout(ctx, testutils.SyncTimeout)
 	defer cancel()
 
+	if th.debugDir != "" {
+		var sampler sync.WaitGroup
+		sampler.Go(func() { th.sampleStats(timedCtx, t, phase) })
+		// Runs before cancel, so the sampler is stopped and done before timedSync returns.
+		defer sampler.Wait()
+		defer cancel()
+	}
+
 	olakeArgs := testutils.SyncArgs(th.TestConfig, useState, icebergDestinationFile, th.destinationPrefix()...)
 	args := testutils.DockerRunArgs(th.TestConfig, []string{"--network", "host", "--name", name}, olakeArgs)
 	out, err := exec.CommandContext(timedCtx, "docker", args...).CombinedOutput()
+	logChunkStarts(t, phase, out)
 	if timedCtx.Err() == context.DeadlineExceeded {
 		_ = exec.Command("docker", "kill", name).Run()
 		if _, statErr := os.Stat(th.GetFilePath("stats.json")); statErr != nil {
@@ -208,6 +239,90 @@ func (th *TestHandler) timedSync(ctx context.Context, useState bool) ([]byte, er
 		return out, testutils.RenderOlakeFailure(code, nil, nil)
 	}
 	return out, nil
+}
+
+// chunkStartPattern matches the line a backfill thread logs when it starts a chunk, and captures the stream.
+var chunkStartPattern = regexp.MustCompile(`created writer for chunk .* of stream (\S+)`)
+
+// logChunkStarts logs how many chunks each stream started during the phase. Streams share one pool
+// of connections, so a stream that started no chunks was locked out of the pool for the whole window.
+func logChunkStarts(t *testing.T, phase string, out []byte) {
+	started := map[string]int{}
+	for _, match := range chunkStartPattern.FindAllSubmatch(out, -1) {
+		started[string(match[1])]++
+	}
+	if len(started) == 0 {
+		return
+	}
+	streams := slices.Sorted(maps.Keys(started))
+	parts := make([]string, 0, len(streams))
+	for _, stream := range streams {
+		parts = append(parts, fmt.Sprintf("%s=%d", stream, started[stream]))
+	}
+	t.Logf("%s chunks started per stream: %s", phase, strings.Join(parts, ", "))
+}
+
+// sampleStats appends the sync's stats.json to stats_<phase>.jsonl every statsSampleInterval until
+// ctx ends. The reported rate is an average since the sync started, so the samples show whether a
+// slow run was slow from the start or slowed down during the window.
+func (th *TestHandler) sampleStats(ctx context.Context, t *testing.T, phase string) {
+	samplesPath := th.GetFilePath(fmt.Sprintf("stats_%s.jsonl", phase))
+	ticker := time.NewTicker(statsSampleInterval)
+	defer ticker.Stop()
+	for {
+		select {
+		case <-ctx.Done():
+			return
+		case <-ticker.C:
+			stats, err := os.ReadFile(th.GetFilePath("stats.json"))
+			if err != nil {
+				continue // the sync has not reported yet
+			}
+			line := fmt.Sprintf("{\"at\":%q,\"stats\":%s}\n", time.Now().UTC().Format(time.RFC3339), bytes.TrimSpace(stats))
+			if err := appendFile(samplesPath, line); err != nil {
+				t.Logf("failed to record a %s stats sample: %s", phase, err)
+				return
+			}
+		}
+	}
+}
+
+// appendFile appends line to the file at path, creating it if needed.
+func appendFile(path, line string) error {
+	file, err := os.OpenFile(path, os.O_APPEND|os.O_CREATE|os.O_WRONLY, 0o600)
+	if err != nil {
+		return err
+	}
+	if _, err := file.WriteString(line); err != nil {
+		_ = file.Close()
+		return err
+	}
+	return file.Close()
+}
+
+// saveDebugFiles copies the parts of the working directory that are safe to publish into
+// debugDir/<driver>: the olake logs, the stats samples, the state and the catalog. The source and
+// destination configs stay behind, because they hold credentials and the artifact is public.
+func (th *TestHandler) saveDebugFiles(t *testing.T) {
+	target := filepath.Join(th.debugDir, th.Driver)
+	if err := os.MkdirAll(target, 0o755); err != nil {
+		t.Logf("failed to create debug dir %s: %s", target, err)
+		return
+	}
+	if err := os.CopyFS(filepath.Join(target, "logs"), os.DirFS(th.GetFilePath("logs"))); err != nil {
+		t.Logf("failed to copy the olake logs: %s", err)
+	}
+	samples, _ := filepath.Glob(th.GetFilePath("stats_*.jsonl"))
+	files := append(samples, th.GetFilePath("state.json"), th.GetFilePath(testutils.AvailableStreamsFile), th.GetFilePath(testutils.SelectedStreamsFile))
+	for _, file := range files {
+		if _, err := os.Stat(file); err != nil {
+			continue
+		}
+		if err := testutils.CopyFile(file, filepath.Join(target, filepath.Base(file))); err != nil {
+			t.Logf("failed to copy %s: %s", filepath.Base(file), err)
+		}
+	}
+	t.Logf("debug output saved to %s", target)
 }
 
 // recordRPS asserts the rate the phase just wrote to stats.json against the driver's history, then
