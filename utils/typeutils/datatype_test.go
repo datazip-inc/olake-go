@@ -50,10 +50,10 @@ func TestTypeFromValue(t *testing.T) {
 		{name: "int8_min", input: int8(math.MinInt8), expected: types.Int32},
 		{name: "int16_max", input: int16(math.MaxInt16), expected: types.Int32},
 		{name: "int32_min", input: int32(math.MinInt32), expected: types.Int32},
-		{name: "uint", input: uint(100), expected: types.Int32},
+		{name: "uint", input: uint(100), expected: types.Int64},
 		{name: "uint8_max", input: uint8(math.MaxUint8), expected: types.Int32},
 		{name: "uint16_max", input: uint16(math.MaxUint16), expected: types.Int32},
-		{name: "uint32_max", input: uint32(math.MaxUint32), expected: types.Int32},
+		{name: "uint32_max", input: uint32(math.MaxUint32), expected: types.Int64},
 
 		{name: "int64_max", input: int64(math.MaxInt64), expected: types.Int64},
 		{name: "int64_min", input: int64(math.MinInt64), expected: types.Int64},
@@ -111,10 +111,35 @@ func TestTypeFromValue(t *testing.T) {
 		{name: "json_number_float", input: json.Number("42.5"), expected: types.Float64},
 		{name: "json_number_invalid", input: json.Number("invalid"), expected: types.Float64},
 		{name: "int8_pointer_not_direct_switch", input: &int8Value, expected: types.Int32},
-		{name: "uint_pointer_not_direct_switch", input: &uintValue, expected: types.Int32},
+		{name: "uint_pointer_not_direct_switch", input: &uintValue, expected: types.Int64},
 		{name: "string_pointer_date", input: &dateStringValue, expected: types.Timestamp},
 		{name: "string_pointer_timestamp_milli", input: &dateTimeMilliStringValue, expected: types.TimestampMilli},
 		{name: "string_pointer_empty", input: &emptyStringValue, expected: types.String},
+	}
+
+	for _, tc := range testCases {
+		t.Run(tc.name, func(t *testing.T) {
+			assert.Equal(t, tc.expected, TypeFromValue(tc.input))
+		})
+	}
+}
+
+func TestTypeFromValueUnsigned(t *testing.T) {
+	type namedUint32 uint32
+	uint32Value := uint32(math.MaxUint32)
+
+	testCases := []struct {
+		name     string
+		input    any
+		expected types.DataType
+	}{
+		{name: "uint32_max", input: uint32(math.MaxUint32), expected: types.Int64},
+		{name: "uint32_above_int32_max", input: uint32(2516592271), expected: types.Int64},
+		{name: "uint", input: uint(1), expected: types.Int64},
+		{name: "uint32_pointer", input: &uint32Value, expected: types.Int64},
+		{name: "named_uint32_by_reflect", input: namedUint32(1), expected: types.Int64},
+		{name: "uint16_stays_int32", input: uint16(math.MaxUint16), expected: types.Int32},
+		{name: "int_stays_int32", input: int(1), expected: types.Int32},
 	}
 
 	for _, tc := range testCases {

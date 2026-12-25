@@ -21,9 +21,10 @@ func TypeFromValue(v interface{}) types.DataType {
 	switch val := v.(type) {
 	case bool:
 		return types.Bool
-	case int, int8, int16, int32, uint, uint8, uint16, uint32:
+	case int, int8, int16, int32, uint8, uint16:
 		return types.Int32
-	case int64, uint64:
+	case int64, uint, uint32, uint64:
+		// uint32 and uint go up to 2^32-1 and beyond, which Int32 cannot hold
 		return types.Int64
 	case float32:
 		return types.Float32
@@ -133,10 +134,9 @@ func typeFromValueReflect(v interface{}) types.DataType {
 		return types.Null
 	case reflect.Bool:
 		return types.Bool
-	case reflect.Int, reflect.Int8, reflect.Int16, reflect.Int32,
-		reflect.Uint, reflect.Uint8, reflect.Uint16, reflect.Uint32:
+	case reflect.Int, reflect.Int8, reflect.Int16, reflect.Int32, reflect.Uint8, reflect.Uint16:
 		return types.Int32
-	case reflect.Int64, reflect.Uint64:
+	case reflect.Int64, reflect.Uint, reflect.Uint32, reflect.Uint64:
 		return types.Int64
 	case reflect.Float32:
 		return types.Float32
