@@ -99,6 +99,11 @@ func (d *DB2) Spec() any {
 	return Config{}
 }
 
+func (d *DB2) Close() error {
+	d.CloseConnection()
+	return nil
+}
+
 func (d *DB2) CloseConnection() {
 	if d.client != nil {
 		if err := d.client.Close(); err != nil {

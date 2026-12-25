@@ -217,6 +217,11 @@ func (p *Postgres) SupportedWriteModes() []types.WriteMode {
 	return []types.WriteMode{types.WriteModeUpsert}
 }
 
+func (p *Postgres) Close() error {
+	p.CloseConnection()
+	return nil
+}
+
 func (p *Postgres) CloseConnection() {
 	if p.client != nil {
 		err := p.client.Close()
