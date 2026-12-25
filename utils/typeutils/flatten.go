@@ -1,11 +1,13 @@
 package typeutils
 
 import (
+	"fmt"
 	"sync"
 	"time"
 
 	"github.com/goccy/go-json"
 
+	"github.com/datazip-inc/olake/constants"
 	"github.com/datazip-inc/olake/types"
 	"github.com/datazip-inc/olake/utils"
 )
@@ -21,6 +23,7 @@ type FlattenerImpl struct {
 	omitNilValues     bool
 	resolveColumnName func(string) string
 	keyCache          sync.Map // write-once per key, then read-only
+	sourceByKey       sync.Map // output key -> the one source column written to it
 }
 
 // NewFlattener returns a flattener that resolves record keys using the provided
@@ -46,24 +49,31 @@ func (f *FlattenerImpl) Flatten(data types.Record) (types.Record, error) {
 
 // resolveKey returns the output key for a column, using the instance-level cache
 // to avoid calling resolveColumnName more than once per unique column name.
-func (f *FlattenerImpl) resolveKey(key string) string {
+// It fails when another source column already has that output key, as their values would mix.
+func (f *FlattenerImpl) resolveKey(key string) (string, error) {
 	if cached, ok := f.keyCache.Load(key); ok {
-		return cached.(string)
+		return cached.(string), nil
 	}
 	resolved := f.resolveColumnName(key)
+	if source, taken := f.sourceByKey.LoadOrStore(resolved, key); taken && source != key {
+		return "", fmt.Errorf("%w: columns %q and %q are both named [%s]; run discover and unselect one of them, or set use_source_column_names", constants.ErrNonRetryable, source, key, resolved)
+	}
 	f.keyCache.Store(key, resolved)
-	return resolved
+	return resolved, nil
 }
 
 func (f *FlattenerImpl) flatten(key string, value any, destination types.Record) error {
+	// resolved for a null value too: the column still takes its output key
+	outKey, err := f.resolveKey(key)
+	if err != nil {
+		return err
+	}
 	if value == nil {
 		if !f.omitNilValues {
-			destination[f.resolveKey(key)] = nil
+			destination[outKey] = nil
 		}
 		return nil
 	}
-
-	outKey := f.resolveKey(key)
 
 	// Type switch is faster than reflection for known types
 	switch v := value.(type) {
