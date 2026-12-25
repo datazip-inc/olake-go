@@ -956,28 +956,27 @@ func (v S3TestVariant) executeTableQuery(ctx context.Context, t *testing.T, conf
 // stream mixing both proves compression is detected per file rather than per stream.
 func (v S3TestVariant) seedFiles(ctx context.Context, t *testing.T, src s3Source, prefix string, build buildFileFn, vals rowValues, excluded []string) {
 	t.Helper()
-	v.putFile(ctx, t, src, prefix, "seed_1", build, 1, vals, false, false, excluded)
-	v.putFile(ctx, t, src, prefix, "seed_2", build, 4, vals, v.Gzipped, false, excluded)
+	v.putFile(ctx, t, src, prefix, "seed_1", build, 1, vals, false, excluded)
+	v.putFile(ctx, t, src, prefix, "seed_2", build, 4, vals, v.Gzipped, excluded)
 }
 
-// insertFile uploads a file the incremental cursor has not seen: it is stamped after the previous sync, so only its
-// rows are re-read.
+// insertFile uploads a file the incremental cursor has not seen: it is stamped at or after the previous sync's cursor, so
+// only its rows are re-read.
 func (v S3TestVariant) insertFile(ctx context.Context, t *testing.T, src s3Source, prefix string, build buildFileFn, vals rowValues, excluded []string) {
 	t.Helper()
-	v.putFile(ctx, t, src, prefix, "insert_1", build, 7, vals, false, true, excluded)
+	v.putFile(ctx, t, src, prefix, "insert_1", build, 7, vals, false, excluded)
 }
 
 // updateFile uploads the changed data: object stores have no in-place update, so it arrives as another file.
 func (v S3TestVariant) updateFile(ctx context.Context, t *testing.T, src s3Source, prefix string, build buildFileFn, vals rowValues, excluded []string) {
 	t.Helper()
-	v.putFile(ctx, t, src, prefix, "update_1", build, 10, vals, false, true, excluded)
+	v.putFile(ctx, t, src, prefix, "update_1", build, 10, vals, false, excluded)
 }
 
 // partitionFiles uploads the partition suite's files of one table, under prefix: one file per seeded row
 // (integration.PartitionAddOp), or, when moved, one file per seeded row that repeats its id with the values of the row
 // it moves to (integration.PartitionUpdateOp, integration.PartitionMoveTarget). Every other file is gzipped where the
-// variant allows it, and the first moved file waits for the next second, so the incremental sync reads it (see
-// putFile).
+// variant allows it.
 func (v S3TestVariant) partitionFiles(ctx context.Context, t *testing.T, src s3Source, prefix string, settings testutils.StreamSettings, moved bool, excluded []string) {
 	t.Helper()
 	rows := s3PartitionRows(t, v, settings)
@@ -989,27 +988,27 @@ func (v S3TestVariant) partitionFiles(ctx context.Context, t *testing.T, src s3S
 		}
 		id := int64(integration.PartitionSeedID + i)
 		values := s3PartitionValues(row)
-		v.putFile(ctx, t, src, prefix, name, v.partitionFile, id, values, v.Gzipped && i%2 == 1, moved && i == 0, excluded)
+		v.putFile(ctx, t, src, prefix, name, v.partitionFile, id, values, v.Gzipped && i%2 == 1, excluded)
 	}
 	t.Logf("Uploaded %d partition files (moved: %t) under %s", len(rows), moved, prefix)
 }
 
 // evolveFile is an object store's ALTER TABLE: a file whose rows carry a column discover has never seen. It is
-// stamped after the previous sync like the "update" file, so the update sync reads both and must evolve the
+// stamped at or after the previous sync like the "update" file, so the update sync reads both and must evolve the
 // destination to fit this one. The rows carry the updated values because that sync asserts every row against the
 // "update" entry of ExpectedRowsByOperation; evolvedColumn itself is asserted through the schema, not per row, since the "update"
 // file's rows sync a null there.
 func (v S3TestVariant) evolveFile(ctx context.Context, t *testing.T, src s3Source, prefix string, vals rowValues, excluded []string) {
 	t.Helper()
 	if v.BuildEvolvedFile != nil {
-		v.putFile(ctx, t, src, prefix, "evolve_1", v.BuildEvolvedFile, 13, vals, false, true, excluded)
+		v.putFile(ctx, t, src, prefix, "evolve_1", v.BuildEvolvedFile, 13, vals, false, excluded)
 	}
 }
 
 // putFile renders one file with build and uploads it under prefix. Gzipped files get a
 // ".gz" suffix, which is what both the driver's file matcher and its reader use to detect
 // compression.
-func (v S3TestVariant) putFile(ctx context.Context, t *testing.T, src s3Source, prefix, name string, build buildFileFn, startID int64, vals rowValues, gzipped, wait bool, excluded []string) {
+func (v S3TestVariant) putFile(ctx context.Context, t *testing.T, src s3Source, prefix, name string, build buildFileFn, startID int64, vals rowValues, gzipped bool, excluded []string) {
 	t.Helper()
 
 	data := build(t, startID, vals, excluded)
@@ -1020,13 +1019,6 @@ func (v S3TestVariant) putFile(ctx context.Context, t *testing.T, src s3Source, 
 	}
 
 	key := prefix + name + ext
-
-	// TODO: the driver should handle same-second arrivals itself (`>=` plus tracking the file keys
-	// already synced at the cursor's second); this guard papers over real, silent data loss.
-	if wait {
-		t.Logf("waiting before putting file to avoid s3 driver skipping the new file...")
-		time.Sleep(1 * time.Second)
-	}
 
 	_, err := src.client.PutObject(ctx, src.bucket, key, bytes.NewReader(data), int64(len(data)), minio.PutObjectOptions{})
 	require.NoError(t, err, "failed to upload %s", key)
