@@ -455,6 +455,7 @@ type stubDriver struct {
 	streamNamesErr error
 	schemaErr      error
 	maxConnections int
+	maxRetries     int
 	// chunks answers GetOrSplitChunks; nil splits every table into no chunks
 	chunks func() (*types.Set[types.Chunk], error)
 	// chunkRows are the rows ChunkIterator reads from a chunk, then the error it ends with
@@ -477,7 +478,7 @@ func (s stubDriver) Setup(context.Context) error {
 }
 func (s stubDriver) SetupState(*types.State) {}
 func (s stubDriver) MaxConnections() int     { return s.maxConnections }
-func (s stubDriver) MaxRetries() int         { return 0 }
+func (s stubDriver) MaxRetries() int         { return s.maxRetries }
 func (s stubDriver) GetStreamNames(context.Context) ([]types.StreamID, error) {
 	return s.streamNames, s.streamNamesErr
 }
@@ -1231,6 +1232,8 @@ type syncTestTables struct {
 	// failWrite and failCommit fail the writes or the commit of every thread whose ID contains them
 	failWrite  string
 	failCommit string
+	// failSetup fails Setup for the stream on the given 1-based attempt when it returns an error
+	failSetup func(streamID string, attempt int) error
 	// sourcePosition is read at every commit: the source position state held when the commit landed
 	sourcePosition func() any
 
@@ -1240,6 +1243,8 @@ type syncTestTables struct {
 	positions []any
 	// committedStates are the metadata states committed per stream, in commit order
 	committedStates map[string][]any
+	setupCount      map[string]int
+	closedCanceled  []string
 }
 
 func newSyncTestTables() *syncTestTables {
@@ -1247,6 +1252,7 @@ func newSyncTestTables() *syncTestTables {
 		rows:            map[string][]types.RawRecord{},
 		metadata:        map[string]*types.MetadataState{},
 		committedStates: map[string][]any{},
+		setupCount:      map[string]int{},
 	}
 }
 
@@ -1318,6 +1324,15 @@ type syncTestWriter struct {
 func (w *syncTestWriter) Check(context.Context) error { return nil }
 func (w *syncTestWriter) Setup(_ context.Context, stream types.StreamInterface, _ any, opts *destination.Options) (any, *types.MetadataState, error) {
 	w.streamID, w.opts = stream.ID(), opts
+	w.tables.mu.Lock()
+	w.tables.setupCount[w.streamID]++
+	attempt := w.tables.setupCount[w.streamID]
+	w.tables.mu.Unlock()
+	if w.tables.failSetup != nil {
+		if err := w.tables.failSetup(w.streamID, attempt); err != nil {
+			return nil, nil, err
+		}
+	}
 	return nil, w.tables.metadataOf(w.streamID), nil
 }
 func (w *syncTestWriter) FilterAndDetectSchemaChange(_ context.Context, records []types.RawRecord) (bool, []types.RawRecord, any, error) {
@@ -1333,6 +1348,9 @@ func (w *syncTestWriter) Write(_ context.Context, records []types.RawRecord) err
 func (w *syncTestWriter) Close(ctx context.Context, finalMetadataState any) error {
 	select {
 	case <-ctx.Done():
+		w.tables.mu.Lock()
+		w.tables.closedCanceled = append(w.tables.closedCanceled, w.streamID)
+		w.tables.mu.Unlock()
 		return nil
 	default:
 		return w.tables.commit(w, finalMetadataState)
