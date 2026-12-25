@@ -2,6 +2,7 @@ package types
 
 import (
 	"encoding/json"
+	"fmt"
 	"math"
 	"slices"
 	"testing"
@@ -810,6 +811,75 @@ func TestTypeSchemaToIcebergColumnSelection(t *testing.T) {
 				fieldNames = append(fieldNames, field.Key)
 			}
 			assert.ElementsMatch(t, testCase.expected, fieldNames)
+		})
+	}
+}
+
+// icebergFieldTypes maps each field's name to its type, and fails when two fields share a name.
+func icebergFieldTypes(t *testing.T, fields []*proto.IcebergPayload_SchemaField) map[string]string {
+	t.Helper()
+	fieldTypes := make(map[string]string, len(fields))
+	for _, field := range fields {
+		require.NotContains(t, fieldTypes, field.Key)
+		fieldTypes[field.Key] = field.IceType
+	}
+	return fieldTypes
+}
+
+// An unselected column must not reach the schema through a selected column that shares its output name.
+func TestDestinationSchemaSelectedColumnWins(t *testing.T) {
+	for _, syncNewColumns := range []bool{false, true} {
+		t.Run(fmt.Sprintf("sync_new_columns=%t", syncNewColumns), func(t *testing.T) {
+			// the schema is walked in random order, so one build can pass by chance
+			for range 50 {
+				stream := NewStream("orders", "dbo", nil)
+				stream.UpsertField("Order ID", Int32, true, false)
+				stream.UpsertField("ORDER_ID", String, true, false)
+				stream.UpsertField("other", String, true, false)
+				configured := &ConfiguredStream{
+					Stream: stream,
+					StreamMetadata: StreamMetadata{
+						SelectedColumns: &SelectedColumns{Columns: []string{"Order ID"}, SyncNewColumns: syncNewColumns},
+					},
+				}
+
+				schema, err := configured.DestinationSchema()
+				require.NoError(t, err)
+				// a filter on an unselected column must fail, so its type is not available
+				exists, _ := schema.GetProperty("other")
+				require.False(t, exists)
+
+				require.Equal(t, map[string]string{"order_id": "int"}, icebergFieldTypes(t, schema.ToIceberg(false, configured)))
+				names := parquetFieldNames(schema.ToParquet(false, configured))
+				require.Contains(t, names, "order_id")
+				require.NotContains(t, names, "other")
+			}
+		})
+	}
+}
+
+// Selected columns that share a destination name are reported with their source names.
+func TestDestinationSchemaRejectsSelectedClash(t *testing.T) {
+	for _, syncNewColumns := range []bool{false, true} {
+		t.Run(fmt.Sprintf("sync_new_columns=%t", syncNewColumns), func(t *testing.T) {
+			stream := NewStream("orders", "dbo", nil)
+			stream.UpsertField("Order ID", Int32, true, false)
+			stream.UpsertField("ORDER_ID", String, true, false)
+			stream.UpsertField("order-id", String, true, false)
+			configured := &ConfiguredStream{
+				Stream: stream,
+				StreamMetadata: StreamMetadata{
+					SelectedColumns: &SelectedColumns{Columns: []string{"Order ID", "ORDER_ID"}, SyncNewColumns: syncNewColumns},
+				},
+			}
+
+			_, err := configured.DestinationSchema()
+			require.ErrorContains(t, err, `["ORDER_ID" "Order ID"] are all named [order_id]`)
+
+			configured.StreamMetadata.UseSourceColumnNames = true
+			schema, err := configured.DestinationSchema()
+			require.NoError(t, err)
+			require.Equal(t, map[string]string{"Order ID": "int", "ORDER_ID": "string"}, icebergFieldTypes(t, schema.ToIceberg(false, configured)))
 		})
 	}
 }

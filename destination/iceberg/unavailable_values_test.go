@@ -767,8 +767,7 @@ func testFlattened(t *testing.T, stream *types.ConfiguredStream, record types.Ra
 }
 
 // Unavailable columns are named as the flattened record names them: a mixed-case column is read and filled under
-// its destination name, and two source columns that share one destination column (Foo and foo) both fill it,
-// from each part it comes in, leaving no read bytes counted once the record is filled.
+// its destination name, from each part it comes in, leaving no read bytes counted once the record is filled.
 func TestRecoverUnavailableValuesUnderDestinationNames(t *testing.T) {
 	writer := &testWriter{locations: map[string]types.RowLocation{"1": {FilePath: "a.parquet", Position: 0}}}
 	table := testTable{
@@ -781,7 +780,7 @@ func TestRecoverUnavailableValuesUnderDestinationNames(t *testing.T) {
 	stream := &types.ConfiguredStream{StreamMetadata: types.StreamMetadata{Normalization: new(true)}} // default column names
 	resolver.stream = stream
 
-	record := testRecord("1", "u", map[string]any{"id": 1, "Foo": placeholder, "foo": placeholder, "bodyHtml": placeholder}, "Foo", "foo", "bodyHtml")
+	record := testRecord("1", "u", map[string]any{"id": 1, "Foo": placeholder, "bodyHtml": placeholder}, "Foo", "bodyHtml")
 	records := []types.RawRecord{testFlattened(t, stream, record)}
 	require.NoError(t, testRecoverAll(resolver, records))
 

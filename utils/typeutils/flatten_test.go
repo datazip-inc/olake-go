@@ -575,3 +575,37 @@ func TestFlattenInternal(t *testing.T) {
 		})
 	}
 }
+
+// Two source columns with one output key must fail instead of mixing their values in one column.
+func TestFlattenColumnNameClash(t *testing.T) {
+	keepName := func(key string) string { return key }
+	tests := []struct {
+		name    string
+		resolve func(string) string
+		records []types.Record
+		wantErr bool
+	}{
+		{name: "columns with their own names", resolve: utils.Reformat, records: []types.Record{{"Order ID": 101, "City": "Pune"}}},
+		{name: "both in one record", resolve: utils.Reformat, records: []types.Record{{"Order ID": 101, "ORDER_ID": 7}}, wantErr: true},
+		{name: "one of them is null", resolve: utils.Reformat, records: []types.Record{{"Order ID": nil, "ORDER_ID": 7}}, wantErr: true},
+		{name: "in different records", resolve: utils.Reformat, records: []types.Record{{"Order ID": 101}, {"ORDER_ID": 7}}, wantErr: true},
+		{name: "source column names are kept", resolve: keepName, records: []types.Record{{"Order ID": 101, "ORDER_ID": 7}}},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			flattener := NewFlattener(tt.resolve)
+			var err error
+			for _, record := range tt.records {
+				if _, err = flattener.Flatten(record); err != nil {
+					break
+				}
+			}
+			if !tt.wantErr {
+				assert.NoError(t, err)
+				return
+			}
+			assert.ErrorIs(t, err, constants.ErrNonRetryable)
+			assert.ErrorContains(t, err, "both resolve to [order_id]")
+		})
+	}
+}
