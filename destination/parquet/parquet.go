@@ -197,7 +197,11 @@ func (p *Parquet) Setup(ctx context.Context, stream types.StreamInterface, schem
 		return fields, prevMetadataState, nil
 	}
 	fields := make(typeutils.Fields)
-	fields.FromSchema(stream.Schema(), stream.ResolveColumnName)
+	destinationSchema, err := stream.Self().DestinationSchema()
+	if err != nil {
+		return nil, nil, fmt.Errorf("%w: failed to resolve columns of stream[%s]: %w", constants.ErrNonRetryable, stream.ID(), err)
+	}
+	fields.FromSchema(destinationSchema, stream.ResolveColumnName)
 	p.schema = fields.Clone()
 	return fields, prevMetadataState, nil
 }

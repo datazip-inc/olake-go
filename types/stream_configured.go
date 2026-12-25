@@ -15,6 +15,8 @@ const (
 	codeWriteModeNoneAvailable = "catalog.write_mode_none_available"
 	// codeWriteModeNotAvailable marks a stream whose write mode is not in its available_write_modes.
 	codeWriteModeNotAvailable = "catalog.write_mode_not_available"
+	// codeColumnNameClash marks a stream with selected columns that share one destination name.
+	codeColumnNameClash = "catalog.column_name_clash"
 )
 
 // Input/Processed object for Stream
@@ -155,8 +157,10 @@ func (s *ConfiguredStream) IsSelectedColumn() func(string) bool {
 	if selectedColsCfg.SyncNewColumns {
 		unselected := s.GetUnSelectedColumnsSet(selectedColsCfg.Columns)
 		unselected = reformatColumns(unselected)
+		selected := reformatColumns(NewSet(selectedColsCfg.Columns...))
 		return func(col string) bool {
-			return !unselected.Exists(col)
+			// a selected and an unselected column can share one output name; the selected one wins
+			return selected.Exists(col) || !unselected.Exists(col)
 		}
 	}
 
@@ -164,6 +168,53 @@ func (s *ConfiguredStream) IsSelectedColumn() func(string) bool {
 	selected = reformatColumns(selected)
 	return func(col string) bool {
 		return selected.Exists(col)
+	}
+}
+
+// DestinationSchema returns the written columns of the stream schema, keyed by destination column name.
+// It fails when selected columns share a name, as each row could keep the value of only one of them.
+func (s *ConfiguredStream) DestinationSchema() (*TypeSchema, error) {
+	isSelected := s.IsSelectedSourceColumn()
+	schema := NewTypeSchema()
+	writtenByName := make(map[string][]string)
+
+	s.Schema().Properties.Range(func(key, value any) bool {
+		colName, property := key.(string), value.(*Property)
+		outName := s.ResolveColumnName(colName)
+		if !property.OlakeColumn && !isSelected(colName) {
+			// left out, so a filter on an unselected column fails instead of filtering wrongly
+			return true
+		}
+		writtenByName[outName] = append(writtenByName[outName], colName)
+		schema.Properties.Store(outName, property)
+		return true
+	})
+
+	var clashes []string
+	for outName, columns := range writtenByName {
+		if len(columns) > 1 {
+			slices.Sort(columns)
+			clashes = append(clashes, fmt.Sprintf("%q are all named [%s]", columns, outName))
+		}
+	}
+	if len(clashes) > 0 {
+		slices.Sort(clashes)
+		return nil, errs.Precondition(errs.ConfigInvalid, codeColumnNameClash,
+			fmt.Errorf("selected columns share a destination name: %s; unselect all but one, or set use_source_column_names", strings.Join(clashes, "; ")))
+	}
+	return schema, nil
+}
+
+// IsSelectedSourceColumn is IsSelectedColumn for the stream schema's own column names. Use it while
+// source names are at hand: two of them can resolve to one output name ("Order ID" and "ORDER_ID").
+func (s *ConfiguredStream) IsSelectedSourceColumn() func(string) bool {
+	selectedColsCfg := s.StreamMetadata.SelectedColumns
+	if selectedColsCfg == nil {
+		return func(string) bool { return true }
+	}
+	unselected := s.GetUnSelectedColumnsSet(selectedColsCfg.Columns)
+	return func(col string) bool {
+		return !unselected.Exists(col)
 	}
 }
 
