@@ -1029,6 +1029,56 @@ func TestMysqlChunkScanQuery(t *testing.T) {
 	}
 }
 
+func TestMysqlLimitOffsetScanQuery(t *testing.T) {
+	orders := ordersStream(t, constants.LatestStateVersion)
+	testCases := []struct {
+		name   string
+		chunk  types.Chunk
+		filter string
+		want   string
+	}{
+		{
+			name:  "first chunk without filter",
+			chunk: types.Chunk{Max: "1000"},
+			want:  "SELECT * FROM `shop`.`orders` LIMIT 1000",
+		},
+		{
+			name:  "middle chunk without filter",
+			chunk: types.Chunk{Min: "1000", Max: "2500"},
+			want:  "SELECT * FROM `shop`.`orders` LIMIT 1500 OFFSET 1000",
+		},
+		{
+			name:  "last chunk without filter",
+			chunk: types.Chunk{Min: "2500"},
+			want:  "SELECT * FROM `shop`.`orders` LIMIT 18446744073709551615 OFFSET 2500",
+		},
+		{
+			name:   "first chunk applies filter outside LIMIT",
+			chunk:  types.Chunk{Max: "1000"},
+			filter: "(updated_at IS NULL OR updated_at <= ?)",
+			want:   "SELECT * FROM (SELECT * FROM `shop`.`orders` LIMIT 1000) AS `_olake_chunk` WHERE (updated_at IS NULL OR updated_at <= ?)",
+		},
+		{
+			name:   "middle chunk applies filter outside LIMIT OFFSET",
+			chunk:  types.Chunk{Min: "1000", Max: "2000"},
+			filter: "(updated_at IS NULL OR updated_at <= ?)",
+			want:   "SELECT * FROM (SELECT * FROM `shop`.`orders` LIMIT 1000 OFFSET 1000) AS `_olake_chunk` WHERE (updated_at IS NULL OR updated_at <= ?)",
+		},
+		{
+			name:   "last chunk applies filter outside LIMIT OFFSET",
+			chunk:  types.Chunk{Min: "2000"},
+			filter: "(updated_at IS NULL OR updated_at <= ?)",
+			want:   "SELECT * FROM (SELECT * FROM `shop`.`orders` LIMIT 18446744073709551615 OFFSET 2000) AS `_olake_chunk` WHERE (updated_at IS NULL OR updated_at <= ?)",
+		},
+	}
+
+	for _, tc := range testCases {
+		t.Run(tc.name, func(t *testing.T) {
+			assert.Equal(t, tc.want, MysqlLimitOffsetScanQuery(orders, tc.chunk, tc.filter))
+		})
+	}
+}
+
 func TestPostgresPartitionPages(t *testing.T) {
 	testCases := []struct {
 		name         string
