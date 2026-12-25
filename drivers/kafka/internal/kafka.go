@@ -268,7 +268,7 @@ func (k *Kafka) ProduceSampledSchema(ctx context.Context, streamID types.StreamI
 			if record.Data != nil {
 				mu.Lock()
 				// resolve data for schema
-				err := typeutils.Resolve(stream, record.Data)
+				err := resolveSampledKafkaData(stream, record.Data)
 				mu.Unlock()
 				if err != nil {
 					return true, err
@@ -287,6 +287,22 @@ func (k *Kafka) ProduceSampledSchema(ctx context.Context, streamID types.StreamI
 
 	stream.SourceDefinedPrimaryKey = types.NewSet(Offset, Partition)
 	return stream, nil
+}
+
+// resolveSampledKafkaData retains empty-topic behavior: add the fixed timestamp
+// type only when a sampled record actually contains that field. The caller holds
+// the schema mutex and owns the record's map.
+func resolveSampledKafkaData(stream *types.Stream, data map[string]any) error {
+	_, hasTimestamp := data[KafkaTimestamp]
+	delete(data, KafkaTimestamp)
+	if err := typeutils.Resolve(stream, data); err != nil {
+		return err
+	}
+	if hasTimestamp {
+		// Kafka wire timestamps have millisecond precision, even on whole seconds.
+		stream.UpsertField(KafkaTimestamp, types.TimestampMilli, false, false)
+	}
+	return nil
 }
 
 // createDialer creates a Kafka dialer with the appropriate security settings.

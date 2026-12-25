@@ -21,6 +21,23 @@ import (
 	"github.com/datazip-inc/olake/utils/testutils/testhandler"
 )
 
+func TestResolveSampledKafkaData(t *testing.T) {
+	stream := types.NewStream("topic", "topics", nil)
+	require.NoError(t, resolveSampledKafkaData(stream, nil))
+	require.Empty(t, stream.Schema.ColumnNames())
+
+	wholeSecond := time.Date(2024, 1, 1, 0, 0, 0, 0, time.UTC)
+	for _, ts := range []time.Time{wholeSecond, wholeSecond.Add(123 * time.Millisecond)} {
+		require.NoError(t, resolveSampledKafkaData(stream, map[string]any{
+			KafkaTimestamp: ts, "id": int64(1),
+		}))
+	}
+	_, timestamp := stream.Schema.GetProperty(KafkaTimestamp)
+	require.ElementsMatch(t, []types.DataType{types.TimestampMilli}, timestamp.Type.Array())
+	_, id := stream.Schema.GetProperty("id")
+	require.ElementsMatch(t, []types.DataType{types.Int64}, id.Type.Array())
+}
+
 func TestKafkaProduceSampledSchema(t *testing.T) {
 	// The broker keeps the time a message was produced at, whose milliseconds make the kafka timestamp a millisecond one.
 	producedAt := time.Date(2024, 1, 1, 0, 0, 0, int(123*time.Millisecond), time.UTC)
