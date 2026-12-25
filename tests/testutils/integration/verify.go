@@ -202,16 +202,21 @@ func VerifyIcebergSync(t *testing.T, tableName, icebergDB string, datatypeSchema
 	}
 	// every row the sync wrote for this op type is expected, once, and every expected row is there
 	var expectedRows []map[string]any
+	var expandedRawRows []map[string]any
 	if normalized {
 		expectedRows = rows.match(t, destRows, "Iceberg")
 	} else {
-		expectedRows = rows.matchNonNormalizedRows(t, destRows, "Iceberg")
+		var err error
+		expandedRawRows, err = rawRows(destRows, "Iceberg")
+		require.NoError(t, err)
+		expectedRows = rows.match(t, expandedRawRows, "Iceberg")
 	}
 	for rowIdx, icebergMap := range destRows {
 		for key, expected := range expectedRows[rowIdx] {
 			icebergValue, ok := icebergMap[key]
 			if !normalized && !ok {
-				// not a column: the value is in the row's "data" JSON, in JSON's types, not the destination's
+				// Not a column: verify nested JSON objects/arrays and JSON strings stored inside "data".
+				verifyRawJSONField(t, rowIdx, key, expected, expandedRawRows[rowIdx], "Iceberg")
 				continue
 			}
 			require.Truef(t, ok, "Row %d: missing column %q in Iceberg result", rowIdx, key)
@@ -490,16 +495,21 @@ func VerifyParquetSync(t *testing.T, tableName, parquetDB string, datatypeSchema
 	}
 	// every row the sync wrote for this op type is expected, once, and every expected row is there
 	var expectedRows []map[string]any
+	var expandedRawRows []map[string]any
 	if normalized {
 		expectedRows = rowExpectation.match(t, destRows, "Parquet")
 	} else {
-		expectedRows = rowExpectation.matchNonNormalizedRows(t, destRows, "Parquet")
+		var err error
+		expandedRawRows, err = rawRows(destRows, "Parquet")
+		require.NoError(t, err)
+		expectedRows = rowExpectation.match(t, expandedRawRows, "Parquet")
 	}
 	for rowIdx, parquetMap := range destRows {
 		for key, expected := range expectedRows[rowIdx] {
 			val, ok := parquetMap[key]
 			if !normalized && !ok {
-				// not a column: the value is in the row's "data" JSON, in JSON's types, not the destination's
+				// Not a column: verify nested JSON objects/arrays and JSON strings stored inside "data".
+				verifyRawJSONField(t, rowIdx, key, expected, expandedRawRows[rowIdx], "Parquet")
 				continue
 			}
 			require.Truef(t, ok, "Row %d: missing column %q in Parquet result", rowIdx, key)

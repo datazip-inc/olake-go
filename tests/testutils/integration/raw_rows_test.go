@@ -1,6 +1,7 @@
 package integration
 
 import (
+	"encoding/json"
 	"reflect"
 	"slices"
 	"strings"
@@ -126,6 +127,72 @@ func TestRawSchemaFailures(t *testing.T) {
 			slices.Sort(got)
 			if !slices.Equal(got, tc.want) {
 				t.Fatalf("rawSchemaFailures = %v, want %v", got, tc.want)
+			}
+		})
+	}
+}
+
+func TestRawFieldEqual(t *testing.T) {
+	tests := []struct {
+		name     string
+		expected any
+		actual   any
+		want     bool
+	}{
+		{
+			name:     "nested object preservation",
+			expected: map[string]any{"user": map[string]any{"id": int64(7), "active": true}},
+			actual:   map[string]any{"user": map[string]any{"id": json.Number("7"), "active": true}},
+			want:     true,
+		},
+		{
+			name:     "arrays with numbers null and nested objects",
+			expected: []any{int64(1), nil, map[string]any{"b": "c"}},
+			actual:   []any{json.Number("1"), nil, map[string]any{"b": "c"}},
+			want:     true,
+		},
+		{
+			name:     "json string containing nested json",
+			expected: `{"a": [1, null, {"b": "c"}], "d": {"e": null}}`,
+			actual:   map[string]any{"a": []any{json.Number("1"), nil, map[string]any{"b": "c"}}, "d": map[string]any{"e": nil}},
+			want:     true,
+		},
+		{
+			name:     "object key order independence",
+			expected: `{"d": {"e": null}, "a": [1, null, {"b": "c"}]}`,
+			actual:   `{"a":[1,null,{"b":"c"}],"d":{"e":null}}`,
+			want:     true,
+		},
+		{
+			name:     "mismatched nested value",
+			expected: `{"a": [1, null, {"b": "c"}]}`,
+			actual:   `{"a": [1, null, {"b": "different"}]}`,
+			want:     false,
+		},
+		{
+			name:     "missing nested key",
+			expected: map[string]any{"a": int64(1), "b": map[string]any{"x": "y", "z": int64(2)}},
+			actual:   map[string]any{"a": int64(1), "b": map[string]any{"x": "y"}},
+			want:     false,
+		},
+		{
+			name:     "ordinary strings are not parsed as json",
+			expected: "hello world",
+			actual:   "hello world",
+			want:     true,
+		},
+		{
+			name:     "ordinary string does not match object",
+			expected: "123",
+			actual:   int64(123),
+			want:     false,
+		},
+	}
+
+	for _, tc := range tests {
+		t.Run(tc.name, func(t *testing.T) {
+			if got := rawFieldEqual(tc.expected, tc.actual); got != tc.want {
+				t.Fatalf("rawFieldEqual(%#v, %#v) = %v, want %v", tc.expected, tc.actual, got, tc.want)
 			}
 		})
 	}
