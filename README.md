@@ -56,11 +56,11 @@
 </p>
 
 > [!NOTE]
-> 🎉 **OLake Fusion is now live!** — Automate your Apache Iceberg Table Maintenance. Check it out here → [github.com/datazip-inc/olake-fusion](https://github.com/datazip-inc/olake-fusion) 🎉
+> 🎉 **OLake Fusion is now live!** Automate your Apache Iceberg Table Maintenance. Check it out here → [github.com/datazip-inc/olake-fusion](https://github.com/datazip-inc/olake-fusion) 🎉
 
-## OLake Go — Super-fast Sync to Apache Iceberg
+## OLake Go: Super-fast Sync to Apache Iceberg
 
-**OLake Go** supports replication from **transactional databases** such as **PostgreSQL, MySQL, MongoDB, Oracle, DB2, and MSSQL**, **event-streaming systems like Apache Kafka** and **Object-store like S3**, into open data lakehouse formats such as **Apache Iceberg** or **Plain Parquet** — delivering blazing-fast performance with minimal infrastructure cost.
+**OLake Go** supports replication from **transactional databases** such as **PostgreSQL, MySQL, MongoDB, Oracle, DB2, and MSSQL**, **event-streaming systems like Apache Kafka** and **Object-store like S3**, into open data lakehouse formats such as **Apache Iceberg** or **Plain Parquet**, delivering blazing-fast performance with minimal infrastructure cost.
 
 <h1 align="center" style="border-bottom: none">
     <a href="https://olake.io/olake-go/" target="_blank">
@@ -115,7 +115,7 @@
 |---------------|--------------|---------------|-------------------|-----------------------------|-----------------------------|
 | PostgreSQL    | ✅           | ✅ `pgoutput` | ✅                 |`wal2json` deprecated       |[Postgres Docs](https://olake.io/docs/connectors/postgres/) |
 | MySQL         | ✅           | ✅            | ✅                | Binlog-based CDC            | [MySQL Docs](https://olake.io/docs/connectors/mysql/) |
-| MongoDB       | ✅           | ✅            | ✅                | Oplog-based CDC             |[MongoDB Docs](https://olake.io/docs/connectors/mongodb/) |
+| MongoDB       | ✅           | ✅            | ✅                | Change-stream-based CDC     |[MongoDB Docs](https://olake.io/docs/connectors/mongodb/) |
 | Oracle        | ✅           | WIP  | ✅                |  JDBC based Full Load & Incremental                |  [Oracle Docs](https://olake.io/docs/connectors/oracle/) |
 | DB2          | ✅           | -    | ✅                | JDBC based Full Load & Incremental                 | [DB2 Docs](https://olake.io/docs/connectors/db2/) |
 | MSSQL        | ✅           | ✅   | ✅                | Full Load, CDC & Incremental                        | [MSSQL Docs](https://olake.io/docs/connectors/mssql/) |
@@ -140,7 +140,7 @@
 
 | Destination    | Format    | Supported Catalogs                                            |
 |----------------|-----------|---------------------------------------------------------------|
-| Iceberg        | ✅         | Glue, Hive, JDBC, REST (Nessie, Polaris, Unity, Lakekeeper, SeaweedFS, AWS S3 tables)  |
+| Iceberg        | ✅         | Glue, Hive, JDBC, REST (Nessie, Polaris, Unity, Lakekeeper, SeaweedFS, AWS S3 tables, BigLake, Snowflake Horizon)  |
 | Parquet        | ✅         | Filesystem                                                   |
 
 
@@ -218,13 +218,13 @@ For a detailed walkthrough, refer to the [Jobs documentation](https://olake.io/d
 
 ### 🛠️ CLI Usage (Advanced)
 
-For advanced users and automation, OLake Go's core logic is exposed via a powerful CLI. The core framework handles state management, configuration validation, logging, and type detection. It interacts with drivers using four main commands:
+For advanced users and automation, OLake Go's core logic is exposed via a CLI. The core framework handles state management, configuration validation, logging, and type detection. It interacts with drivers using five main commands:
 
 * `spec`: Returns a render-able JSON Schema for a connector's configuration.
 * `check`: Validates connection configurations for sources and destinations.
 * `discover`: Returns all available streams (e.g., tables) and their schemas from a source.
 * `sync`: Executes the data replication job, extracting from the source and writing to the destination.
-* `clear-destination` : Clears data in the destination, only for the selected streams defined in `streams.json`.
+* `clear-destination` : Clears data and state for the streams selected in `selected_streams.json` (or the legacy `streams.json`).
 
 **Find out more about CLI [here](https://olake.io/docs/install/docker-cli/).**
 

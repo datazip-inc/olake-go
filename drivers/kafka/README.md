@@ -1,31 +1,31 @@
 # Kafka Driver
-The Kafka Driver enables data synchronization from Kafka to your desired destination. It supports **CDC** mode.
+The Kafka Driver enables data synchronization from Kafka to your desired destination. It supports **Strict CDC** mode.
 
 ---
 
 ## Supported Modes
-1. **CDC (Change Data Capture)**
-   Tracks and syncs new message changes from Kafka topics in real time, using consumer group.
+1. **Strict CDC**
+   Tracks and syncs new messages from Kafka topics using a consumer group, from the group's committed offsets.
 ---
 
 ## Setup and Configuration
 To run the Kafka Driver, configure the following files with your specific credentials and settings:
 
 - **`source.json`**: Kafka connection details.
-- **`streams.json`**: List of topics to sync (generated using the *Discover* command).
+- **`available_streams.json`** and **`selected_streams.json`**: the streams found in the source, and the ones to sync with their settings (generated using the *Discover* command).
 - **`destination.json`**: Configuration for the destination where the data will be written.
 
 Place these files in your project directory before running the commands.
 
 ### Source File
-Add Kafka credentials in following format in `source.json` file. To check more about config [visit docs](https://olake.io/docs/connectors/Kafka/config)
+Add Kafka credentials in following format in `source.json` file. To check more about config [visit docs](https://olake.io/docs/connectors/kafka)
    ```json
     {
         "bootstrap_servers": "localhost:9092, localhost:9093",
         "protocol": {
             "security_protocol": "PLAINTEXT"
         },
-        "consumer_group": "test-consumer",
+        "consumer_group_id": "test-consumer",
         "max_threads": 3
     }
 ```
@@ -109,7 +109,12 @@ Add Kafka credentials in following format in `source.json` file. To check more a
 
 ## Commands
 ### Discover Command
-The *Discover* command generates json content for `streams.json` file, which defines the schema of the topics to be synced.
+The *Discover* command reads the topics and writes two files next to the source file:
+- `available_streams.json`: every topic found, with the schema inferred from its messages.
+- `selected_streams.json`: the topics to sync with their settings. A first discover selects every topic.
+
+It also writes the same catalog as a single `streams.json`, the legacy format read by the deprecated `--streams` flag.
+Set `topic_pattern` in the source file to discover only the topics whose names match that regular expression.
 
 #### Usage
 To run the Discover command, use the following syntax
@@ -118,88 +123,75 @@ To run the Discover command, use the following syntax
    ```
 
 #### Example Response (Formatted)
-After executing the Discover command, a formatted response will look like this:
+After executing the Discover command, the two files look like this (shortened).
+
+`selected_streams.json`:
 ```json
 {
-  "type": "CATALOG",
-  "catalog": {
-      "selected_streams": {
-          "": [
-            {
-                "partition_regex": "",
-                "stream_name": "Test-Topic1",
-                "normalization": false
-            }
-        ]
-      },
-      "streams": [
-        {
-            "stream": {
-                "name": "Test-Topic1",
-                "namespace": "topics",
-                "type_schema": { "properties": {...} },
-                ...
-            }
-        }
-      ]
+  "selected_streams": {
+    "topics": [
+      {
+        "partition_regex": "",
+        "stream_name": "Test-Topic1",
+        "sync_mode": "strict_cdc"
+      }
+    ]
   }
 }
 ```
 
+`available_streams.json`:
+```json
+{
+  "streams": [
+    {
+      "stream": {
+        "name": "Test-Topic1",
+        "namespace": "topics",
+        "type_schema": { "properties": { ... } },
+        "supported_sync_modes": ["strict_cdc"],
+        "sync_mode": "strict_cdc",
+        "default_stream_properties": { "normalization": false, "append_mode": true, "update_type": "pos" },
+        ...
+      }
+    }
+  ]
+}
+```
+
 #### Configure Streams
-Before running the Sync command, the generated `streams.json` file must be configured. Follow these steps:
+Before running the Sync command, edit `selected_streams.json` and leave `available_streams.json` as discover wrote it.
+An omitted `normalization`, `append_mode` or `update_type` follows the stream's `default_stream_properties`. Follow these steps:
 - Remove Unnecessary Streams:<br>
-   Remove streams from selected streams.
+   Remove the entries of the topics you do not want to sync. Only the topics listed in `selected_streams.json` are synced.
 
 - Modify Each Stream:<br>
    For each stream you want to sync:<br>
-   - Add the following properties:
+   - Keep `sync_mode` as `strict_cdc`, the only mode Kafka supports:
       ```json
-      "sync_mode": "cdc",
+      "sync_mode": "strict_cdc"
       ```
-   - The `append_only` mode, will be `true` by default for Kafka driver in the selected stream configuration.
-      ```json
-        "selected_streams": {
-            "namespace": [
-                {
-                    "partition_regex": "",
-                    "stream_name": "Test-Topic1",
-                    "normalization": false,
-                    "append_only": true
-                }
-            ]
-        },
-      ```
+   - `append_mode` is `true` by default for the Kafka driver. Set it to `false`, with `dedup_keys` naming the message fields that identify a record, to upsert instead of append.
 
 - Final Streams Example
-<br> [To Do] `normalization` determines that level 1 flattening is required. <br>
-<br> The `append_only` flag determines whether records can be written to the iceberg delete file. If set to true, no records will be written to the delete file. Know more about delete file: [Iceberg MOR and COW](https://olake.io/iceberg/mor-vs-cow) <br>
+<br> `normalization` determines that level 1 flattening is required. <br>
+<br> The `append_mode` flag determines whether records can be written to the iceberg delete file. If set to true, no records will be written to the delete file. Know more about delete file: [Iceberg MOR and COW](https://olake.io/iceberg/mor-vs-cow) <br>
+   `selected_streams.json`:
    ```json
    {
       "selected_streams": {
-         "namespace": [
+         "topics": [
                {
                   "partition_regex": "",
-                  "stream_name": "topic-1",
+                  "stream_name": "Test-Topic1",
+                  "sync_mode": "strict_cdc",
                   "normalization": false,
-                  "append_only": true
+                  "append_mode": true
                }
          ]
-      },
-      "streams": [
-         {
-            "stream": {
-               "name": "topic-1",
-               ...
-               "sync_mode": "cdc"
-            }
-         }
-      ]
+      }
    }
    ```
-
-
-
 
 ### Writer File
 The Writer file defines the configuration for the destination where data needs to be added.<br>
@@ -231,13 +223,12 @@ Example (For AWS S3 + Glue Configuration)
   {
       "type": "ICEBERG",
       "writer": {
-        "s3_path": "s3://{bucket_name}/{path_prefix}/",
+        "catalog_type": "glue",
+        "iceberg_s3_path": "s3://{bucket_name}/{path_prefix}/",
         "aws_region": "ap-south-1",
         "aws_access_key": "XXX",
         "aws_secret_key": "XXX",
-        "database": "olake_iceberg",
-        "grpc_port": 50051,
-        "server_host": "localhost"
+        "iceberg_db": "olake_iceberg"
       }
   }
   ```
@@ -265,21 +256,20 @@ For Detailed overview check [here.](https://olake.io/docs/category/destinations-
 
 ### Sync Command
 The *Sync* command fetches data from Kafka and ingests it into the destination.
-Supported Sync Mode: Streaming (in CDC format). 
-- In case of Streaming :
-- The sync mode for Kafka is set to **cdc** (Change Data Capture), where changes are streamed through "offset differences" in Kafka topics.
+Supported Sync Mode: **strict_cdc**.
+- Changes are streamed from the consumer group's committed offsets in the Kafka topics.
 - To perform a **full load**, use a new consumer group ID that has never been used for the selected topics. This ensures that all data from the beginning of the topic is synced.
 - If a `consumer_group_id` is provided in the configuration, it will be used for the sync process. Otherwise, OLake will automatically create a consumer group and manage the sync progress using it.
 - The `threads_equal_total_partitions` mode, when enabled, ensures that the number of Kafka readers matches the total number of partitions in the topic. This configuration also ensures that the number of writers matches the number of readers, optimizing the sync process for parallelism and performance. In this, `max_threads` provided will be ignored.
 - Readers that join with static group membership and a longer session timeout (used by OLake's managed offering, 30 minutes) need the broker's `group.max.session.timeout.ms` to allow it. Apache Kafka's default (30 minutes) does; some brokers, such as Redpanda, default lower and refuse the join.
 
 ```bash
-./build.sh driver-kafka sync --config /Kafka/examples/source.json --catalog /Kafka/examples/streams.json --destination /Kafka/examples/destination.json
+./build.sh driver-kafka sync --config /Kafka/examples/source.json --available-streams /Kafka/examples/available_streams.json --selected-streams /Kafka/examples/selected_streams.json --destination /Kafka/examples/destination.json
 ```
 
 To run sync with state
 ```bash
-./build.sh driver-kafka sync --config /Kafka/examples/source.json --catalog /Kafka/examples/streams.json --destination /Kafka/examples/destination.json --state /Kafka/examples/state.json
+./build.sh driver-kafka sync --config /Kafka/examples/source.json --available-streams /Kafka/examples/available_streams.json --selected-streams /Kafka/examples/selected_streams.json --destination /Kafka/examples/destination.json --state /Kafka/examples/state.json
 ```
 
 

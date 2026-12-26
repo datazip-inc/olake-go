@@ -1,6 +1,6 @@
 # Olake Examples
 
-This directory contains self-contained, end-to-end demo stacks for OLake. Each example is a complete combination of source database, storage, catalog, and query engine that runs alongside the [base OLake stack](https://raw.githubusercontent.com/datazip-inc/olake-ui/refs/heads/master/docker-compose.yml).
+This directory contains self-contained, end-to-end demo stacks for OLake. Each example is a complete combination of source database, storage, catalog, and query engine that runs alongside the [base OLake stack](https://raw.githubusercontent.com/datazip-inc/olake-ui/master/docker-compose-v1.yml).
 
 ## How it works
 
