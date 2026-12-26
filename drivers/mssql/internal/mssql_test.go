@@ -15,6 +15,13 @@ import (
 	"github.com/datazip-inc/olake/utils/testutils/testhandler"
 )
 
+func TestMSSQLCDCMetadataColumns(t *testing.T) {
+	require.Equal(t, map[string]types.DataType{
+		CDCStartLSN: types.String,
+		CDCSeqVal:   types.String,
+	}, (&MSSQL{}).CDCMetadataColumns())
+}
+
 func TestMSSQLProduceSchema(t *testing.T) {
 	testCases := []struct {
 		name       string
@@ -115,16 +122,15 @@ func TestMSSQLProduceSchema(t *testing.T) {
 			wantSyncModes:    []types.SyncMode{types.FULLREFRESH, types.INCREMENTAL},
 		},
 		{
-			name: "a cdc source adds the lsn columns and the cdc sync modes",
+			// the lsn columns are not part of the discovered schema: a sync adds them to its cdc streams
+			name: "a cdc source adds the cdc sync modes",
 			statements: []string{
 				`CREATE TABLE dbo.events (id bigint PRIMARY KEY)`,
 			},
 			table: "events",
 			cdc:   true,
 			wantColumns: map[string][]types.DataType{
-				"id":        {types.Int64},
-				CDCStartLSN: {types.String, types.Null},
-				CDCSeqVal:   {types.String, types.Null},
+				"id": {types.Int64},
 			},
 			wantPrimaryKey:   []string{"id"},
 			wantCursorFields: []string{"id"},

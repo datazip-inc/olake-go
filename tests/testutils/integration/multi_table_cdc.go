@@ -283,9 +283,9 @@ func (m *multiTableRun) dropSourceTables(ctx context.Context, t *testing.T) {
 	m.source.Exec(ctx, t, m.th.TestConfig, statements...)
 }
 
-// olakeColumns reads the columns olake adds to a CDC stream of this driver (_op_type, _olake_id,
-// the driver's _cdc_* position columns, ...) from the driver's committed catalog template, so the
-// narrow tables declare exactly what discover would.
+// olakeColumns reads the columns discover adds to a stream of this driver (_op_type, _olake_id,
+// _olake_timestamp) from the driver's committed catalog template, so the narrow tables declare
+// exactly what discover would. The sync adds the driver's _cdc_* columns to a CDC stream itself.
 func (m *multiTableRun) olakeColumns() (map[string]interface{}, error) {
 	th := m.th
 	template, err := th.RenderCatalog("multi_table_template_", th.catalogTablesWithDefaultSettings())
