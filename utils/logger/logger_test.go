@@ -176,10 +176,9 @@ func TestInit(t *testing.T) {
 
 func TestInfo(t *testing.T) {
 	testCases := []struct {
-		name         string
-		values       []any
-		wantMessage  any
-		wantContains []string
+		name        string
+		values      []any
+		wantMessage any
 	}{
 		{
 			name:        "text is the message",
@@ -192,9 +191,9 @@ func TestInfo(t *testing.T) {
 			wantMessage: map[string]any{"type": "SPEC", "spec": map[string]any{"title": "Postgres"}},
 		},
 		{
-			name:         "every value is written",
-			values:       []any{"rows synced:", 42},
-			wantContains: []string{"rows synced:", "42"},
+			name:        "every value is written without format error",
+			values:      []any{"rows synced:", 42},
+			wantMessage: "rows synced:42",
 		},
 	}
 
@@ -204,18 +203,7 @@ func TestInfo(t *testing.T) {
 
 			Info(tc.values...)
 
-			if tc.wantContains == nil {
-				assertLoggedForTest(t, stdout(), "info", tc.wantMessage)
-				return
-			}
-			entries := jsonLogLinesForTest(t, stdout())
-			require.Len(t, entries, 1)
-			assert.Equal(t, "info", entries[0]["level"])
-			message, isText := entries[0]["message"].(string)
-			require.True(t, isText)
-			for _, want := range tc.wantContains {
-				assert.Contains(t, message, want)
-			}
+			assertLoggedForTest(t, stdout(), "info", tc.wantMessage)
 		})
 	}
 }
@@ -254,18 +242,23 @@ func TestInfof(t *testing.T) {
 func TestDebug(t *testing.T) {
 	testCases := []struct {
 		name        string
-		value       any
+		values      []any
 		wantMessage string
 	}{
 		{
 			name:        "text",
-			value:       "chunk boundaries computed",
+			values:      []any{"chunk boundaries computed"},
 			wantMessage: "chunk boundaries computed",
 		},
 		{
 			name:        "error prints its text",
-			value:       errors.New("stats table empty"),
+			values:      []any{errors.New("stats table empty")},
 			wantMessage: "stats table empty",
+		},
+		{
+			name:        "multiple values print without EXTRA",
+			values:      []any{"chunk ", 1, " ready"},
+			wantMessage: "chunk 1 ready",
 		},
 	}
 
@@ -273,7 +266,7 @@ func TestDebug(t *testing.T) {
 		t.Run(tc.name, func(t *testing.T) {
 			_, stdout := initLoggerForTest(t, true)
 
-			Debug(tc.value)
+			Debug(tc.values...)
 
 			assertLoggedForTest(t, stdout(), "debug", tc.wantMessage)
 		})
@@ -309,18 +302,23 @@ func TestDebugf(t *testing.T) {
 func TestWarn(t *testing.T) {
 	testCases := []struct {
 		name        string
-		value       any
+		values      []any
 		wantMessage string
 	}{
 		{
 			name:        "text",
-			value:       "retrying",
+			values:      []any{"retrying"},
 			wantMessage: "retrying",
 		},
 		{
 			name:        "error prints its text",
-			value:       errors.New("connection reset"),
+			values:      []any{errors.New("connection reset")},
 			wantMessage: "connection reset",
+		},
+		{
+			name:        "multiple values print without EXTRA",
+			values:      []any{"retry ", 2},
+			wantMessage: "retry 2",
 		},
 	}
 
@@ -328,7 +326,7 @@ func TestWarn(t *testing.T) {
 		t.Run(tc.name, func(t *testing.T) {
 			_, stdout := initLoggerForTest(t, true)
 
-			Warn(tc.value)
+			Warn(tc.values...)
 
 			assertLoggedForTest(t, stdout(), "warn", tc.wantMessage)
 		})
@@ -364,18 +362,23 @@ func TestWarnf(t *testing.T) {
 func TestError(t *testing.T) {
 	testCases := []struct {
 		name        string
-		value       any
+		values      []any
 		wantMessage string
 	}{
 		{
 			name:        "text",
-			value:       "writer failed",
+			values:      []any{"writer failed"},
 			wantMessage: "writer failed",
 		},
 		{
 			name:        "error prints its text",
-			value:       errors.New("commit conflict"),
+			values:      []any{errors.New("commit conflict")},
 			wantMessage: "commit conflict",
+		},
+		{
+			name:        "multiple values print without EXTRA",
+			values:      []any{"failed: ", errors.New("boom")},
+			wantMessage: "failed: boom",
 		},
 	}
 
@@ -383,7 +386,7 @@ func TestError(t *testing.T) {
 		t.Run(tc.name, func(t *testing.T) {
 			_, stdout := initLoggerForTest(t, true)
 
-			Error(tc.value)
+			Error(tc.values...)
 
 			assertLoggedForTest(t, stdout(), "error", tc.wantMessage)
 		})

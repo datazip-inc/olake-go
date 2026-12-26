@@ -221,14 +221,14 @@ func (p *Postgres) CloseConnection() {
 	if p.client != nil {
 		err := p.client.Close()
 		if err != nil {
-			logger.Error("failed to close connection with postgres: %s", err)
+			logger.Errorf("failed to close connection with postgres: %s", err)
 		}
 	}
 
 	if p.sshClient != nil {
 		err := p.sshClient.Close()
 		if err != nil {
-			logger.Error("failed to close SSH connection: %s", err)
+			logger.Errorf("failed to close SSH connection: %s", err)
 		}
 	}
 }

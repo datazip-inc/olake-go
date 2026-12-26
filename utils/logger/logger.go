@@ -34,7 +34,7 @@ func Info(v ...interface{}) {
 	if len(v) == 1 {
 		logger.Info().Interface("message", v[0]).Send()
 	} else {
-		logger.Info().Msgf("%s", v...)
+		logger.Info().Msg(fmt.Sprint(v...))
 	}
 }
 
@@ -45,7 +45,7 @@ func Infof(format string, v ...interface{}) {
 
 // Debug writes record into os.stdout with log level DEBUG
 func Debug(v ...interface{}) {
-	logger.Debug().Msgf("%s", v...)
+	logger.Debug().Msg(fmt.Sprint(v...))
 }
 
 // Debugf writes record into os.stdout with log level DEBUG
@@ -55,12 +55,12 @@ func Debugf(format string, v ...interface{}) {
 
 // Error writes record into os.stdout with log level ERROR
 func Error(v ...interface{}) {
-	logger.Error().Msgf("%s", v...)
+	logger.Error().Msg(fmt.Sprint(v...))
 }
 
 // Fatal writes record into os.stdout with log level ERROR and exits
 func Fatal(v ...interface{}) {
-	logger.Fatal().Msgf("%s", v...)
+	logger.Fatal().Msg(fmt.Sprint(v...))
 	os.Exit(1)
 }
 
@@ -77,7 +77,7 @@ func Errorf(format string, v ...interface{}) {
 
 // Warn writes record into os.stdout with log level WARN
 func Warn(v ...interface{}) {
-	logger.Warn().Msgf("%s", v...)
+	logger.Warn().Msg(fmt.Sprint(v...))
 }
 
 // Warn writes record into os.stdout with log level WARN

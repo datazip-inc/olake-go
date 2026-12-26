@@ -308,9 +308,6 @@ import (
 // KNOWN BUG: ConcurrentC returns an iterator's error without waiting for the executions it already scheduled, so they
 // run on (utils/concurrent.go:99). No user can hit it: no product code calls ConcurrentC.
 //
-// KNOWN BUG: logger.Error, Warn, Info, Debug and Fatal format only the first of several values: Error("x: %s", err)
-// logs "x: %s%!(EXTRA ...)" (utils/logger/logger.go:58).
-//
 // KNOWN BUG: SizeOf adds the -1 of an element it cannot size to the header, so a nil interface counts 15 bytes and an
 // unsupported element is not -1 (utils/memory.go:136). No user can hit it: no product code calls SizeOf.
 
