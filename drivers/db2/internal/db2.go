@@ -102,7 +102,7 @@ func (d *DB2) Spec() any {
 func (d *DB2) CloseConnection() {
 	if d.client != nil {
 		if err := d.client.Close(); err != nil {
-			logger.Error("failed to close db2 connection: %s", err)
+			logger.Errorf("failed to close db2 connection: %s", err)
 		}
 	}
 
