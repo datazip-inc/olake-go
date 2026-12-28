@@ -40,8 +40,10 @@ func TestHandlerDestination(t *testing.T) {
 			kind:   ParquetMinIO,
 			prefix: func(database string) string { return "parquet/" + database },
 			write: func(t *testing.T, dest *testhandler.Destination) {
-				_, err := destination.NewWriterPool(t.Context(), dest.Config, nil, 1)
+				writer, err := destination.New(dest.Config)
 				require.NoError(t, err)
+				require.NoError(t, writer.Check(t.Context()))
+				require.NoError(t, writer.Close(t.Context()))
 			},
 		},
 		{

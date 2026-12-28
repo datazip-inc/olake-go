@@ -26,7 +26,7 @@ const (
 	RestCatalog CatalogType = "rest"
 )
 
-// TODO: add validation for each catalog properly
+// Config is the Iceberg destination's config: catalog, storage and credentials.
 type Config struct {
 	// S3-compatible Storage Configuration
 	Region             string `json:"aws_region,omitempty"`
@@ -89,6 +89,8 @@ type Config struct {
 	// Horizon and BigLake (sent as the X-Iceberg-Access-Delegation header).
 	RESTAccessDelegation string `json:"rest_access_delegation,omitempty"`
 
+	// UseArrowWrites is ignored: the files are always written in Go. Kept so an existing config that
+	// sets it still parses.
 	UseArrowWrites bool `json:"arrow_writes,omitempty"`
 
 	// Iceberg write properties for every table, e.g. write.parquet.compression-codec or
@@ -189,8 +191,8 @@ func (c *Config) Validate() error {
 		}
 
 		// Remove /drivers/* from execDir if present
-		if idx := strings.LastIndex(execDir, "/drivers/"); idx != -1 {
-			execDir = execDir[:idx]
+		if driversAt := strings.LastIndex(execDir, "/drivers/"); driversAt != -1 {
+			execDir = execDir[:driversAt]
 		}
 
 		// First, check if the JAR exists in the base directory
@@ -207,7 +209,7 @@ func (c *Config) Validate() error {
 				c.JarPath = targetJarPath
 			} else {
 				return errs.Precondition(errs.InternalError, codeJarNotFound,
-					fmt.Errorf("Iceberg JAR file not found in any of the expected locations: %s, %s. Go to destination/iceberg/olake-iceberg-java-writer/target/ directory and run mvn clean package -DskipTests",
+					fmt.Errorf("the Iceberg JAR file is not in any of the expected locations: %s, %s. Go to destination/iceberg/olake-iceberg-java-writer/target/ directory and run mvn clean package -DskipTests",
 						baseJarPath, targetJarPath))
 			}
 		}

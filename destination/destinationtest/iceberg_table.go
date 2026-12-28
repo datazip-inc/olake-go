@@ -377,7 +377,7 @@ func parquetRows(ctx context.Context, data []byte, columns map[string]string) ([
 	defer reader.Release()
 	var rows []map[string]any
 	for reader.Next() {
-		encoded, err := reader.Record().MarshalJSON()
+		encoded, err := reader.RecordBatch().MarshalJSON()
 		if err != nil {
 			return nil, err
 		}

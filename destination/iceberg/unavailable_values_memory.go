@@ -105,8 +105,8 @@ func (c *cachedValues) trim(share int64) int {
 		return 0
 	}
 
-	olakeIDs := slices.SortedFunc(maps.Keys(c.rows), func(a, b string) int {
-		return cmp.Compare(c.rows[a].written, c.rows[b].written)
+	olakeIDs := slices.SortedFunc(maps.Keys(c.rows), func(left, right string) int {
+		return cmp.Compare(c.rows[left].written, c.rows[right].written)
 	})
 	dropped := 0
 	for _, olakeID := range olakeIDs {

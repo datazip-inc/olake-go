@@ -19,19 +19,31 @@ func TestCheckCmd(t *testing.T) {
 		destination any
 		setupErr    error
 		checkErr    error
+		closeErr    error
 		wantErr     string
+		// wantEvents are what the check did on the destination: it starts and stops one, opens no table
+		wantEvents  []string
 		wantStatus  string
 		wantMessage string
 	}{
 		{
 			name:        "a reachable destination checks out",
 			destination: reachableDestination,
+			wantEvents:  []string{"start", "stop"},
+			wantStatus:  "SUCCEEDED",
+		},
+		{
+			name:        "a destination that fails to stop still checks out",
+			destination: reachableDestination,
+			closeErr:    errors.New("shutdown timed out"),
+			wantEvents:  []string{"start", "stop"},
 			wantStatus:  "SUCCEEDED",
 		},
 		{
 			name:        "an unreachable destination fails the check with its reason, not the command",
 			destination: reachableDestination,
 			checkErr:    refused,
+			wantEvents:  []string{"start", "stop"},
 			wantStatus:  "FAILED",
 			wantMessage: "failed to test destination: " + refused.Error(),
 		},
@@ -39,7 +51,7 @@ func TestCheckCmd(t *testing.T) {
 			name:        "a destination type OLake does not know fails the check",
 			destination: map[string]any{"type": "blackhole"},
 			wantStatus:  "FAILED",
-			wantMessage: "invalid destination type has been passed [blackhole]",
+			wantMessage: "invalid destination type [blackhole]",
 		},
 		{
 			name:       "a source that connects checks out",
@@ -67,7 +79,8 @@ func TestCheckCmd(t *testing.T) {
 	for _, tc := range testCases {
 		t.Run(tc.name, func(t *testing.T) {
 			configDir := t.TempDir()
-			registerCommandTestDestination(t, &commandTestTables{checkErr: tc.checkErr})
+			tables := &commandTestTables{checkErr: tc.checkErr, closeErr: tc.closeErr}
+			registerCommandTestDestination(t, tables)
 			args := []string{"check"}
 			if tc.config != nil {
 				args = append(args, "--config", writeTestFile(t, configDir, "config.json", tc.config))
@@ -79,6 +92,7 @@ func TestCheckCmd(t *testing.T) {
 			_, logOffset := testLogFile(t)
 			err := runCLI(t, &commandTestSource{setupErr: tc.setupErr}, configDir, args...)
 
+			assert.Equal(t, tc.wantEvents, tables.events)
 			if tc.wantErr != "" {
 				require.ErrorContains(t, err, tc.wantErr)
 				return

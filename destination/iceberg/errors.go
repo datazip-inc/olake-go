@@ -39,6 +39,8 @@ const (
 	codeJarNotFound            = "iceberg.jar_not_found"
 	codeJVMStartFailed         = "iceberg.jvm_start_failed"
 	codePartitionRegexNoMatch  = "iceberg.partition_regex_no_match"
+	codeUpdateTypeInvalid      = "iceberg.update_type_invalid"
+	codeTableSchemaInvalid     = "iceberg.table_schema_invalid"
 )
 
 // errJVMStart marks the startup path so the classifier can find it with errors.Is, not message text.
@@ -62,10 +64,10 @@ func startupReportPath() string {
 // withStartupReport classifies a failure to start from the report the writer left at path: the
 // same ErrorInfo a failed call carries, written to a file because no call exists yet. err is
 // returned as is where the writer wrote none: an older writer, or one killed before it could.
-func withStartupReport(err error, path string) (out error) {
+func withStartupReport(err error, path string) (reported error) {
 	defer func() {
-		if r := recover(); r != nil {
-			out = err
+		if recovered := recover(); recovered != nil {
+			reported = err
 		}
 	}()
 
@@ -77,12 +79,12 @@ func withStartupReport(err error, path string) (out error) {
 	if proto.Unmarshal(data, report) != nil {
 		return err
 	}
-	f := fromErrorInfo(report)
-	if f == nil {
+	failure := fromErrorInfo(report)
+	if failure == nil {
 		return err
 	}
-	f.Component = component
-	return errs.Attach(err, *f)
+	failure.Component = component
+	return errs.Attach(err, *failure)
 }
 
 // restStatusCategories classifies a RESTException, Iceberg's exception for a status it has no class
@@ -278,11 +280,11 @@ func init() { errs.Register(component, classify) }
 // classify reads the gRPC status from the Iceberg JVM, then the writer marker. Order matters: a
 // JVM that is not listening explains a write failure better than the write failure does.
 func classify(err error) *errs.Failure {
-	if f := fromGRPCStatus(err); f != nil {
-		return f
+	if failure := fromGRPCStatus(err); failure != nil {
+		return failure
 	}
-	if f := fromJVMStart(err); f != nil {
-		return f
+	if failure := fromJVMStart(err); failure != nil {
+		return failure
 	}
 	if destination.IsWriteFailure(err) {
 		return &errs.Failure{
@@ -300,21 +302,21 @@ func fromJVMStart(err error) *errs.Failure {
 		return nil
 	}
 	// Killed, or dead without naming a cause: the phase is the only thing left to report.
-	f := errs.Failure{Category: errs.Unclassified, ClassifiedBy: errs.ClassifiedByDefault, Code: codeJVMStartFailed}
+	failure := errs.Failure{Category: errs.Unclassified, ClassifiedBy: errs.ClassifiedByDefault, Code: codeJVMStartFailed}
 
 	match := startupCause.FindStringSubmatch(err.Error())
 	if match == nil {
-		return &f
+		return &failure
 	}
 	// The line carries the fully-qualified class; the table is keyed on the simple name.
-	f.Code = match[1]
-	if i := strings.LastIndex(f.Code, "."); i >= 0 {
-		f.Code = f.Code[i+1:]
+	failure.Code = match[1]
+	if lastDot := strings.LastIndex(failure.Code, "."); lastDot >= 0 {
+		failure.Code = failure.Code[lastDot+1:]
 	}
-	if category, mapped := javaExceptions[f.Code]; mapped {
-		f.Category, f.ClassifiedBy = category, errs.ClassifiedByVendor
+	if category, mapped := javaExceptions[failure.Code]; mapped {
+		failure.Category, failure.ClassifiedBy = category, errs.ClassifiedByVendor
 	}
-	return &f
+	return &failure
 }
 
 // fromGRPCStatus classifies a failure the gRPC channel reported. status.FromError reaches the
@@ -335,8 +337,8 @@ func fromGRPCStatus(err error) *errs.Failure {
 		if !ok {
 			continue
 		}
-		if f := fromErrorInfo(info); f != nil {
-			return f
+		if failure := fromErrorInfo(info); failure != nil {
+			return failure
 		}
 	}
 
@@ -370,43 +372,43 @@ func fromErrorInfo(info *errdetails.ErrorInfo) *errs.Failure {
 
 	// Reason is the fully-qualified class; the table is keyed on the simple name.
 	exception := info.GetReason()
-	if i := strings.LastIndex(exception, "."); i >= 0 {
-		exception = exception[i+1:]
+	if lastDot := strings.LastIndex(exception, "."); lastDot >= 0 {
+		exception = exception[lastDot+1:]
 	}
 
 	// A JDBC SQLSTATE is more precise and shares a code space with the Postgres and Db2
 	// sources; otherwise the exception names the failure.
 	metadata := info.GetMetadata()
 	vendorCode := metadata[javaMetadataCode]
-	f := &errs.Failure{
+	failure := &errs.Failure{
 		Code:            vendorCode,
 		Operation:       metadata[javaMetadataOperation],
 		ServerErrorType: metadata[javaMetadataServerError],
 		Message:         metadata[javaMetadataMessage],
 	}
-	if f.Code == "" {
-		f.Code = exception
+	if failure.Code == "" {
+		failure.Code = exception
 	}
 	// The writer sends "package.Class.method"; Class.method is enough to name the throw site.
 	if parts := strings.Split(metadata[javaMetadataOrigin], "."); len(parts) >= 2 {
-		f.Origin = strings.Join(parts[len(parts)-2:], ".")
+		failure.Origin = strings.Join(parts[len(parts)-2:], ".")
 	}
 	// Absent when the failure was not an HTTP response; anything unparsable is dropped the same way.
-	f.HTTPStatus, _ = strconv.Atoi(metadata[javaMetadataHTTPStatus])
+	failure.HTTPStatus, _ = strconv.Atoi(metadata[javaMetadataHTTPStatus])
 
-	if category, mapped := javaCategory(exception, vendorCode, f); mapped {
-		f.Category, f.ClassifiedBy = category, errs.ClassifiedByVendor
+	if category, mapped := javaCategory(exception, vendorCode, failure); mapped {
+		failure.Category, failure.ClassifiedBy = category, errs.ClassifiedByVendor
 	} else {
 		// No rule covers it yet. The class name is what a rule would be written from.
-		f.Category, f.ClassifiedBy, f.ErrorType = errs.Unclassified, errs.ClassifiedByDefault, info.GetReason()
+		failure.Category, failure.ClassifiedBy, failure.ErrorType = errs.Unclassified, errs.ClassifiedByDefault, info.GetReason()
 	}
-	return f
+	return failure
 }
 
 // javaCategory runs the writer's evidence through each table, most specific first. sqlState is
 // the vendor code the writer sent, empty where it sent none.
-func javaCategory(exception, sqlState string, f *errs.Failure) (errs.Category, bool) {
-	for _, evidence := range []string{f.Origin, f.ServerErrorType} {
+func javaCategory(exception, sqlState string, failure *errs.Failure) (errs.Category, bool) {
+	for _, evidence := range []string{failure.Origin, failure.ServerErrorType} {
 		if category, mapped := overrides[evidence]; mapped {
 			return category, true
 		}
@@ -414,10 +416,10 @@ func javaCategory(exception, sqlState string, f *errs.Failure) (errs.Category, b
 	// Iceberg's catch-all for a status it has no class for. The server's error type says what it
 	// was where it names an exception the table knows; otherwise the status does.
 	if exception == "RESTException" {
-		if category, mapped := javaExceptions[f.ServerErrorType]; mapped {
+		if category, mapped := javaExceptions[failure.ServerErrorType]; mapped {
 			return category, true
 		}
-		if category, mapped := restStatusCategories[f.HTTPStatus]; mapped {
+		if category, mapped := restStatusCategories[failure.HTTPStatus]; mapped {
 			return category, true
 		}
 	}
@@ -427,7 +429,7 @@ func javaCategory(exception, sqlState string, f *errs.Failure) (errs.Category, b
 	// The JVM writes straight to object storage through its own AWS SDK, and raises a bare
 	// S3Exception whatever the reason — the meaning is in the service code, the same one
 	// the S3 source and the parquet destination read.
-	if category, mapped := objstorage.ServiceCodeCategories[f.Code]; mapped {
+	if category, mapped := objstorage.ServiceCodeCategories[failure.Code]; mapped {
 		return category, true
 	}
 	// A JDBC catalog raises classes this table cannot enumerate, but supplies a SQLSTATE

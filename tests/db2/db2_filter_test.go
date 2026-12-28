@@ -23,7 +23,7 @@ import (
 //
 //   - a structured filter (filter_config): pushed down to SQL in the full load (pkg/jdbc SQLFilter) and applied in
 //     the destination to the rows the incremental sync reads (typeutils.FilterRecords, drivers/abstract/incremental.go
-//     WithApplyFilter), since the incremental query carries no filter (jdbc.BuildIncrementalQuery).
+//     ThreadOptions.ApplyFilter), since the incremental query carries no filter (jdbc.BuildIncrementalQuery).
 //   - a text filter (the selected stream's "filter" field): pushed down to SQL in the full load, where SQLFilter reads
 //     every value as text and tells it apart by its form, and not applied in the destination. So the full load drops
 //     row 6, and every incremental row lands, the filtered row 8 included.

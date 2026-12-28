@@ -5,33 +5,13 @@ import (
 	"strings"
 
 	"github.com/datazip-inc/olake/utils"
-	"github.com/parquet-go/parquet-go"
 )
-
-// pqNodeConstructor builds a destination parquet node. A parameterised family receives the
-// instance's parameters; every other type receives none.
-type pqNodeConstructor func(params ...any) parquet.Node
 
 // destinationType holds every destination-side mapping for one olake DataType. A parameterised
 // family's iceberg type is a pattern with the same verbs as the family, rendered with the
 // instance's parameters.
 type destinationType struct {
-	icebergType            string
-	parquetNodeConstructor pqNodeConstructor
-}
-
-func leafNode(typ parquet.Type) pqNodeConstructor {
-	return func(...any) parquet.Node { return parquet.Leaf(typ) }
-}
-
-func plainNode(construct func() parquet.Node) pqNodeConstructor {
-	return func(...any) parquet.Node { return construct() }
-}
-
-func timestampNode(...any) parquet.Node { return parquet.Timestamp(parquet.Microsecond) }
-
-func dateTimeNode(...any) parquet.Node {
-	return parquet.TimestampAdjusted(parquet.Microsecond, false)
+	icebergType string
 }
 
 // typeFamily is used for parameterised DataType
@@ -131,16 +111,4 @@ func baseOf(d DataType) DataType {
 // into, which is the key its reverse mapping is registered under.
 func (f *typeFamily) icebergPattern() string {
 	return destinationTypes[f.pattern].icebergType
-}
-
-// icebergInstanceOf resolves an iceberg type to the family it instantiates and its parameters,
-// the mirror of instanceOf on the DataType side. A family with no mapping scans against an empty
-// pattern, which reads no parameters and so matches nothing.
-func icebergInstanceOf(icebergType string) (*typeFamily, []int) {
-	for _, f := range families {
-		if params, ok := f.scan(f.icebergPattern(), icebergType); ok {
-			return f, params
-		}
-	}
-	return nil, nil
 }

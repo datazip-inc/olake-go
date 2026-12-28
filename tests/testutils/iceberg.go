@@ -276,6 +276,7 @@ type icebergFile struct {
 	Partition  string // the partition tuple as JSON; "" for an unpartitioned table
 	Records    int64
 	NullCounts map[string]int64 // field id -> null count
+	OneTarget  bool             // a position delete file, or vector, that points at one data file
 }
 
 // ReadIcebergMetadata reads and normalizes a table's metadata: its current metadata.json and its
@@ -292,7 +293,8 @@ func ReadIcebergMetadata(ctx context.Context, t *testing.T, spark sql.SparkSessi
 
 // readIcebergFiles reads the files metadata table with every value cast to a string, so nothing
 // depends on how Spark Connect hands back ints or maps. An unpartitioned table's files
-// table has no partition column.
+// table has no partition column. A delete points at one data file when it names it or when both
+// bounds of its file_path column (field 2147483546) do, the rule Iceberg's readers use.
 func readIcebergFiles(ctx context.Context, t *testing.T, spark sql.SparkSession, fullTableName string, partitioned bool) []icebergFile {
 	t.Helper()
 	partition := "''"
@@ -301,6 +303,7 @@ func readIcebergFiles(ctx context.Context, t *testing.T, spark sql.SparkSession,
 	}
 	query := fmt.Sprintf("SELECT CAST(content AS STRING) AS content, file_format, %s AS part, "+
 		"CAST(record_count AS STRING) AS record_count, "+
+		"CAST(COALESCE(referenced_data_file IS NOT NULL OR lower_bounds[2147483546] = upper_bounds[2147483546], false) AS STRING) AS one_target, "+
 		"COALESCE(to_json(null_value_counts), '{}') AS null_counts FROM %s.files", partition, fullTableName)
 	df, err := spark.Sql(ctx, query)
 	require.NoErrorf(t, err, "failed to query the files of %s", fullTableName)
@@ -313,6 +316,7 @@ func readIcebergFiles(ctx context.Context, t *testing.T, spark sql.SparkSession,
 			Content:   fmt.Sprint(row.Value("content")),
 			Format:    fmt.Sprint(row.Value("file_format")),
 			Partition: fmt.Sprint(row.Value("part")),
+			OneTarget: fmt.Sprint(row.Value("one_target")) == "true",
 		}
 		file.Records, err = strconv.ParseInt(fmt.Sprint(row.Value("record_count")), 10, 64)
 		require.NoErrorf(t, err, "record_count of a file in %s", fullTableName)
@@ -424,7 +428,7 @@ func normalizeIcebergMetadata(file icebergMetadataFile, files []icebergFile) (De
 		}
 	}
 
-	// files, data_records, delete_records, column_stats
+	// files, data_records, delete_records, delete_scope, column_stats
 	for _, f := range files {
 		partition := f.Partition
 		if partition == "" {
@@ -445,6 +449,9 @@ func normalizeIcebergMetadata(file icebergMetadataFile, files []icebergFile) (De
 			group := fmt.Sprintf("%%p position %s", f.Format)
 			m.addPartition(MetaFiles, partition, "delete "+group, 1)
 			m.addPartition(MetaDeleteRecords, partition, group, f.Records)
+			if f.OneTarget {
+				m.addPartition(MetaDeleteScope, partition, group, 1)
+			}
 		case "2":
 			// equality delete files are skipped on purpose; the file count check will be removed from the backward compatibility test as well
 		default:

@@ -6,11 +6,8 @@ import (
 	"strings"
 	"sync"
 
-	"github.com/datazip-inc/olake/constants"
-	"github.com/datazip-inc/olake/destination/iceberg/proto"
 	"github.com/datazip-inc/olake/utils"
 	"github.com/goccy/go-json"
-	"github.com/parquet-go/parquet-go"
 )
 
 type TypeSchema struct {
@@ -138,66 +135,6 @@ func (t *TypeSchema) GetProperty(column string) (bool, *Property) {
 	}
 
 	return true, p.(*Property)
-}
-
-func (t *TypeSchema) ToParquet(defaultColumns bool, stream StreamInterface) *parquet.Schema {
-	// keeping default columns parquet schema for backward compatibility for olake columns
-	groupNode := parquet.Group{
-		constants.OlakeID:        parquet.String(),
-		constants.OlakeTimestamp: parquet.Timestamp(parquet.Microsecond),
-		constants.OpType:         parquet.String(),
-		constants.CdcTimestamp:   parquet.Optional(parquet.Timestamp(parquet.Microsecond)),
-	}
-	isSelected := stream.IsSelectedColumn()
-
-	t.Properties.Range(func(key, value interface{}) bool {
-		prop := value.(*Property)
-		colName := key.(string)
-		outName := stream.ResolveColumnName(colName)
-		if !isSelected(outName) || (defaultColumns && !prop.OlakeColumn) {
-			return true
-		}
-		groupNode[outName] = prop.DataType().ToNewParquet()
-		return true
-	})
-
-	if defaultColumns {
-		groupNode[constants.StringifiedData] = parquet.JSON()
-	}
-
-	return parquet.NewSchema("olake_schema", groupNode)
-}
-
-func (t *TypeSchema) ToIceberg(defaultColumns bool, stream StreamInterface, includeColumns ...string) []*proto.IcebergPayload_SchemaField {
-	var icebergFields []*proto.IcebergPayload_SchemaField
-	isSelected := stream.IsSelectedColumn()
-
-	// build a lookup set so partition columns can be included even in defaultColumns mode
-	includeSet := NewSet[string](includeColumns...)
-
-	t.Properties.Range(func(key, value interface{}) bool {
-		prop := value.(*Property)
-		colName := key.(string)
-		outName := stream.ResolveColumnName(colName)
-		// skip non-olake columns in defaultColumns mode unless explicitly included (e.g. partition columns)
-		if !prop.OlakeColumn && (!isSelected(outName) || (defaultColumns && !includeSet.Exists(colName))) {
-			return true
-		}
-		icebergFields = append(icebergFields, &proto.IcebergPayload_SchemaField{
-			IceType: prop.DataType().ToIceberg(),
-			Key:     outName,
-		})
-		return true
-	})
-
-	if defaultColumns {
-		icebergFields = append(icebergFields, &proto.IcebergPayload_SchemaField{
-			IceType: "string",
-			Key:     constants.StringifiedData,
-		})
-	}
-
-	return icebergFields
 }
 
 func (t *TypeSchema) HasDestinationColumnName() bool {

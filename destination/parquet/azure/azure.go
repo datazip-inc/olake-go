@@ -60,45 +60,45 @@ type Store struct {
 	Kind       string
 }
 
-func New(cfg Config) (*Store, error) {
-	client, err := newServiceClient(cfg, blobServiceURL(cfg))
+func New(config Config) (*Store, error) {
+	client, err := newServiceClient(config, blobServiceURL(config))
 	if err != nil {
 		return nil, err
 	}
 
 	return &Store{
 		client:     client,
-		container:  cfg.Container,
-		prefix:     strings.Trim(cfg.Prefix, "/"),
+		container:  config.Container,
+		prefix:     strings.Trim(config.Prefix, "/"),
 		serviceURL: client.ServiceClient().URL(), // serviceURL from the client
 		Kind:       "azure",
 	}, nil
 }
 
-func blobServiceURL(cfg Config) string {
-	if cfg.Endpoint != "" {
-		return cfg.Endpoint
+func blobServiceURL(config Config) string {
+	if config.Endpoint != "" {
+		return config.Endpoint
 	}
-	if cfg.AccountName == "" {
+	if config.AccountName == "" {
 		return ""
 	}
-	return fmt.Sprintf("https://%s.blob.core.windows.net/", cfg.AccountName)
+	return fmt.Sprintf("https://%s.blob.core.windows.net/", config.AccountName)
 }
 
-func newServiceClient(cfg Config, serviceURL string) (*azblob.Client, error) {
-	switch cfg.AuthType {
+func newServiceClient(config Config, serviceURL string) (*azblob.Client, error) {
+	switch config.AuthType {
 	case AuthConnectionString:
-		return getServiceClientConnectionString(cfg.ConnectionString)
+		return getServiceClientConnectionString(config.ConnectionString)
 	case AuthSASToken:
-		return getServiceClientSAS(serviceURL, cfg.SASToken)
+		return getServiceClientSAS(serviceURL, config.SASToken)
 	case AuthSharedKey:
-		return getServiceClientSharedKey(cfg.AccountName, cfg.AccountKey, serviceURL)
+		return getServiceClientSharedKey(config.AccountName, config.AccountKey, serviceURL)
 	case AuthIdentity:
 		// DefaultAzureCredential: service principal, workload identity, then managed identity.
-		return getServiceClientTokenCredential(serviceURL, cfg.ClientID)
+		return getServiceClientTokenCredential(serviceURL, config.ClientID)
 	// TODO: service-principal dest auth — client id, tenant, secret via ClientSecretCredential.
 	default:
-		return nil, fmt.Errorf("unsupported azure auth type %q", cfg.AuthType)
+		return nil, fmt.Errorf("unsupported azure auth type %q", config.AuthType)
 	}
 }
 
@@ -126,12 +126,12 @@ func (a *Store) UploadFile(ctx context.Context, key string, file *os.File) error
 // BlockSize: The size of each block when downloading a block blob. The default value is 4 MB.
 // Concurrency: The maximum number of parallel connections to use during download. The default value is 5.
 func (a *Store) Get(ctx context.Context, key string) ([]byte, error) {
-	out, err := a.client.DownloadStream(ctx, a.container, key, nil)
+	response, err := a.client.DownloadStream(ctx, a.container, key, nil)
 	if err != nil {
 		return nil, err
 	}
-	defer out.Body.Close()
-	return io.ReadAll(out.Body)
+	defer response.Body.Close()
+	return io.ReadAll(response.Body)
 }
 
 // Use a flat listing
@@ -183,18 +183,18 @@ func (a *Store) Copy(ctx context.Context, srcKey, dstKey string) error {
 
 	// Copy a blob from a URL to another blob
 	// Large blobs need asynchronous copy. StartCopyFromURL returns immediately, but the copy operation may take time to complete
-	dst := a.blobClient(dstKey)
+	destinationBlob := a.blobClient(dstKey)
 	srcURL := a.blobClient(srcKey).URL()
 
-	if _, err := dst.StartCopyFromURL(ctx, srcURL, nil); err != nil {
+	if _, err := destinationBlob.StartCopyFromURL(ctx, srcURL, nil); err != nil {
 		if !bloberror.HasCode(err, bloberror.PendingCopyOperation) {
 			return fmt.Errorf("failed to start azure copy %s -> %s: %w", srcKey, dstKey, err)
 		}
 	}
-	return a.waitForCopy(ctx, dst, srcKey, dstKey)
+	return a.waitForCopy(ctx, destinationBlob, srcKey, dstKey)
 }
 
-func (a *Store) waitForCopy(ctx context.Context, dst *blob.Client, srcKey, dstKey string) error {
+func (a *Store) waitForCopy(ctx context.Context, destinationBlob *blob.Client, srcKey, dstKey string) error {
 	// client timeout for the copy operation
 	ctx, cancel := context.WithTimeout(ctx, azureCopyTimeout)
 	defer cancel()
@@ -202,7 +202,7 @@ func (a *Store) waitForCopy(ctx context.Context, dst *blob.Client, srcKey, dstKe
 		if err := ctx.Err(); err != nil {
 			return fmt.Errorf("azure copy %s, %s: %w", srcKey, dstKey, err)
 		}
-		props, err := dst.GetProperties(ctx, nil)
+		props, err := destinationBlob.GetProperties(ctx, nil)
 		if err != nil {
 			return fmt.Errorf("failed to poll azure copy %s -> %s: %w", srcKey, dstKey, err)
 		}
@@ -261,12 +261,12 @@ func (a *Store) DeletePrefix(ctx context.Context, prefix string) error {
 
 // sortAzureFolders orders directory markers from the deepest path to the shallowest.
 func sortAzureFolders(folders []string) {
-	sort.Slice(folders, func(i, j int) bool {
-		di, dj := azureFolderDepth(folders[i]), azureFolderDepth(folders[j])
-		if di != dj {
-			return di > dj
+	sort.Slice(folders, func(left, right int) bool {
+		leftDepth, rightDepth := azureFolderDepth(folders[left]), azureFolderDepth(folders[right])
+		if leftDepth != rightDepth {
+			return leftDepth > rightDepth
 		}
-		return folders[i] > folders[j]
+		return folders[left] > folders[right]
 	})
 }
 

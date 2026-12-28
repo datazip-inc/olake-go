@@ -39,7 +39,8 @@
   "mongodb": {
     "note": "G1 (BSON regex serialized with Go field names, not lowercase keys, fixed v0.3.14) needs no rule: its threshold sits below the v0.3.17 floor",
     "rules": [
-      {"columns": ["_id", "_olake_id"], "type_only": true, "note": "_id is a server-generated ObjectID, so it cannot match across two independent runs; _olake_id hashes it, so it is as non-deterministic as its source"}
+      {"columns": ["_id", "_olake_id"], "type_only": true, "note": "_id is a server-generated ObjectID, so it cannot match across two independent runs; _olake_id hashes it, so it is as non-deterministic as its source"},
+      {"data_types": ["null", "regex", "min key", "max key"], "exclude_below": "v2.0.0", "note": "a column that is null in every row of a file (a null field, or a BSON type discover leaves unknown in a delete-only CDC batch): the Parquet writer wrote it as untyped bytes until destination v2, which writes a string as Iceberg always did. The threshold is the release that ships destination v2"}
     ]
   },
   "mssql": {

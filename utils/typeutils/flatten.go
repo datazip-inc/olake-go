@@ -1,7 +1,6 @@
 package typeutils
 
 import (
-	"sync"
 	"time"
 
 	"github.com/goccy/go-json"
@@ -10,81 +9,88 @@ import (
 	"github.com/datazip-inc/olake/utils"
 )
 
-type Flattener interface {
-	Flatten(json types.Record) (types.Record, error)
+// Flattener flattens rows into a reused map: destination column names, nils dropped, scalars as
+// they are, bytes as text when binary is off, anything nested as JSON text. Not safe for concurrent
+// use: create one per goroutine.
+type Flattener struct {
+	resolveColumnName  func(string) string // source column → destination column (stream.ResolveColumnName)
+	destinationColumns map[string]string   // cache: each source column is resolved once
+	row                map[string]any      // the flattened row, reused by every Flatten call
 }
 
-// FlattenerImpl holds a key cache (sync.Map) so the resolve function is called
-// at most once per unique column name, not once per record. Create one flattener
-// and reuse it across records.
-type FlattenerImpl struct {
-	omitNilValues     bool
-	resolveColumnName func(string) string
-	keyCache          sync.Map // write-once per key, then read-only
+// NewFlattener returns a Flattener that names columns with resolveColumnName. Pass stream.ResolveColumnName.
+func NewFlattener(resolveColumnName func(string) string) *Flattener {
+	return &Flattener{resolveColumnName: resolveColumnName, destinationColumns: make(map[string]string), row: make(map[string]any)}
 }
 
-// NewFlattener returns a flattener that resolves record keys using the provided
-// function. Pass stream.ResolveColumnName to honor the stream's naming strategy:
-// source-name mode returns keys unchanged, destination-name mode applies utils.Reformat.
-// Create one instance and reuse it across records — the internal cache
-// amortizes repeated resolve calls for the same column names.
-func NewFlattener(resolve func(string) string) Flattener {
-	return &FlattenerImpl{omitNilValues: true, resolveColumnName: resolve}
-}
-
-func (f *FlattenerImpl) Flatten(data types.Record) (types.Record, error) {
-	destination := make(types.Record, len(data))
-
-	for key, value := range data {
-		if err := f.flatten(key, value, destination); err != nil {
+// Flatten returns record's data and its OLake columns, which win over a source column of the same
+// name. When two source keys resolve to one name, the key that sorts first wins, so flattening the
+// same row again gives the same result. The next call reuses the returned map: copy it to keep it.
+func (f *Flattener) Flatten(record *types.RawRecord) (map[string]any, error) {
+	clear(f.row) // a key of the previous row must not leak into this one
+	for sourceColumn, value := range record.Data {
+		if value == nil {
+			continue
+		}
+		columnName := f.destinationColumn(sourceColumn)
+		flattenedValue, err := FlattenValue(value)
+		if err != nil {
 			return nil, err
 		}
-	}
-
-	return destination, nil
-}
-
-// resolveKey returns the output key for a column, using the instance-level cache
-// to avoid calling resolveColumnName more than once per unique column name.
-func (f *FlattenerImpl) resolveKey(key string) string {
-	if cached, ok := f.keyCache.Load(key); ok {
-		return cached.(string)
-	}
-	resolved := f.resolveColumnName(key)
-	f.keyCache.Store(key, resolved)
-	return resolved
-}
-
-func (f *FlattenerImpl) flatten(key string, value any, destination types.Record) error {
-	if value == nil {
-		if !f.omitNilValues {
-			destination[f.resolveKey(key)] = nil
+		if _, exists := f.row[columnName]; exists && f.firstSourceColumn(record.Data, columnName) != sourceColumn {
+			continue // another source key of this row resolves to the same name and wins
 		}
-		return nil
+		f.row[columnName] = flattenedValue
 	}
+	for sourceColumn, value := range record.OlakeColumns {
+		if value != nil {
+			f.row[sourceColumn] = value
+		}
+	}
+	return f.row, nil
+}
 
-	outKey := f.resolveKey(key)
+// destinationColumn is a source column's destination name, resolved once per Flattener.
+func (f *Flattener) destinationColumn(sourceColumn string) string {
+	columnName, ok := f.destinationColumns[sourceColumn]
+	if !ok {
+		columnName = f.resolveColumnName(sourceColumn)
+		f.destinationColumns[sourceColumn] = columnName
+	}
+	return columnName
+}
 
-	// Type switch is faster than reflection for known types
-	switch v := value.(type) {
-	// json.Number is included because Kafka driver uses decoder.UseNumber() for number handling
-	case bool, int, int8, int16, int32, int64, uint, uint8, uint16, uint32, uint64, float32, float64, string, time.Time, json.Number, Decimal, Date, DateTime:
-		destination[outKey] = v
+// firstSourceColumn is the source key that sorts first among the row's non-nil keys that resolve to
+// columnName.
+// Called only when two keys of one row resolve to one name.
+func (f *Flattener) firstSourceColumn(data map[string]any, columnName string) string {
+	first, found := "", false
+	for sourceColumn, value := range data {
+		if value != nil && f.destinationColumn(sourceColumn) == columnName && (!found || sourceColumn < first) {
+			first, found = sourceColumn, true
+		}
+	}
+	return first
+}
+
+// FlattenValue flattens one value: scalars as they are, bytes as text when binary is off, anything
+// else as JSON text.
+func FlattenValue(value any) (any, error) {
+	switch typedValue := value.(type) {
+	// json.Number is included because the Kafka driver decodes numbers with UseNumber()
+	case bool, int, int8, int16, int32, int64, uint, uint8, uint16, uint32, uint64, float32, float64,
+		string, time.Time, json.Number, Decimal, Date, DateTime:
+		return typedValue, nil
 	case []byte:
-		switch {
-		case !utils.IsBinarySupported():
-			destination[outKey] = string(v)
-		default:
-			destination[outKey] = v
+		if !utils.IsBinarySupported() {
+			return string(typedValue), nil
 		}
+		return typedValue, nil
 	default:
-		// Fallback for other types
-		b, err := json.Marshal(v)
+		jsonBytes, err := json.Marshal(typedValue)
 		if err != nil {
-			return err
+			return nil, err
 		}
-		destination[outKey] = string(b)
+		return string(jsonBytes), nil
 	}
-
-	return nil
 }

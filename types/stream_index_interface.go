@@ -57,6 +57,12 @@ func (b *StreamIndexThread) Lookup(key string) (RowLocation, bool, error) {
 	return b.index.Lookup(key)
 }
 
+// Pending is Lookup without the shared index: only the keys this thread put. A map read.
+func (b *StreamIndexThread) Pending(key string) (RowLocation, bool) {
+	change, ok := b.changes[key]
+	return change.loc, ok
+}
+
 // Range hands every pending change to fn, stopping at the first error.
 func (b *StreamIndexThread) Range(fn func(key string, loc RowLocation) error) error {
 	for key, change := range b.changes {

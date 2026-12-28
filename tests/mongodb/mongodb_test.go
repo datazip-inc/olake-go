@@ -68,8 +68,9 @@ func mongodbTables() map[string]*testutils.TableSpec {
 // that verifies rows sets their expected data.
 func mongodbBaseConfig(t *testing.T, opts ...testutils.TestConfigOption) *integration.TestHandler {
 	cfg := integration.NewHandler(t, mongodbTestConfig(t, opts...), mongodbTables())
+	// One mapping for both destinations: an always-null field is a string column in Iceberg and,
+	// since destination v2, in Parquet too (the Parquet writer used to write untyped bytes, read as binary).
 	cfg.TypeMapping = MongoTypeMapping()
-	cfg.ParquetTypeMapping = MongoParquetTypeMapping()
 	cfg.DefaultCDCColumnsSchema = ExpectedMongoDBDefaultCDCColumnsSchema
 	return cfg
 }

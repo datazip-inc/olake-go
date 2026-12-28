@@ -168,56 +168,39 @@ func TestValueType(t *testing.T) {
 	}
 }
 
-func TestIsIcebergBytes(t *testing.T) {
+func TestIcebergFixedWidth(t *testing.T) {
 	icebergCases := []struct {
 		icebergType string
-		isBytes     bool
-		isFixed     bool
 		width       int
 	}{
 		{
 			icebergType: "fixed[16]",
-			isBytes:     true,
-			isFixed:     true,
 			width:       16,
 		},
 		{
 			icebergType: "binary",
-			isBytes:     true,
-			isFixed:     false,
 			width:       0,
 		},
 		{
 			icebergType: "string",
-			isBytes:     false,
-			isFixed:     false,
 			width:       0,
 		},
 		{
 			icebergType: "fixed[0]",
-			isBytes:     true,
-			isFixed:     true,
 			width:       0,
 		},
 		{
 			icebergType: "fixed[-4]",
-			isBytes:     true,
-			isFixed:     true,
 			width:       0,
 		},
 		{
 			icebergType: "fixed[16",
-			isBytes:     true,
-			isFixed:     true,
 			width:       0,
 		},
 	}
 
 	for _, tc := range icebergCases {
 		t.Run("iceberg "+tc.icebergType, func(t *testing.T) {
-			isBytes, isFixed := IsIcebergBytes(tc.icebergType)
-			require.Equal(t, tc.isBytes, isBytes)
-			require.Equal(t, tc.isFixed, isFixed)
 			width, ok := IcebergFixedWidth(tc.icebergType)
 			require.Equal(t, tc.width, width)
 			require.Equal(t, tc.width > 0, ok)

@@ -42,14 +42,7 @@ var checkCmd = &cobra.Command{
 		err := func() error {
 			// If connector is not set, we are checking the destination
 			if destinationConfigPath != "not-set" {
-				// NewWriterPool initializes destination resources and runs Check;
-				// close immediately since a check has no further work.
-				pool, err := destination.NewWriterPool(cmd.Context(), destinationConfig, nil, batchSize)
-				if err != nil {
-					return err
-				}
-				pool.Shutdown(context.Background())
-				return nil
+				return checkDestination(cmd.Context())
 			}
 
 			if configPath != "not-set" {
@@ -82,4 +75,17 @@ var checkCmd = &cobra.Command{
 		// error. PreRunE failures still reach it, so this cannot double-report.
 		ReportFailure(err)
 	},
+}
+
+// checkDestination starts the destination, checks its connection and stops it.
+func checkDestination(ctx context.Context) error {
+	dest, err := destination.New(destinationConfig)
+	if err != nil {
+		return err
+	}
+	defer closeDestination(dest)
+	if err := dest.Check(ctx); err != nil {
+		return fmt.Errorf("failed to test destination: %w", err)
+	}
+	return nil
 }

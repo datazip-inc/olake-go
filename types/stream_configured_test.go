@@ -595,6 +595,15 @@ func TestConfiguredStream_GetDestinationDatabase(t *testing.T) {
 	}
 }
 
+func TestConfiguredStream_DestinationDatabaseOverride(t *testing.T) {
+	stream := &ConfiguredStream{Stream: &Stream{Name: "users", Namespace: "public"}}
+	assert.Empty(t, stream.DestinationDatabaseOverride(), "none set: the namespace is no override")
+	stream.Stream.DestinationDatabase = "From Discover"
+	assert.Equal(t, "from_discover", stream.DestinationDatabaseOverride())
+	stream.StreamMetadata.DestinationDatabase = "user:choice"
+	assert.Equal(t, "user_choice", stream.DestinationDatabaseOverride(), "the user's setting wins, reformatted")
+}
+
 func TestConfiguredStream_GetDestinationTable(t *testing.T) {
 	tests := []struct {
 		name     string

@@ -151,6 +151,7 @@ func TestClearCmd(t *testing.T) {
 				require.NoError(t, err)
 			}
 			assert.Equal(t, tc.wantDropped, tables.dropped)
+			tables.assertOneDestination(t)
 			assert.Equal(t, tc.wantCursors, readSavedState(t, configDir).cursors("updated"))
 		})
 	}

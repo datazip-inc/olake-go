@@ -37,6 +37,7 @@ func (m *mockStream) Validate(_ *types.Stream) error                 { return ni
 func (m *mockStream) NormalizationEnabled() bool                     { return false }
 func (m *mockStream) AppendModeEnabled() bool                        { return false }
 func (m *mockStream) GetDestinationDatabase(_ *string) string        { return "" }
+func (m *mockStream) DestinationDatabaseOverride() string            { return "" }
 func (m *mockStream) GetDestinationTable() string                    { return "" }
 func (m *mockStream) RetainSelectedColumns() func(map[string]interface{}) map[string]interface{} {
 	return func(r map[string]interface{}) map[string]interface{} { return r }

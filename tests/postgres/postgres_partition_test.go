@@ -87,7 +87,7 @@ var postgresPartitionCases = []postgresPartitionCase{
 		// Iceberg regex. Its Parquet regex holds every Parquet branch but the two whole-regex ones: the five
 		// granularities, a granularity the writer does not know (QQ), a granularity on a value that is not a
 		// timestamp, a group with fewer than three parts, an empty default, a null with a default, a value as it is,
-		// and now().
+		// now(), a granularity on a date, a boolean, a column the table does not have, and a quoted default.
 		key: "t1",
 		icebergRegex: "/{col_integer,identity}/{col_bigint,identity}" +
 			"/{col_real,identity}/{col_double_precision,identity}" +
@@ -105,7 +105,8 @@ var postgresPartitionCases = []postgresPartitionCase{
 			"/{col_timestamp,null_col_timestamp,HH}/{col_tstz_offset,null_col_tstz_offset,WW}" +
 			"/{col_tstz_offset,null_col_tstz_offset,DD}/{col_timestamp,null_col_timestamp,QQ}" +
 			"/{col_integer,null_col_integer,DD}/{col_text,x}/{col_null_double,,}" +
-			"/{col_null_bigint,null_col_null_bigint,}/{now(),null_now,DD}",
+			"/{col_null_bigint,null_col_null_bigint,}/{now(),null_now,DD}" +
+			"/{col_date,,MM}/{col_bool,,}/{missing_col,,}/{col_null_text,'no text',}",
 	},
 	{
 		// bucket and truncate, on different columns of each type. Columns whose row 1 value is the type minimum

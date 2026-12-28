@@ -24,11 +24,11 @@ func init() { errs.Register("parquet", classify) }
 // the substance: a write can fail on a full disk, refused credentials or an unencodable value,
 // and only the last is a write error, so the specific causes are checked first.
 func classify(err error) *errs.Failure {
-	if f := fromS3Error(err); f != nil {
-		return f
+	if failure := fromS3Error(err); failure != nil {
+		return failure
 	}
-	if f := fromFilesystem(err); f != nil {
-		return f
+	if failure := fromFilesystem(err); failure != nil {
+		return failure
 	}
 	// Nothing more specific explained it, and the writer raised it.
 	if destination.IsWriteFailure(err) {

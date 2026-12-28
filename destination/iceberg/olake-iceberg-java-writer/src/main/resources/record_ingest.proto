@@ -50,6 +50,15 @@ message IcebergPayload {
     DeleteMode delete_mode = 11;
     // Whether the catalog allows declaring identifier_field on the table; only equality deletes need it declared.
     bool declare_identifier_fields = 12;
+    // EVOLVE_SCHEMA from a caller that writes the files itself: change the table's schema and
+    // nothing else. schema lists only the new or wider columns. No writer is completed,
+    // identifier fields are left as they are, and a commit that loses to a concurrent one is
+    // retried on the refreshed table. The answer carries the resulting schema, with field IDs, in
+    // table_schema. Unset: the legacy EVOLVE_SCHEMA.
+    bool schema_only = 13;
+    // GET_OR_CREATE_TABLE: also answer with the table's schema with field IDs
+    // (table_schema) and what a file written for it must follow (table_description).
+    bool describe_table = 14;
   }
 
   message SchemaField {
@@ -105,6 +114,71 @@ message RecordIngestResponse {
   // RECORDS: returned when rows are written, detailing where they landed so
   // the sender can update its table index. Order matches the request records.
   repeated FilePositionMap file_position_maps = 6;
+
+  // GET_OR_CREATE_TABLE with describe_table, EVOLVE_SCHEMA with schema_only: the table's
+  // current schema, with the field IDs the catalog assigned.
+  IcebergSchema table_schema = 7;
+  // GET_OR_CREATE_TABLE with describe_table.
+  TableDescription table_description = 8;
+}
+
+// An Iceberg schema with its field IDs.
+message IcebergSchema {
+  int32 schema_id = 1;
+  repeated IcebergField fields = 2;
+  repeated int32 identifier_field_ids = 3;
+}
+
+message IcebergField {
+  int32 id = 1;
+  string name = 2;
+  // A primitive type as Iceberg prints it: "boolean", "int", "long", "float", "double", "date",
+  // "time", "timestamp", "timestamptz", "string", "uuid", "binary", "fixed[16]",
+  // "decimal(10, 2)", ... A nested type is "struct", "list" or "map", and fields holds its
+  // children: a struct's fields, a list's element, a map's key then value.
+  string type = 3;
+  bool required = 4;
+  repeated IcebergField fields = 5;
+  string doc = 6;
+}
+
+// What a file written for a table must follow.
+message TableDescription {
+  int32 format_version = 1;
+  // Whether the schema declares identifier fields. Equality deletes need them.
+  bool has_identifier_fields = 2;
+  int32 partition_spec_id = 3;
+  // The table's current partition spec, in order. Empty when the table is unpartitioned.
+  repeated PartitionSpecField partition_fields = 4;
+  TableWriteProperties write_properties = 5;
+}
+
+message PartitionSpecField {
+  // The source column's name in the current schema (dotted when nested); empty when the
+  // column no longer exists.
+  string source_column = 1;
+  int32 source_id = 2;
+  // As Iceberg prints it: "identity", "year", "month", "day", "hour", "bucket[16]",
+  // "truncate[10]" or "void".
+  string transform = 3;
+  int32 field_id = 4;
+  string name = 5;
+}
+
+// The table's write properties. Each optional field is set only when the table sets the
+// property; unset, the writer applies its own default.
+message TableWriteProperties {
+  optional int64 target_file_size_bytes = 1;          // write.target-file-size-bytes
+  optional int64 delete_target_file_size_bytes = 2;   // write.delete.target-file-size-bytes
+  optional string parquet_compression_codec = 3;      // write.parquet.compression-codec
+  optional int32 parquet_compression_level = 4;       // write.parquet.compression-level
+  optional string delete_parquet_compression_codec = 5; // write.delete.parquet.compression-codec
+  optional int32 delete_parquet_compression_level = 6;  // write.delete.parquet.compression-level
+  optional int64 parquet_row_group_size_bytes = 7;    // write.parquet.row-group-size-bytes
+  optional int64 delete_parquet_row_group_size_bytes = 8; // write.delete.parquet.row-group-size-bytes
+  optional int64 parquet_page_size_bytes = 9;         // write.parquet.page-size-bytes
+  optional int32 parquet_page_row_limit = 10;         // write.parquet.page-row-limit
+  optional int64 parquet_dict_size_bytes = 11;        // write.parquet.dict-size-bytes
 }
 
 // FilePositionMap describes row ranges written to a single data file.
@@ -178,6 +252,9 @@ message ArrowPayload {
     string file_path = 2;
     int64 record_count = 3;
     repeated PartitionValue partition_values = 5;
+    // Data files: the NaN values of each float and double column, by field ID, zeros included. The
+    // Parquet footer has no NaN count, and its min/max leave NaN out.
+    map<int32, int64> nan_value_counts = 6;
   }
 
   message FileUploadRequest {

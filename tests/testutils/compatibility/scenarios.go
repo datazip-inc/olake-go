@@ -58,6 +58,9 @@ type outputComparisonCheckpoint struct {
 type syncCase struct {
 	operation string
 	useState  bool
+	// twice repeats the operation before the sync, so one sync changes the same key twice: the only
+	// time eq writes position deletes.
+	twice bool
 }
 
 // compatibilityGroupSpecs is the writer-group fan-out: one group per destination writer, each
@@ -108,7 +111,8 @@ func syncCasesForDriver(driver, kind string) []syncCase {
 		return []syncCase{
 			{operation: "", useState: false},
 			{operation: "insert", useState: true},
-			{operation: "update", useState: true},
+			// Postgres logs an update that changes nothing; most other sources don't.
+			{operation: "update", useState: true, twice: driver == string(constants.Postgres)},
 			{operation: "delete", useState: true},
 		}
 	}
@@ -326,6 +330,9 @@ func runSync(
 	}
 	if syncCase.useState && syncCase.operation != "" {
 		cfg.ExecuteQuery(ctx, t, cfg, syncCase.operation)
+		if syncCase.twice {
+			cfg.ExecuteQuery(ctx, t, cfg, syncCase.operation)
+		}
 	}
 
 	// Successive syncs write the same parquet column with different types, which Spark refuses

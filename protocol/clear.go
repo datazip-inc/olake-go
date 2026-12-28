@@ -4,6 +4,7 @@ import (
 	"fmt"
 
 	"github.com/datazip-inc/olake/destination"
+	"github.com/datazip-inc/olake/pipeline"
 	"github.com/datazip-inc/olake/types"
 	"github.com/datazip-inc/olake/utils"
 	"github.com/datazip-inc/olake/utils/errs"
@@ -63,7 +64,12 @@ var clearCmd = &cobra.Command{
 		// Setup new state after clear for connector
 		connector.SetupState(newState)
 
-		if cerr := destination.DropStreams(cmd.Context(), destinationConfig, dropStreams); cerr != nil {
+		dest, err := destination.New(destinationConfig)
+		if err != nil {
+			return fmt.Errorf("failed to clear destination: %w", err)
+		}
+		defer closeDestination(dest)
+		if cerr := pipeline.DropStreams(cmd.Context(), dest, dropStreams); cerr != nil {
 			return fmt.Errorf("failed to clear destination: %w", cerr)
 		}
 		logger.Infof("Successfully cleared destination data for selected streams.")

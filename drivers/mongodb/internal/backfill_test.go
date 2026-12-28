@@ -12,6 +12,7 @@ import (
 	"github.com/datazip-inc/olake/constants"
 	"github.com/datazip-inc/olake/destination"
 	"github.com/datazip-inc/olake/drivers/mongodb/internal/mongodbtest"
+	"github.com/datazip-inc/olake/pipeline"
 	"github.com/datazip-inc/olake/types"
 	"github.com/datazip-inc/olake/utils/testutils/testhandler"
 	"github.com/stretchr/testify/assert"
@@ -23,13 +24,10 @@ import (
 	"go.mongodb.org/mongo-driver/mongo/readconcern"
 )
 
-// chunkTestDestination is the fake destination TestMongoGetOrSplitChunks builds its WriterPool on.
-const chunkTestDestination types.DestinationType = "mongodb-chunk-test"
+// checkOnlyDestination passes the pool's destination check; chunking writes nothing.
+type checkOnlyDestination struct{ destination.Destination }
 
-// checkOnlyWriter passes the pool's destination check; chunking writes nothing.
-type checkOnlyWriter struct{ destination.Writer }
-
-func (checkOnlyWriter) Check(context.Context) error { return nil }
+func (checkOnlyDestination) Check(context.Context) error { return nil }
 
 // setupTestMongo connects to this test's own database and inserts docs into collection.
 func setupTestMongo(t *testing.T, collection string, docs []any) *Mongo {
@@ -47,11 +45,7 @@ func setupTestMongo(t *testing.T, collection string, docs []any) *Mongo {
 }
 
 func TestMongoGetOrSplitChunks(t *testing.T) {
-	destination.RegisteredWriters[chunkTestDestination] = func(any) (destination.Writer, func(context.Context), error) {
-		return checkOnlyWriter{}, nil, nil
-	}
-	t.Cleanup(func() { delete(destination.RegisteredWriters, chunkTestDestination) })
-	pool, err := destination.NewWriterPool(t.Context(), &types.WriterConfig{Type: chunkTestDestination}, nil, 1)
+	pool, err := pipeline.NewPool(t.Context(), checkOnlyDestination{}, nil, 1)
 	require.NoError(t, err)
 	// objectIDDocs are 50 documents whose ObjectIDs are a minute apart.
 	var objectIDDocs []any

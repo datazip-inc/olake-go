@@ -336,6 +336,44 @@ func TestRenderCatalogWrapsSelectedStreams(t *testing.T) {
 	}
 }
 
+// ExtraColumns adds string columns to a table's rendered schema and selectable columns, as discover
+// writes a column the template lacks; the other tables are left as they are.
+func TestRenderCatalogAddsExtraColumns(t *testing.T) {
+	dir := t.TempDir()
+	available := `{"streams":[{"stream":{"name":"t_${table}_${suite}","namespace":"ns",` +
+		`"type_schema":{"properties":{"id":{"type":["integer"]}}},"selectable_columns":["id"]}}]}`
+	selected := `{"ns":[{"stream_name":"t_${table}_${suite}"}]}`
+	for name, text := range map[string]string{"available_streams.template.json": available, "selected_streams.template.json": selected} {
+		if err := os.WriteFile(filepath.Join(dir, name), []byte(text), 0o600); err != nil {
+			t.Fatal(err)
+		}
+	}
+	cfg := &TestConfig{Driver: "a", Suite: "s", Namespace: "ns", TestWorkingDir: dir}
+	catalog, err := cfg.RenderCatalog("", []CatalogTable{{Key: "a", ExtraColumns: []string{"Status"}}, {Key: "b"}})
+	if err != nil {
+		t.Fatal(err)
+	}
+	doc, err := catalog.Read()
+	if err != nil {
+		t.Fatal(err)
+	}
+	properties := func(stream string) map[string]interface{} {
+		schema, _ := AvailableStreamEntry(doc, "ns", stream)["type_schema"].(map[string]interface{})
+		props, _ := schema["properties"].(map[string]interface{})
+		return props
+	}
+	want := map[string]interface{}{"type": []interface{}{"string", "null"}, "destination_column_name": "status"}
+	if got := properties("t_a_s")["Status"]; !reflect.DeepEqual(got, want) {
+		t.Fatalf("Status = %v, want %v", got, want)
+	}
+	if got := AvailableStreamEntry(doc, "ns", "t_a_s")["selectable_columns"]; !reflect.DeepEqual(got, []interface{}{"id", "Status"}) {
+		t.Fatalf("selectable_columns = %v, want [id Status]", got)
+	}
+	if _, added := properties("t_b_s")["Status"]; added {
+		t.Fatal("a table without ExtraColumns got Status")
+	}
+}
+
 // A stream names one partition regex per destination, and each destination reads its own.
 func TestDestinationPartitionRegexPicksTheDestinationsRegex(t *testing.T) {
 	settings := StreamSettings{IcebergPartitionRegex: "/{id,identity}/{ts,day}", ParquetPartitionRegex: "/{ts,,DD}"}

@@ -195,10 +195,16 @@ Each key starts with its category:
 | `files` | data and position delete files per partition | data files per partition folder |
 | `data_records` | records per partition | records per partition folder |
 | `delete_records` | position delete records per partition and format | |
+| `delete_scope` | position delete files and deletion vectors that point at one data file, per partition and format | |
 | `column_stats` | null count per column | null count per column |
 | `file_schema` | | physical type, logical type and repetition per column |
 
 `files`, `data_records` and `delete_records` also carry the `total` above.
+
+`delete_scope` has no zero total: a delete file that points at one data file
+leaves the partition's other files alone, for readers and for a compaction that
+runs meanwhile. An upgrade may narrow the baseline's delete files to that, never
+widen them.
 
 A column compared by type only also has its `column_stats` null count left
 out: its values may legitimately differ, and a value that turns from NULL into

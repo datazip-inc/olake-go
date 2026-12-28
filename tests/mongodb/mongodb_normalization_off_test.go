@@ -101,7 +101,6 @@ func mongodbNormalizationOffConfig(t *testing.T) *integration.TestHandler {
 	conf.SkipSchemaEvolution = true
 	cfg := integration.NewHandler(t, conf, mongodbNormalizationOffTables())
 	cfg.TypeMapping = MongoTypeMapping()
-	cfg.ParquetTypeMapping = MongoParquetTypeMapping()
 	cfg.DefaultCDCColumnsSchema = ExpectedMongoDBDefaultCDCColumnsSchema
 	return cfg
 }

@@ -57,27 +57,33 @@ func DefaultOptions() StoreOptions {
 	}
 }
 
-// Open opens or creates a TableIndex for the given streamID.
-func Open(stream types.StreamInterface) (types.StreamIndex, error) {
+// OpenKey opens or creates the index of the stream whose ID is key. database is what
+// GetDestinationDatabase(nil) returns for that stream: its own destination database, else its
+// source namespace. The destination has no StreamInterface; these two values give the same
+// directory earlier releases used, so an index they built is reused.
+func OpenKey(database, key string) (types.StreamIndex, error) {
 	opts := DefaultOptions()
-	dir := indexDir(opts.Dir, stream)
-	return openIndex(dir, opts)
+	index, err := openIndex(keyDir(opts.Dir, database, key), opts)
+	if err != nil {
+		return nil, err
+	}
+	return index, nil
 }
 
-// Drop removes the on-disk index directory for streamID.
-func Drop(stream types.StreamInterface) error {
+// DropKey removes the index directory OpenKey uses for database and key. A missing directory is
+// not an error.
+func DropKey(database, key string) error {
 	opts := DefaultOptions()
-	dir := indexDir(opts.Dir, stream)
-	if err := os.RemoveAll(dir); err != nil {
-		return fmt.Errorf("failed to remove stream index for stream[%s]: %w", stream.ID(), err)
+	if err := os.RemoveAll(keyDir(opts.Dir, database, key)); err != nil {
+		return fmt.Errorf("failed to remove stream index for stream[%s]: %w", key, err)
 	}
 	return nil
 }
 
-func indexDir(baseDir string, stream types.StreamInterface) string {
-	streamID := stream.ID()
-	// new feature so direct use destination database name present in stream
-	baseDir = filepath.Join(baseDir, stream.GetDestinationDatabase(nil))
+// keyDir is <baseDir>/<database>/<streamID, made safe, at most 80 bytes>-<first 6 bytes of its
+// SHA-256 in hex>.
+func keyDir(baseDir, database, streamID string) string {
+	baseDir = filepath.Join(baseDir, database)
 	sum := sha256.Sum256([]byte(streamID))
 	safe := unsafeDirChars.ReplaceAllString(streamID, "_")
 	if len(safe) > 80 {

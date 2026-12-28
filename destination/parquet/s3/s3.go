@@ -78,12 +78,12 @@ func endpointURL(endpoint string) string {
 }
 
 // New creates a new AWS S3 client.
-func New(cfg Config) (*Store, error) {
-	endpoint := endpointURL(cfg.S3Endpoint)
+func New(config Config) (*Store, error) {
+	endpoint := endpointURL(config.S3Endpoint)
 	client, err := s3client.NewS3Client(context.Background(), s3client.Config{
-		Region:          cfg.Region,
-		AccessKeyID:     cfg.AccessKey,
-		SecretAccessKey: cfg.SecretKey,
+		Region:          config.Region,
+		AccessKeyID:     config.AccessKey,
+		SecretAccessKey: config.SecretKey,
 		Endpoint:        endpoint,
 	})
 	if err != nil {
@@ -95,11 +95,11 @@ func New(cfg Config) (*Store, error) {
 		// Copy the client's, so a custom endpoint that turned checksums off stays off for
 		// multipart uploads too. R2, older MinIO and GCS reject those headers.
 		// TODO: feature/s3/manager is deprecated. Migrate uploads to feature/s3/transfermanager.
-		uploader: sdkUploader{inner: manager.NewUploader(client, func(u *manager.Uploader) {
-			u.RequestChecksumCalculation = client.Options().RequestChecksumCalculation
+		uploader: sdkUploader{inner: manager.NewUploader(client, func(uploader *manager.Uploader) {
+			uploader.RequestChecksumCalculation = client.Options().RequestChecksumCalculation
 		})},
-		bucket: cfg.Bucket,
-		prefix: strings.Trim(cfg.Prefix, "/"),
+		bucket: config.Bucket,
+		prefix: strings.Trim(config.Prefix, "/"),
 		gcs:    strings.Contains(endpoint, "googleapis.com"),
 		Kind:   "s3",
 	}, nil
@@ -166,20 +166,20 @@ func (s *Store) DeletePrefix(ctx context.Context, prefix string) error {
 func (s *Store) deletePrefixBatch(ctx context.Context, prefix string) error {
 	return s.forEachPage(ctx, prefix, func(keys []string) error {
 		objects := make([]types.ObjectIdentifier, len(keys))
-		for i, key := range keys {
-			objects[i] = types.ObjectIdentifier{Key: aws.String(key)}
+		for keyIndex, key := range keys {
+			objects[keyIndex] = types.ObjectIdentifier{Key: aws.String(key)}
 		}
-		out, err := s.client.DeleteObjects(ctx, &awss3.DeleteObjectsInput{
+		response, err := s.client.DeleteObjects(ctx, &awss3.DeleteObjectsInput{
 			Bucket: aws.String(s.bucket),
 			Delete: &types.Delete{Objects: objects, Quiet: aws.Bool(true)},
 		})
 		if err != nil {
 			return err
 		}
-		if len(out.Errors) > 0 {
-			first := out.Errors[0]
+		if len(response.Errors) > 0 {
+			first := response.Errors[0]
 			return fmt.Errorf("s3 delete objects: key %s failed with code %s: %s (%d more)",
-				aws.ToString(first.Key), aws.ToString(first.Code), aws.ToString(first.Message), len(out.Errors)-1)
+				aws.ToString(first.Key), aws.ToString(first.Code), aws.ToString(first.Message), len(response.Errors)-1)
 		}
 		return nil
 	})
@@ -218,7 +218,7 @@ func (s *Store) deletePrefixIndividually(ctx context.Context, prefix string) err
 	return nil
 }
 
-func (s *Store) forEachPage(ctx context.Context, prefix string, fn func(keys []string) error) error {
+func (s *Store) forEachPage(ctx context.Context, prefix string, visit func(keys []string) error) error {
 	paginator := awss3.NewListObjectsV2Paginator(s.client, &awss3.ListObjectsV2Input{
 		Bucket: aws.String(s.bucket),
 		Prefix: aws.String(prefix),
@@ -230,11 +230,11 @@ func (s *Store) forEachPage(ctx context.Context, prefix string, fn func(keys []s
 			return err
 		}
 		keys := make([]string, 0, len(page.Contents))
-		for _, obj := range page.Contents {
-			keys = append(keys, aws.ToString(obj.Key))
+		for _, object := range page.Contents {
+			keys = append(keys, aws.ToString(object.Key))
 		}
 		if len(keys) > 0 {
-			if err := fn(keys); err != nil {
+			if err := visit(keys); err != nil {
 				return err
 			}
 		}
@@ -254,15 +254,15 @@ func (s *Store) forEachPage(ctx context.Context, prefix string, fn func(keys []s
 }
 
 func (s *Store) Get(ctx context.Context, key string) ([]byte, error) {
-	out, err := s.client.GetObject(ctx, &awss3.GetObjectInput{
+	response, err := s.client.GetObject(ctx, &awss3.GetObjectInput{
 		Bucket: aws.String(s.bucket),
 		Key:    aws.String(key),
 	})
 	if err != nil {
 		return nil, err
 	}
-	defer func() { _ = out.Body.Close() }()
-	return io.ReadAll(out.Body)
+	defer func() { _ = response.Body.Close() }()
+	return io.ReadAll(response.Body)
 }
 
 func (s *Store) List(ctx context.Context, prefix string) ([]string, error) {

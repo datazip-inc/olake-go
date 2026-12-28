@@ -9,6 +9,7 @@ import (
 	"syscall"
 
 	"github.com/datazip-inc/olake/constants"
+	"github.com/datazip-inc/olake/destination"
 	"github.com/datazip-inc/olake/drivers/abstract"
 	"github.com/datazip-inc/olake/types"
 	"github.com/datazip-inc/olake/utils"
@@ -289,6 +290,14 @@ func loadDestinationConfig() error {
 		return nil
 	}
 	return utils.UnmarshalFile(destinationConfigPath, destinationConfig, true)
+}
+
+// closeDestination stops dest. The command's result is settled by then, so a failed shutdown is
+// logged, not returned; it also runs after the command's context is canceled.
+func closeDestination(dest destination.Destination) {
+	if err := dest.Close(context.Background()); err != nil {
+		logger.Errorf("failed to close destination: %s", err)
+	}
 }
 
 // recoverToError turns a panic into a classified error written through err, then re-panics so

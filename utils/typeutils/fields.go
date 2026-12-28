@@ -4,8 +4,6 @@ import (
 	"sort"
 
 	"github.com/datazip-inc/olake/types"
-	"github.com/datazip-inc/olake/utils"
-	"github.com/datazip-inc/olake/utils/logger"
 )
 
 type Fields map[string]*Field
@@ -72,34 +70,6 @@ func (f Fields) Header() (header []string) {
 	return
 }
 
-// Returns change, typeChange, mutations
-func (f Fields) Process(record types.Record) (bool, bool, Fields) {
-	changeDetected := false
-	typeChangeDetected := false
-	mutations := make(Fields)
-
-	for key, value := range record {
-		detectedType := TypeFromValue(value)
-		if val, found := f[key]; found {
-			currentType := val.getType()
-			if detectedType != types.Null && currentType.ValueType() != detectedType { // compare current type
-				f[key].Merge(NewField(detectedType)) // merged data types for this field
-				updatedType := f[key].getType()
-				if updatedType != currentType {
-					typeChangeDetected = true               // Type has been updated for one key
-					mutations[key] = NewField(detectedType) // record mutations
-				}
-			}
-		} else {
-			changeDetected = true                   // mark true
-			mutations[key] = NewField(detectedType) // record mutations
-		}
-	}
-
-	f.Merge(mutations) // merge the mutation with original fields
-	return changeDetected, typeChangeDetected, mutations
-}
-
 func (f Fields) ToProperties() map[string]*types.Property {
 	result := make(map[string]*types.Property)
 	for fieldName, field := range f {
@@ -109,27 +79,6 @@ func (f Fields) ToProperties() map[string]*types.Property {
 	}
 
 	return result
-}
-
-// FromSchema populates Fields from a TypeSchema.
-// resolve is called on each source column name to produce the output column name;
-// pass stream.ResolveColumnName to honor the stream's naming strategy.
-func (f Fields) FromSchema(schema *types.TypeSchema, resolve func(string) string) {
-	schema.Properties.Range(func(key, value any) bool {
-		property := value.(*types.Property)
-		fieldName := key.(string)
-		resolvedKey := utils.Ternary(property.DestinationColumnName != "", resolve(fieldName), fieldName).(string)
-		f[resolvedKey] = NewField(property.DataType())
-		return true
-	})
-}
-
-func (f Fields) ToTypeSchema() *types.TypeSchema {
-	schema := types.NewTypeSchema()
-	for key, val := range f {
-		schema.AddTypes(key, false, val.getType())
-	}
-	return schema
 }
 
 // Field is a data type holder with occurrences
@@ -146,36 +95,6 @@ func NewField(t types.DataType) *Field {
 		typeOccurrence: map[types.DataType]bool{t: true},
 	}
 }
-
-// GetType get field type based on occurrence in one file
-// lazily get common ancestor type (types.GetCommonAncestorType)
-func (f *Field) getType() types.DataType {
-	if f.dataType != nil {
-		return *f.dataType
-	}
-
-	var typs []types.DataType
-	for t := range f.typeOccurrence {
-		typs = append(typs, t)
-	}
-
-	if len(typs) == 0 {
-		logger.Fatal("Field typeOccurrence can't be empty")
-		return types.Unknown
-	}
-
-	common := typs[0]
-	for i := 1; i < len(typs); i++ {
-		common = types.GetCommonAncestorType(common, typs[i])
-	}
-
-	//put result to dataType (it will be wiped(in Merge) if a new type is added)
-	f.dataType = &common
-	return common
-}
-
-// Type returns the column's resolved type.
-func (f *Field) Type() types.DataType { return f.getType() }
 
 func (f *Field) Types() []types.DataType {
 	var typs []types.DataType

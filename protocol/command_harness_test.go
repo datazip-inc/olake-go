@@ -7,18 +7,24 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"maps"
 	"os"
 	"path/filepath"
+	"slices"
+	"strings"
 	"sync"
 	"testing"
 
+	"github.com/apache/arrow-go/v18/arrow"
 	"github.com/datazip-inc/olake/constants"
 	"github.com/datazip-inc/olake/destination"
 	"github.com/datazip-inc/olake/drivers/abstract"
+	"github.com/datazip-inc/olake/pipeline"
 	"github.com/datazip-inc/olake/types"
 	"github.com/spf13/cobra"
 	"github.com/spf13/pflag"
 	"github.com/spf13/viper"
+	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 )
 
@@ -75,7 +81,7 @@ func (s *commandTestSource) ProduceSchema(_ context.Context, id types.StreamID) 
 	}
 	return nil, errors.New("stream not in source")
 }
-func (s *commandTestSource) GetOrSplitChunks(context.Context, *destination.WriterPool, types.StreamInterface) (*types.Set[types.Chunk], error) {
+func (s *commandTestSource) GetOrSplitChunks(context.Context, *pipeline.Pool, types.StreamInterface) (*types.Set[types.Chunk], error) {
 	return types.NewSet(types.Chunk{}), nil
 }
 func (s *commandTestSource) ChunkIterator(ctx context.Context, stream types.StreamInterface, _ types.Chunk, processFn abstract.BackfillMsgFn) error {
@@ -110,10 +116,18 @@ const commandTestDestination types.DestinationType = "protocol-command-test"
 type commandTestTables struct {
 	checkErr error
 	dropErr  error
+	closeErr error // the destination's Close fails with it
 
 	mu      sync.Mutex
 	rows    map[string][]string
 	dropped []string
+	events  []string // starts, drops, opens and closes, in order
+}
+
+func (t *commandTestTables) event(name string) {
+	t.mu.Lock()
+	defer t.mu.Unlock()
+	t.events = append(t.events, name)
 }
 
 // rowsOf returns a stream's committed rows as "<id>/<_op_type>".
@@ -123,56 +137,143 @@ func (t *commandTestTables) rowsOf(streamID string) []string {
 	return t.rows[streamID]
 }
 
-type commandTestWriter struct {
-	destination.Writer // the calls the commands never make
-	tables             *commandTestTables
-	streamID           string
-	pending            []types.RawRecord
+// assertOneDestination checks that a command that reached the destination started one and stopped
+// it last, with every drop before the first open and every opened table closed.
+func (t *commandTestTables) assertOneDestination(tb testing.TB) {
+	tb.Helper()
+	t.mu.Lock()
+	defer t.mu.Unlock()
+	if len(t.events) == 0 {
+		return
+	}
+	starts, stops := 0, 0
+	opened := map[string]bool{}
+	for _, event := range t.events {
+		action, streamID, _ := strings.Cut(event, " ")
+		switch action {
+		case "start":
+			starts++
+		case "stop":
+			stops++
+		case "drop":
+			assert.Empty(tb, opened, "a drop comes before every open: %v", t.events)
+		case "open":
+			opened[streamID] = true
+		case "close":
+			opened[streamID] = false
+		}
+	}
+	assert.Equal(tb, 1, starts, "one destination: %v", t.events)
+	assert.Equal(tb, 1, stops, "stopped once: %v", t.events)
+	assert.Equal(tb, "stop", t.events[len(t.events)-1], "stopped last: %v", t.events)
+	assert.NotContains(tb, slices.Collect(maps.Values(opened)), true, "every table closed: %v", t.events)
 }
 
-func (w *commandTestWriter) Check(context.Context) error { return w.tables.checkErr }
-func (w *commandTestWriter) Setup(_ context.Context, stream types.StreamInterface, _ any, _ *destination.Options) (any, *types.MetadataState, error) {
-	w.streamID = stream.ID()
-	return nil, nil, nil
+// commandTestDest is the fake destination over tables.
+type commandTestDest struct{ tables *commandTestTables }
+
+func (d *commandTestDest) ValidateTable(destination.TableSettings) error { return nil }
+func (d *commandTestDest) Check(context.Context) error {
+	return d.tables.checkErr
 }
-func (w *commandTestWriter) FilterAndDetectSchemaChange(_ context.Context, records []types.RawRecord) (bool, []types.RawRecord, any, error) {
-	return false, records, nil, nil
+func (d *commandTestDest) OpenTable(_ context.Context, s destination.TableSettings) (destination.Table, error) {
+	d.tables.event("open " + s.Ref.Key)
+	return &commandTestTable{tables: d.tables, streamID: s.Ref.Key, schema: s.Schema}, nil
 }
-func (w *commandTestWriter) Write(_ context.Context, records []types.RawRecord) error {
-	w.pending = append(w.pending, records...)
+func (d *commandTestDest) DropTables(_ context.Context, refs []destination.TableRef) error {
+	d.tables.mu.Lock()
+	defer d.tables.mu.Unlock()
+	for _, ref := range refs {
+		d.tables.dropped = append(d.tables.dropped, ref.Key)
+		d.tables.events = append(d.tables.events, "drop "+ref.Key)
+	}
+	return d.tables.dropErr
+}
+func (d *commandTestDest) Close(context.Context) error {
+	d.tables.event("stop")
+	return d.tables.closeErr
+}
+
+type commandTestTable struct {
+	tables   *commandTestTables
+	streamID string
+
+	mu     sync.Mutex
+	schema *arrow.Schema
+}
+
+func (t *commandTestTable) Schema() *arrow.Schema {
+	t.mu.Lock()
+	defer t.mu.Unlock()
+	return t.schema
+}
+func (t *commandTestTable) NewWriter(context.Context, destination.WriterOptions) (destination.Writer, *types.MetadataState, error) {
+	return &commandTestWriter{table: t}, nil, nil
+}
+func (t *commandTestTable) Close(context.Context) error {
+	t.tables.event("close " + t.streamID)
 	return nil
 }
-func (w *commandTestWriter) Close(ctx context.Context, _ any) error {
-	select {
-	case <-ctx.Done():
-		return nil
-	default:
+
+// commandTestWriter is one unit: its rows land on Commit.
+type commandTestWriter struct {
+	destination.NoUnavailableValues
+
+	table   *commandTestTable
+	pending []string // "<id>/<_op_type>"
+}
+
+func (w *commandTestWriter) Write(_ context.Context, rec arrow.RecordBatch) error {
+	defer rec.Release()
+	column := func(name string) (arrow.Array, error) {
+		at := rec.Schema().FieldIndices(name)
+		if len(at) == 0 {
+			return nil, fmt.Errorf("record has no %s column", name)
+		}
+		return rec.Column(at[0]), nil
 	}
-	w.tables.mu.Lock()
-	defer w.tables.mu.Unlock()
-	for _, record := range w.pending {
-		w.tables.rows[w.streamID] = append(w.tables.rows[w.streamID], fmt.Sprintf("%v/%v", record.Data["id"], record.OlakeColumns[constants.OpType]))
+	// a single-column key is its own _olake_id, which a record has with normalization on or off
+	ids, err := column(constants.OlakeID)
+	if err != nil {
+		return err
+	}
+	ops, err := column(constants.OpType)
+	if err != nil {
+		return err
+	}
+	for i := range int(rec.NumRows()) {
+		w.pending = append(w.pending, ids.ValueStr(i)+"/"+ops.ValueStr(i))
 	}
 	return nil
 }
-func (w *commandTestWriter) DropStreams(_ context.Context, streams []types.StreamInterface) error {
-	w.tables.mu.Lock()
-	defer w.tables.mu.Unlock()
-	for _, stream := range streams {
-		w.tables.dropped = append(w.tables.dropped, stream.ID())
-	}
-	return w.tables.dropErr
+func (w *commandTestWriter) EvolveSchema(_ context.Context, proposed *arrow.Schema) (*arrow.Schema, error) {
+	w.table.mu.Lock()
+	defer w.table.mu.Unlock()
+	w.table.schema = proposed
+	return proposed, nil
 }
+func (w *commandTestWriter) Commit(ctx context.Context, _ *types.MetadataState) error {
+	if err := ctx.Err(); err != nil {
+		return err
+	}
+	tables := w.table.tables
+	tables.mu.Lock()
+	defer tables.mu.Unlock()
+	tables.rows[w.table.streamID] = append(tables.rows[w.table.streamID], w.pending...)
+	return nil
+}
+func (w *commandTestWriter) Abort(context.Context) error { return nil }
 
 // registerCommandTestDestination makes destination.json files of type commandTestDestination
 // write to tables for the rest of the test.
 func registerCommandTestDestination(t *testing.T, tables *commandTestTables) {
 	t.Helper()
 	tables.rows = map[string][]string{}
-	destination.RegisteredWriters[commandTestDestination] = func(any) (destination.Writer, func(context.Context), error) {
-		return &commandTestWriter{tables: tables}, nil, nil
+	destination.Registered[commandTestDestination] = func(any) (destination.Destination, error) {
+		tables.event("start")
+		return &commandTestDest{tables: tables}, nil
 	}
-	t.Cleanup(func() { delete(destination.RegisteredWriters, commandTestDestination) })
+	t.Cleanup(func() { delete(destination.Registered, commandTestDestination) })
 }
 
 // runCLI runs `olake <args>` like a driver's main, with dir as the config folder. The root hook may

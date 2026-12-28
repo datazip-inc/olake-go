@@ -46,22 +46,6 @@ var DateTimeFormats = []string{
 
 var GeospatialTypes = []string{"geometry", "point", "polygon", "linestring", "multi"}
 
-func ReformatRecord(fields Fields, record types.Record) error {
-	for key, val := range record {
-		field, found := fields[key]
-		if !found {
-			return fmt.Errorf("missing field [%s]", key)
-		}
-		updated, err := ReformatValue(field.getType(), val)
-		if err != nil && err != ErrNullValue {
-			return fmt.Errorf("failed to reformat value[%s] to datatype[%s] for key[%s]: %s", val, field.getType(), key, err)
-		}
-		record[key] = updated
-	}
-
-	return nil
-}
-
 func ReformatValue(dataType types.DataType, v any) (any, error) {
 	if v == nil {
 		return v, nil

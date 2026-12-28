@@ -744,6 +744,7 @@ type CatalogTable struct {
 	AppendMode     *bool    // ${append_mode}; nil renders the template's default
 	DedupKeys      []string // ${dedup_keys}
 	PrimaryKey     []string // ${primary_key}
+	ExtraColumns   []string // string columns the template's schema lacks; the render adds them (addColumns)
 }
 
 // boolText spells an optional bool the way a placeholder renders it; nil is unset.
@@ -948,6 +949,9 @@ type StreamSettings struct {
 	// AppendMode is the stream's append_mode setting; nil leaves the template's default. A source that appends by
 	// default (S3) sets it to false, with PrimaryKey, for a suite whose updates must replace rows.
 	AppendMode *bool
+	// ExtraCatalogColumns are string columns the catalog template lacks, such as a field only the suite's files
+	// carry. Every render adds them to the stream's schema and selectable columns, as discover would.
+	ExtraCatalogColumns []string
 }
 
 // NormalizationEnabled reports whether the stream is synced with normalization on: true unless Normalization is set

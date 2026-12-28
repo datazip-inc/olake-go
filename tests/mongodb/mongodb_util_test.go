@@ -7,6 +7,7 @@ import (
 	"fmt"
 	"maps"
 	"math"
+	"slices"
 	"strings"
 	"testing"
 	"time"
@@ -184,18 +185,18 @@ func ExecuteTableQuery(ctx context.Context, t *testing.T, conf *testutils.TestCo
 		require.NoError(t, err, "Failed to clean collection")
 
 	case "add":
-		insertTestData(ctx, t, collection, "varchar_val")
-		insertFilteredSeedDocument(ctx, t, collection)
+		insertTestData(ctx, t, conf, collection, "varchar_val")
+		insertFilteredSeedDocument(ctx, t, conf, collection)
 		return
 
 	case "add_unfiltered":
 		// "add" without the document the filter drops, for a suite that syncs without a filter
-		insertTestData(ctx, t, collection, "varchar_val")
+		insertTestData(ctx, t, conf, collection, "varchar_val")
 		return
 
 	case mongodbNormalizationOffAddOp:
 		// the normalization off suite's seed: "add_unfiltered", then the document without the partition fields
-		insertTestData(ctx, t, collection, "varchar_val")
+		insertTestData(ctx, t, conf, collection, "varchar_val")
 		insertMissingFieldDocument(ctx, t, collection)
 		return
 
@@ -203,7 +204,7 @@ func ExecuteTableQuery(ctx context.Context, t *testing.T, conf *testutils.TestCo
 	// the filter drops (no filter applies there), then one seeded document per partition field, the move of every
 	// seeded document to another partition, and the delete of the first seeded document.
 	case integration.PartitionAddOp:
-		insertTestData(ctx, t, collection, "varchar_val")
+		insertTestData(ctx, t, conf, collection, "varchar_val")
 		insertPartitionDocuments(ctx, t, collection, conf.Tables[tableKey].StreamSettings)
 		return
 
@@ -229,8 +230,8 @@ func ExecuteTableQuery(ctx context.Context, t *testing.T, conf *testutils.TestCo
 			insertMixedIDFilterDocuments(ctx, t, collection, documents)
 			return
 		}
-		insertTestData(ctx, t, collection, "varchar_val")
-		insertFilteredSeedDocument(ctx, t, collection)
+		insertTestData(ctx, t, conf, collection, "varchar_val")
+		insertFilteredSeedDocument(ctx, t, conf, collection)
 		return
 
 	// The filter suite's CDC insert: the standard "insert", except on the mixed _id table, as above.
@@ -240,16 +241,16 @@ func ExecuteTableQuery(ctx context.Context, t *testing.T, conf *testutils.TestCo
 			insertMixedIDFilterDocuments(ctx, t, collection, documents)
 			return
 		}
-		insertCDCDocument(ctx, t, collection, "varchar_val")
-		insertFilteredCDCDocument(ctx, t, collection)
+		insertCDCDocument(ctx, t, conf, collection, "varchar_val")
+		insertFilteredCDCDocument(ctx, t, conf, collection)
 
 	case "insert":
-		insertCDCDocument(ctx, t, collection, "varchar_val")
-		insertFilteredCDCDocument(ctx, t, collection)
+		insertCDCDocument(ctx, t, conf, collection, "varchar_val")
+		insertFilteredCDCDocument(ctx, t, conf, collection)
 
 	case "insert_unfiltered":
 		// "insert" without the document the filter drops, for a suite that syncs without a filter
-		insertCDCDocument(ctx, t, collection, "varchar_val")
+		insertCDCDocument(ctx, t, conf, collection, "varchar_val")
 
 	case "insert_2pc":
 		// the documents are built from one base: this document has no excludedColumn field
@@ -263,7 +264,7 @@ func ExecuteTableQuery(ctx context.Context, t *testing.T, conf *testutils.TestCo
 		return
 
 	case "update", "cdc_update":
-		updateCDCDocument(ctx, t, collection, "updated varchar")
+		updateCDCDocument(ctx, t, conf, collection, "updated varchar")
 
 	case "delete":
 		filter := bson.M{"id": 1}
@@ -545,26 +546,26 @@ func seedColumnTypes() map[string][]string {
 }
 
 // insertCDCDocument inserts the document the CDC insert case syncs, with varcharName in name_varchar.
-func insertCDCDocument(ctx context.Context, t *testing.T, collection *mongo.Collection, varcharName string) {
+func insertCDCDocument(ctx context.Context, t *testing.T, conf *testutils.TestConfig, collection *mongo.Collection, varcharName string) {
 	t.Helper()
 	overrides := bson.M{"name_varchar": varcharName, "excludedColumn": 101}
 	document := mongodbDocument(6, overrides)
-	_, err := collection.InsertOne(ctx, document)
+	_, err := collection.InsertOne(ctx, withoutSeedExcluded(t, conf, document))
 	require.NoError(t, err, "Failed to insert document")
 }
 
 // insertFilteredCDCDocument inserts the document of the CDC insert case that the filter drops, so it is not synced
 // into the destination: the standard document with a timestamp before the filter's bound.
-func insertFilteredCDCDocument(ctx context.Context, t *testing.T, collection *mongo.Collection) {
+func insertFilteredCDCDocument(ctx context.Context, t *testing.T, conf *testutils.TestConfig, collection *mongo.Collection) {
 	t.Helper()
 	document, _ := mongodbOverriddenDocument(999, mongodbFilteredInsertOverrides)
-	_, err := collection.InsertOne(ctx, document)
+	_, err := collection.InsertOne(ctx, withoutSeedExcluded(t, conf, document))
 	require.NoError(t, err, "Failed to insert filtered test data row")
 }
 
 // updateCDCDocument updates the document the CDC update case syncs: document 1 gets every field of
 // mongodbUpdateOverrides, with updatedName in name_varchar.
-func updateCDCDocument(ctx context.Context, t *testing.T, collection *mongo.Collection, updatedName string) {
+func updateCDCDocument(ctx context.Context, t *testing.T, conf *testutils.TestConfig, collection *mongo.Collection, updatedName string) {
 	t.Helper()
 	filter := bson.M{"id": int32(1)}
 	set := bson.M{}
@@ -572,28 +573,38 @@ func updateCDCDocument(ctx context.Context, t *testing.T, collection *mongo.Coll
 		set[field] = override.source
 	}
 	set["name_varchar"] = updatedName
-	update := bson.M{"$set": set}
+	update := bson.M{"$set": withoutSeedExcluded(t, conf, set)}
 	_, err := collection.UpdateOne(ctx, filter, update)
 	require.NoError(t, err, "Failed to update document")
 }
 
-func insertTestData(ctx context.Context, t *testing.T, collection *mongo.Collection, varcharName string) {
+func insertTestData(ctx context.Context, t *testing.T, conf *testutils.TestConfig, collection *mongo.Collection, varcharName string) {
 	t.Helper()
 	for i := 1; i <= 5; i++ {
 		overrides := bson.M{"name_varchar": varcharName}
 		document := mongodbDocument(i, overrides)
-		_, err := collection.InsertOne(ctx, document)
+		_, err := collection.InsertOne(ctx, withoutSeedExcluded(t, conf, document))
 		require.NoError(t, err, "Failed to insert test data row %d", i)
 	}
 }
 
 // insertFilteredSeedDocument inserts the seeded document the filter drops, so it is not synced into the destination:
 // the standard document with the overrides of mongodbFilteredSeedOverrides.
-func insertFilteredSeedDocument(ctx context.Context, t *testing.T, collection *mongo.Collection) {
+func insertFilteredSeedDocument(ctx context.Context, t *testing.T, conf *testutils.TestConfig, collection *mongo.Collection) {
 	t.Helper()
 	document, _ := mongodbOverriddenDocument(999, mongodbFilteredSeedOverrides)
-	_, err := collection.InsertOne(ctx, document)
+	_, err := collection.InsertOne(ctx, withoutSeedExcluded(t, conf, document))
 	require.NoError(t, err, "Failed to insert filtered test data row")
+}
+
+// withoutSeedExcluded removes the fields the suite leaves out of its seed data (conf.SeedExcludedColumns) from a
+// document about to be written, and returns it.
+func withoutSeedExcluded(t *testing.T, conf *testutils.TestConfig, document bson.M) bson.M {
+	t.Helper()
+	excluded, err := testutils.SeedColumnsExcluded(conf.SeedExcludedColumns, slices.Collect(maps.Keys(seedDocument())))
+	require.NoError(t, err, "mongodb seed exclusion")
+	maps.DeleteFunc(document, func(field string, _ any) bool { return excluded[field] })
+	return document
 }
 
 // mongodbDocument is the standard document id: seedDocument with id and id_cursor set to id, and overrides on top.
@@ -879,14 +890,6 @@ func MongoTypeMapping() map[string]string {
 		"string":    "string",
 		"timestamp": "timestamp",
 	}
-}
-
-// MongoParquetTypeMapping is MongoTypeMapping for Parquet, which writes an always-null field as untyped bytes that Spark reads as binary.
-// NOTE: this behavior was even before the binary column support was added in olake
-func MongoParquetTypeMapping() map[string]string {
-	mapping := MongoTypeMapping()
-	mapping["null"] = "binary"
-	return mapping
 }
 
 // mustDecimal128 parses a Decimal128 seed value.

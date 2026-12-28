@@ -72,6 +72,7 @@ func (c *TestConfig) RenderCatalog(prefix string, tables []CatalogTable) (Catalo
 			if err := settleRenderedSettings(other); err != nil {
 				return CatalogFiles{}, fmt.Errorf("failed to render %s for table %s: %s", file, table.Key, err)
 			}
+			addColumns(other, table.ExtraColumns)
 			if doc == nil {
 				doc = other
 				continue
@@ -153,6 +154,31 @@ func settleRenderedSettings(doc map[string]interface{}) error {
 		}
 	}
 	return nil
+}
+
+// addColumns adds string columns to every stream a template rendered: to its schema and to its
+// selectable columns, as discover writes a column it finds. A selected_streams render has no
+// streams and is left as it is.
+func addColumns(doc map[string]interface{}, columns []string) {
+	streams, _ := doc["streams"].([]interface{})
+	for _, raw := range streams {
+		wrapper, _ := raw.(map[string]interface{})
+		stream, _ := wrapper["stream"].(map[string]interface{})
+		schema, _ := stream["type_schema"].(map[string]interface{})
+		properties, _ := schema["properties"].(map[string]interface{})
+		if properties == nil {
+			continue
+		}
+		for _, name := range columns {
+			properties[name] = map[string]interface{}{
+				"type":                    []interface{}{"string", "null"},
+				"destination_column_name": strings.ToLower(name),
+			}
+			if selectable, ok := stream["selectable_columns"].([]interface{}); ok {
+				stream["selectable_columns"] = append(selectable, name)
+			}
+		}
+	}
 }
 
 // joinCatalog appends to doc the streams[] entries and the selected_streams entries of other that

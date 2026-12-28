@@ -10,10 +10,9 @@ import (
 
 // defaultMaxFileSizeMB is the parquet roll threshold used when MaxFileSizeMB is unset.
 const (
-	defaultMaxFileSizeMB     = 512
-	defaultRollCheckInterval = 500
-	storageTypeS3            = "S3"
-	storageTypeAzure         = "Azure"
+	defaultMaxFileSizeMB = 512
+	storageTypeS3        = "S3"
+	storageTypeAzure     = "Azure"
 )
 
 type Config struct {
@@ -140,4 +139,13 @@ func connectionStringFields(connectionString string) (map[string]string, error) 
 		fields[strings.TrimSpace(key)] = strings.TrimSpace(value)
 	}
 	return fields, nil
+}
+
+// maxFileBytes is the size a data file rolls at: max_file_size_mb, or 512 MB when it is unset.
+func (c *Config) maxFileBytes() int64 {
+	sizeMB := float64(defaultMaxFileSizeMB)
+	if c.MaxFileSizeMB > 0 {
+		sizeMB = c.MaxFileSizeMB
+	}
+	return int64(sizeMB * 1024 * 1024)
 }

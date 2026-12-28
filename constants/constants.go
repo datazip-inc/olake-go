@@ -144,7 +144,7 @@ const (
 var FullRefreshPostReadFilterDrivers = []DriverType{S3, Kafka}
 
 // Kafka tombstones have no filter columns, so CDC delete records (op "d") bypass
-// condition matching in FilterRecords and pass through unfiltered.
+// condition matching in the destination's filter and pass through unfiltered.
 var CDCKeepDeletesThroughFilterDrivers = []DriverType{Kafka}
 
 // DefaultAppendModeDrivers are drivers whose discovered streams default to append-only sync.

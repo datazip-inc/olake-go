@@ -15,6 +15,8 @@ type StreamInterface interface {
 	NormalizationEnabled() bool
 	AppendModeEnabled() bool
 	GetDestinationDatabase(icebergDB *string) string
+	// DestinationDatabaseOverride is the stream's own destination database, reformatted; "" when it sets none.
+	DestinationDatabaseOverride() string
 	GetDestinationTable() string
 	GetPartitionRegex() string
 	GetUpdateType() UpdateType

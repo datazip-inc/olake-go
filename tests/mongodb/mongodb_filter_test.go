@@ -391,7 +391,6 @@ func mongodbFilterConfig(t *testing.T) *integration.TestHandler {
 	tables := mongodbFilterTables()
 	cfg := integration.NewHandler(t, conf, tables)
 	cfg.TypeMapping = MongoTypeMapping()
-	cfg.ParquetTypeMapping = MongoParquetTypeMapping()
 	cfg.DefaultCDCColumnsSchema = ExpectedMongoDBDefaultCDCColumnsSchema
 	return cfg
 }

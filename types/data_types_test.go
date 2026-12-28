@@ -5,12 +5,10 @@ import (
 	"go/parser"
 	"go/token"
 	"os"
-	"slices"
 	"strconv"
 	"strings"
 	"testing"
 
-	"github.com/parquet-go/parquet-go"
 	"github.com/stretchr/testify/require"
 )
 
@@ -48,147 +46,12 @@ func TestToIceberg(t *testing.T) {
 	}
 }
 
-func TestToNewParquet(t *testing.T) {
-	testCases := []struct {
-		dataType DataType
-		expected parquet.Node
-	}{
-		{Bool, parquet.Leaf(parquet.BooleanType)},
-		{Int32, parquet.Leaf(parquet.Int32Type)},
-		{Int64, parquet.Leaf(parquet.Int64Type)},
-		{Float32, parquet.Leaf(parquet.FloatType)},
-		{Float64, parquet.Leaf(parquet.DoubleType)},
-		{String, parquet.String()},
-		{Timestamp, parquet.Timestamp(parquet.Microsecond)},
-		{TimestampMilli, parquet.Timestamp(parquet.Microsecond)},
-		{TimestampMicro, parquet.Timestamp(parquet.Microsecond)},
-		{TimestampNano, parquet.Timestamp(parquet.Microsecond)},
-		{Date, parquet.Date()},
-		{DateTime, parquet.TimestampAdjusted(parquet.Microsecond, false)},
-		{Object, parquet.String()},
-		{Array, parquet.String()},
-		{Null, parquet.Leaf(parquet.ByteArrayType)},
-		{Unknown, parquet.Leaf(parquet.ByteArrayType)},
-		{Binary, parquet.Leaf(parquet.ByteArrayType)},
-		{FixedBinaryOf(16), parquet.Leaf(parquet.FixedLenByteArrayType(16))},
-		{DecimalOf(9, 2), parquet.Decimal(2, 9, parquet.Int32Type)},
-		{DecimalOf(18, 2), parquet.Decimal(2, 18, parquet.Int64Type)},
-		{DecimalOf(19, 0), parquet.Decimal(0, 19, parquet.FixedLenByteArrayType(9))},
-		{DecimalOf(38, 10), parquet.Decimal(10, 38, parquet.FixedLenByteArrayType(16))},
-		{DataType("undeclared_type"), parquet.Leaf(parquet.ByteArrayType)},
-	}
-
-	for _, tc := range testCases {
-		t.Run(string(tc.dataType), func(t *testing.T) {
-			node := tc.dataType.ToNewParquet()
-			require.True(t, node.Optional(), "node for %s must be optional", tc.dataType)
-			require.True(t, parquet.EqualNodes(parquet.Optional(tc.expected), node), "unexpected node for %s", tc.dataType)
-		})
-	}
-}
-
-func TestIcebergTypeToDatatype(t *testing.T) {
-	testCases := []struct {
-		iceType  string
-		expected DataType
-	}{
-		{"boolean", Bool},
-		{"int", Int32},
-		{"long", Int64},
-		{"float", Float32},
-		{"double", Float64},
-		{"timestamptz", TimestampMicro},
-		{"date", Date},
-		{"timestamp", DateTime},
-		{"string", String},
-		{"binary", Binary},
-		{"fixed[16]", FixedBinaryOf(16)},
-		{"fixed[0]", String},   // iceberg fixed needs a positive length
-		{"fixed[abc]", String}, // malformed length
-		{"fixed", String},      // length missing
-		{"decimal(9, 2)", DecimalOf(9, 2)},
-		{"decimal(39, 2)", String}, // iceberg caps precision at 38
-		{"decimal(9,2)", String},   // iceberg always prints the space
-		{"undeclared_type", String},
-	}
-
-	for _, tc := range testCases {
-		t.Run(tc.iceType, func(t *testing.T) {
-			require.Equal(t, tc.expected, IcebergTypeToDatatype(tc.iceType))
-		})
-	}
-}
-
 func TestDeclaredTypesHaveExplicitIcebergMapping(t *testing.T) {
 	for _, dataType := range declaredDataTypes(t) {
 		if destinationTypes[dataType].icebergType == "" {
 			t.Errorf("data type %s has no explicit iceberg mapping; add it to destinationTypes", dataType)
 		}
 	}
-}
-
-func TestDeclaredTypesHaveExplicitParquetMapping(t *testing.T) {
-	for _, dataType := range declaredDataTypes(t) {
-		construct := destinationTypes[dataType].parquetNodeConstructor
-		if construct == nil {
-			t.Errorf("data type %s has no explicit parquet mapping; add it to destinationTypes", dataType)
-			continue
-		}
-		require.NotNil(t, construct(sampleParams(dataType)...), "parquet node constructor for %s returned nil", dataType)
-	}
-}
-
-func TestDeclaredIcebergTypesHaveExplicitOlakeMapping(t *testing.T) {
-	for _, iceType := range declaredIcebergDataTypes(t) {
-		if _, ok := icebergToDataType[iceType]; !ok {
-			t.Errorf("iceberg type %s has no explicit olake mapping; add it to icebergToDataType", iceType)
-		}
-	}
-}
-
-func TestIcebergAndOlakeTypeMappingConsistency(t *testing.T) {
-	// group olake data types by the iceberg type they map to
-	icebergGroups := make(map[string][]DataType)
-	for dataType, mapping := range destinationTypes {
-		icebergGroups[mapping.icebergType] = append(icebergGroups[mapping.icebergType], dataType)
-	}
-
-	for iceType, group := range icebergGroups {
-		if strings.Contains(iceType, "%d") {
-			continue // a family's pattern is covered by TestDeclaredIcebergTypesHaveExplicitOlakeMapping
-		}
-		canonical, ok := icebergToDataType[iceType]
-		if !ok {
-			t.Errorf("iceberg type %s has no reverse mapping; add a canonical DataType to icebergToDataType", iceType)
-			continue
-		}
-		if !slices.Contains(group, canonical) {
-			t.Errorf("iceberg type %s reverse-maps to %s, which maps to %s instead", iceType, canonical, canonical.ToIceberg())
-		}
-	}
-
-	for iceType, dataType := range icebergToDataType {
-		if _, ok := icebergGroups[iceType]; !ok {
-			t.Errorf("icebergToDataType maps orphan iceberg type %s to %s; no DataType produces it", iceType, dataType)
-		}
-	}
-}
-
-// declaredIcebergDataTypes returns the unique iceberg types produced by the
-// destinationTypes mapping, sorted for deterministic failure output.
-func declaredIcebergDataTypes(t *testing.T) []string {
-	t.Helper()
-
-	unique := make(map[string]struct{}, len(destinationTypes))
-	for _, mapping := range destinationTypes {
-		unique[mapping.icebergType] = struct{}{}
-	}
-	iceTypes := make([]string, 0, len(unique))
-	for iceType := range unique {
-		iceTypes = append(iceTypes, iceType)
-	}
-	slices.Sort(iceTypes)
-	return iceTypes
 }
 
 // declaredDataTypes returns every constant declared with explicit type DataType
@@ -252,18 +115,4 @@ func parsePackageFiles(t *testing.T) []*ast.File {
 		files = append(files, file)
 	}
 	return files
-}
-
-// sampleParams returns parameters an instance of dataType's family can be rendered with, all
-// ones, and nothing for a plain type.
-func sampleParams(dataType DataType) []any {
-	f, _ := instanceOf(dataType)
-	if f == nil {
-		return nil
-	}
-	params := make([]any, f.parity)
-	for i := range params {
-		params[i] = 1
-	}
-	return params
 }

@@ -30,6 +30,7 @@ const (
 	MetaFiles            = "files"             // file counts per partition and kind
 	MetaDataRecords      = "data_records"      // records per partition, from file metadata
 	MetaDeleteRecords    = "delete_records"    // iceberg: delete records per partition, kind and format
+	MetaDeleteScope      = "delete_scope"      // iceberg: position deletes and vectors that point at one data file
 	MetaColumnStats      = "column_stats"      // null counts per column, from file statistics
 	MetaFileSchema       = "file_schema"       // parquet: physical and logical type per column
 )
@@ -38,7 +39,7 @@ const (
 type DestinationMetadata struct {
 	// Values is category -> key -> value.
 	Values map[string]map[string]string
-	// Partitions holds the per-partition counts of files, data_records and delete_records, as read:
+	// Partitions holds the per-partition counts of files, data_records, delete_records and delete_scope, as read:
 	// category -> partition -> key -> count. A key carries the partition as "%p", so a caller can
 	// write it either with the partition in it or, when partition values cannot be compared, without.
 	Partitions map[string]map[string]map[string]int64

@@ -41,8 +41,6 @@ func TestAbstractDriverRunChangeStream(t *testing.T) {
 		syncMode       types.SyncMode
 		maxConnections int
 		stateJSON      string
-		// steadyState marks both tables as past the backfill overlap window
-		steadyState bool
 		// upsert gives both streams dedup keys: the source cannot tell an insert from an update
 		upsert     bool
 		preCDCErr  error
@@ -62,8 +60,8 @@ func TestAbstractDriverRunChangeStream(t *testing.T) {
 			wantReads: []string{"0:db.s0,db.s1"},
 			wantAcks:  []string{"0:committed"},
 			wantRows: map[string][]string{
-				"db.s0": {"1/r", "100/i", "1/u", "1/d"},
-				"db.s1": {"1/r", "100/i", "1/u", "1/d"},
+				"db.s0": {"1/r", "100/c", "1/u", "1/d"},
+				"db.s1": {"1/r", "100/c", "1/u", "1/d"},
 			},
 			wantBackfilled: []string{"db.s0", "db.s1"},
 		},
@@ -75,8 +73,8 @@ func TestAbstractDriverRunChangeStream(t *testing.T) {
 			wantReads:      []string{"0:db.s0,db.s1", "1:db.s0,db.s1"},
 			wantAcks:       []string{"0:committed", "1:committed"},
 			wantRows: map[string][]string{
-				"db.s0": {"1/r", "100/i", "1/u", "1/d"},
-				"db.s1": {"1/r", "101/i", "1/u", "1/d"},
+				"db.s0": {"1/r", "100/c", "1/u", "1/d"},
+				"db.s1": {"1/r", "101/c", "1/u", "1/d"},
 			},
 			wantBackfilled: []string{"db.s0", "db.s1"},
 		},
@@ -87,8 +85,8 @@ func TestAbstractDriverRunChangeStream(t *testing.T) {
 			wantReads: []string{"0:db.s0", "1:db.s1"},
 			wantAcks:  []string{"0:committed", "1:committed"},
 			wantRows: map[string][]string{
-				"db.s0": {"1/r", "100/i", "1/u", "1/d"},
-				"db.s1": {"1/r", "101/i", "1/u", "1/d"},
+				"db.s0": {"1/r", "100/c", "1/u", "1/d"},
+				"db.s1": {"1/r", "101/c", "1/u", "1/d"},
 			},
 		},
 		{
@@ -98,19 +96,18 @@ func TestAbstractDriverRunChangeStream(t *testing.T) {
 			wantReads: []string{"0:db.s0,db.s1"},
 			wantAcks:  []string{"0:committed"},
 			wantRows: map[string][]string{
-				"db.s0": {"100/i", "1/u", "1/d"},
-				"db.s1": {"100/i", "1/u", "1/d"},
+				"db.s0": {"100/c", "1/u", "1/d"},
+				"db.s1": {"100/c", "1/u", "1/d"},
 			},
 			wantBackfilled: []string{"db.s0", "db.s1"},
 		},
 		{
-			name:        "finished backfills are not repeated and steady-state inserts are writes only",
-			mode:        "sequential",
-			syncMode:    types.CDC,
-			stateJSON:   backfilledState,
-			steadyState: true,
-			wantReads:   []string{"0:db.s0,db.s1"},
-			wantAcks:    []string{"0:committed"},
+			name:      "finished backfills are not repeated",
+			mode:      "sequential",
+			syncMode:  types.CDC,
+			stateJSON: backfilledState,
+			wantReads: []string{"0:db.s0,db.s1"},
+			wantAcks:  []string{"0:committed"},
 			wantRows: map[string][]string{
 				"db.s0": {"100/c", "1/u", "1/d"},
 				"db.s1": {"100/c", "1/u", "1/d"},
@@ -126,7 +123,7 @@ func TestAbstractDriverRunChangeStream(t *testing.T) {
 			wantReads:  []string{"0:db.s0,db.s1"},
 			wantAcks:   []string{"0:canceled"},
 			wantRows: map[string][]string{
-				"db.s0": {"100/i", "1/u", "1/d"},
+				"db.s0": {"100/c", "1/u", "1/d"},
 			},
 			wantBackfilled: []string{"db.s0", "db.s1"},
 		},
@@ -182,12 +179,6 @@ func TestAbstractDriverRunChangeStream(t *testing.T) {
 			state := newSyncTestState(t, tc.stateJSON)
 			tables := newSyncTestTables()
 			tables.failCommit = tc.failCommit
-			if tc.steadyState {
-				steady := false
-				for id := range byID {
-					tables.metadata[id] = &types.MetadataState{DedupInserts: &steady}
-				}
-			}
 			pool := newSyncTestPool(t, tables, streams...)
 
 			log := &changeStreamLog{streams: map[int][]string{}}

@@ -15,7 +15,7 @@ import (
 // previous value: what this thread last wrote for the row, else what the destination table stores for it.
 type unavailableValuesResolver struct {
 	threadID string
-	stream   types.StreamInterface
+	columns  columnNames // raw layout or not, and each source column's destination name
 	// index locates a row's previous version: this thread's uncommitted writes first, then the committed index.
 	index *types.StreamIndexThread
 	// tableIndexClient calls the Java table index service, which reads stored values back out of the data files.
@@ -34,14 +34,11 @@ type unavailableValuesResolver struct {
 	unresolved int64 // values left as the placeholder
 }
 
-func newUnavailableValuesResolver(threadID string, stream types.StreamInterface, writer Writer, index *types.StreamIndexThread, tableIndexClient proto.TableIndexServiceClient) *unavailableValuesResolver {
-	ensureReadable := func(context.Context, []string) error { return nil }
-	if withOpenFiles, ok := writer.(openFileWriter); ok {
-		ensureReadable = withOpenFiles.EnsureReadable
-	}
+func newUnavailableValuesResolver(threadID string, columns columnNames, ensureReadable func(context.Context, []string) error,
+	index *types.StreamIndexThread, tableIndexClient proto.TableIndexServiceClient) *unavailableValuesResolver {
 	return &unavailableValuesResolver{
 		threadID:           threadID,
-		stream:             stream,
+		columns:            columns,
 		index:              index,
 		tableIndexClient:   tableIndexClient,
 		ensureReadable:     ensureReadable,
@@ -63,18 +60,18 @@ func (r *unavailableValuesResolver) RecoverUnavailableValues(ctx context.Context
 	defer r.keepCachedValuesWithinBudget()
 
 	size, read := int64(0), false
-	for idx := range records {
-		record := &records[idx]
+	for recordIndex := range records {
+		record := &records[recordIndex]
 		if !read && r.needsRead(record) {
 			read = true
-			if err := r.readUncachedValuesFromTable(ctx, records, idx, maxBytes-size); err != nil {
+			if err := r.readUncachedValuesFromTable(ctx, records, recordIndex, maxBytes-size); err != nil {
 				return 0, err
 			}
 		}
 
 		recordSize := r.filledSize(record)
-		if idx > 0 && (r.needsRead(record) || size+recordSize > maxBytes) {
-			return idx, nil // the next call goes on from this record
+		if recordIndex > 0 && (r.needsRead(record) || size+recordSize > maxBytes) {
+			return recordIndex, nil // the next call goes on from this record
 		}
 		r.fillRecord(record)
 		size += recordSize
@@ -82,21 +79,15 @@ func (r *unavailableValuesResolver) RecoverUnavailableValues(ctx context.Context
 	return len(records), nil
 }
 
-// findUnavailableValues names the unavailable columns as the record names them, keeps those the record holds the
-// placeholder for, adds them to the columns this thread caches, and reports whether any record has one.
+// findUnavailableValues drops the unavailable columns the stream does not sync, adds the rest to the columns this
+// thread caches, and reports whether any record has one.
 func (r *unavailableValuesResolver) findUnavailableValues(records []types.RawRecord) bool {
-	found, normalized := false, r.stream.NormalizationEnabled()
-	for idx := range records {
-		record := &records[idx]
-		if normalized { // the record was flattened, so Data holds destination column names
-			for i, column := range record.UnavailableColumns {
-				// a record left for a later call is renamed again, which keeps its name: ResolveColumnName is idempotent
-				record.UnavailableColumns[i] = r.stream.ResolveColumnName(column)
-			}
-		}
+	found := false
+	for recordIndex := range records {
+		record := &records[recordIndex]
 		record.UnavailableColumns = slices.DeleteFunc(record.UnavailableColumns, func(column string) bool {
-			// drop a column the stream does not sync, and one whose destination name holds another column's value (X and x)
-			return record.Data[column] != constants.UnavailableValue
+			_, selected := record.Data[column]
+			return !selected
 		})
 		for _, column := range record.UnavailableColumns {
 			if len(r.unavailableColumns) == 0 {
@@ -109,14 +100,14 @@ func (r *unavailableValuesResolver) findUnavailableValues(records []types.RawRec
 	return found
 }
 
-// readUncachedValuesFromTable reads from the table, in one call, the values the records from idx on need that memory
-// lacks, as many as fit in left: the bytes of maxBytes the records before idx did not fill, less what the table values
-// already hold for later records. The first record is always filled, so if it did not fit, it is then read alone.
-func (r *unavailableValuesResolver) readUncachedValuesFromTable(ctx context.Context, records []types.RawRecord, idx int, left int64) error {
-	if err := r.readFromTable(ctx, records[idx:], left-r.tableValues.bytes); err != nil {
+// readUncachedValuesFromTable reads from the table, in one call, the values the records from recordIndex on need that
+// memory lacks, as many as fit in left: the bytes of maxBytes the records before it did not fill, less what the table
+// values already hold for later records. The first record is always filled, so if it did not fit, it is then read alone.
+func (r *unavailableValuesResolver) readUncachedValuesFromTable(ctx context.Context, records []types.RawRecord, recordIndex int, left int64) error {
+	if err := r.readFromTable(ctx, records[recordIndex:], left-r.tableValues.bytes); err != nil {
 		return err
 	}
-	if idx == 0 && r.needsRead(&records[0]) {
+	if recordIndex == 0 && r.needsRead(&records[0]) {
 		return r.readFromTable(ctx, records[:1], math.MaxInt64)
 	}
 	return nil

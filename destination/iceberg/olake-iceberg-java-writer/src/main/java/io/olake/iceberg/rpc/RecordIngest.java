@@ -575,6 +575,31 @@ public final class RecordIngest {
        * @return The declareIdentifierFields.
        */
       boolean getDeclareIdentifierFields();
+
+      /**
+       * <pre>
+       * EVOLVE_SCHEMA from a caller that writes the files itself: change the table's schema and
+       * nothing else. schema lists only the new or wider columns. No writer is completed,
+       * identifier fields are left as they are, and a commit that loses to a concurrent one is
+       * retried on the refreshed table. The answer carries the resulting schema, with field IDs, in
+       * table_schema. Unset: the legacy EVOLVE_SCHEMA.
+       * </pre>
+       *
+       * <code>bool schema_only = 13;</code>
+       * @return The schemaOnly.
+       */
+      boolean getSchemaOnly();
+
+      /**
+       * <pre>
+       * GET_OR_CREATE_TABLE: also answer with the table's schema with field IDs
+       * (table_schema) and what a file written for it must follow (table_description).
+       * </pre>
+       *
+       * <code>bool describe_table = 14;</code>
+       * @return The describeTable.
+       */
+      boolean getDescribeTable();
     }
     /**
      * Protobuf type {@code io.olake.iceberg.rpc.IcebergPayload.Metadata}
@@ -1000,6 +1025,41 @@ public final class RecordIngest {
         return declareIdentifierFields_;
       }
 
+      public static final int SCHEMA_ONLY_FIELD_NUMBER = 13;
+      private boolean schemaOnly_ = false;
+      /**
+       * <pre>
+       * EVOLVE_SCHEMA from a caller that writes the files itself: change the table's schema and
+       * nothing else. schema lists only the new or wider columns. No writer is completed,
+       * identifier fields are left as they are, and a commit that loses to a concurrent one is
+       * retried on the refreshed table. The answer carries the resulting schema, with field IDs, in
+       * table_schema. Unset: the legacy EVOLVE_SCHEMA.
+       * </pre>
+       *
+       * <code>bool schema_only = 13;</code>
+       * @return The schemaOnly.
+       */
+      @java.lang.Override
+      public boolean getSchemaOnly() {
+        return schemaOnly_;
+      }
+
+      public static final int DESCRIBE_TABLE_FIELD_NUMBER = 14;
+      private boolean describeTable_ = false;
+      /**
+       * <pre>
+       * GET_OR_CREATE_TABLE: also answer with the table's schema with field IDs
+       * (table_schema) and what a file written for it must follow (table_description).
+       * </pre>
+       *
+       * <code>bool describe_table = 14;</code>
+       * @return The describeTable.
+       */
+      @java.lang.Override
+      public boolean getDescribeTable() {
+        return describeTable_;
+      }
+
       private byte memoizedIsInitialized = -1;
       @java.lang.Override
       public final boolean isInitialized() {
@@ -1046,6 +1106,12 @@ public final class RecordIngest {
         }
         if (declareIdentifierFields_ != false) {
           output.writeBool(12, declareIdentifierFields_);
+        }
+        if (schemaOnly_ != false) {
+          output.writeBool(13, schemaOnly_);
+        }
+        if (describeTable_ != false) {
+          output.writeBool(14, describeTable_);
         }
         getUnknownFields().writeTo(output);
       }
@@ -1095,6 +1161,14 @@ public final class RecordIngest {
           size += com.google.protobuf.CodedOutputStream
             .computeBoolSize(12, declareIdentifierFields_);
         }
+        if (schemaOnly_ != false) {
+          size += com.google.protobuf.CodedOutputStream
+            .computeBoolSize(13, schemaOnly_);
+        }
+        if (describeTable_ != false) {
+          size += com.google.protobuf.CodedOutputStream
+            .computeBoolSize(14, describeTable_);
+        }
         size += getUnknownFields().getSerializedSize();
         memoizedSize = size;
         return size;
@@ -1137,6 +1211,10 @@ public final class RecordIngest {
         if (deleteMode_ != other.deleteMode_) return false;
         if (getDeclareIdentifierFields()
             != other.getDeclareIdentifierFields()) return false;
+        if (getSchemaOnly()
+            != other.getSchemaOnly()) return false;
+        if (getDescribeTable()
+            != other.getDescribeTable()) return false;
         if (!getUnknownFields().equals(other.getUnknownFields())) return false;
         return true;
       }
@@ -1181,6 +1259,12 @@ public final class RecordIngest {
         hash = (37 * hash) + DECLARE_IDENTIFIER_FIELDS_FIELD_NUMBER;
         hash = (53 * hash) + com.google.protobuf.Internal.hashBoolean(
             getDeclareIdentifierFields());
+        hash = (37 * hash) + SCHEMA_ONLY_FIELD_NUMBER;
+        hash = (53 * hash) + com.google.protobuf.Internal.hashBoolean(
+            getSchemaOnly());
+        hash = (37 * hash) + DESCRIBE_TABLE_FIELD_NUMBER;
+        hash = (53 * hash) + com.google.protobuf.Internal.hashBoolean(
+            getDescribeTable());
         hash = (29 * hash) + getUnknownFields().hashCode();
         memoizedHashCode = hash;
         return hash;
@@ -1335,6 +1419,8 @@ public final class RecordIngest {
           baseSnapshotId_ = 0L;
           deleteMode_ = 0;
           declareIdentifierFields_ = false;
+          schemaOnly_ = false;
+          describeTable_ = false;
           return this;
         }
 
@@ -1419,6 +1505,12 @@ public final class RecordIngest {
           }
           if (((from_bitField0_ & 0x00000400) != 0)) {
             result.declareIdentifierFields_ = declareIdentifierFields_;
+          }
+          if (((from_bitField0_ & 0x00000800) != 0)) {
+            result.schemaOnly_ = schemaOnly_;
+          }
+          if (((from_bitField0_ & 0x00001000) != 0)) {
+            result.describeTable_ = describeTable_;
           }
           result.bitField0_ |= to_bitField0_;
         }
@@ -1556,6 +1648,12 @@ public final class RecordIngest {
           if (other.getDeclareIdentifierFields() != false) {
             setDeclareIdentifierFields(other.getDeclareIdentifierFields());
           }
+          if (other.getSchemaOnly() != false) {
+            setSchemaOnly(other.getSchemaOnly());
+          }
+          if (other.getDescribeTable() != false) {
+            setDescribeTable(other.getDescribeTable());
+          }
           this.mergeUnknownFields(other.getUnknownFields());
           onChanged();
           return this;
@@ -1653,6 +1751,16 @@ public final class RecordIngest {
                   bitField0_ |= 0x00000400;
                   break;
                 } // case 96
+                case 104: {
+                  schemaOnly_ = input.readBool();
+                  bitField0_ |= 0x00000800;
+                  break;
+                } // case 104
+                case 112: {
+                  describeTable_ = input.readBool();
+                  bitField0_ |= 0x00001000;
+                  break;
+                } // case 112
                 default: {
                   if (!super.parseUnknownField(input, extensionRegistry, tag)) {
                     done = true; // was an endgroup tag
@@ -2756,6 +2864,109 @@ public final class RecordIngest {
         public Builder clearDeclareIdentifierFields() {
           bitField0_ = (bitField0_ & ~0x00000400);
           declareIdentifierFields_ = false;
+          onChanged();
+          return this;
+        }
+
+        private boolean schemaOnly_ ;
+        /**
+         * <pre>
+         * EVOLVE_SCHEMA from a caller that writes the files itself: change the table's schema and
+         * nothing else. schema lists only the new or wider columns. No writer is completed,
+         * identifier fields are left as they are, and a commit that loses to a concurrent one is
+         * retried on the refreshed table. The answer carries the resulting schema, with field IDs, in
+         * table_schema. Unset: the legacy EVOLVE_SCHEMA.
+         * </pre>
+         *
+         * <code>bool schema_only = 13;</code>
+         * @return The schemaOnly.
+         */
+        @java.lang.Override
+        public boolean getSchemaOnly() {
+          return schemaOnly_;
+        }
+        /**
+         * <pre>
+         * EVOLVE_SCHEMA from a caller that writes the files itself: change the table's schema and
+         * nothing else. schema lists only the new or wider columns. No writer is completed,
+         * identifier fields are left as they are, and a commit that loses to a concurrent one is
+         * retried on the refreshed table. The answer carries the resulting schema, with field IDs, in
+         * table_schema. Unset: the legacy EVOLVE_SCHEMA.
+         * </pre>
+         *
+         * <code>bool schema_only = 13;</code>
+         * @param value The schemaOnly to set.
+         * @return This builder for chaining.
+         */
+        public Builder setSchemaOnly(boolean value) {
+
+          schemaOnly_ = value;
+          bitField0_ |= 0x00000800;
+          onChanged();
+          return this;
+        }
+        /**
+         * <pre>
+         * EVOLVE_SCHEMA from a caller that writes the files itself: change the table's schema and
+         * nothing else. schema lists only the new or wider columns. No writer is completed,
+         * identifier fields are left as they are, and a commit that loses to a concurrent one is
+         * retried on the refreshed table. The answer carries the resulting schema, with field IDs, in
+         * table_schema. Unset: the legacy EVOLVE_SCHEMA.
+         * </pre>
+         *
+         * <code>bool schema_only = 13;</code>
+         * @return This builder for chaining.
+         */
+        public Builder clearSchemaOnly() {
+          bitField0_ = (bitField0_ & ~0x00000800);
+          schemaOnly_ = false;
+          onChanged();
+          return this;
+        }
+
+        private boolean describeTable_ ;
+        /**
+         * <pre>
+         * GET_OR_CREATE_TABLE: also answer with the table's schema with field IDs
+         * (table_schema) and what a file written for it must follow (table_description).
+         * </pre>
+         *
+         * <code>bool describe_table = 14;</code>
+         * @return The describeTable.
+         */
+        @java.lang.Override
+        public boolean getDescribeTable() {
+          return describeTable_;
+        }
+        /**
+         * <pre>
+         * GET_OR_CREATE_TABLE: also answer with the table's schema with field IDs
+         * (table_schema) and what a file written for it must follow (table_description).
+         * </pre>
+         *
+         * <code>bool describe_table = 14;</code>
+         * @param value The describeTable to set.
+         * @return This builder for chaining.
+         */
+        public Builder setDescribeTable(boolean value) {
+
+          describeTable_ = value;
+          bitField0_ |= 0x00001000;
+          onChanged();
+          return this;
+        }
+        /**
+         * <pre>
+         * GET_OR_CREATE_TABLE: also answer with the table's schema with field IDs
+         * (table_schema) and what a file written for it must follow (table_description).
+         * </pre>
+         *
+         * <code>bool describe_table = 14;</code>
+         * @return This builder for chaining.
+         */
+        public Builder clearDescribeTable() {
+          bitField0_ = (bitField0_ & ~0x00001000);
+          describeTable_ = false;
           onChanged();
           return this;
         }
@@ -7965,6 +8176,63 @@ public final class RecordIngest {
      */
     io.olake.iceberg.rpc.RecordIngest.FilePositionMapOrBuilder getFilePositionMapsOrBuilder(
         int index);
+
+    /**
+     * <pre>
+     * GET_OR_CREATE_TABLE with describe_table, EVOLVE_SCHEMA with schema_only: the table's
+     * current schema, with the field IDs the catalog assigned.
+     * </pre>
+     *
+     * <code>.io.olake.iceberg.rpc.IcebergSchema table_schema = 7;</code>
+     * @return Whether the tableSchema field is set.
+     */
+    boolean hasTableSchema();
+    /**
+     * <pre>
+     * GET_OR_CREATE_TABLE with describe_table, EVOLVE_SCHEMA with schema_only: the table's
+     * current schema, with the field IDs the catalog assigned.
+     * </pre>
+     *
+     * <code>.io.olake.iceberg.rpc.IcebergSchema table_schema = 7;</code>
+     * @return The tableSchema.
+     */
+    io.olake.iceberg.rpc.RecordIngest.IcebergSchema getTableSchema();
+    /**
+     * <pre>
+     * GET_OR_CREATE_TABLE with describe_table, EVOLVE_SCHEMA with schema_only: the table's
+     * current schema, with the field IDs the catalog assigned.
+     * </pre>
+     *
+     * <code>.io.olake.iceberg.rpc.IcebergSchema table_schema = 7;</code>
+     */
+    io.olake.iceberg.rpc.RecordIngest.IcebergSchemaOrBuilder getTableSchemaOrBuilder();
+
+    /**
+     * <pre>
+     * GET_OR_CREATE_TABLE with describe_table.
+     * </pre>
+     *
+     * <code>.io.olake.iceberg.rpc.TableDescription table_description = 8;</code>
+     * @return Whether the tableDescription field is set.
+     */
+    boolean hasTableDescription();
+    /**
+     * <pre>
+     * GET_OR_CREATE_TABLE with describe_table.
+     * </pre>
+     *
+     * <code>.io.olake.iceberg.rpc.TableDescription table_description = 8;</code>
+     * @return The tableDescription.
+     */
+    io.olake.iceberg.rpc.RecordIngest.TableDescription getTableDescription();
+    /**
+     * <pre>
+     * GET_OR_CREATE_TABLE with describe_table.
+     * </pre>
+     *
+     * <code>.io.olake.iceberg.rpc.TableDescription table_description = 8;</code>
+     */
+    io.olake.iceberg.rpc.RecordIngest.TableDescriptionOrBuilder getTableDescriptionOrBuilder();
   }
   /**
    * Protobuf type {@code io.olake.iceberg.rpc.RecordIngestResponse}
@@ -8004,6 +8272,7 @@ public final class RecordIngest {
               io.olake.iceberg.rpc.RecordIngest.RecordIngestResponse.class, io.olake.iceberg.rpc.RecordIngest.RecordIngestResponse.Builder.class);
     }
 
+    private int bitField0_;
     public static final int RESULT_FIELD_NUMBER = 1;
     @SuppressWarnings("serial")
     private volatile java.lang.Object result_ = "";
@@ -8204,6 +8473,85 @@ public final class RecordIngest {
       return filePositionMaps_.get(index);
     }
 
+    public static final int TABLE_SCHEMA_FIELD_NUMBER = 7;
+    private io.olake.iceberg.rpc.RecordIngest.IcebergSchema tableSchema_;
+    /**
+     * <pre>
+     * GET_OR_CREATE_TABLE with describe_table, EVOLVE_SCHEMA with schema_only: the table's
+     * current schema, with the field IDs the catalog assigned.
+     * </pre>
+     *
+     * <code>.io.olake.iceberg.rpc.IcebergSchema table_schema = 7;</code>
+     * @return Whether the tableSchema field is set.
+     */
+    @java.lang.Override
+    public boolean hasTableSchema() {
+      return ((bitField0_ & 0x00000001) != 0);
+    }
+    /**
+     * <pre>
+     * GET_OR_CREATE_TABLE with describe_table, EVOLVE_SCHEMA with schema_only: the table's
+     * current schema, with the field IDs the catalog assigned.
+     * </pre>
+     *
+     * <code>.io.olake.iceberg.rpc.IcebergSchema table_schema = 7;</code>
+     * @return The tableSchema.
+     */
+    @java.lang.Override
+    public io.olake.iceberg.rpc.RecordIngest.IcebergSchema getTableSchema() {
+      return tableSchema_ == null ? io.olake.iceberg.rpc.RecordIngest.IcebergSchema.getDefaultInstance() : tableSchema_;
+    }
+    /**
+     * <pre>
+     * GET_OR_CREATE_TABLE with describe_table, EVOLVE_SCHEMA with schema_only: the table's
+     * current schema, with the field IDs the catalog assigned.
+     * </pre>
+     *
+     * <code>.io.olake.iceberg.rpc.IcebergSchema table_schema = 7;</code>
+     */
+    @java.lang.Override
+    public io.olake.iceberg.rpc.RecordIngest.IcebergSchemaOrBuilder getTableSchemaOrBuilder() {
+      return tableSchema_ == null ? io.olake.iceberg.rpc.RecordIngest.IcebergSchema.getDefaultInstance() : tableSchema_;
+    }
+
+    public static final int TABLE_DESCRIPTION_FIELD_NUMBER = 8;
+    private io.olake.iceberg.rpc.RecordIngest.TableDescription tableDescription_;
+    /**
+     * <pre>
+     * GET_OR_CREATE_TABLE with describe_table.
+     * </pre>
+     *
+     * <code>.io.olake.iceberg.rpc.TableDescription table_description = 8;</code>
+     * @return Whether the tableDescription field is set.
+     */
+    @java.lang.Override
+    public boolean hasTableDescription() {
+      return ((bitField0_ & 0x00000002) != 0);
+    }
+    /**
+     * <pre>
+     * GET_OR_CREATE_TABLE with describe_table.
+     * </pre>
+     *
+     * <code>.io.olake.iceberg.rpc.TableDescription table_description = 8;</code>
+     * @return The tableDescription.
+     */
+    @java.lang.Override
+    public io.olake.iceberg.rpc.RecordIngest.TableDescription getTableDescription() {
+      return tableDescription_ == null ? io.olake.iceberg.rpc.RecordIngest.TableDescription.getDefaultInstance() : tableDescription_;
+    }
+    /**
+     * <pre>
+     * GET_OR_CREATE_TABLE with describe_table.
+     * </pre>
+     *
+     * <code>.io.olake.iceberg.rpc.TableDescription table_description = 8;</code>
+     */
+    @java.lang.Override
+    public io.olake.iceberg.rpc.RecordIngest.TableDescriptionOrBuilder getTableDescriptionOrBuilder() {
+      return tableDescription_ == null ? io.olake.iceberg.rpc.RecordIngest.TableDescription.getDefaultInstance() : tableDescription_;
+    }
+
     private byte memoizedIsInitialized = -1;
     @java.lang.Override
     public final boolean isInitialized() {
@@ -8236,6 +8584,12 @@ public final class RecordIngest {
       for (int i = 0; i < filePositionMaps_.size(); i++) {
         output.writeMessage(6, filePositionMaps_.get(i));
       }
+      if (((bitField0_ & 0x00000001) != 0)) {
+        output.writeMessage(7, getTableSchema());
+      }
+      if (((bitField0_ & 0x00000002) != 0)) {
+        output.writeMessage(8, getTableDescription());
+      }
       getUnknownFields().writeTo(output);
     }
 
@@ -8267,6 +8621,14 @@ public final class RecordIngest {
         size += com.google.protobuf.CodedOutputStream
           .computeMessageSize(6, filePositionMaps_.get(i));
       }
+      if (((bitField0_ & 0x00000001) != 0)) {
+        size += com.google.protobuf.CodedOutputStream
+          .computeMessageSize(7, getTableSchema());
+      }
+      if (((bitField0_ & 0x00000002) != 0)) {
+        size += com.google.protobuf.CodedOutputStream
+          .computeMessageSize(8, getTableDescription());
+      }
       size += getUnknownFields().getSerializedSize();
       memoizedSize = size;
       return size;
@@ -8294,6 +8656,16 @@ public final class RecordIngest {
           != other.getHasEqualityDeletes()) return false;
       if (!getFilePositionMapsList()
           .equals(other.getFilePositionMapsList())) return false;
+      if (hasTableSchema() != other.hasTableSchema()) return false;
+      if (hasTableSchema()) {
+        if (!getTableSchema()
+            .equals(other.getTableSchema())) return false;
+      }
+      if (hasTableDescription() != other.hasTableDescription()) return false;
+      if (hasTableDescription()) {
+        if (!getTableDescription()
+            .equals(other.getTableDescription())) return false;
+      }
       if (!getUnknownFields().equals(other.getUnknownFields())) return false;
       return true;
     }
@@ -8321,6 +8693,14 @@ public final class RecordIngest {
       if (getFilePositionMapsCount() > 0) {
         hash = (37 * hash) + FILE_POSITION_MAPS_FIELD_NUMBER;
         hash = (53 * hash) + getFilePositionMapsList().hashCode();
+      }
+      if (hasTableSchema()) {
+        hash = (37 * hash) + TABLE_SCHEMA_FIELD_NUMBER;
+        hash = (53 * hash) + getTableSchema().hashCode();
+      }
+      if (hasTableDescription()) {
+        hash = (37 * hash) + TABLE_DESCRIPTION_FIELD_NUMBER;
+        hash = (53 * hash) + getTableDescription().hashCode();
       }
       hash = (29 * hash) + getUnknownFields().hashCode();
       memoizedHashCode = hash;
@@ -8441,13 +8821,21 @@ public final class RecordIngest {
 
       // Construct using io.olake.iceberg.rpc.RecordIngest.RecordIngestResponse.newBuilder()
       private Builder() {
-
+        maybeForceBuilderInitialization();
       }
 
       private Builder(
           com.google.protobuf.GeneratedMessageV3.BuilderParent parent) {
         super(parent);
-
+        maybeForceBuilderInitialization();
+      }
+      private void maybeForceBuilderInitialization() {
+        if (com.google.protobuf.GeneratedMessageV3
+                .alwaysUseFieldBuilders) {
+          getFilePositionMapsFieldBuilder();
+          getTableSchemaFieldBuilder();
+          getTableDescriptionFieldBuilder();
+        }
       }
       @java.lang.Override
       public Builder clear() {
@@ -8465,6 +8853,16 @@ public final class RecordIngest {
           filePositionMapsBuilder_.clear();
         }
         bitField0_ = (bitField0_ & ~0x00000020);
+        tableSchema_ = null;
+        if (tableSchemaBuilder_ != null) {
+          tableSchemaBuilder_.dispose();
+          tableSchemaBuilder_ = null;
+        }
+        tableDescription_ = null;
+        if (tableDescriptionBuilder_ != null) {
+          tableDescriptionBuilder_.dispose();
+          tableDescriptionBuilder_ = null;
+        }
         return this;
       }
 
@@ -8526,6 +8924,20 @@ public final class RecordIngest {
         if (((from_bitField0_ & 0x00000010) != 0)) {
           result.hasEqualityDeletes_ = hasEqualityDeletes_;
         }
+        int to_bitField0_ = 0;
+        if (((from_bitField0_ & 0x00000040) != 0)) {
+          result.tableSchema_ = tableSchemaBuilder_ == null
+              ? tableSchema_
+              : tableSchemaBuilder_.build();
+          to_bitField0_ |= 0x00000001;
+        }
+        if (((from_bitField0_ & 0x00000080) != 0)) {
+          result.tableDescription_ = tableDescriptionBuilder_ == null
+              ? tableDescription_
+              : tableDescriptionBuilder_.build();
+          to_bitField0_ |= 0x00000002;
+        }
+        result.bitField0_ |= to_bitField0_;
       }
 
       @java.lang.Override
@@ -8617,6 +9029,12 @@ public final class RecordIngest {
             }
           }
         }
+        if (other.hasTableSchema()) {
+          mergeTableSchema(other.getTableSchema());
+        }
+        if (other.hasTableDescription()) {
+          mergeTableDescription(other.getTableDescription());
+        }
         this.mergeUnknownFields(other.getUnknownFields());
         onChanged();
         return this;
@@ -8681,6 +9099,20 @@ public final class RecordIngest {
                 }
                 break;
               } // case 50
+              case 58: {
+                input.readMessage(
+                    getTableSchemaFieldBuilder().getBuilder(),
+                    extensionRegistry);
+                bitField0_ |= 0x00000040;
+                break;
+              } // case 58
+              case 66: {
+                input.readMessage(
+                    getTableDescriptionFieldBuilder().getBuilder(),
+                    extensionRegistry);
+                bitField0_ |= 0x00000080;
+                break;
+              } // case 66
               default: {
                 if (!super.parseUnknownField(input, extensionRegistry, tag)) {
                   done = true; // was an endgroup tag
@@ -9332,6 +9764,329 @@ public final class RecordIngest {
         }
         return filePositionMapsBuilder_;
       }
+
+      private io.olake.iceberg.rpc.RecordIngest.IcebergSchema tableSchema_;
+      private com.google.protobuf.SingleFieldBuilderV3<
+          io.olake.iceberg.rpc.RecordIngest.IcebergSchema, io.olake.iceberg.rpc.RecordIngest.IcebergSchema.Builder, io.olake.iceberg.rpc.RecordIngest.IcebergSchemaOrBuilder> tableSchemaBuilder_;
+      /**
+       * <pre>
+       * GET_OR_CREATE_TABLE with describe_table, EVOLVE_SCHEMA with schema_only: the table's
+       * current schema, with the field IDs the catalog assigned.
+       * </pre>
+       *
+       * <code>.io.olake.iceberg.rpc.IcebergSchema table_schema = 7;</code>
+       * @return Whether the tableSchema field is set.
+       */
+      public boolean hasTableSchema() {
+        return ((bitField0_ & 0x00000040) != 0);
+      }
+      /**
+       * <pre>
+       * GET_OR_CREATE_TABLE with describe_table, EVOLVE_SCHEMA with schema_only: the table's
+       * current schema, with the field IDs the catalog assigned.
+       * </pre>
+       *
+       * <code>.io.olake.iceberg.rpc.IcebergSchema table_schema = 7;</code>
+       * @return The tableSchema.
+       */
+      public io.olake.iceberg.rpc.RecordIngest.IcebergSchema getTableSchema() {
+        if (tableSchemaBuilder_ == null) {
+          return tableSchema_ == null ? io.olake.iceberg.rpc.RecordIngest.IcebergSchema.getDefaultInstance() : tableSchema_;
+        } else {
+          return tableSchemaBuilder_.getMessage();
+        }
+      }
+      /**
+       * <pre>
+       * GET_OR_CREATE_TABLE with describe_table, EVOLVE_SCHEMA with schema_only: the table's
+       * current schema, with the field IDs the catalog assigned.
+       * </pre>
+       *
+       * <code>.io.olake.iceberg.rpc.IcebergSchema table_schema = 7;</code>
+       */
+      public Builder setTableSchema(io.olake.iceberg.rpc.RecordIngest.IcebergSchema value) {
+        if (tableSchemaBuilder_ == null) {
+          if (value == null) {
+            throw new NullPointerException();
+          }
+          tableSchema_ = value;
+        } else {
+          tableSchemaBuilder_.setMessage(value);
+        }
+        bitField0_ |= 0x00000040;
+        onChanged();
+        return this;
+      }
+      /**
+       * <pre>
+       * GET_OR_CREATE_TABLE with describe_table, EVOLVE_SCHEMA with schema_only: the table's
+       * current schema, with the field IDs the catalog assigned.
+       * </pre>
+       *
+       * <code>.io.olake.iceberg.rpc.IcebergSchema table_schema = 7;</code>
+       */
+      public Builder setTableSchema(
+          io.olake.iceberg.rpc.RecordIngest.IcebergSchema.Builder builderForValue) {
+        if (tableSchemaBuilder_ == null) {
+          tableSchema_ = builderForValue.build();
+        } else {
+          tableSchemaBuilder_.setMessage(builderForValue.build());
+        }
+        bitField0_ |= 0x00000040;
+        onChanged();
+        return this;
+      }
+      /**
+       * <pre>
+       * GET_OR_CREATE_TABLE with describe_table, EVOLVE_SCHEMA with schema_only: the table's
+       * current schema, with the field IDs the catalog assigned.
+       * </pre>
+       *
+       * <code>.io.olake.iceberg.rpc.IcebergSchema table_schema = 7;</code>
+       */
+      public Builder mergeTableSchema(io.olake.iceberg.rpc.RecordIngest.IcebergSchema value) {
+        if (tableSchemaBuilder_ == null) {
+          if (((bitField0_ & 0x00000040) != 0) &&
+            tableSchema_ != null &&
+            tableSchema_ != io.olake.iceberg.rpc.RecordIngest.IcebergSchema.getDefaultInstance()) {
+            getTableSchemaBuilder().mergeFrom(value);
+          } else {
+            tableSchema_ = value;
+          }
+        } else {
+          tableSchemaBuilder_.mergeFrom(value);
+        }
+        if (tableSchema_ != null) {
+          bitField0_ |= 0x00000040;
+          onChanged();
+        }
+        return this;
+      }
+      /**
+       * <pre>
+       * GET_OR_CREATE_TABLE with describe_table, EVOLVE_SCHEMA with schema_only: the table's
+       * current schema, with the field IDs the catalog assigned.
+       * </pre>
+       *
+       * <code>.io.olake.iceberg.rpc.IcebergSchema table_schema = 7;</code>
+       */
+      public Builder clearTableSchema() {
+        bitField0_ = (bitField0_ & ~0x00000040);
+        tableSchema_ = null;
+        if (tableSchemaBuilder_ != null) {
+          tableSchemaBuilder_.dispose();
+          tableSchemaBuilder_ = null;
+        }
+        onChanged();
+        return this;
+      }
+      /**
+       * <pre>
+       * GET_OR_CREATE_TABLE with describe_table, EVOLVE_SCHEMA with schema_only: the table's
+       * current schema, with the field IDs the catalog assigned.
+       * </pre>
+       *
+       * <code>.io.olake.iceberg.rpc.IcebergSchema table_schema = 7;</code>
+       */
+      public io.olake.iceberg.rpc.RecordIngest.IcebergSchema.Builder getTableSchemaBuilder() {
+        bitField0_ |= 0x00000040;
+        onChanged();
+        return getTableSchemaFieldBuilder().getBuilder();
+      }
+      /**
+       * <pre>
+       * GET_OR_CREATE_TABLE with describe_table, EVOLVE_SCHEMA with schema_only: the table's
+       * current schema, with the field IDs the catalog assigned.
+       * </pre>
+       *
+       * <code>.io.olake.iceberg.rpc.IcebergSchema table_schema = 7;</code>
+       */
+      public io.olake.iceberg.rpc.RecordIngest.IcebergSchemaOrBuilder getTableSchemaOrBuilder() {
+        if (tableSchemaBuilder_ != null) {
+          return tableSchemaBuilder_.getMessageOrBuilder();
+        } else {
+          return tableSchema_ == null ?
+              io.olake.iceberg.rpc.RecordIngest.IcebergSchema.getDefaultInstance() : tableSchema_;
+        }
+      }
+      /**
+       * <pre>
+       * GET_OR_CREATE_TABLE with describe_table, EVOLVE_SCHEMA with schema_only: the table's
+       * current schema, with the field IDs the catalog assigned.
+       * </pre>
+       *
+       * <code>.io.olake.iceberg.rpc.IcebergSchema table_schema = 7;</code>
+       */
+      private com.google.protobuf.SingleFieldBuilderV3<
+          io.olake.iceberg.rpc.RecordIngest.IcebergSchema, io.olake.iceberg.rpc.RecordIngest.IcebergSchema.Builder, io.olake.iceberg.rpc.RecordIngest.IcebergSchemaOrBuilder> 
+          getTableSchemaFieldBuilder() {
+        if (tableSchemaBuilder_ == null) {
+          tableSchemaBuilder_ = new com.google.protobuf.SingleFieldBuilderV3<
+              io.olake.iceberg.rpc.RecordIngest.IcebergSchema, io.olake.iceberg.rpc.RecordIngest.IcebergSchema.Builder, io.olake.iceberg.rpc.RecordIngest.IcebergSchemaOrBuilder>(
+                  getTableSchema(),
+                  getParentForChildren(),
+                  isClean());
+          tableSchema_ = null;
+        }
+        return tableSchemaBuilder_;
+      }
+
+      private io.olake.iceberg.rpc.RecordIngest.TableDescription tableDescription_;
+      private com.google.protobuf.SingleFieldBuilderV3<
+          io.olake.iceberg.rpc.RecordIngest.TableDescription, io.olake.iceberg.rpc.RecordIngest.TableDescription.Builder, io.olake.iceberg.rpc.RecordIngest.TableDescriptionOrBuilder> tableDescriptionBuilder_;
+      /**
+       * <pre>
+       * GET_OR_CREATE_TABLE with describe_table.
+       * </pre>
+       *
+       * <code>.io.olake.iceberg.rpc.TableDescription table_description = 8;</code>
+       * @return Whether the tableDescription field is set.
+       */
+      public boolean hasTableDescription() {
+        return ((bitField0_ & 0x00000080) != 0);
+      }
+      /**
+       * <pre>
+       * GET_OR_CREATE_TABLE with describe_table.
+       * </pre>
+       *
+       * <code>.io.olake.iceberg.rpc.TableDescription table_description = 8;</code>
+       * @return The tableDescription.
+       */
+      public io.olake.iceberg.rpc.RecordIngest.TableDescription getTableDescription() {
+        if (tableDescriptionBuilder_ == null) {
+          return tableDescription_ == null ? io.olake.iceberg.rpc.RecordIngest.TableDescription.getDefaultInstance() : tableDescription_;
+        } else {
+          return tableDescriptionBuilder_.getMessage();
+        }
+      }
+      /**
+       * <pre>
+       * GET_OR_CREATE_TABLE with describe_table.
+       * </pre>
+       *
+       * <code>.io.olake.iceberg.rpc.TableDescription table_description = 8;</code>
+       */
+      public Builder setTableDescription(io.olake.iceberg.rpc.RecordIngest.TableDescription value) {
+        if (tableDescriptionBuilder_ == null) {
+          if (value == null) {
+            throw new NullPointerException();
+          }
+          tableDescription_ = value;
+        } else {
+          tableDescriptionBuilder_.setMessage(value);
+        }
+        bitField0_ |= 0x00000080;
+        onChanged();
+        return this;
+      }
+      /**
+       * <pre>
+       * GET_OR_CREATE_TABLE with describe_table.
+       * </pre>
+       *
+       * <code>.io.olake.iceberg.rpc.TableDescription table_description = 8;</code>
+       */
+      public Builder setTableDescription(
+          io.olake.iceberg.rpc.RecordIngest.TableDescription.Builder builderForValue) {
+        if (tableDescriptionBuilder_ == null) {
+          tableDescription_ = builderForValue.build();
+        } else {
+          tableDescriptionBuilder_.setMessage(builderForValue.build());
+        }
+        bitField0_ |= 0x00000080;
+        onChanged();
+        return this;
+      }
+      /**
+       * <pre>
+       * GET_OR_CREATE_TABLE with describe_table.
+       * </pre>
+       *
+       * <code>.io.olake.iceberg.rpc.TableDescription table_description = 8;</code>
+       */
+      public Builder mergeTableDescription(io.olake.iceberg.rpc.RecordIngest.TableDescription value) {
+        if (tableDescriptionBuilder_ == null) {
+          if (((bitField0_ & 0x00000080) != 0) &&
+            tableDescription_ != null &&
+            tableDescription_ != io.olake.iceberg.rpc.RecordIngest.TableDescription.getDefaultInstance()) {
+            getTableDescriptionBuilder().mergeFrom(value);
+          } else {
+            tableDescription_ = value;
+          }
+        } else {
+          tableDescriptionBuilder_.mergeFrom(value);
+        }
+        if (tableDescription_ != null) {
+          bitField0_ |= 0x00000080;
+          onChanged();
+        }
+        return this;
+      }
+      /**
+       * <pre>
+       * GET_OR_CREATE_TABLE with describe_table.
+       * </pre>
+       *
+       * <code>.io.olake.iceberg.rpc.TableDescription table_description = 8;</code>
+       */
+      public Builder clearTableDescription() {
+        bitField0_ = (bitField0_ & ~0x00000080);
+        tableDescription_ = null;
+        if (tableDescriptionBuilder_ != null) {
+          tableDescriptionBuilder_.dispose();
+          tableDescriptionBuilder_ = null;
+        }
+        onChanged();
+        return this;
+      }
+      /**
+       * <pre>
+       * GET_OR_CREATE_TABLE with describe_table.
+       * </pre>
+       *
+       * <code>.io.olake.iceberg.rpc.TableDescription table_description = 8;</code>
+       */
+      public io.olake.iceberg.rpc.RecordIngest.TableDescription.Builder getTableDescriptionBuilder() {
+        bitField0_ |= 0x00000080;
+        onChanged();
+        return getTableDescriptionFieldBuilder().getBuilder();
+      }
+      /**
+       * <pre>
+       * GET_OR_CREATE_TABLE with describe_table.
+       * </pre>
+       *
+       * <code>.io.olake.iceberg.rpc.TableDescription table_description = 8;</code>
+       */
+      public io.olake.iceberg.rpc.RecordIngest.TableDescriptionOrBuilder getTableDescriptionOrBuilder() {
+        if (tableDescriptionBuilder_ != null) {
+          return tableDescriptionBuilder_.getMessageOrBuilder();
+        } else {
+          return tableDescription_ == null ?
+              io.olake.iceberg.rpc.RecordIngest.TableDescription.getDefaultInstance() : tableDescription_;
+        }
+      }
+      /**
+       * <pre>
+       * GET_OR_CREATE_TABLE with describe_table.
+       * </pre>
+       *
+       * <code>.io.olake.iceberg.rpc.TableDescription table_description = 8;</code>
+       */
+      private com.google.protobuf.SingleFieldBuilderV3<
+          io.olake.iceberg.rpc.RecordIngest.TableDescription, io.olake.iceberg.rpc.RecordIngest.TableDescription.Builder, io.olake.iceberg.rpc.RecordIngest.TableDescriptionOrBuilder> 
+          getTableDescriptionFieldBuilder() {
+        if (tableDescriptionBuilder_ == null) {
+          tableDescriptionBuilder_ = new com.google.protobuf.SingleFieldBuilderV3<
+              io.olake.iceberg.rpc.RecordIngest.TableDescription, io.olake.iceberg.rpc.RecordIngest.TableDescription.Builder, io.olake.iceberg.rpc.RecordIngest.TableDescriptionOrBuilder>(
+                  getTableDescription(),
+                  getParentForChildren(),
+                  isClean());
+          tableDescription_ = null;
+        }
+        return tableDescriptionBuilder_;
+      }
       @java.lang.Override
       public final Builder setUnknownFields(
           final com.google.protobuf.UnknownFieldSet unknownFields) {
@@ -9391,6 +10146,6970 @@ public final class RecordIngest {
 
     @java.lang.Override
     public io.olake.iceberg.rpc.RecordIngest.RecordIngestResponse getDefaultInstanceForType() {
+      return DEFAULT_INSTANCE;
+    }
+
+  }
+
+  public interface IcebergSchemaOrBuilder extends
+      // @@protoc_insertion_point(interface_extends:io.olake.iceberg.rpc.IcebergSchema)
+      com.google.protobuf.MessageOrBuilder {
+
+    /**
+     * <code>int32 schema_id = 1;</code>
+     * @return The schemaId.
+     */
+    int getSchemaId();
+
+    /**
+     * <code>repeated .io.olake.iceberg.rpc.IcebergField fields = 2;</code>
+     */
+    java.util.List<io.olake.iceberg.rpc.RecordIngest.IcebergField> 
+        getFieldsList();
+    /**
+     * <code>repeated .io.olake.iceberg.rpc.IcebergField fields = 2;</code>
+     */
+    io.olake.iceberg.rpc.RecordIngest.IcebergField getFields(int index);
+    /**
+     * <code>repeated .io.olake.iceberg.rpc.IcebergField fields = 2;</code>
+     */
+    int getFieldsCount();
+    /**
+     * <code>repeated .io.olake.iceberg.rpc.IcebergField fields = 2;</code>
+     */
+    java.util.List<? extends io.olake.iceberg.rpc.RecordIngest.IcebergFieldOrBuilder> 
+        getFieldsOrBuilderList();
+    /**
+     * <code>repeated .io.olake.iceberg.rpc.IcebergField fields = 2;</code>
+     */
+    io.olake.iceberg.rpc.RecordIngest.IcebergFieldOrBuilder getFieldsOrBuilder(
+        int index);
+
+    /**
+     * <code>repeated int32 identifier_field_ids = 3;</code>
+     * @return A list containing the identifierFieldIds.
+     */
+    java.util.List<java.lang.Integer> getIdentifierFieldIdsList();
+    /**
+     * <code>repeated int32 identifier_field_ids = 3;</code>
+     * @return The count of identifierFieldIds.
+     */
+    int getIdentifierFieldIdsCount();
+    /**
+     * <code>repeated int32 identifier_field_ids = 3;</code>
+     * @param index The index of the element to return.
+     * @return The identifierFieldIds at the given index.
+     */
+    int getIdentifierFieldIds(int index);
+  }
+  /**
+   * <pre>
+   * An Iceberg schema with its field IDs.
+   * </pre>
+   *
+   * Protobuf type {@code io.olake.iceberg.rpc.IcebergSchema}
+   */
+  public static final class IcebergSchema extends
+      com.google.protobuf.GeneratedMessageV3 implements
+      // @@protoc_insertion_point(message_implements:io.olake.iceberg.rpc.IcebergSchema)
+      IcebergSchemaOrBuilder {
+  private static final long serialVersionUID = 0L;
+    // Use IcebergSchema.newBuilder() to construct.
+    private IcebergSchema(com.google.protobuf.GeneratedMessageV3.Builder<?> builder) {
+      super(builder);
+    }
+    private IcebergSchema() {
+      fields_ = java.util.Collections.emptyList();
+      identifierFieldIds_ = emptyIntList();
+    }
+
+    @java.lang.Override
+    @SuppressWarnings({"unused"})
+    protected java.lang.Object newInstance(
+        UnusedPrivateParameter unused) {
+      return new IcebergSchema();
+    }
+
+    public static final com.google.protobuf.Descriptors.Descriptor
+        getDescriptor() {
+      return io.olake.iceberg.rpc.RecordIngest.internal_static_io_olake_iceberg_rpc_IcebergSchema_descriptor;
+    }
+
+    @java.lang.Override
+    protected com.google.protobuf.GeneratedMessageV3.FieldAccessorTable
+        internalGetFieldAccessorTable() {
+      return io.olake.iceberg.rpc.RecordIngest.internal_static_io_olake_iceberg_rpc_IcebergSchema_fieldAccessorTable
+          .ensureFieldAccessorsInitialized(
+              io.olake.iceberg.rpc.RecordIngest.IcebergSchema.class, io.olake.iceberg.rpc.RecordIngest.IcebergSchema.Builder.class);
+    }
+
+    public static final int SCHEMA_ID_FIELD_NUMBER = 1;
+    private int schemaId_ = 0;
+    /**
+     * <code>int32 schema_id = 1;</code>
+     * @return The schemaId.
+     */
+    @java.lang.Override
+    public int getSchemaId() {
+      return schemaId_;
+    }
+
+    public static final int FIELDS_FIELD_NUMBER = 2;
+    @SuppressWarnings("serial")
+    private java.util.List<io.olake.iceberg.rpc.RecordIngest.IcebergField> fields_;
+    /**
+     * <code>repeated .io.olake.iceberg.rpc.IcebergField fields = 2;</code>
+     */
+    @java.lang.Override
+    public java.util.List<io.olake.iceberg.rpc.RecordIngest.IcebergField> getFieldsList() {
+      return fields_;
+    }
+    /**
+     * <code>repeated .io.olake.iceberg.rpc.IcebergField fields = 2;</code>
+     */
+    @java.lang.Override
+    public java.util.List<? extends io.olake.iceberg.rpc.RecordIngest.IcebergFieldOrBuilder> 
+        getFieldsOrBuilderList() {
+      return fields_;
+    }
+    /**
+     * <code>repeated .io.olake.iceberg.rpc.IcebergField fields = 2;</code>
+     */
+    @java.lang.Override
+    public int getFieldsCount() {
+      return fields_.size();
+    }
+    /**
+     * <code>repeated .io.olake.iceberg.rpc.IcebergField fields = 2;</code>
+     */
+    @java.lang.Override
+    public io.olake.iceberg.rpc.RecordIngest.IcebergField getFields(int index) {
+      return fields_.get(index);
+    }
+    /**
+     * <code>repeated .io.olake.iceberg.rpc.IcebergField fields = 2;</code>
+     */
+    @java.lang.Override
+    public io.olake.iceberg.rpc.RecordIngest.IcebergFieldOrBuilder getFieldsOrBuilder(
+        int index) {
+      return fields_.get(index);
+    }
+
+    public static final int IDENTIFIER_FIELD_IDS_FIELD_NUMBER = 3;
+    @SuppressWarnings("serial")
+    private com.google.protobuf.Internal.IntList identifierFieldIds_ =
+        emptyIntList();
+    /**
+     * <code>repeated int32 identifier_field_ids = 3;</code>
+     * @return A list containing the identifierFieldIds.
+     */
+    @java.lang.Override
+    public java.util.List<java.lang.Integer>
+        getIdentifierFieldIdsList() {
+      return identifierFieldIds_;
+    }
+    /**
+     * <code>repeated int32 identifier_field_ids = 3;</code>
+     * @return The count of identifierFieldIds.
+     */
+    public int getIdentifierFieldIdsCount() {
+      return identifierFieldIds_.size();
+    }
+    /**
+     * <code>repeated int32 identifier_field_ids = 3;</code>
+     * @param index The index of the element to return.
+     * @return The identifierFieldIds at the given index.
+     */
+    public int getIdentifierFieldIds(int index) {
+      return identifierFieldIds_.getInt(index);
+    }
+    private int identifierFieldIdsMemoizedSerializedSize = -1;
+
+    private byte memoizedIsInitialized = -1;
+    @java.lang.Override
+    public final boolean isInitialized() {
+      byte isInitialized = memoizedIsInitialized;
+      if (isInitialized == 1) return true;
+      if (isInitialized == 0) return false;
+
+      memoizedIsInitialized = 1;
+      return true;
+    }
+
+    @java.lang.Override
+    public void writeTo(com.google.protobuf.CodedOutputStream output)
+                        throws java.io.IOException {
+      getSerializedSize();
+      if (schemaId_ != 0) {
+        output.writeInt32(1, schemaId_);
+      }
+      for (int i = 0; i < fields_.size(); i++) {
+        output.writeMessage(2, fields_.get(i));
+      }
+      if (getIdentifierFieldIdsList().size() > 0) {
+        output.writeUInt32NoTag(26);
+        output.writeUInt32NoTag(identifierFieldIdsMemoizedSerializedSize);
+      }
+      for (int i = 0; i < identifierFieldIds_.size(); i++) {
+        output.writeInt32NoTag(identifierFieldIds_.getInt(i));
+      }
+      getUnknownFields().writeTo(output);
+    }
+
+    @java.lang.Override
+    public int getSerializedSize() {
+      int size = memoizedSize;
+      if (size != -1) return size;
+
+      size = 0;
+      if (schemaId_ != 0) {
+        size += com.google.protobuf.CodedOutputStream
+          .computeInt32Size(1, schemaId_);
+      }
+      for (int i = 0; i < fields_.size(); i++) {
+        size += com.google.protobuf.CodedOutputStream
+          .computeMessageSize(2, fields_.get(i));
+      }
+      {
+        int dataSize = 0;
+        for (int i = 0; i < identifierFieldIds_.size(); i++) {
+          dataSize += com.google.protobuf.CodedOutputStream
+            .computeInt32SizeNoTag(identifierFieldIds_.getInt(i));
+        }
+        size += dataSize;
+        if (!getIdentifierFieldIdsList().isEmpty()) {
+          size += 1;
+          size += com.google.protobuf.CodedOutputStream
+              .computeInt32SizeNoTag(dataSize);
+        }
+        identifierFieldIdsMemoizedSerializedSize = dataSize;
+      }
+      size += getUnknownFields().getSerializedSize();
+      memoizedSize = size;
+      return size;
+    }
+
+    @java.lang.Override
+    public boolean equals(final java.lang.Object obj) {
+      if (obj == this) {
+       return true;
+      }
+      if (!(obj instanceof io.olake.iceberg.rpc.RecordIngest.IcebergSchema)) {
+        return super.equals(obj);
+      }
+      io.olake.iceberg.rpc.RecordIngest.IcebergSchema other = (io.olake.iceberg.rpc.RecordIngest.IcebergSchema) obj;
+
+      if (getSchemaId()
+          != other.getSchemaId()) return false;
+      if (!getFieldsList()
+          .equals(other.getFieldsList())) return false;
+      if (!getIdentifierFieldIdsList()
+          .equals(other.getIdentifierFieldIdsList())) return false;
+      if (!getUnknownFields().equals(other.getUnknownFields())) return false;
+      return true;
+    }
+
+    @java.lang.Override
+    public int hashCode() {
+      if (memoizedHashCode != 0) {
+        return memoizedHashCode;
+      }
+      int hash = 41;
+      hash = (19 * hash) + getDescriptor().hashCode();
+      hash = (37 * hash) + SCHEMA_ID_FIELD_NUMBER;
+      hash = (53 * hash) + getSchemaId();
+      if (getFieldsCount() > 0) {
+        hash = (37 * hash) + FIELDS_FIELD_NUMBER;
+        hash = (53 * hash) + getFieldsList().hashCode();
+      }
+      if (getIdentifierFieldIdsCount() > 0) {
+        hash = (37 * hash) + IDENTIFIER_FIELD_IDS_FIELD_NUMBER;
+        hash = (53 * hash) + getIdentifierFieldIdsList().hashCode();
+      }
+      hash = (29 * hash) + getUnknownFields().hashCode();
+      memoizedHashCode = hash;
+      return hash;
+    }
+
+    public static io.olake.iceberg.rpc.RecordIngest.IcebergSchema parseFrom(
+        java.nio.ByteBuffer data)
+        throws com.google.protobuf.InvalidProtocolBufferException {
+      return PARSER.parseFrom(data);
+    }
+    public static io.olake.iceberg.rpc.RecordIngest.IcebergSchema parseFrom(
+        java.nio.ByteBuffer data,
+        com.google.protobuf.ExtensionRegistryLite extensionRegistry)
+        throws com.google.protobuf.InvalidProtocolBufferException {
+      return PARSER.parseFrom(data, extensionRegistry);
+    }
+    public static io.olake.iceberg.rpc.RecordIngest.IcebergSchema parseFrom(
+        com.google.protobuf.ByteString data)
+        throws com.google.protobuf.InvalidProtocolBufferException {
+      return PARSER.parseFrom(data);
+    }
+    public static io.olake.iceberg.rpc.RecordIngest.IcebergSchema parseFrom(
+        com.google.protobuf.ByteString data,
+        com.google.protobuf.ExtensionRegistryLite extensionRegistry)
+        throws com.google.protobuf.InvalidProtocolBufferException {
+      return PARSER.parseFrom(data, extensionRegistry);
+    }
+    public static io.olake.iceberg.rpc.RecordIngest.IcebergSchema parseFrom(byte[] data)
+        throws com.google.protobuf.InvalidProtocolBufferException {
+      return PARSER.parseFrom(data);
+    }
+    public static io.olake.iceberg.rpc.RecordIngest.IcebergSchema parseFrom(
+        byte[] data,
+        com.google.protobuf.ExtensionRegistryLite extensionRegistry)
+        throws com.google.protobuf.InvalidProtocolBufferException {
+      return PARSER.parseFrom(data, extensionRegistry);
+    }
+    public static io.olake.iceberg.rpc.RecordIngest.IcebergSchema parseFrom(java.io.InputStream input)
+        throws java.io.IOException {
+      return com.google.protobuf.GeneratedMessageV3
+          .parseWithIOException(PARSER, input);
+    }
+    public static io.olake.iceberg.rpc.RecordIngest.IcebergSchema parseFrom(
+        java.io.InputStream input,
+        com.google.protobuf.ExtensionRegistryLite extensionRegistry)
+        throws java.io.IOException {
+      return com.google.protobuf.GeneratedMessageV3
+          .parseWithIOException(PARSER, input, extensionRegistry);
+    }
+
+    public static io.olake.iceberg.rpc.RecordIngest.IcebergSchema parseDelimitedFrom(java.io.InputStream input)
+        throws java.io.IOException {
+      return com.google.protobuf.GeneratedMessageV3
+          .parseDelimitedWithIOException(PARSER, input);
+    }
+
+    public static io.olake.iceberg.rpc.RecordIngest.IcebergSchema parseDelimitedFrom(
+        java.io.InputStream input,
+        com.google.protobuf.ExtensionRegistryLite extensionRegistry)
+        throws java.io.IOException {
+      return com.google.protobuf.GeneratedMessageV3
+          .parseDelimitedWithIOException(PARSER, input, extensionRegistry);
+    }
+    public static io.olake.iceberg.rpc.RecordIngest.IcebergSchema parseFrom(
+        com.google.protobuf.CodedInputStream input)
+        throws java.io.IOException {
+      return com.google.protobuf.GeneratedMessageV3
+          .parseWithIOException(PARSER, input);
+    }
+    public static io.olake.iceberg.rpc.RecordIngest.IcebergSchema parseFrom(
+        com.google.protobuf.CodedInputStream input,
+        com.google.protobuf.ExtensionRegistryLite extensionRegistry)
+        throws java.io.IOException {
+      return com.google.protobuf.GeneratedMessageV3
+          .parseWithIOException(PARSER, input, extensionRegistry);
+    }
+
+    @java.lang.Override
+    public Builder newBuilderForType() { return newBuilder(); }
+    public static Builder newBuilder() {
+      return DEFAULT_INSTANCE.toBuilder();
+    }
+    public static Builder newBuilder(io.olake.iceberg.rpc.RecordIngest.IcebergSchema prototype) {
+      return DEFAULT_INSTANCE.toBuilder().mergeFrom(prototype);
+    }
+    @java.lang.Override
+    public Builder toBuilder() {
+      return this == DEFAULT_INSTANCE
+          ? new Builder() : new Builder().mergeFrom(this);
+    }
+
+    @java.lang.Override
+    protected Builder newBuilderForType(
+        com.google.protobuf.GeneratedMessageV3.BuilderParent parent) {
+      Builder builder = new Builder(parent);
+      return builder;
+    }
+    /**
+     * <pre>
+     * An Iceberg schema with its field IDs.
+     * </pre>
+     *
+     * Protobuf type {@code io.olake.iceberg.rpc.IcebergSchema}
+     */
+    public static final class Builder extends
+        com.google.protobuf.GeneratedMessageV3.Builder<Builder> implements
+        // @@protoc_insertion_point(builder_implements:io.olake.iceberg.rpc.IcebergSchema)
+        io.olake.iceberg.rpc.RecordIngest.IcebergSchemaOrBuilder {
+      public static final com.google.protobuf.Descriptors.Descriptor
+          getDescriptor() {
+        return io.olake.iceberg.rpc.RecordIngest.internal_static_io_olake_iceberg_rpc_IcebergSchema_descriptor;
+      }
+
+      @java.lang.Override
+      protected com.google.protobuf.GeneratedMessageV3.FieldAccessorTable
+          internalGetFieldAccessorTable() {
+        return io.olake.iceberg.rpc.RecordIngest.internal_static_io_olake_iceberg_rpc_IcebergSchema_fieldAccessorTable
+            .ensureFieldAccessorsInitialized(
+                io.olake.iceberg.rpc.RecordIngest.IcebergSchema.class, io.olake.iceberg.rpc.RecordIngest.IcebergSchema.Builder.class);
+      }
+
+      // Construct using io.olake.iceberg.rpc.RecordIngest.IcebergSchema.newBuilder()
+      private Builder() {
+
+      }
+
+      private Builder(
+          com.google.protobuf.GeneratedMessageV3.BuilderParent parent) {
+        super(parent);
+
+      }
+      @java.lang.Override
+      public Builder clear() {
+        super.clear();
+        bitField0_ = 0;
+        schemaId_ = 0;
+        if (fieldsBuilder_ == null) {
+          fields_ = java.util.Collections.emptyList();
+        } else {
+          fields_ = null;
+          fieldsBuilder_.clear();
+        }
+        bitField0_ = (bitField0_ & ~0x00000002);
+        identifierFieldIds_ = emptyIntList();
+        return this;
+      }
+
+      @java.lang.Override
+      public com.google.protobuf.Descriptors.Descriptor
+          getDescriptorForType() {
+        return io.olake.iceberg.rpc.RecordIngest.internal_static_io_olake_iceberg_rpc_IcebergSchema_descriptor;
+      }
+
+      @java.lang.Override
+      public io.olake.iceberg.rpc.RecordIngest.IcebergSchema getDefaultInstanceForType() {
+        return io.olake.iceberg.rpc.RecordIngest.IcebergSchema.getDefaultInstance();
+      }
+
+      @java.lang.Override
+      public io.olake.iceberg.rpc.RecordIngest.IcebergSchema build() {
+        io.olake.iceberg.rpc.RecordIngest.IcebergSchema result = buildPartial();
+        if (!result.isInitialized()) {
+          throw newUninitializedMessageException(result);
+        }
+        return result;
+      }
+
+      @java.lang.Override
+      public io.olake.iceberg.rpc.RecordIngest.IcebergSchema buildPartial() {
+        io.olake.iceberg.rpc.RecordIngest.IcebergSchema result = new io.olake.iceberg.rpc.RecordIngest.IcebergSchema(this);
+        buildPartialRepeatedFields(result);
+        if (bitField0_ != 0) { buildPartial0(result); }
+        onBuilt();
+        return result;
+      }
+
+      private void buildPartialRepeatedFields(io.olake.iceberg.rpc.RecordIngest.IcebergSchema result) {
+        if (fieldsBuilder_ == null) {
+          if (((bitField0_ & 0x00000002) != 0)) {
+            fields_ = java.util.Collections.unmodifiableList(fields_);
+            bitField0_ = (bitField0_ & ~0x00000002);
+          }
+          result.fields_ = fields_;
+        } else {
+          result.fields_ = fieldsBuilder_.build();
+        }
+      }
+
+      private void buildPartial0(io.olake.iceberg.rpc.RecordIngest.IcebergSchema result) {
+        int from_bitField0_ = bitField0_;
+        if (((from_bitField0_ & 0x00000001) != 0)) {
+          result.schemaId_ = schemaId_;
+        }
+        if (((from_bitField0_ & 0x00000004) != 0)) {
+          identifierFieldIds_.makeImmutable();
+          result.identifierFieldIds_ = identifierFieldIds_;
+        }
+      }
+
+      @java.lang.Override
+      public Builder clone() {
+        return super.clone();
+      }
+      @java.lang.Override
+      public Builder setField(
+          com.google.protobuf.Descriptors.FieldDescriptor field,
+          java.lang.Object value) {
+        return super.setField(field, value);
+      }
+      @java.lang.Override
+      public Builder clearField(
+          com.google.protobuf.Descriptors.FieldDescriptor field) {
+        return super.clearField(field);
+      }
+      @java.lang.Override
+      public Builder clearOneof(
+          com.google.protobuf.Descriptors.OneofDescriptor oneof) {
+        return super.clearOneof(oneof);
+      }
+      @java.lang.Override
+      public Builder setRepeatedField(
+          com.google.protobuf.Descriptors.FieldDescriptor field,
+          int index, java.lang.Object value) {
+        return super.setRepeatedField(field, index, value);
+      }
+      @java.lang.Override
+      public Builder addRepeatedField(
+          com.google.protobuf.Descriptors.FieldDescriptor field,
+          java.lang.Object value) {
+        return super.addRepeatedField(field, value);
+      }
+      @java.lang.Override
+      public Builder mergeFrom(com.google.protobuf.Message other) {
+        if (other instanceof io.olake.iceberg.rpc.RecordIngest.IcebergSchema) {
+          return mergeFrom((io.olake.iceberg.rpc.RecordIngest.IcebergSchema)other);
+        } else {
+          super.mergeFrom(other);
+          return this;
+        }
+      }
+
+      public Builder mergeFrom(io.olake.iceberg.rpc.RecordIngest.IcebergSchema other) {
+        if (other == io.olake.iceberg.rpc.RecordIngest.IcebergSchema.getDefaultInstance()) return this;
+        if (other.getSchemaId() != 0) {
+          setSchemaId(other.getSchemaId());
+        }
+        if (fieldsBuilder_ == null) {
+          if (!other.fields_.isEmpty()) {
+            if (fields_.isEmpty()) {
+              fields_ = other.fields_;
+              bitField0_ = (bitField0_ & ~0x00000002);
+            } else {
+              ensureFieldsIsMutable();
+              fields_.addAll(other.fields_);
+            }
+            onChanged();
+          }
+        } else {
+          if (!other.fields_.isEmpty()) {
+            if (fieldsBuilder_.isEmpty()) {
+              fieldsBuilder_.dispose();
+              fieldsBuilder_ = null;
+              fields_ = other.fields_;
+              bitField0_ = (bitField0_ & ~0x00000002);
+              fieldsBuilder_ = 
+                com.google.protobuf.GeneratedMessageV3.alwaysUseFieldBuilders ?
+                   getFieldsFieldBuilder() : null;
+            } else {
+              fieldsBuilder_.addAllMessages(other.fields_);
+            }
+          }
+        }
+        if (!other.identifierFieldIds_.isEmpty()) {
+          if (identifierFieldIds_.isEmpty()) {
+            identifierFieldIds_ = other.identifierFieldIds_;
+            identifierFieldIds_.makeImmutable();
+            bitField0_ |= 0x00000004;
+          } else {
+            ensureIdentifierFieldIdsIsMutable();
+            identifierFieldIds_.addAll(other.identifierFieldIds_);
+          }
+          onChanged();
+        }
+        this.mergeUnknownFields(other.getUnknownFields());
+        onChanged();
+        return this;
+      }
+
+      @java.lang.Override
+      public final boolean isInitialized() {
+        return true;
+      }
+
+      @java.lang.Override
+      public Builder mergeFrom(
+          com.google.protobuf.CodedInputStream input,
+          com.google.protobuf.ExtensionRegistryLite extensionRegistry)
+          throws java.io.IOException {
+        if (extensionRegistry == null) {
+          throw new java.lang.NullPointerException();
+        }
+        try {
+          boolean done = false;
+          while (!done) {
+            int tag = input.readTag();
+            switch (tag) {
+              case 0:
+                done = true;
+                break;
+              case 8: {
+                schemaId_ = input.readInt32();
+                bitField0_ |= 0x00000001;
+                break;
+              } // case 8
+              case 18: {
+                io.olake.iceberg.rpc.RecordIngest.IcebergField m =
+                    input.readMessage(
+                        io.olake.iceberg.rpc.RecordIngest.IcebergField.parser(),
+                        extensionRegistry);
+                if (fieldsBuilder_ == null) {
+                  ensureFieldsIsMutable();
+                  fields_.add(m);
+                } else {
+                  fieldsBuilder_.addMessage(m);
+                }
+                break;
+              } // case 18
+              case 24: {
+                int v = input.readInt32();
+                ensureIdentifierFieldIdsIsMutable();
+                identifierFieldIds_.addInt(v);
+                break;
+              } // case 24
+              case 26: {
+                int length = input.readRawVarint32();
+                int limit = input.pushLimit(length);
+                ensureIdentifierFieldIdsIsMutable();
+                while (input.getBytesUntilLimit() > 0) {
+                  identifierFieldIds_.addInt(input.readInt32());
+                }
+                input.popLimit(limit);
+                break;
+              } // case 26
+              default: {
+                if (!super.parseUnknownField(input, extensionRegistry, tag)) {
+                  done = true; // was an endgroup tag
+                }
+                break;
+              } // default:
+            } // switch (tag)
+          } // while (!done)
+        } catch (com.google.protobuf.InvalidProtocolBufferException e) {
+          throw e.unwrapIOException();
+        } finally {
+          onChanged();
+        } // finally
+        return this;
+      }
+      private int bitField0_;
+
+      private int schemaId_ ;
+      /**
+       * <code>int32 schema_id = 1;</code>
+       * @return The schemaId.
+       */
+      @java.lang.Override
+      public int getSchemaId() {
+        return schemaId_;
+      }
+      /**
+       * <code>int32 schema_id = 1;</code>
+       * @param value The schemaId to set.
+       * @return This builder for chaining.
+       */
+      public Builder setSchemaId(int value) {
+
+        schemaId_ = value;
+        bitField0_ |= 0x00000001;
+        onChanged();
+        return this;
+      }
+      /**
+       * <code>int32 schema_id = 1;</code>
+       * @return This builder for chaining.
+       */
+      public Builder clearSchemaId() {
+        bitField0_ = (bitField0_ & ~0x00000001);
+        schemaId_ = 0;
+        onChanged();
+        return this;
+      }
+
+      private java.util.List<io.olake.iceberg.rpc.RecordIngest.IcebergField> fields_ =
+        java.util.Collections.emptyList();
+      private void ensureFieldsIsMutable() {
+        if (!((bitField0_ & 0x00000002) != 0)) {
+          fields_ = new java.util.ArrayList<io.olake.iceberg.rpc.RecordIngest.IcebergField>(fields_);
+          bitField0_ |= 0x00000002;
+         }
+      }
+
+      private com.google.protobuf.RepeatedFieldBuilderV3<
+          io.olake.iceberg.rpc.RecordIngest.IcebergField, io.olake.iceberg.rpc.RecordIngest.IcebergField.Builder, io.olake.iceberg.rpc.RecordIngest.IcebergFieldOrBuilder> fieldsBuilder_;
+
+      /**
+       * <code>repeated .io.olake.iceberg.rpc.IcebergField fields = 2;</code>
+       */
+      public java.util.List<io.olake.iceberg.rpc.RecordIngest.IcebergField> getFieldsList() {
+        if (fieldsBuilder_ == null) {
+          return java.util.Collections.unmodifiableList(fields_);
+        } else {
+          return fieldsBuilder_.getMessageList();
+        }
+      }
+      /**
+       * <code>repeated .io.olake.iceberg.rpc.IcebergField fields = 2;</code>
+       */
+      public int getFieldsCount() {
+        if (fieldsBuilder_ == null) {
+          return fields_.size();
+        } else {
+          return fieldsBuilder_.getCount();
+        }
+      }
+      /**
+       * <code>repeated .io.olake.iceberg.rpc.IcebergField fields = 2;</code>
+       */
+      public io.olake.iceberg.rpc.RecordIngest.IcebergField getFields(int index) {
+        if (fieldsBuilder_ == null) {
+          return fields_.get(index);
+        } else {
+          return fieldsBuilder_.getMessage(index);
+        }
+      }
+      /**
+       * <code>repeated .io.olake.iceberg.rpc.IcebergField fields = 2;</code>
+       */
+      public Builder setFields(
+          int index, io.olake.iceberg.rpc.RecordIngest.IcebergField value) {
+        if (fieldsBuilder_ == null) {
+          if (value == null) {
+            throw new NullPointerException();
+          }
+          ensureFieldsIsMutable();
+          fields_.set(index, value);
+          onChanged();
+        } else {
+          fieldsBuilder_.setMessage(index, value);
+        }
+        return this;
+      }
+      /**
+       * <code>repeated .io.olake.iceberg.rpc.IcebergField fields = 2;</code>
+       */
+      public Builder setFields(
+          int index, io.olake.iceberg.rpc.RecordIngest.IcebergField.Builder builderForValue) {
+        if (fieldsBuilder_ == null) {
+          ensureFieldsIsMutable();
+          fields_.set(index, builderForValue.build());
+          onChanged();
+        } else {
+          fieldsBuilder_.setMessage(index, builderForValue.build());
+        }
+        return this;
+      }
+      /**
+       * <code>repeated .io.olake.iceberg.rpc.IcebergField fields = 2;</code>
+       */
+      public Builder addFields(io.olake.iceberg.rpc.RecordIngest.IcebergField value) {
+        if (fieldsBuilder_ == null) {
+          if (value == null) {
+            throw new NullPointerException();
+          }
+          ensureFieldsIsMutable();
+          fields_.add(value);
+          onChanged();
+        } else {
+          fieldsBuilder_.addMessage(value);
+        }
+        return this;
+      }
+      /**
+       * <code>repeated .io.olake.iceberg.rpc.IcebergField fields = 2;</code>
+       */
+      public Builder addFields(
+          int index, io.olake.iceberg.rpc.RecordIngest.IcebergField value) {
+        if (fieldsBuilder_ == null) {
+          if (value == null) {
+            throw new NullPointerException();
+          }
+          ensureFieldsIsMutable();
+          fields_.add(index, value);
+          onChanged();
+        } else {
+          fieldsBuilder_.addMessage(index, value);
+        }
+        return this;
+      }
+      /**
+       * <code>repeated .io.olake.iceberg.rpc.IcebergField fields = 2;</code>
+       */
+      public Builder addFields(
+          io.olake.iceberg.rpc.RecordIngest.IcebergField.Builder builderForValue) {
+        if (fieldsBuilder_ == null) {
+          ensureFieldsIsMutable();
+          fields_.add(builderForValue.build());
+          onChanged();
+        } else {
+          fieldsBuilder_.addMessage(builderForValue.build());
+        }
+        return this;
+      }
+      /**
+       * <code>repeated .io.olake.iceberg.rpc.IcebergField fields = 2;</code>
+       */
+      public Builder addFields(
+          int index, io.olake.iceberg.rpc.RecordIngest.IcebergField.Builder builderForValue) {
+        if (fieldsBuilder_ == null) {
+          ensureFieldsIsMutable();
+          fields_.add(index, builderForValue.build());
+          onChanged();
+        } else {
+          fieldsBuilder_.addMessage(index, builderForValue.build());
+        }
+        return this;
+      }
+      /**
+       * <code>repeated .io.olake.iceberg.rpc.IcebergField fields = 2;</code>
+       */
+      public Builder addAllFields(
+          java.lang.Iterable<? extends io.olake.iceberg.rpc.RecordIngest.IcebergField> values) {
+        if (fieldsBuilder_ == null) {
+          ensureFieldsIsMutable();
+          com.google.protobuf.AbstractMessageLite.Builder.addAll(
+              values, fields_);
+          onChanged();
+        } else {
+          fieldsBuilder_.addAllMessages(values);
+        }
+        return this;
+      }
+      /**
+       * <code>repeated .io.olake.iceberg.rpc.IcebergField fields = 2;</code>
+       */
+      public Builder clearFields() {
+        if (fieldsBuilder_ == null) {
+          fields_ = java.util.Collections.emptyList();
+          bitField0_ = (bitField0_ & ~0x00000002);
+          onChanged();
+        } else {
+          fieldsBuilder_.clear();
+        }
+        return this;
+      }
+      /**
+       * <code>repeated .io.olake.iceberg.rpc.IcebergField fields = 2;</code>
+       */
+      public Builder removeFields(int index) {
+        if (fieldsBuilder_ == null) {
+          ensureFieldsIsMutable();
+          fields_.remove(index);
+          onChanged();
+        } else {
+          fieldsBuilder_.remove(index);
+        }
+        return this;
+      }
+      /**
+       * <code>repeated .io.olake.iceberg.rpc.IcebergField fields = 2;</code>
+       */
+      public io.olake.iceberg.rpc.RecordIngest.IcebergField.Builder getFieldsBuilder(
+          int index) {
+        return getFieldsFieldBuilder().getBuilder(index);
+      }
+      /**
+       * <code>repeated .io.olake.iceberg.rpc.IcebergField fields = 2;</code>
+       */
+      public io.olake.iceberg.rpc.RecordIngest.IcebergFieldOrBuilder getFieldsOrBuilder(
+          int index) {
+        if (fieldsBuilder_ == null) {
+          return fields_.get(index);  } else {
+          return fieldsBuilder_.getMessageOrBuilder(index);
+        }
+      }
+      /**
+       * <code>repeated .io.olake.iceberg.rpc.IcebergField fields = 2;</code>
+       */
+      public java.util.List<? extends io.olake.iceberg.rpc.RecordIngest.IcebergFieldOrBuilder> 
+           getFieldsOrBuilderList() {
+        if (fieldsBuilder_ != null) {
+          return fieldsBuilder_.getMessageOrBuilderList();
+        } else {
+          return java.util.Collections.unmodifiableList(fields_);
+        }
+      }
+      /**
+       * <code>repeated .io.olake.iceberg.rpc.IcebergField fields = 2;</code>
+       */
+      public io.olake.iceberg.rpc.RecordIngest.IcebergField.Builder addFieldsBuilder() {
+        return getFieldsFieldBuilder().addBuilder(
+            io.olake.iceberg.rpc.RecordIngest.IcebergField.getDefaultInstance());
+      }
+      /**
+       * <code>repeated .io.olake.iceberg.rpc.IcebergField fields = 2;</code>
+       */
+      public io.olake.iceberg.rpc.RecordIngest.IcebergField.Builder addFieldsBuilder(
+          int index) {
+        return getFieldsFieldBuilder().addBuilder(
+            index, io.olake.iceberg.rpc.RecordIngest.IcebergField.getDefaultInstance());
+      }
+      /**
+       * <code>repeated .io.olake.iceberg.rpc.IcebergField fields = 2;</code>
+       */
+      public java.util.List<io.olake.iceberg.rpc.RecordIngest.IcebergField.Builder> 
+           getFieldsBuilderList() {
+        return getFieldsFieldBuilder().getBuilderList();
+      }
+      private com.google.protobuf.RepeatedFieldBuilderV3<
+          io.olake.iceberg.rpc.RecordIngest.IcebergField, io.olake.iceberg.rpc.RecordIngest.IcebergField.Builder, io.olake.iceberg.rpc.RecordIngest.IcebergFieldOrBuilder> 
+          getFieldsFieldBuilder() {
+        if (fieldsBuilder_ == null) {
+          fieldsBuilder_ = new com.google.protobuf.RepeatedFieldBuilderV3<
+              io.olake.iceberg.rpc.RecordIngest.IcebergField, io.olake.iceberg.rpc.RecordIngest.IcebergField.Builder, io.olake.iceberg.rpc.RecordIngest.IcebergFieldOrBuilder>(
+                  fields_,
+                  ((bitField0_ & 0x00000002) != 0),
+                  getParentForChildren(),
+                  isClean());
+          fields_ = null;
+        }
+        return fieldsBuilder_;
+      }
+
+      private com.google.protobuf.Internal.IntList identifierFieldIds_ = emptyIntList();
+      private void ensureIdentifierFieldIdsIsMutable() {
+        if (!identifierFieldIds_.isModifiable()) {
+          identifierFieldIds_ = makeMutableCopy(identifierFieldIds_);
+        }
+        bitField0_ |= 0x00000004;
+      }
+      /**
+       * <code>repeated int32 identifier_field_ids = 3;</code>
+       * @return A list containing the identifierFieldIds.
+       */
+      public java.util.List<java.lang.Integer>
+          getIdentifierFieldIdsList() {
+        identifierFieldIds_.makeImmutable();
+        return identifierFieldIds_;
+      }
+      /**
+       * <code>repeated int32 identifier_field_ids = 3;</code>
+       * @return The count of identifierFieldIds.
+       */
+      public int getIdentifierFieldIdsCount() {
+        return identifierFieldIds_.size();
+      }
+      /**
+       * <code>repeated int32 identifier_field_ids = 3;</code>
+       * @param index The index of the element to return.
+       * @return The identifierFieldIds at the given index.
+       */
+      public int getIdentifierFieldIds(int index) {
+        return identifierFieldIds_.getInt(index);
+      }
+      /**
+       * <code>repeated int32 identifier_field_ids = 3;</code>
+       * @param index The index to set the value at.
+       * @param value The identifierFieldIds to set.
+       * @return This builder for chaining.
+       */
+      public Builder setIdentifierFieldIds(
+          int index, int value) {
+
+        ensureIdentifierFieldIdsIsMutable();
+        identifierFieldIds_.setInt(index, value);
+        bitField0_ |= 0x00000004;
+        onChanged();
+        return this;
+      }
+      /**
+       * <code>repeated int32 identifier_field_ids = 3;</code>
+       * @param value The identifierFieldIds to add.
+       * @return This builder for chaining.
+       */
+      public Builder addIdentifierFieldIds(int value) {
+
+        ensureIdentifierFieldIdsIsMutable();
+        identifierFieldIds_.addInt(value);
+        bitField0_ |= 0x00000004;
+        onChanged();
+        return this;
+      }
+      /**
+       * <code>repeated int32 identifier_field_ids = 3;</code>
+       * @param values The identifierFieldIds to add.
+       * @return This builder for chaining.
+       */
+      public Builder addAllIdentifierFieldIds(
+          java.lang.Iterable<? extends java.lang.Integer> values) {
+        ensureIdentifierFieldIdsIsMutable();
+        com.google.protobuf.AbstractMessageLite.Builder.addAll(
+            values, identifierFieldIds_);
+        bitField0_ |= 0x00000004;
+        onChanged();
+        return this;
+      }
+      /**
+       * <code>repeated int32 identifier_field_ids = 3;</code>
+       * @return This builder for chaining.
+       */
+      public Builder clearIdentifierFieldIds() {
+        identifierFieldIds_ = emptyIntList();
+        bitField0_ = (bitField0_ & ~0x00000004);
+        onChanged();
+        return this;
+      }
+      @java.lang.Override
+      public final Builder setUnknownFields(
+          final com.google.protobuf.UnknownFieldSet unknownFields) {
+        return super.setUnknownFields(unknownFields);
+      }
+
+      @java.lang.Override
+      public final Builder mergeUnknownFields(
+          final com.google.protobuf.UnknownFieldSet unknownFields) {
+        return super.mergeUnknownFields(unknownFields);
+      }
+
+
+      // @@protoc_insertion_point(builder_scope:io.olake.iceberg.rpc.IcebergSchema)
+    }
+
+    // @@protoc_insertion_point(class_scope:io.olake.iceberg.rpc.IcebergSchema)
+    private static final io.olake.iceberg.rpc.RecordIngest.IcebergSchema DEFAULT_INSTANCE;
+    static {
+      DEFAULT_INSTANCE = new io.olake.iceberg.rpc.RecordIngest.IcebergSchema();
+    }
+
+    public static io.olake.iceberg.rpc.RecordIngest.IcebergSchema getDefaultInstance() {
+      return DEFAULT_INSTANCE;
+    }
+
+    private static final com.google.protobuf.Parser<IcebergSchema>
+        PARSER = new com.google.protobuf.AbstractParser<IcebergSchema>() {
+      @java.lang.Override
+      public IcebergSchema parsePartialFrom(
+          com.google.protobuf.CodedInputStream input,
+          com.google.protobuf.ExtensionRegistryLite extensionRegistry)
+          throws com.google.protobuf.InvalidProtocolBufferException {
+        Builder builder = newBuilder();
+        try {
+          builder.mergeFrom(input, extensionRegistry);
+        } catch (com.google.protobuf.InvalidProtocolBufferException e) {
+          throw e.setUnfinishedMessage(builder.buildPartial());
+        } catch (com.google.protobuf.UninitializedMessageException e) {
+          throw e.asInvalidProtocolBufferException().setUnfinishedMessage(builder.buildPartial());
+        } catch (java.io.IOException e) {
+          throw new com.google.protobuf.InvalidProtocolBufferException(e)
+              .setUnfinishedMessage(builder.buildPartial());
+        }
+        return builder.buildPartial();
+      }
+    };
+
+    public static com.google.protobuf.Parser<IcebergSchema> parser() {
+      return PARSER;
+    }
+
+    @java.lang.Override
+    public com.google.protobuf.Parser<IcebergSchema> getParserForType() {
+      return PARSER;
+    }
+
+    @java.lang.Override
+    public io.olake.iceberg.rpc.RecordIngest.IcebergSchema getDefaultInstanceForType() {
+      return DEFAULT_INSTANCE;
+    }
+
+  }
+
+  public interface IcebergFieldOrBuilder extends
+      // @@protoc_insertion_point(interface_extends:io.olake.iceberg.rpc.IcebergField)
+      com.google.protobuf.MessageOrBuilder {
+
+    /**
+     * <code>int32 id = 1;</code>
+     * @return The id.
+     */
+    int getId();
+
+    /**
+     * <code>string name = 2;</code>
+     * @return The name.
+     */
+    java.lang.String getName();
+    /**
+     * <code>string name = 2;</code>
+     * @return The bytes for name.
+     */
+    com.google.protobuf.ByteString
+        getNameBytes();
+
+    /**
+     * <pre>
+     * A primitive type as Iceberg prints it: "boolean", "int", "long", "float", "double", "date",
+     * "time", "timestamp", "timestamptz", "string", "uuid", "binary", "fixed[16]",
+     * "decimal(10, 2)", ... A nested type is "struct", "list" or "map", and fields holds its
+     * children: a struct's fields, a list's element, a map's key then value.
+     * </pre>
+     *
+     * <code>string type = 3;</code>
+     * @return The type.
+     */
+    java.lang.String getType();
+    /**
+     * <pre>
+     * A primitive type as Iceberg prints it: "boolean", "int", "long", "float", "double", "date",
+     * "time", "timestamp", "timestamptz", "string", "uuid", "binary", "fixed[16]",
+     * "decimal(10, 2)", ... A nested type is "struct", "list" or "map", and fields holds its
+     * children: a struct's fields, a list's element, a map's key then value.
+     * </pre>
+     *
+     * <code>string type = 3;</code>
+     * @return The bytes for type.
+     */
+    com.google.protobuf.ByteString
+        getTypeBytes();
+
+    /**
+     * <code>bool required = 4;</code>
+     * @return The required.
+     */
+    boolean getRequired();
+
+    /**
+     * <code>repeated .io.olake.iceberg.rpc.IcebergField fields = 5;</code>
+     */
+    java.util.List<io.olake.iceberg.rpc.RecordIngest.IcebergField> 
+        getFieldsList();
+    /**
+     * <code>repeated .io.olake.iceberg.rpc.IcebergField fields = 5;</code>
+     */
+    io.olake.iceberg.rpc.RecordIngest.IcebergField getFields(int index);
+    /**
+     * <code>repeated .io.olake.iceberg.rpc.IcebergField fields = 5;</code>
+     */
+    int getFieldsCount();
+    /**
+     * <code>repeated .io.olake.iceberg.rpc.IcebergField fields = 5;</code>
+     */
+    java.util.List<? extends io.olake.iceberg.rpc.RecordIngest.IcebergFieldOrBuilder> 
+        getFieldsOrBuilderList();
+    /**
+     * <code>repeated .io.olake.iceberg.rpc.IcebergField fields = 5;</code>
+     */
+    io.olake.iceberg.rpc.RecordIngest.IcebergFieldOrBuilder getFieldsOrBuilder(
+        int index);
+
+    /**
+     * <code>string doc = 6;</code>
+     * @return The doc.
+     */
+    java.lang.String getDoc();
+    /**
+     * <code>string doc = 6;</code>
+     * @return The bytes for doc.
+     */
+    com.google.protobuf.ByteString
+        getDocBytes();
+  }
+  /**
+   * Protobuf type {@code io.olake.iceberg.rpc.IcebergField}
+   */
+  public static final class IcebergField extends
+      com.google.protobuf.GeneratedMessageV3 implements
+      // @@protoc_insertion_point(message_implements:io.olake.iceberg.rpc.IcebergField)
+      IcebergFieldOrBuilder {
+  private static final long serialVersionUID = 0L;
+    // Use IcebergField.newBuilder() to construct.
+    private IcebergField(com.google.protobuf.GeneratedMessageV3.Builder<?> builder) {
+      super(builder);
+    }
+    private IcebergField() {
+      name_ = "";
+      type_ = "";
+      fields_ = java.util.Collections.emptyList();
+      doc_ = "";
+    }
+
+    @java.lang.Override
+    @SuppressWarnings({"unused"})
+    protected java.lang.Object newInstance(
+        UnusedPrivateParameter unused) {
+      return new IcebergField();
+    }
+
+    public static final com.google.protobuf.Descriptors.Descriptor
+        getDescriptor() {
+      return io.olake.iceberg.rpc.RecordIngest.internal_static_io_olake_iceberg_rpc_IcebergField_descriptor;
+    }
+
+    @java.lang.Override
+    protected com.google.protobuf.GeneratedMessageV3.FieldAccessorTable
+        internalGetFieldAccessorTable() {
+      return io.olake.iceberg.rpc.RecordIngest.internal_static_io_olake_iceberg_rpc_IcebergField_fieldAccessorTable
+          .ensureFieldAccessorsInitialized(
+              io.olake.iceberg.rpc.RecordIngest.IcebergField.class, io.olake.iceberg.rpc.RecordIngest.IcebergField.Builder.class);
+    }
+
+    public static final int ID_FIELD_NUMBER = 1;
+    private int id_ = 0;
+    /**
+     * <code>int32 id = 1;</code>
+     * @return The id.
+     */
+    @java.lang.Override
+    public int getId() {
+      return id_;
+    }
+
+    public static final int NAME_FIELD_NUMBER = 2;
+    @SuppressWarnings("serial")
+    private volatile java.lang.Object name_ = "";
+    /**
+     * <code>string name = 2;</code>
+     * @return The name.
+     */
+    @java.lang.Override
+    public java.lang.String getName() {
+      java.lang.Object ref = name_;
+      if (ref instanceof java.lang.String) {
+        return (java.lang.String) ref;
+      } else {
+        com.google.protobuf.ByteString bs = 
+            (com.google.protobuf.ByteString) ref;
+        java.lang.String s = bs.toStringUtf8();
+        name_ = s;
+        return s;
+      }
+    }
+    /**
+     * <code>string name = 2;</code>
+     * @return The bytes for name.
+     */
+    @java.lang.Override
+    public com.google.protobuf.ByteString
+        getNameBytes() {
+      java.lang.Object ref = name_;
+      if (ref instanceof java.lang.String) {
+        com.google.protobuf.ByteString b = 
+            com.google.protobuf.ByteString.copyFromUtf8(
+                (java.lang.String) ref);
+        name_ = b;
+        return b;
+      } else {
+        return (com.google.protobuf.ByteString) ref;
+      }
+    }
+
+    public static final int TYPE_FIELD_NUMBER = 3;
+    @SuppressWarnings("serial")
+    private volatile java.lang.Object type_ = "";
+    /**
+     * <pre>
+     * A primitive type as Iceberg prints it: "boolean", "int", "long", "float", "double", "date",
+     * "time", "timestamp", "timestamptz", "string", "uuid", "binary", "fixed[16]",
+     * "decimal(10, 2)", ... A nested type is "struct", "list" or "map", and fields holds its
+     * children: a struct's fields, a list's element, a map's key then value.
+     * </pre>
+     *
+     * <code>string type = 3;</code>
+     * @return The type.
+     */
+    @java.lang.Override
+    public java.lang.String getType() {
+      java.lang.Object ref = type_;
+      if (ref instanceof java.lang.String) {
+        return (java.lang.String) ref;
+      } else {
+        com.google.protobuf.ByteString bs = 
+            (com.google.protobuf.ByteString) ref;
+        java.lang.String s = bs.toStringUtf8();
+        type_ = s;
+        return s;
+      }
+    }
+    /**
+     * <pre>
+     * A primitive type as Iceberg prints it: "boolean", "int", "long", "float", "double", "date",
+     * "time", "timestamp", "timestamptz", "string", "uuid", "binary", "fixed[16]",
+     * "decimal(10, 2)", ... A nested type is "struct", "list" or "map", and fields holds its
+     * children: a struct's fields, a list's element, a map's key then value.
+     * </pre>
+     *
+     * <code>string type = 3;</code>
+     * @return The bytes for type.
+     */
+    @java.lang.Override
+    public com.google.protobuf.ByteString
+        getTypeBytes() {
+      java.lang.Object ref = type_;
+      if (ref instanceof java.lang.String) {
+        com.google.protobuf.ByteString b = 
+            com.google.protobuf.ByteString.copyFromUtf8(
+                (java.lang.String) ref);
+        type_ = b;
+        return b;
+      } else {
+        return (com.google.protobuf.ByteString) ref;
+      }
+    }
+
+    public static final int REQUIRED_FIELD_NUMBER = 4;
+    private boolean required_ = false;
+    /**
+     * <code>bool required = 4;</code>
+     * @return The required.
+     */
+    @java.lang.Override
+    public boolean getRequired() {
+      return required_;
+    }
+
+    public static final int FIELDS_FIELD_NUMBER = 5;
+    @SuppressWarnings("serial")
+    private java.util.List<io.olake.iceberg.rpc.RecordIngest.IcebergField> fields_;
+    /**
+     * <code>repeated .io.olake.iceberg.rpc.IcebergField fields = 5;</code>
+     */
+    @java.lang.Override
+    public java.util.List<io.olake.iceberg.rpc.RecordIngest.IcebergField> getFieldsList() {
+      return fields_;
+    }
+    /**
+     * <code>repeated .io.olake.iceberg.rpc.IcebergField fields = 5;</code>
+     */
+    @java.lang.Override
+    public java.util.List<? extends io.olake.iceberg.rpc.RecordIngest.IcebergFieldOrBuilder> 
+        getFieldsOrBuilderList() {
+      return fields_;
+    }
+    /**
+     * <code>repeated .io.olake.iceberg.rpc.IcebergField fields = 5;</code>
+     */
+    @java.lang.Override
+    public int getFieldsCount() {
+      return fields_.size();
+    }
+    /**
+     * <code>repeated .io.olake.iceberg.rpc.IcebergField fields = 5;</code>
+     */
+    @java.lang.Override
+    public io.olake.iceberg.rpc.RecordIngest.IcebergField getFields(int index) {
+      return fields_.get(index);
+    }
+    /**
+     * <code>repeated .io.olake.iceberg.rpc.IcebergField fields = 5;</code>
+     */
+    @java.lang.Override
+    public io.olake.iceberg.rpc.RecordIngest.IcebergFieldOrBuilder getFieldsOrBuilder(
+        int index) {
+      return fields_.get(index);
+    }
+
+    public static final int DOC_FIELD_NUMBER = 6;
+    @SuppressWarnings("serial")
+    private volatile java.lang.Object doc_ = "";
+    /**
+     * <code>string doc = 6;</code>
+     * @return The doc.
+     */
+    @java.lang.Override
+    public java.lang.String getDoc() {
+      java.lang.Object ref = doc_;
+      if (ref instanceof java.lang.String) {
+        return (java.lang.String) ref;
+      } else {
+        com.google.protobuf.ByteString bs = 
+            (com.google.protobuf.ByteString) ref;
+        java.lang.String s = bs.toStringUtf8();
+        doc_ = s;
+        return s;
+      }
+    }
+    /**
+     * <code>string doc = 6;</code>
+     * @return The bytes for doc.
+     */
+    @java.lang.Override
+    public com.google.protobuf.ByteString
+        getDocBytes() {
+      java.lang.Object ref = doc_;
+      if (ref instanceof java.lang.String) {
+        com.google.protobuf.ByteString b = 
+            com.google.protobuf.ByteString.copyFromUtf8(
+                (java.lang.String) ref);
+        doc_ = b;
+        return b;
+      } else {
+        return (com.google.protobuf.ByteString) ref;
+      }
+    }
+
+    private byte memoizedIsInitialized = -1;
+    @java.lang.Override
+    public final boolean isInitialized() {
+      byte isInitialized = memoizedIsInitialized;
+      if (isInitialized == 1) return true;
+      if (isInitialized == 0) return false;
+
+      memoizedIsInitialized = 1;
+      return true;
+    }
+
+    @java.lang.Override
+    public void writeTo(com.google.protobuf.CodedOutputStream output)
+                        throws java.io.IOException {
+      if (id_ != 0) {
+        output.writeInt32(1, id_);
+      }
+      if (!com.google.protobuf.GeneratedMessageV3.isStringEmpty(name_)) {
+        com.google.protobuf.GeneratedMessageV3.writeString(output, 2, name_);
+      }
+      if (!com.google.protobuf.GeneratedMessageV3.isStringEmpty(type_)) {
+        com.google.protobuf.GeneratedMessageV3.writeString(output, 3, type_);
+      }
+      if (required_ != false) {
+        output.writeBool(4, required_);
+      }
+      for (int i = 0; i < fields_.size(); i++) {
+        output.writeMessage(5, fields_.get(i));
+      }
+      if (!com.google.protobuf.GeneratedMessageV3.isStringEmpty(doc_)) {
+        com.google.protobuf.GeneratedMessageV3.writeString(output, 6, doc_);
+      }
+      getUnknownFields().writeTo(output);
+    }
+
+    @java.lang.Override
+    public int getSerializedSize() {
+      int size = memoizedSize;
+      if (size != -1) return size;
+
+      size = 0;
+      if (id_ != 0) {
+        size += com.google.protobuf.CodedOutputStream
+          .computeInt32Size(1, id_);
+      }
+      if (!com.google.protobuf.GeneratedMessageV3.isStringEmpty(name_)) {
+        size += com.google.protobuf.GeneratedMessageV3.computeStringSize(2, name_);
+      }
+      if (!com.google.protobuf.GeneratedMessageV3.isStringEmpty(type_)) {
+        size += com.google.protobuf.GeneratedMessageV3.computeStringSize(3, type_);
+      }
+      if (required_ != false) {
+        size += com.google.protobuf.CodedOutputStream
+          .computeBoolSize(4, required_);
+      }
+      for (int i = 0; i < fields_.size(); i++) {
+        size += com.google.protobuf.CodedOutputStream
+          .computeMessageSize(5, fields_.get(i));
+      }
+      if (!com.google.protobuf.GeneratedMessageV3.isStringEmpty(doc_)) {
+        size += com.google.protobuf.GeneratedMessageV3.computeStringSize(6, doc_);
+      }
+      size += getUnknownFields().getSerializedSize();
+      memoizedSize = size;
+      return size;
+    }
+
+    @java.lang.Override
+    public boolean equals(final java.lang.Object obj) {
+      if (obj == this) {
+       return true;
+      }
+      if (!(obj instanceof io.olake.iceberg.rpc.RecordIngest.IcebergField)) {
+        return super.equals(obj);
+      }
+      io.olake.iceberg.rpc.RecordIngest.IcebergField other = (io.olake.iceberg.rpc.RecordIngest.IcebergField) obj;
+
+      if (getId()
+          != other.getId()) return false;
+      if (!getName()
+          .equals(other.getName())) return false;
+      if (!getType()
+          .equals(other.getType())) return false;
+      if (getRequired()
+          != other.getRequired()) return false;
+      if (!getFieldsList()
+          .equals(other.getFieldsList())) return false;
+      if (!getDoc()
+          .equals(other.getDoc())) return false;
+      if (!getUnknownFields().equals(other.getUnknownFields())) return false;
+      return true;
+    }
+
+    @java.lang.Override
+    public int hashCode() {
+      if (memoizedHashCode != 0) {
+        return memoizedHashCode;
+      }
+      int hash = 41;
+      hash = (19 * hash) + getDescriptor().hashCode();
+      hash = (37 * hash) + ID_FIELD_NUMBER;
+      hash = (53 * hash) + getId();
+      hash = (37 * hash) + NAME_FIELD_NUMBER;
+      hash = (53 * hash) + getName().hashCode();
+      hash = (37 * hash) + TYPE_FIELD_NUMBER;
+      hash = (53 * hash) + getType().hashCode();
+      hash = (37 * hash) + REQUIRED_FIELD_NUMBER;
+      hash = (53 * hash) + com.google.protobuf.Internal.hashBoolean(
+          getRequired());
+      if (getFieldsCount() > 0) {
+        hash = (37 * hash) + FIELDS_FIELD_NUMBER;
+        hash = (53 * hash) + getFieldsList().hashCode();
+      }
+      hash = (37 * hash) + DOC_FIELD_NUMBER;
+      hash = (53 * hash) + getDoc().hashCode();
+      hash = (29 * hash) + getUnknownFields().hashCode();
+      memoizedHashCode = hash;
+      return hash;
+    }
+
+    public static io.olake.iceberg.rpc.RecordIngest.IcebergField parseFrom(
+        java.nio.ByteBuffer data)
+        throws com.google.protobuf.InvalidProtocolBufferException {
+      return PARSER.parseFrom(data);
+    }
+    public static io.olake.iceberg.rpc.RecordIngest.IcebergField parseFrom(
+        java.nio.ByteBuffer data,
+        com.google.protobuf.ExtensionRegistryLite extensionRegistry)
+        throws com.google.protobuf.InvalidProtocolBufferException {
+      return PARSER.parseFrom(data, extensionRegistry);
+    }
+    public static io.olake.iceberg.rpc.RecordIngest.IcebergField parseFrom(
+        com.google.protobuf.ByteString data)
+        throws com.google.protobuf.InvalidProtocolBufferException {
+      return PARSER.parseFrom(data);
+    }
+    public static io.olake.iceberg.rpc.RecordIngest.IcebergField parseFrom(
+        com.google.protobuf.ByteString data,
+        com.google.protobuf.ExtensionRegistryLite extensionRegistry)
+        throws com.google.protobuf.InvalidProtocolBufferException {
+      return PARSER.parseFrom(data, extensionRegistry);
+    }
+    public static io.olake.iceberg.rpc.RecordIngest.IcebergField parseFrom(byte[] data)
+        throws com.google.protobuf.InvalidProtocolBufferException {
+      return PARSER.parseFrom(data);
+    }
+    public static io.olake.iceberg.rpc.RecordIngest.IcebergField parseFrom(
+        byte[] data,
+        com.google.protobuf.ExtensionRegistryLite extensionRegistry)
+        throws com.google.protobuf.InvalidProtocolBufferException {
+      return PARSER.parseFrom(data, extensionRegistry);
+    }
+    public static io.olake.iceberg.rpc.RecordIngest.IcebergField parseFrom(java.io.InputStream input)
+        throws java.io.IOException {
+      return com.google.protobuf.GeneratedMessageV3
+          .parseWithIOException(PARSER, input);
+    }
+    public static io.olake.iceberg.rpc.RecordIngest.IcebergField parseFrom(
+        java.io.InputStream input,
+        com.google.protobuf.ExtensionRegistryLite extensionRegistry)
+        throws java.io.IOException {
+      return com.google.protobuf.GeneratedMessageV3
+          .parseWithIOException(PARSER, input, extensionRegistry);
+    }
+
+    public static io.olake.iceberg.rpc.RecordIngest.IcebergField parseDelimitedFrom(java.io.InputStream input)
+        throws java.io.IOException {
+      return com.google.protobuf.GeneratedMessageV3
+          .parseDelimitedWithIOException(PARSER, input);
+    }
+
+    public static io.olake.iceberg.rpc.RecordIngest.IcebergField parseDelimitedFrom(
+        java.io.InputStream input,
+        com.google.protobuf.ExtensionRegistryLite extensionRegistry)
+        throws java.io.IOException {
+      return com.google.protobuf.GeneratedMessageV3
+          .parseDelimitedWithIOException(PARSER, input, extensionRegistry);
+    }
+    public static io.olake.iceberg.rpc.RecordIngest.IcebergField parseFrom(
+        com.google.protobuf.CodedInputStream input)
+        throws java.io.IOException {
+      return com.google.protobuf.GeneratedMessageV3
+          .parseWithIOException(PARSER, input);
+    }
+    public static io.olake.iceberg.rpc.RecordIngest.IcebergField parseFrom(
+        com.google.protobuf.CodedInputStream input,
+        com.google.protobuf.ExtensionRegistryLite extensionRegistry)
+        throws java.io.IOException {
+      return com.google.protobuf.GeneratedMessageV3
+          .parseWithIOException(PARSER, input, extensionRegistry);
+    }
+
+    @java.lang.Override
+    public Builder newBuilderForType() { return newBuilder(); }
+    public static Builder newBuilder() {
+      return DEFAULT_INSTANCE.toBuilder();
+    }
+    public static Builder newBuilder(io.olake.iceberg.rpc.RecordIngest.IcebergField prototype) {
+      return DEFAULT_INSTANCE.toBuilder().mergeFrom(prototype);
+    }
+    @java.lang.Override
+    public Builder toBuilder() {
+      return this == DEFAULT_INSTANCE
+          ? new Builder() : new Builder().mergeFrom(this);
+    }
+
+    @java.lang.Override
+    protected Builder newBuilderForType(
+        com.google.protobuf.GeneratedMessageV3.BuilderParent parent) {
+      Builder builder = new Builder(parent);
+      return builder;
+    }
+    /**
+     * Protobuf type {@code io.olake.iceberg.rpc.IcebergField}
+     */
+    public static final class Builder extends
+        com.google.protobuf.GeneratedMessageV3.Builder<Builder> implements
+        // @@protoc_insertion_point(builder_implements:io.olake.iceberg.rpc.IcebergField)
+        io.olake.iceberg.rpc.RecordIngest.IcebergFieldOrBuilder {
+      public static final com.google.protobuf.Descriptors.Descriptor
+          getDescriptor() {
+        return io.olake.iceberg.rpc.RecordIngest.internal_static_io_olake_iceberg_rpc_IcebergField_descriptor;
+      }
+
+      @java.lang.Override
+      protected com.google.protobuf.GeneratedMessageV3.FieldAccessorTable
+          internalGetFieldAccessorTable() {
+        return io.olake.iceberg.rpc.RecordIngest.internal_static_io_olake_iceberg_rpc_IcebergField_fieldAccessorTable
+            .ensureFieldAccessorsInitialized(
+                io.olake.iceberg.rpc.RecordIngest.IcebergField.class, io.olake.iceberg.rpc.RecordIngest.IcebergField.Builder.class);
+      }
+
+      // Construct using io.olake.iceberg.rpc.RecordIngest.IcebergField.newBuilder()
+      private Builder() {
+
+      }
+
+      private Builder(
+          com.google.protobuf.GeneratedMessageV3.BuilderParent parent) {
+        super(parent);
+
+      }
+      @java.lang.Override
+      public Builder clear() {
+        super.clear();
+        bitField0_ = 0;
+        id_ = 0;
+        name_ = "";
+        type_ = "";
+        required_ = false;
+        if (fieldsBuilder_ == null) {
+          fields_ = java.util.Collections.emptyList();
+        } else {
+          fields_ = null;
+          fieldsBuilder_.clear();
+        }
+        bitField0_ = (bitField0_ & ~0x00000010);
+        doc_ = "";
+        return this;
+      }
+
+      @java.lang.Override
+      public com.google.protobuf.Descriptors.Descriptor
+          getDescriptorForType() {
+        return io.olake.iceberg.rpc.RecordIngest.internal_static_io_olake_iceberg_rpc_IcebergField_descriptor;
+      }
+
+      @java.lang.Override
+      public io.olake.iceberg.rpc.RecordIngest.IcebergField getDefaultInstanceForType() {
+        return io.olake.iceberg.rpc.RecordIngest.IcebergField.getDefaultInstance();
+      }
+
+      @java.lang.Override
+      public io.olake.iceberg.rpc.RecordIngest.IcebergField build() {
+        io.olake.iceberg.rpc.RecordIngest.IcebergField result = buildPartial();
+        if (!result.isInitialized()) {
+          throw newUninitializedMessageException(result);
+        }
+        return result;
+      }
+
+      @java.lang.Override
+      public io.olake.iceberg.rpc.RecordIngest.IcebergField buildPartial() {
+        io.olake.iceberg.rpc.RecordIngest.IcebergField result = new io.olake.iceberg.rpc.RecordIngest.IcebergField(this);
+        buildPartialRepeatedFields(result);
+        if (bitField0_ != 0) { buildPartial0(result); }
+        onBuilt();
+        return result;
+      }
+
+      private void buildPartialRepeatedFields(io.olake.iceberg.rpc.RecordIngest.IcebergField result) {
+        if (fieldsBuilder_ == null) {
+          if (((bitField0_ & 0x00000010) != 0)) {
+            fields_ = java.util.Collections.unmodifiableList(fields_);
+            bitField0_ = (bitField0_ & ~0x00000010);
+          }
+          result.fields_ = fields_;
+        } else {
+          result.fields_ = fieldsBuilder_.build();
+        }
+      }
+
+      private void buildPartial0(io.olake.iceberg.rpc.RecordIngest.IcebergField result) {
+        int from_bitField0_ = bitField0_;
+        if (((from_bitField0_ & 0x00000001) != 0)) {
+          result.id_ = id_;
+        }
+        if (((from_bitField0_ & 0x00000002) != 0)) {
+          result.name_ = name_;
+        }
+        if (((from_bitField0_ & 0x00000004) != 0)) {
+          result.type_ = type_;
+        }
+        if (((from_bitField0_ & 0x00000008) != 0)) {
+          result.required_ = required_;
+        }
+        if (((from_bitField0_ & 0x00000020) != 0)) {
+          result.doc_ = doc_;
+        }
+      }
+
+      @java.lang.Override
+      public Builder clone() {
+        return super.clone();
+      }
+      @java.lang.Override
+      public Builder setField(
+          com.google.protobuf.Descriptors.FieldDescriptor field,
+          java.lang.Object value) {
+        return super.setField(field, value);
+      }
+      @java.lang.Override
+      public Builder clearField(
+          com.google.protobuf.Descriptors.FieldDescriptor field) {
+        return super.clearField(field);
+      }
+      @java.lang.Override
+      public Builder clearOneof(
+          com.google.protobuf.Descriptors.OneofDescriptor oneof) {
+        return super.clearOneof(oneof);
+      }
+      @java.lang.Override
+      public Builder setRepeatedField(
+          com.google.protobuf.Descriptors.FieldDescriptor field,
+          int index, java.lang.Object value) {
+        return super.setRepeatedField(field, index, value);
+      }
+      @java.lang.Override
+      public Builder addRepeatedField(
+          com.google.protobuf.Descriptors.FieldDescriptor field,
+          java.lang.Object value) {
+        return super.addRepeatedField(field, value);
+      }
+      @java.lang.Override
+      public Builder mergeFrom(com.google.protobuf.Message other) {
+        if (other instanceof io.olake.iceberg.rpc.RecordIngest.IcebergField) {
+          return mergeFrom((io.olake.iceberg.rpc.RecordIngest.IcebergField)other);
+        } else {
+          super.mergeFrom(other);
+          return this;
+        }
+      }
+
+      public Builder mergeFrom(io.olake.iceberg.rpc.RecordIngest.IcebergField other) {
+        if (other == io.olake.iceberg.rpc.RecordIngest.IcebergField.getDefaultInstance()) return this;
+        if (other.getId() != 0) {
+          setId(other.getId());
+        }
+        if (!other.getName().isEmpty()) {
+          name_ = other.name_;
+          bitField0_ |= 0x00000002;
+          onChanged();
+        }
+        if (!other.getType().isEmpty()) {
+          type_ = other.type_;
+          bitField0_ |= 0x00000004;
+          onChanged();
+        }
+        if (other.getRequired() != false) {
+          setRequired(other.getRequired());
+        }
+        if (fieldsBuilder_ == null) {
+          if (!other.fields_.isEmpty()) {
+            if (fields_.isEmpty()) {
+              fields_ = other.fields_;
+              bitField0_ = (bitField0_ & ~0x00000010);
+            } else {
+              ensureFieldsIsMutable();
+              fields_.addAll(other.fields_);
+            }
+            onChanged();
+          }
+        } else {
+          if (!other.fields_.isEmpty()) {
+            if (fieldsBuilder_.isEmpty()) {
+              fieldsBuilder_.dispose();
+              fieldsBuilder_ = null;
+              fields_ = other.fields_;
+              bitField0_ = (bitField0_ & ~0x00000010);
+              fieldsBuilder_ = 
+                com.google.protobuf.GeneratedMessageV3.alwaysUseFieldBuilders ?
+                   getFieldsFieldBuilder() : null;
+            } else {
+              fieldsBuilder_.addAllMessages(other.fields_);
+            }
+          }
+        }
+        if (!other.getDoc().isEmpty()) {
+          doc_ = other.doc_;
+          bitField0_ |= 0x00000020;
+          onChanged();
+        }
+        this.mergeUnknownFields(other.getUnknownFields());
+        onChanged();
+        return this;
+      }
+
+      @java.lang.Override
+      public final boolean isInitialized() {
+        return true;
+      }
+
+      @java.lang.Override
+      public Builder mergeFrom(
+          com.google.protobuf.CodedInputStream input,
+          com.google.protobuf.ExtensionRegistryLite extensionRegistry)
+          throws java.io.IOException {
+        if (extensionRegistry == null) {
+          throw new java.lang.NullPointerException();
+        }
+        try {
+          boolean done = false;
+          while (!done) {
+            int tag = input.readTag();
+            switch (tag) {
+              case 0:
+                done = true;
+                break;
+              case 8: {
+                id_ = input.readInt32();
+                bitField0_ |= 0x00000001;
+                break;
+              } // case 8
+              case 18: {
+                name_ = input.readStringRequireUtf8();
+                bitField0_ |= 0x00000002;
+                break;
+              } // case 18
+              case 26: {
+                type_ = input.readStringRequireUtf8();
+                bitField0_ |= 0x00000004;
+                break;
+              } // case 26
+              case 32: {
+                required_ = input.readBool();
+                bitField0_ |= 0x00000008;
+                break;
+              } // case 32
+              case 42: {
+                io.olake.iceberg.rpc.RecordIngest.IcebergField m =
+                    input.readMessage(
+                        io.olake.iceberg.rpc.RecordIngest.IcebergField.parser(),
+                        extensionRegistry);
+                if (fieldsBuilder_ == null) {
+                  ensureFieldsIsMutable();
+                  fields_.add(m);
+                } else {
+                  fieldsBuilder_.addMessage(m);
+                }
+                break;
+              } // case 42
+              case 50: {
+                doc_ = input.readStringRequireUtf8();
+                bitField0_ |= 0x00000020;
+                break;
+              } // case 50
+              default: {
+                if (!super.parseUnknownField(input, extensionRegistry, tag)) {
+                  done = true; // was an endgroup tag
+                }
+                break;
+              } // default:
+            } // switch (tag)
+          } // while (!done)
+        } catch (com.google.protobuf.InvalidProtocolBufferException e) {
+          throw e.unwrapIOException();
+        } finally {
+          onChanged();
+        } // finally
+        return this;
+      }
+      private int bitField0_;
+
+      private int id_ ;
+      /**
+       * <code>int32 id = 1;</code>
+       * @return The id.
+       */
+      @java.lang.Override
+      public int getId() {
+        return id_;
+      }
+      /**
+       * <code>int32 id = 1;</code>
+       * @param value The id to set.
+       * @return This builder for chaining.
+       */
+      public Builder setId(int value) {
+
+        id_ = value;
+        bitField0_ |= 0x00000001;
+        onChanged();
+        return this;
+      }
+      /**
+       * <code>int32 id = 1;</code>
+       * @return This builder for chaining.
+       */
+      public Builder clearId() {
+        bitField0_ = (bitField0_ & ~0x00000001);
+        id_ = 0;
+        onChanged();
+        return this;
+      }
+
+      private java.lang.Object name_ = "";
+      /**
+       * <code>string name = 2;</code>
+       * @return The name.
+       */
+      public java.lang.String getName() {
+        java.lang.Object ref = name_;
+        if (!(ref instanceof java.lang.String)) {
+          com.google.protobuf.ByteString bs =
+              (com.google.protobuf.ByteString) ref;
+          java.lang.String s = bs.toStringUtf8();
+          name_ = s;
+          return s;
+        } else {
+          return (java.lang.String) ref;
+        }
+      }
+      /**
+       * <code>string name = 2;</code>
+       * @return The bytes for name.
+       */
+      public com.google.protobuf.ByteString
+          getNameBytes() {
+        java.lang.Object ref = name_;
+        if (ref instanceof String) {
+          com.google.protobuf.ByteString b = 
+              com.google.protobuf.ByteString.copyFromUtf8(
+                  (java.lang.String) ref);
+          name_ = b;
+          return b;
+        } else {
+          return (com.google.protobuf.ByteString) ref;
+        }
+      }
+      /**
+       * <code>string name = 2;</code>
+       * @param value The name to set.
+       * @return This builder for chaining.
+       */
+      public Builder setName(
+          java.lang.String value) {
+        if (value == null) { throw new NullPointerException(); }
+        name_ = value;
+        bitField0_ |= 0x00000002;
+        onChanged();
+        return this;
+      }
+      /**
+       * <code>string name = 2;</code>
+       * @return This builder for chaining.
+       */
+      public Builder clearName() {
+        name_ = getDefaultInstance().getName();
+        bitField0_ = (bitField0_ & ~0x00000002);
+        onChanged();
+        return this;
+      }
+      /**
+       * <code>string name = 2;</code>
+       * @param value The bytes for name to set.
+       * @return This builder for chaining.
+       */
+      public Builder setNameBytes(
+          com.google.protobuf.ByteString value) {
+        if (value == null) { throw new NullPointerException(); }
+        checkByteStringIsUtf8(value);
+        name_ = value;
+        bitField0_ |= 0x00000002;
+        onChanged();
+        return this;
+      }
+
+      private java.lang.Object type_ = "";
+      /**
+       * <pre>
+       * A primitive type as Iceberg prints it: "boolean", "int", "long", "float", "double", "date",
+       * "time", "timestamp", "timestamptz", "string", "uuid", "binary", "fixed[16]",
+       * "decimal(10, 2)", ... A nested type is "struct", "list" or "map", and fields holds its
+       * children: a struct's fields, a list's element, a map's key then value.
+       * </pre>
+       *
+       * <code>string type = 3;</code>
+       * @return The type.
+       */
+      public java.lang.String getType() {
+        java.lang.Object ref = type_;
+        if (!(ref instanceof java.lang.String)) {
+          com.google.protobuf.ByteString bs =
+              (com.google.protobuf.ByteString) ref;
+          java.lang.String s = bs.toStringUtf8();
+          type_ = s;
+          return s;
+        } else {
+          return (java.lang.String) ref;
+        }
+      }
+      /**
+       * <pre>
+       * A primitive type as Iceberg prints it: "boolean", "int", "long", "float", "double", "date",
+       * "time", "timestamp", "timestamptz", "string", "uuid", "binary", "fixed[16]",
+       * "decimal(10, 2)", ... A nested type is "struct", "list" or "map", and fields holds its
+       * children: a struct's fields, a list's element, a map's key then value.
+       * </pre>
+       *
+       * <code>string type = 3;</code>
+       * @return The bytes for type.
+       */
+      public com.google.protobuf.ByteString
+          getTypeBytes() {
+        java.lang.Object ref = type_;
+        if (ref instanceof String) {
+          com.google.protobuf.ByteString b = 
+              com.google.protobuf.ByteString.copyFromUtf8(
+                  (java.lang.String) ref);
+          type_ = b;
+          return b;
+        } else {
+          return (com.google.protobuf.ByteString) ref;
+        }
+      }
+      /**
+       * <pre>
+       * A primitive type as Iceberg prints it: "boolean", "int", "long", "float", "double", "date",
+       * "time", "timestamp", "timestamptz", "string", "uuid", "binary", "fixed[16]",
+       * "decimal(10, 2)", ... A nested type is "struct", "list" or "map", and fields holds its
+       * children: a struct's fields, a list's element, a map's key then value.
+       * </pre>
+       *
+       * <code>string type = 3;</code>
+       * @param value The type to set.
+       * @return This builder for chaining.
+       */
+      public Builder setType(
+          java.lang.String value) {
+        if (value == null) { throw new NullPointerException(); }
+        type_ = value;
+        bitField0_ |= 0x00000004;
+        onChanged();
+        return this;
+      }
+      /**
+       * <pre>
+       * A primitive type as Iceberg prints it: "boolean", "int", "long", "float", "double", "date",
+       * "time", "timestamp", "timestamptz", "string", "uuid", "binary", "fixed[16]",
+       * "decimal(10, 2)", ... A nested type is "struct", "list" or "map", and fields holds its
+       * children: a struct's fields, a list's element, a map's key then value.
+       * </pre>
+       *
+       * <code>string type = 3;</code>
+       * @return This builder for chaining.
+       */
+      public Builder clearType() {
+        type_ = getDefaultInstance().getType();
+        bitField0_ = (bitField0_ & ~0x00000004);
+        onChanged();
+        return this;
+      }
+      /**
+       * <pre>
+       * A primitive type as Iceberg prints it: "boolean", "int", "long", "float", "double", "date",
+       * "time", "timestamp", "timestamptz", "string", "uuid", "binary", "fixed[16]",
+       * "decimal(10, 2)", ... A nested type is "struct", "list" or "map", and fields holds its
+       * children: a struct's fields, a list's element, a map's key then value.
+       * </pre>
+       *
+       * <code>string type = 3;</code>
+       * @param value The bytes for type to set.
+       * @return This builder for chaining.
+       */
+      public Builder setTypeBytes(
+          com.google.protobuf.ByteString value) {
+        if (value == null) { throw new NullPointerException(); }
+        checkByteStringIsUtf8(value);
+        type_ = value;
+        bitField0_ |= 0x00000004;
+        onChanged();
+        return this;
+      }
+
+      private boolean required_ ;
+      /**
+       * <code>bool required = 4;</code>
+       * @return The required.
+       */
+      @java.lang.Override
+      public boolean getRequired() {
+        return required_;
+      }
+      /**
+       * <code>bool required = 4;</code>
+       * @param value The required to set.
+       * @return This builder for chaining.
+       */
+      public Builder setRequired(boolean value) {
+
+        required_ = value;
+        bitField0_ |= 0x00000008;
+        onChanged();
+        return this;
+      }
+      /**
+       * <code>bool required = 4;</code>
+       * @return This builder for chaining.
+       */
+      public Builder clearRequired() {
+        bitField0_ = (bitField0_ & ~0x00000008);
+        required_ = false;
+        onChanged();
+        return this;
+      }
+
+      private java.util.List<io.olake.iceberg.rpc.RecordIngest.IcebergField> fields_ =
+        java.util.Collections.emptyList();
+      private void ensureFieldsIsMutable() {
+        if (!((bitField0_ & 0x00000010) != 0)) {
+          fields_ = new java.util.ArrayList<io.olake.iceberg.rpc.RecordIngest.IcebergField>(fields_);
+          bitField0_ |= 0x00000010;
+         }
+      }
+
+      private com.google.protobuf.RepeatedFieldBuilderV3<
+          io.olake.iceberg.rpc.RecordIngest.IcebergField, io.olake.iceberg.rpc.RecordIngest.IcebergField.Builder, io.olake.iceberg.rpc.RecordIngest.IcebergFieldOrBuilder> fieldsBuilder_;
+
+      /**
+       * <code>repeated .io.olake.iceberg.rpc.IcebergField fields = 5;</code>
+       */
+      public java.util.List<io.olake.iceberg.rpc.RecordIngest.IcebergField> getFieldsList() {
+        if (fieldsBuilder_ == null) {
+          return java.util.Collections.unmodifiableList(fields_);
+        } else {
+          return fieldsBuilder_.getMessageList();
+        }
+      }
+      /**
+       * <code>repeated .io.olake.iceberg.rpc.IcebergField fields = 5;</code>
+       */
+      public int getFieldsCount() {
+        if (fieldsBuilder_ == null) {
+          return fields_.size();
+        } else {
+          return fieldsBuilder_.getCount();
+        }
+      }
+      /**
+       * <code>repeated .io.olake.iceberg.rpc.IcebergField fields = 5;</code>
+       */
+      public io.olake.iceberg.rpc.RecordIngest.IcebergField getFields(int index) {
+        if (fieldsBuilder_ == null) {
+          return fields_.get(index);
+        } else {
+          return fieldsBuilder_.getMessage(index);
+        }
+      }
+      /**
+       * <code>repeated .io.olake.iceberg.rpc.IcebergField fields = 5;</code>
+       */
+      public Builder setFields(
+          int index, io.olake.iceberg.rpc.RecordIngest.IcebergField value) {
+        if (fieldsBuilder_ == null) {
+          if (value == null) {
+            throw new NullPointerException();
+          }
+          ensureFieldsIsMutable();
+          fields_.set(index, value);
+          onChanged();
+        } else {
+          fieldsBuilder_.setMessage(index, value);
+        }
+        return this;
+      }
+      /**
+       * <code>repeated .io.olake.iceberg.rpc.IcebergField fields = 5;</code>
+       */
+      public Builder setFields(
+          int index, io.olake.iceberg.rpc.RecordIngest.IcebergField.Builder builderForValue) {
+        if (fieldsBuilder_ == null) {
+          ensureFieldsIsMutable();
+          fields_.set(index, builderForValue.build());
+          onChanged();
+        } else {
+          fieldsBuilder_.setMessage(index, builderForValue.build());
+        }
+        return this;
+      }
+      /**
+       * <code>repeated .io.olake.iceberg.rpc.IcebergField fields = 5;</code>
+       */
+      public Builder addFields(io.olake.iceberg.rpc.RecordIngest.IcebergField value) {
+        if (fieldsBuilder_ == null) {
+          if (value == null) {
+            throw new NullPointerException();
+          }
+          ensureFieldsIsMutable();
+          fields_.add(value);
+          onChanged();
+        } else {
+          fieldsBuilder_.addMessage(value);
+        }
+        return this;
+      }
+      /**
+       * <code>repeated .io.olake.iceberg.rpc.IcebergField fields = 5;</code>
+       */
+      public Builder addFields(
+          int index, io.olake.iceberg.rpc.RecordIngest.IcebergField value) {
+        if (fieldsBuilder_ == null) {
+          if (value == null) {
+            throw new NullPointerException();
+          }
+          ensureFieldsIsMutable();
+          fields_.add(index, value);
+          onChanged();
+        } else {
+          fieldsBuilder_.addMessage(index, value);
+        }
+        return this;
+      }
+      /**
+       * <code>repeated .io.olake.iceberg.rpc.IcebergField fields = 5;</code>
+       */
+      public Builder addFields(
+          io.olake.iceberg.rpc.RecordIngest.IcebergField.Builder builderForValue) {
+        if (fieldsBuilder_ == null) {
+          ensureFieldsIsMutable();
+          fields_.add(builderForValue.build());
+          onChanged();
+        } else {
+          fieldsBuilder_.addMessage(builderForValue.build());
+        }
+        return this;
+      }
+      /**
+       * <code>repeated .io.olake.iceberg.rpc.IcebergField fields = 5;</code>
+       */
+      public Builder addFields(
+          int index, io.olake.iceberg.rpc.RecordIngest.IcebergField.Builder builderForValue) {
+        if (fieldsBuilder_ == null) {
+          ensureFieldsIsMutable();
+          fields_.add(index, builderForValue.build());
+          onChanged();
+        } else {
+          fieldsBuilder_.addMessage(index, builderForValue.build());
+        }
+        return this;
+      }
+      /**
+       * <code>repeated .io.olake.iceberg.rpc.IcebergField fields = 5;</code>
+       */
+      public Builder addAllFields(
+          java.lang.Iterable<? extends io.olake.iceberg.rpc.RecordIngest.IcebergField> values) {
+        if (fieldsBuilder_ == null) {
+          ensureFieldsIsMutable();
+          com.google.protobuf.AbstractMessageLite.Builder.addAll(
+              values, fields_);
+          onChanged();
+        } else {
+          fieldsBuilder_.addAllMessages(values);
+        }
+        return this;
+      }
+      /**
+       * <code>repeated .io.olake.iceberg.rpc.IcebergField fields = 5;</code>
+       */
+      public Builder clearFields() {
+        if (fieldsBuilder_ == null) {
+          fields_ = java.util.Collections.emptyList();
+          bitField0_ = (bitField0_ & ~0x00000010);
+          onChanged();
+        } else {
+          fieldsBuilder_.clear();
+        }
+        return this;
+      }
+      /**
+       * <code>repeated .io.olake.iceberg.rpc.IcebergField fields = 5;</code>
+       */
+      public Builder removeFields(int index) {
+        if (fieldsBuilder_ == null) {
+          ensureFieldsIsMutable();
+          fields_.remove(index);
+          onChanged();
+        } else {
+          fieldsBuilder_.remove(index);
+        }
+        return this;
+      }
+      /**
+       * <code>repeated .io.olake.iceberg.rpc.IcebergField fields = 5;</code>
+       */
+      public io.olake.iceberg.rpc.RecordIngest.IcebergField.Builder getFieldsBuilder(
+          int index) {
+        return getFieldsFieldBuilder().getBuilder(index);
+      }
+      /**
+       * <code>repeated .io.olake.iceberg.rpc.IcebergField fields = 5;</code>
+       */
+      public io.olake.iceberg.rpc.RecordIngest.IcebergFieldOrBuilder getFieldsOrBuilder(
+          int index) {
+        if (fieldsBuilder_ == null) {
+          return fields_.get(index);  } else {
+          return fieldsBuilder_.getMessageOrBuilder(index);
+        }
+      }
+      /**
+       * <code>repeated .io.olake.iceberg.rpc.IcebergField fields = 5;</code>
+       */
+      public java.util.List<? extends io.olake.iceberg.rpc.RecordIngest.IcebergFieldOrBuilder> 
+           getFieldsOrBuilderList() {
+        if (fieldsBuilder_ != null) {
+          return fieldsBuilder_.getMessageOrBuilderList();
+        } else {
+          return java.util.Collections.unmodifiableList(fields_);
+        }
+      }
+      /**
+       * <code>repeated .io.olake.iceberg.rpc.IcebergField fields = 5;</code>
+       */
+      public io.olake.iceberg.rpc.RecordIngest.IcebergField.Builder addFieldsBuilder() {
+        return getFieldsFieldBuilder().addBuilder(
+            io.olake.iceberg.rpc.RecordIngest.IcebergField.getDefaultInstance());
+      }
+      /**
+       * <code>repeated .io.olake.iceberg.rpc.IcebergField fields = 5;</code>
+       */
+      public io.olake.iceberg.rpc.RecordIngest.IcebergField.Builder addFieldsBuilder(
+          int index) {
+        return getFieldsFieldBuilder().addBuilder(
+            index, io.olake.iceberg.rpc.RecordIngest.IcebergField.getDefaultInstance());
+      }
+      /**
+       * <code>repeated .io.olake.iceberg.rpc.IcebergField fields = 5;</code>
+       */
+      public java.util.List<io.olake.iceberg.rpc.RecordIngest.IcebergField.Builder> 
+           getFieldsBuilderList() {
+        return getFieldsFieldBuilder().getBuilderList();
+      }
+      private com.google.protobuf.RepeatedFieldBuilderV3<
+          io.olake.iceberg.rpc.RecordIngest.IcebergField, io.olake.iceberg.rpc.RecordIngest.IcebergField.Builder, io.olake.iceberg.rpc.RecordIngest.IcebergFieldOrBuilder> 
+          getFieldsFieldBuilder() {
+        if (fieldsBuilder_ == null) {
+          fieldsBuilder_ = new com.google.protobuf.RepeatedFieldBuilderV3<
+              io.olake.iceberg.rpc.RecordIngest.IcebergField, io.olake.iceberg.rpc.RecordIngest.IcebergField.Builder, io.olake.iceberg.rpc.RecordIngest.IcebergFieldOrBuilder>(
+                  fields_,
+                  ((bitField0_ & 0x00000010) != 0),
+                  getParentForChildren(),
+                  isClean());
+          fields_ = null;
+        }
+        return fieldsBuilder_;
+      }
+
+      private java.lang.Object doc_ = "";
+      /**
+       * <code>string doc = 6;</code>
+       * @return The doc.
+       */
+      public java.lang.String getDoc() {
+        java.lang.Object ref = doc_;
+        if (!(ref instanceof java.lang.String)) {
+          com.google.protobuf.ByteString bs =
+              (com.google.protobuf.ByteString) ref;
+          java.lang.String s = bs.toStringUtf8();
+          doc_ = s;
+          return s;
+        } else {
+          return (java.lang.String) ref;
+        }
+      }
+      /**
+       * <code>string doc = 6;</code>
+       * @return The bytes for doc.
+       */
+      public com.google.protobuf.ByteString
+          getDocBytes() {
+        java.lang.Object ref = doc_;
+        if (ref instanceof String) {
+          com.google.protobuf.ByteString b = 
+              com.google.protobuf.ByteString.copyFromUtf8(
+                  (java.lang.String) ref);
+          doc_ = b;
+          return b;
+        } else {
+          return (com.google.protobuf.ByteString) ref;
+        }
+      }
+      /**
+       * <code>string doc = 6;</code>
+       * @param value The doc to set.
+       * @return This builder for chaining.
+       */
+      public Builder setDoc(
+          java.lang.String value) {
+        if (value == null) { throw new NullPointerException(); }
+        doc_ = value;
+        bitField0_ |= 0x00000020;
+        onChanged();
+        return this;
+      }
+      /**
+       * <code>string doc = 6;</code>
+       * @return This builder for chaining.
+       */
+      public Builder clearDoc() {
+        doc_ = getDefaultInstance().getDoc();
+        bitField0_ = (bitField0_ & ~0x00000020);
+        onChanged();
+        return this;
+      }
+      /**
+       * <code>string doc = 6;</code>
+       * @param value The bytes for doc to set.
+       * @return This builder for chaining.
+       */
+      public Builder setDocBytes(
+          com.google.protobuf.ByteString value) {
+        if (value == null) { throw new NullPointerException(); }
+        checkByteStringIsUtf8(value);
+        doc_ = value;
+        bitField0_ |= 0x00000020;
+        onChanged();
+        return this;
+      }
+      @java.lang.Override
+      public final Builder setUnknownFields(
+          final com.google.protobuf.UnknownFieldSet unknownFields) {
+        return super.setUnknownFields(unknownFields);
+      }
+
+      @java.lang.Override
+      public final Builder mergeUnknownFields(
+          final com.google.protobuf.UnknownFieldSet unknownFields) {
+        return super.mergeUnknownFields(unknownFields);
+      }
+
+
+      // @@protoc_insertion_point(builder_scope:io.olake.iceberg.rpc.IcebergField)
+    }
+
+    // @@protoc_insertion_point(class_scope:io.olake.iceberg.rpc.IcebergField)
+    private static final io.olake.iceberg.rpc.RecordIngest.IcebergField DEFAULT_INSTANCE;
+    static {
+      DEFAULT_INSTANCE = new io.olake.iceberg.rpc.RecordIngest.IcebergField();
+    }
+
+    public static io.olake.iceberg.rpc.RecordIngest.IcebergField getDefaultInstance() {
+      return DEFAULT_INSTANCE;
+    }
+
+    private static final com.google.protobuf.Parser<IcebergField>
+        PARSER = new com.google.protobuf.AbstractParser<IcebergField>() {
+      @java.lang.Override
+      public IcebergField parsePartialFrom(
+          com.google.protobuf.CodedInputStream input,
+          com.google.protobuf.ExtensionRegistryLite extensionRegistry)
+          throws com.google.protobuf.InvalidProtocolBufferException {
+        Builder builder = newBuilder();
+        try {
+          builder.mergeFrom(input, extensionRegistry);
+        } catch (com.google.protobuf.InvalidProtocolBufferException e) {
+          throw e.setUnfinishedMessage(builder.buildPartial());
+        } catch (com.google.protobuf.UninitializedMessageException e) {
+          throw e.asInvalidProtocolBufferException().setUnfinishedMessage(builder.buildPartial());
+        } catch (java.io.IOException e) {
+          throw new com.google.protobuf.InvalidProtocolBufferException(e)
+              .setUnfinishedMessage(builder.buildPartial());
+        }
+        return builder.buildPartial();
+      }
+    };
+
+    public static com.google.protobuf.Parser<IcebergField> parser() {
+      return PARSER;
+    }
+
+    @java.lang.Override
+    public com.google.protobuf.Parser<IcebergField> getParserForType() {
+      return PARSER;
+    }
+
+    @java.lang.Override
+    public io.olake.iceberg.rpc.RecordIngest.IcebergField getDefaultInstanceForType() {
+      return DEFAULT_INSTANCE;
+    }
+
+  }
+
+  public interface TableDescriptionOrBuilder extends
+      // @@protoc_insertion_point(interface_extends:io.olake.iceberg.rpc.TableDescription)
+      com.google.protobuf.MessageOrBuilder {
+
+    /**
+     * <code>int32 format_version = 1;</code>
+     * @return The formatVersion.
+     */
+    int getFormatVersion();
+
+    /**
+     * <pre>
+     * Whether the schema declares identifier fields. Equality deletes need them.
+     * </pre>
+     *
+     * <code>bool has_identifier_fields = 2;</code>
+     * @return The hasIdentifierFields.
+     */
+    boolean getHasIdentifierFields();
+
+    /**
+     * <code>int32 partition_spec_id = 3;</code>
+     * @return The partitionSpecId.
+     */
+    int getPartitionSpecId();
+
+    /**
+     * <pre>
+     * The table's current partition spec, in order. Empty when the table is unpartitioned.
+     * </pre>
+     *
+     * <code>repeated .io.olake.iceberg.rpc.PartitionSpecField partition_fields = 4;</code>
+     */
+    java.util.List<io.olake.iceberg.rpc.RecordIngest.PartitionSpecField> 
+        getPartitionFieldsList();
+    /**
+     * <pre>
+     * The table's current partition spec, in order. Empty when the table is unpartitioned.
+     * </pre>
+     *
+     * <code>repeated .io.olake.iceberg.rpc.PartitionSpecField partition_fields = 4;</code>
+     */
+    io.olake.iceberg.rpc.RecordIngest.PartitionSpecField getPartitionFields(int index);
+    /**
+     * <pre>
+     * The table's current partition spec, in order. Empty when the table is unpartitioned.
+     * </pre>
+     *
+     * <code>repeated .io.olake.iceberg.rpc.PartitionSpecField partition_fields = 4;</code>
+     */
+    int getPartitionFieldsCount();
+    /**
+     * <pre>
+     * The table's current partition spec, in order. Empty when the table is unpartitioned.
+     * </pre>
+     *
+     * <code>repeated .io.olake.iceberg.rpc.PartitionSpecField partition_fields = 4;</code>
+     */
+    java.util.List<? extends io.olake.iceberg.rpc.RecordIngest.PartitionSpecFieldOrBuilder> 
+        getPartitionFieldsOrBuilderList();
+    /**
+     * <pre>
+     * The table's current partition spec, in order. Empty when the table is unpartitioned.
+     * </pre>
+     *
+     * <code>repeated .io.olake.iceberg.rpc.PartitionSpecField partition_fields = 4;</code>
+     */
+    io.olake.iceberg.rpc.RecordIngest.PartitionSpecFieldOrBuilder getPartitionFieldsOrBuilder(
+        int index);
+
+    /**
+     * <code>.io.olake.iceberg.rpc.TableWriteProperties write_properties = 5;</code>
+     * @return Whether the writeProperties field is set.
+     */
+    boolean hasWriteProperties();
+    /**
+     * <code>.io.olake.iceberg.rpc.TableWriteProperties write_properties = 5;</code>
+     * @return The writeProperties.
+     */
+    io.olake.iceberg.rpc.RecordIngest.TableWriteProperties getWriteProperties();
+    /**
+     * <code>.io.olake.iceberg.rpc.TableWriteProperties write_properties = 5;</code>
+     */
+    io.olake.iceberg.rpc.RecordIngest.TableWritePropertiesOrBuilder getWritePropertiesOrBuilder();
+  }
+  /**
+   * <pre>
+   * What a file written for a table must follow.
+   * </pre>
+   *
+   * Protobuf type {@code io.olake.iceberg.rpc.TableDescription}
+   */
+  public static final class TableDescription extends
+      com.google.protobuf.GeneratedMessageV3 implements
+      // @@protoc_insertion_point(message_implements:io.olake.iceberg.rpc.TableDescription)
+      TableDescriptionOrBuilder {
+  private static final long serialVersionUID = 0L;
+    // Use TableDescription.newBuilder() to construct.
+    private TableDescription(com.google.protobuf.GeneratedMessageV3.Builder<?> builder) {
+      super(builder);
+    }
+    private TableDescription() {
+      partitionFields_ = java.util.Collections.emptyList();
+    }
+
+    @java.lang.Override
+    @SuppressWarnings({"unused"})
+    protected java.lang.Object newInstance(
+        UnusedPrivateParameter unused) {
+      return new TableDescription();
+    }
+
+    public static final com.google.protobuf.Descriptors.Descriptor
+        getDescriptor() {
+      return io.olake.iceberg.rpc.RecordIngest.internal_static_io_olake_iceberg_rpc_TableDescription_descriptor;
+    }
+
+    @java.lang.Override
+    protected com.google.protobuf.GeneratedMessageV3.FieldAccessorTable
+        internalGetFieldAccessorTable() {
+      return io.olake.iceberg.rpc.RecordIngest.internal_static_io_olake_iceberg_rpc_TableDescription_fieldAccessorTable
+          .ensureFieldAccessorsInitialized(
+              io.olake.iceberg.rpc.RecordIngest.TableDescription.class, io.olake.iceberg.rpc.RecordIngest.TableDescription.Builder.class);
+    }
+
+    private int bitField0_;
+    public static final int FORMAT_VERSION_FIELD_NUMBER = 1;
+    private int formatVersion_ = 0;
+    /**
+     * <code>int32 format_version = 1;</code>
+     * @return The formatVersion.
+     */
+    @java.lang.Override
+    public int getFormatVersion() {
+      return formatVersion_;
+    }
+
+    public static final int HAS_IDENTIFIER_FIELDS_FIELD_NUMBER = 2;
+    private boolean hasIdentifierFields_ = false;
+    /**
+     * <pre>
+     * Whether the schema declares identifier fields. Equality deletes need them.
+     * </pre>
+     *
+     * <code>bool has_identifier_fields = 2;</code>
+     * @return The hasIdentifierFields.
+     */
+    @java.lang.Override
+    public boolean getHasIdentifierFields() {
+      return hasIdentifierFields_;
+    }
+
+    public static final int PARTITION_SPEC_ID_FIELD_NUMBER = 3;
+    private int partitionSpecId_ = 0;
+    /**
+     * <code>int32 partition_spec_id = 3;</code>
+     * @return The partitionSpecId.
+     */
+    @java.lang.Override
+    public int getPartitionSpecId() {
+      return partitionSpecId_;
+    }
+
+    public static final int PARTITION_FIELDS_FIELD_NUMBER = 4;
+    @SuppressWarnings("serial")
+    private java.util.List<io.olake.iceberg.rpc.RecordIngest.PartitionSpecField> partitionFields_;
+    /**
+     * <pre>
+     * The table's current partition spec, in order. Empty when the table is unpartitioned.
+     * </pre>
+     *
+     * <code>repeated .io.olake.iceberg.rpc.PartitionSpecField partition_fields = 4;</code>
+     */
+    @java.lang.Override
+    public java.util.List<io.olake.iceberg.rpc.RecordIngest.PartitionSpecField> getPartitionFieldsList() {
+      return partitionFields_;
+    }
+    /**
+     * <pre>
+     * The table's current partition spec, in order. Empty when the table is unpartitioned.
+     * </pre>
+     *
+     * <code>repeated .io.olake.iceberg.rpc.PartitionSpecField partition_fields = 4;</code>
+     */
+    @java.lang.Override
+    public java.util.List<? extends io.olake.iceberg.rpc.RecordIngest.PartitionSpecFieldOrBuilder> 
+        getPartitionFieldsOrBuilderList() {
+      return partitionFields_;
+    }
+    /**
+     * <pre>
+     * The table's current partition spec, in order. Empty when the table is unpartitioned.
+     * </pre>
+     *
+     * <code>repeated .io.olake.iceberg.rpc.PartitionSpecField partition_fields = 4;</code>
+     */
+    @java.lang.Override
+    public int getPartitionFieldsCount() {
+      return partitionFields_.size();
+    }
+    /**
+     * <pre>
+     * The table's current partition spec, in order. Empty when the table is unpartitioned.
+     * </pre>
+     *
+     * <code>repeated .io.olake.iceberg.rpc.PartitionSpecField partition_fields = 4;</code>
+     */
+    @java.lang.Override
+    public io.olake.iceberg.rpc.RecordIngest.PartitionSpecField getPartitionFields(int index) {
+      return partitionFields_.get(index);
+    }
+    /**
+     * <pre>
+     * The table's current partition spec, in order. Empty when the table is unpartitioned.
+     * </pre>
+     *
+     * <code>repeated .io.olake.iceberg.rpc.PartitionSpecField partition_fields = 4;</code>
+     */
+    @java.lang.Override
+    public io.olake.iceberg.rpc.RecordIngest.PartitionSpecFieldOrBuilder getPartitionFieldsOrBuilder(
+        int index) {
+      return partitionFields_.get(index);
+    }
+
+    public static final int WRITE_PROPERTIES_FIELD_NUMBER = 5;
+    private io.olake.iceberg.rpc.RecordIngest.TableWriteProperties writeProperties_;
+    /**
+     * <code>.io.olake.iceberg.rpc.TableWriteProperties write_properties = 5;</code>
+     * @return Whether the writeProperties field is set.
+     */
+    @java.lang.Override
+    public boolean hasWriteProperties() {
+      return ((bitField0_ & 0x00000001) != 0);
+    }
+    /**
+     * <code>.io.olake.iceberg.rpc.TableWriteProperties write_properties = 5;</code>
+     * @return The writeProperties.
+     */
+    @java.lang.Override
+    public io.olake.iceberg.rpc.RecordIngest.TableWriteProperties getWriteProperties() {
+      return writeProperties_ == null ? io.olake.iceberg.rpc.RecordIngest.TableWriteProperties.getDefaultInstance() : writeProperties_;
+    }
+    /**
+     * <code>.io.olake.iceberg.rpc.TableWriteProperties write_properties = 5;</code>
+     */
+    @java.lang.Override
+    public io.olake.iceberg.rpc.RecordIngest.TableWritePropertiesOrBuilder getWritePropertiesOrBuilder() {
+      return writeProperties_ == null ? io.olake.iceberg.rpc.RecordIngest.TableWriteProperties.getDefaultInstance() : writeProperties_;
+    }
+
+    private byte memoizedIsInitialized = -1;
+    @java.lang.Override
+    public final boolean isInitialized() {
+      byte isInitialized = memoizedIsInitialized;
+      if (isInitialized == 1) return true;
+      if (isInitialized == 0) return false;
+
+      memoizedIsInitialized = 1;
+      return true;
+    }
+
+    @java.lang.Override
+    public void writeTo(com.google.protobuf.CodedOutputStream output)
+                        throws java.io.IOException {
+      if (formatVersion_ != 0) {
+        output.writeInt32(1, formatVersion_);
+      }
+      if (hasIdentifierFields_ != false) {
+        output.writeBool(2, hasIdentifierFields_);
+      }
+      if (partitionSpecId_ != 0) {
+        output.writeInt32(3, partitionSpecId_);
+      }
+      for (int i = 0; i < partitionFields_.size(); i++) {
+        output.writeMessage(4, partitionFields_.get(i));
+      }
+      if (((bitField0_ & 0x00000001) != 0)) {
+        output.writeMessage(5, getWriteProperties());
+      }
+      getUnknownFields().writeTo(output);
+    }
+
+    @java.lang.Override
+    public int getSerializedSize() {
+      int size = memoizedSize;
+      if (size != -1) return size;
+
+      size = 0;
+      if (formatVersion_ != 0) {
+        size += com.google.protobuf.CodedOutputStream
+          .computeInt32Size(1, formatVersion_);
+      }
+      if (hasIdentifierFields_ != false) {
+        size += com.google.protobuf.CodedOutputStream
+          .computeBoolSize(2, hasIdentifierFields_);
+      }
+      if (partitionSpecId_ != 0) {
+        size += com.google.protobuf.CodedOutputStream
+          .computeInt32Size(3, partitionSpecId_);
+      }
+      for (int i = 0; i < partitionFields_.size(); i++) {
+        size += com.google.protobuf.CodedOutputStream
+          .computeMessageSize(4, partitionFields_.get(i));
+      }
+      if (((bitField0_ & 0x00000001) != 0)) {
+        size += com.google.protobuf.CodedOutputStream
+          .computeMessageSize(5, getWriteProperties());
+      }
+      size += getUnknownFields().getSerializedSize();
+      memoizedSize = size;
+      return size;
+    }
+
+    @java.lang.Override
+    public boolean equals(final java.lang.Object obj) {
+      if (obj == this) {
+       return true;
+      }
+      if (!(obj instanceof io.olake.iceberg.rpc.RecordIngest.TableDescription)) {
+        return super.equals(obj);
+      }
+      io.olake.iceberg.rpc.RecordIngest.TableDescription other = (io.olake.iceberg.rpc.RecordIngest.TableDescription) obj;
+
+      if (getFormatVersion()
+          != other.getFormatVersion()) return false;
+      if (getHasIdentifierFields()
+          != other.getHasIdentifierFields()) return false;
+      if (getPartitionSpecId()
+          != other.getPartitionSpecId()) return false;
+      if (!getPartitionFieldsList()
+          .equals(other.getPartitionFieldsList())) return false;
+      if (hasWriteProperties() != other.hasWriteProperties()) return false;
+      if (hasWriteProperties()) {
+        if (!getWriteProperties()
+            .equals(other.getWriteProperties())) return false;
+      }
+      if (!getUnknownFields().equals(other.getUnknownFields())) return false;
+      return true;
+    }
+
+    @java.lang.Override
+    public int hashCode() {
+      if (memoizedHashCode != 0) {
+        return memoizedHashCode;
+      }
+      int hash = 41;
+      hash = (19 * hash) + getDescriptor().hashCode();
+      hash = (37 * hash) + FORMAT_VERSION_FIELD_NUMBER;
+      hash = (53 * hash) + getFormatVersion();
+      hash = (37 * hash) + HAS_IDENTIFIER_FIELDS_FIELD_NUMBER;
+      hash = (53 * hash) + com.google.protobuf.Internal.hashBoolean(
+          getHasIdentifierFields());
+      hash = (37 * hash) + PARTITION_SPEC_ID_FIELD_NUMBER;
+      hash = (53 * hash) + getPartitionSpecId();
+      if (getPartitionFieldsCount() > 0) {
+        hash = (37 * hash) + PARTITION_FIELDS_FIELD_NUMBER;
+        hash = (53 * hash) + getPartitionFieldsList().hashCode();
+      }
+      if (hasWriteProperties()) {
+        hash = (37 * hash) + WRITE_PROPERTIES_FIELD_NUMBER;
+        hash = (53 * hash) + getWriteProperties().hashCode();
+      }
+      hash = (29 * hash) + getUnknownFields().hashCode();
+      memoizedHashCode = hash;
+      return hash;
+    }
+
+    public static io.olake.iceberg.rpc.RecordIngest.TableDescription parseFrom(
+        java.nio.ByteBuffer data)
+        throws com.google.protobuf.InvalidProtocolBufferException {
+      return PARSER.parseFrom(data);
+    }
+    public static io.olake.iceberg.rpc.RecordIngest.TableDescription parseFrom(
+        java.nio.ByteBuffer data,
+        com.google.protobuf.ExtensionRegistryLite extensionRegistry)
+        throws com.google.protobuf.InvalidProtocolBufferException {
+      return PARSER.parseFrom(data, extensionRegistry);
+    }
+    public static io.olake.iceberg.rpc.RecordIngest.TableDescription parseFrom(
+        com.google.protobuf.ByteString data)
+        throws com.google.protobuf.InvalidProtocolBufferException {
+      return PARSER.parseFrom(data);
+    }
+    public static io.olake.iceberg.rpc.RecordIngest.TableDescription parseFrom(
+        com.google.protobuf.ByteString data,
+        com.google.protobuf.ExtensionRegistryLite extensionRegistry)
+        throws com.google.protobuf.InvalidProtocolBufferException {
+      return PARSER.parseFrom(data, extensionRegistry);
+    }
+    public static io.olake.iceberg.rpc.RecordIngest.TableDescription parseFrom(byte[] data)
+        throws com.google.protobuf.InvalidProtocolBufferException {
+      return PARSER.parseFrom(data);
+    }
+    public static io.olake.iceberg.rpc.RecordIngest.TableDescription parseFrom(
+        byte[] data,
+        com.google.protobuf.ExtensionRegistryLite extensionRegistry)
+        throws com.google.protobuf.InvalidProtocolBufferException {
+      return PARSER.parseFrom(data, extensionRegistry);
+    }
+    public static io.olake.iceberg.rpc.RecordIngest.TableDescription parseFrom(java.io.InputStream input)
+        throws java.io.IOException {
+      return com.google.protobuf.GeneratedMessageV3
+          .parseWithIOException(PARSER, input);
+    }
+    public static io.olake.iceberg.rpc.RecordIngest.TableDescription parseFrom(
+        java.io.InputStream input,
+        com.google.protobuf.ExtensionRegistryLite extensionRegistry)
+        throws java.io.IOException {
+      return com.google.protobuf.GeneratedMessageV3
+          .parseWithIOException(PARSER, input, extensionRegistry);
+    }
+
+    public static io.olake.iceberg.rpc.RecordIngest.TableDescription parseDelimitedFrom(java.io.InputStream input)
+        throws java.io.IOException {
+      return com.google.protobuf.GeneratedMessageV3
+          .parseDelimitedWithIOException(PARSER, input);
+    }
+
+    public static io.olake.iceberg.rpc.RecordIngest.TableDescription parseDelimitedFrom(
+        java.io.InputStream input,
+        com.google.protobuf.ExtensionRegistryLite extensionRegistry)
+        throws java.io.IOException {
+      return com.google.protobuf.GeneratedMessageV3
+          .parseDelimitedWithIOException(PARSER, input, extensionRegistry);
+    }
+    public static io.olake.iceberg.rpc.RecordIngest.TableDescription parseFrom(
+        com.google.protobuf.CodedInputStream input)
+        throws java.io.IOException {
+      return com.google.protobuf.GeneratedMessageV3
+          .parseWithIOException(PARSER, input);
+    }
+    public static io.olake.iceberg.rpc.RecordIngest.TableDescription parseFrom(
+        com.google.protobuf.CodedInputStream input,
+        com.google.protobuf.ExtensionRegistryLite extensionRegistry)
+        throws java.io.IOException {
+      return com.google.protobuf.GeneratedMessageV3
+          .parseWithIOException(PARSER, input, extensionRegistry);
+    }
+
+    @java.lang.Override
+    public Builder newBuilderForType() { return newBuilder(); }
+    public static Builder newBuilder() {
+      return DEFAULT_INSTANCE.toBuilder();
+    }
+    public static Builder newBuilder(io.olake.iceberg.rpc.RecordIngest.TableDescription prototype) {
+      return DEFAULT_INSTANCE.toBuilder().mergeFrom(prototype);
+    }
+    @java.lang.Override
+    public Builder toBuilder() {
+      return this == DEFAULT_INSTANCE
+          ? new Builder() : new Builder().mergeFrom(this);
+    }
+
+    @java.lang.Override
+    protected Builder newBuilderForType(
+        com.google.protobuf.GeneratedMessageV3.BuilderParent parent) {
+      Builder builder = new Builder(parent);
+      return builder;
+    }
+    /**
+     * <pre>
+     * What a file written for a table must follow.
+     * </pre>
+     *
+     * Protobuf type {@code io.olake.iceberg.rpc.TableDescription}
+     */
+    public static final class Builder extends
+        com.google.protobuf.GeneratedMessageV3.Builder<Builder> implements
+        // @@protoc_insertion_point(builder_implements:io.olake.iceberg.rpc.TableDescription)
+        io.olake.iceberg.rpc.RecordIngest.TableDescriptionOrBuilder {
+      public static final com.google.protobuf.Descriptors.Descriptor
+          getDescriptor() {
+        return io.olake.iceberg.rpc.RecordIngest.internal_static_io_olake_iceberg_rpc_TableDescription_descriptor;
+      }
+
+      @java.lang.Override
+      protected com.google.protobuf.GeneratedMessageV3.FieldAccessorTable
+          internalGetFieldAccessorTable() {
+        return io.olake.iceberg.rpc.RecordIngest.internal_static_io_olake_iceberg_rpc_TableDescription_fieldAccessorTable
+            .ensureFieldAccessorsInitialized(
+                io.olake.iceberg.rpc.RecordIngest.TableDescription.class, io.olake.iceberg.rpc.RecordIngest.TableDescription.Builder.class);
+      }
+
+      // Construct using io.olake.iceberg.rpc.RecordIngest.TableDescription.newBuilder()
+      private Builder() {
+        maybeForceBuilderInitialization();
+      }
+
+      private Builder(
+          com.google.protobuf.GeneratedMessageV3.BuilderParent parent) {
+        super(parent);
+        maybeForceBuilderInitialization();
+      }
+      private void maybeForceBuilderInitialization() {
+        if (com.google.protobuf.GeneratedMessageV3
+                .alwaysUseFieldBuilders) {
+          getPartitionFieldsFieldBuilder();
+          getWritePropertiesFieldBuilder();
+        }
+      }
+      @java.lang.Override
+      public Builder clear() {
+        super.clear();
+        bitField0_ = 0;
+        formatVersion_ = 0;
+        hasIdentifierFields_ = false;
+        partitionSpecId_ = 0;
+        if (partitionFieldsBuilder_ == null) {
+          partitionFields_ = java.util.Collections.emptyList();
+        } else {
+          partitionFields_ = null;
+          partitionFieldsBuilder_.clear();
+        }
+        bitField0_ = (bitField0_ & ~0x00000008);
+        writeProperties_ = null;
+        if (writePropertiesBuilder_ != null) {
+          writePropertiesBuilder_.dispose();
+          writePropertiesBuilder_ = null;
+        }
+        return this;
+      }
+
+      @java.lang.Override
+      public com.google.protobuf.Descriptors.Descriptor
+          getDescriptorForType() {
+        return io.olake.iceberg.rpc.RecordIngest.internal_static_io_olake_iceberg_rpc_TableDescription_descriptor;
+      }
+
+      @java.lang.Override
+      public io.olake.iceberg.rpc.RecordIngest.TableDescription getDefaultInstanceForType() {
+        return io.olake.iceberg.rpc.RecordIngest.TableDescription.getDefaultInstance();
+      }
+
+      @java.lang.Override
+      public io.olake.iceberg.rpc.RecordIngest.TableDescription build() {
+        io.olake.iceberg.rpc.RecordIngest.TableDescription result = buildPartial();
+        if (!result.isInitialized()) {
+          throw newUninitializedMessageException(result);
+        }
+        return result;
+      }
+
+      @java.lang.Override
+      public io.olake.iceberg.rpc.RecordIngest.TableDescription buildPartial() {
+        io.olake.iceberg.rpc.RecordIngest.TableDescription result = new io.olake.iceberg.rpc.RecordIngest.TableDescription(this);
+        buildPartialRepeatedFields(result);
+        if (bitField0_ != 0) { buildPartial0(result); }
+        onBuilt();
+        return result;
+      }
+
+      private void buildPartialRepeatedFields(io.olake.iceberg.rpc.RecordIngest.TableDescription result) {
+        if (partitionFieldsBuilder_ == null) {
+          if (((bitField0_ & 0x00000008) != 0)) {
+            partitionFields_ = java.util.Collections.unmodifiableList(partitionFields_);
+            bitField0_ = (bitField0_ & ~0x00000008);
+          }
+          result.partitionFields_ = partitionFields_;
+        } else {
+          result.partitionFields_ = partitionFieldsBuilder_.build();
+        }
+      }
+
+      private void buildPartial0(io.olake.iceberg.rpc.RecordIngest.TableDescription result) {
+        int from_bitField0_ = bitField0_;
+        if (((from_bitField0_ & 0x00000001) != 0)) {
+          result.formatVersion_ = formatVersion_;
+        }
+        if (((from_bitField0_ & 0x00000002) != 0)) {
+          result.hasIdentifierFields_ = hasIdentifierFields_;
+        }
+        if (((from_bitField0_ & 0x00000004) != 0)) {
+          result.partitionSpecId_ = partitionSpecId_;
+        }
+        int to_bitField0_ = 0;
+        if (((from_bitField0_ & 0x00000010) != 0)) {
+          result.writeProperties_ = writePropertiesBuilder_ == null
+              ? writeProperties_
+              : writePropertiesBuilder_.build();
+          to_bitField0_ |= 0x00000001;
+        }
+        result.bitField0_ |= to_bitField0_;
+      }
+
+      @java.lang.Override
+      public Builder clone() {
+        return super.clone();
+      }
+      @java.lang.Override
+      public Builder setField(
+          com.google.protobuf.Descriptors.FieldDescriptor field,
+          java.lang.Object value) {
+        return super.setField(field, value);
+      }
+      @java.lang.Override
+      public Builder clearField(
+          com.google.protobuf.Descriptors.FieldDescriptor field) {
+        return super.clearField(field);
+      }
+      @java.lang.Override
+      public Builder clearOneof(
+          com.google.protobuf.Descriptors.OneofDescriptor oneof) {
+        return super.clearOneof(oneof);
+      }
+      @java.lang.Override
+      public Builder setRepeatedField(
+          com.google.protobuf.Descriptors.FieldDescriptor field,
+          int index, java.lang.Object value) {
+        return super.setRepeatedField(field, index, value);
+      }
+      @java.lang.Override
+      public Builder addRepeatedField(
+          com.google.protobuf.Descriptors.FieldDescriptor field,
+          java.lang.Object value) {
+        return super.addRepeatedField(field, value);
+      }
+      @java.lang.Override
+      public Builder mergeFrom(com.google.protobuf.Message other) {
+        if (other instanceof io.olake.iceberg.rpc.RecordIngest.TableDescription) {
+          return mergeFrom((io.olake.iceberg.rpc.RecordIngest.TableDescription)other);
+        } else {
+          super.mergeFrom(other);
+          return this;
+        }
+      }
+
+      public Builder mergeFrom(io.olake.iceberg.rpc.RecordIngest.TableDescription other) {
+        if (other == io.olake.iceberg.rpc.RecordIngest.TableDescription.getDefaultInstance()) return this;
+        if (other.getFormatVersion() != 0) {
+          setFormatVersion(other.getFormatVersion());
+        }
+        if (other.getHasIdentifierFields() != false) {
+          setHasIdentifierFields(other.getHasIdentifierFields());
+        }
+        if (other.getPartitionSpecId() != 0) {
+          setPartitionSpecId(other.getPartitionSpecId());
+        }
+        if (partitionFieldsBuilder_ == null) {
+          if (!other.partitionFields_.isEmpty()) {
+            if (partitionFields_.isEmpty()) {
+              partitionFields_ = other.partitionFields_;
+              bitField0_ = (bitField0_ & ~0x00000008);
+            } else {
+              ensurePartitionFieldsIsMutable();
+              partitionFields_.addAll(other.partitionFields_);
+            }
+            onChanged();
+          }
+        } else {
+          if (!other.partitionFields_.isEmpty()) {
+            if (partitionFieldsBuilder_.isEmpty()) {
+              partitionFieldsBuilder_.dispose();
+              partitionFieldsBuilder_ = null;
+              partitionFields_ = other.partitionFields_;
+              bitField0_ = (bitField0_ & ~0x00000008);
+              partitionFieldsBuilder_ = 
+                com.google.protobuf.GeneratedMessageV3.alwaysUseFieldBuilders ?
+                   getPartitionFieldsFieldBuilder() : null;
+            } else {
+              partitionFieldsBuilder_.addAllMessages(other.partitionFields_);
+            }
+          }
+        }
+        if (other.hasWriteProperties()) {
+          mergeWriteProperties(other.getWriteProperties());
+        }
+        this.mergeUnknownFields(other.getUnknownFields());
+        onChanged();
+        return this;
+      }
+
+      @java.lang.Override
+      public final boolean isInitialized() {
+        return true;
+      }
+
+      @java.lang.Override
+      public Builder mergeFrom(
+          com.google.protobuf.CodedInputStream input,
+          com.google.protobuf.ExtensionRegistryLite extensionRegistry)
+          throws java.io.IOException {
+        if (extensionRegistry == null) {
+          throw new java.lang.NullPointerException();
+        }
+        try {
+          boolean done = false;
+          while (!done) {
+            int tag = input.readTag();
+            switch (tag) {
+              case 0:
+                done = true;
+                break;
+              case 8: {
+                formatVersion_ = input.readInt32();
+                bitField0_ |= 0x00000001;
+                break;
+              } // case 8
+              case 16: {
+                hasIdentifierFields_ = input.readBool();
+                bitField0_ |= 0x00000002;
+                break;
+              } // case 16
+              case 24: {
+                partitionSpecId_ = input.readInt32();
+                bitField0_ |= 0x00000004;
+                break;
+              } // case 24
+              case 34: {
+                io.olake.iceberg.rpc.RecordIngest.PartitionSpecField m =
+                    input.readMessage(
+                        io.olake.iceberg.rpc.RecordIngest.PartitionSpecField.parser(),
+                        extensionRegistry);
+                if (partitionFieldsBuilder_ == null) {
+                  ensurePartitionFieldsIsMutable();
+                  partitionFields_.add(m);
+                } else {
+                  partitionFieldsBuilder_.addMessage(m);
+                }
+                break;
+              } // case 34
+              case 42: {
+                input.readMessage(
+                    getWritePropertiesFieldBuilder().getBuilder(),
+                    extensionRegistry);
+                bitField0_ |= 0x00000010;
+                break;
+              } // case 42
+              default: {
+                if (!super.parseUnknownField(input, extensionRegistry, tag)) {
+                  done = true; // was an endgroup tag
+                }
+                break;
+              } // default:
+            } // switch (tag)
+          } // while (!done)
+        } catch (com.google.protobuf.InvalidProtocolBufferException e) {
+          throw e.unwrapIOException();
+        } finally {
+          onChanged();
+        } // finally
+        return this;
+      }
+      private int bitField0_;
+
+      private int formatVersion_ ;
+      /**
+       * <code>int32 format_version = 1;</code>
+       * @return The formatVersion.
+       */
+      @java.lang.Override
+      public int getFormatVersion() {
+        return formatVersion_;
+      }
+      /**
+       * <code>int32 format_version = 1;</code>
+       * @param value The formatVersion to set.
+       * @return This builder for chaining.
+       */
+      public Builder setFormatVersion(int value) {
+
+        formatVersion_ = value;
+        bitField0_ |= 0x00000001;
+        onChanged();
+        return this;
+      }
+      /**
+       * <code>int32 format_version = 1;</code>
+       * @return This builder for chaining.
+       */
+      public Builder clearFormatVersion() {
+        bitField0_ = (bitField0_ & ~0x00000001);
+        formatVersion_ = 0;
+        onChanged();
+        return this;
+      }
+
+      private boolean hasIdentifierFields_ ;
+      /**
+       * <pre>
+       * Whether the schema declares identifier fields. Equality deletes need them.
+       * </pre>
+       *
+       * <code>bool has_identifier_fields = 2;</code>
+       * @return The hasIdentifierFields.
+       */
+      @java.lang.Override
+      public boolean getHasIdentifierFields() {
+        return hasIdentifierFields_;
+      }
+      /**
+       * <pre>
+       * Whether the schema declares identifier fields. Equality deletes need them.
+       * </pre>
+       *
+       * <code>bool has_identifier_fields = 2;</code>
+       * @param value The hasIdentifierFields to set.
+       * @return This builder for chaining.
+       */
+      public Builder setHasIdentifierFields(boolean value) {
+
+        hasIdentifierFields_ = value;
+        bitField0_ |= 0x00000002;
+        onChanged();
+        return this;
+      }
+      /**
+       * <pre>
+       * Whether the schema declares identifier fields. Equality deletes need them.
+       * </pre>
+       *
+       * <code>bool has_identifier_fields = 2;</code>
+       * @return This builder for chaining.
+       */
+      public Builder clearHasIdentifierFields() {
+        bitField0_ = (bitField0_ & ~0x00000002);
+        hasIdentifierFields_ = false;
+        onChanged();
+        return this;
+      }
+
+      private int partitionSpecId_ ;
+      /**
+       * <code>int32 partition_spec_id = 3;</code>
+       * @return The partitionSpecId.
+       */
+      @java.lang.Override
+      public int getPartitionSpecId() {
+        return partitionSpecId_;
+      }
+      /**
+       * <code>int32 partition_spec_id = 3;</code>
+       * @param value The partitionSpecId to set.
+       * @return This builder for chaining.
+       */
+      public Builder setPartitionSpecId(int value) {
+
+        partitionSpecId_ = value;
+        bitField0_ |= 0x00000004;
+        onChanged();
+        return this;
+      }
+      /**
+       * <code>int32 partition_spec_id = 3;</code>
+       * @return This builder for chaining.
+       */
+      public Builder clearPartitionSpecId() {
+        bitField0_ = (bitField0_ & ~0x00000004);
+        partitionSpecId_ = 0;
+        onChanged();
+        return this;
+      }
+
+      private java.util.List<io.olake.iceberg.rpc.RecordIngest.PartitionSpecField> partitionFields_ =
+        java.util.Collections.emptyList();
+      private void ensurePartitionFieldsIsMutable() {
+        if (!((bitField0_ & 0x00000008) != 0)) {
+          partitionFields_ = new java.util.ArrayList<io.olake.iceberg.rpc.RecordIngest.PartitionSpecField>(partitionFields_);
+          bitField0_ |= 0x00000008;
+         }
+      }
+
+      private com.google.protobuf.RepeatedFieldBuilderV3<
+          io.olake.iceberg.rpc.RecordIngest.PartitionSpecField, io.olake.iceberg.rpc.RecordIngest.PartitionSpecField.Builder, io.olake.iceberg.rpc.RecordIngest.PartitionSpecFieldOrBuilder> partitionFieldsBuilder_;
+
+      /**
+       * <pre>
+       * The table's current partition spec, in order. Empty when the table is unpartitioned.
+       * </pre>
+       *
+       * <code>repeated .io.olake.iceberg.rpc.PartitionSpecField partition_fields = 4;</code>
+       */
+      public java.util.List<io.olake.iceberg.rpc.RecordIngest.PartitionSpecField> getPartitionFieldsList() {
+        if (partitionFieldsBuilder_ == null) {
+          return java.util.Collections.unmodifiableList(partitionFields_);
+        } else {
+          return partitionFieldsBuilder_.getMessageList();
+        }
+      }
+      /**
+       * <pre>
+       * The table's current partition spec, in order. Empty when the table is unpartitioned.
+       * </pre>
+       *
+       * <code>repeated .io.olake.iceberg.rpc.PartitionSpecField partition_fields = 4;</code>
+       */
+      public int getPartitionFieldsCount() {
+        if (partitionFieldsBuilder_ == null) {
+          return partitionFields_.size();
+        } else {
+          return partitionFieldsBuilder_.getCount();
+        }
+      }
+      /**
+       * <pre>
+       * The table's current partition spec, in order. Empty when the table is unpartitioned.
+       * </pre>
+       *
+       * <code>repeated .io.olake.iceberg.rpc.PartitionSpecField partition_fields = 4;</code>
+       */
+      public io.olake.iceberg.rpc.RecordIngest.PartitionSpecField getPartitionFields(int index) {
+        if (partitionFieldsBuilder_ == null) {
+          return partitionFields_.get(index);
+        } else {
+          return partitionFieldsBuilder_.getMessage(index);
+        }
+      }
+      /**
+       * <pre>
+       * The table's current partition spec, in order. Empty when the table is unpartitioned.
+       * </pre>
+       *
+       * <code>repeated .io.olake.iceberg.rpc.PartitionSpecField partition_fields = 4;</code>
+       */
+      public Builder setPartitionFields(
+          int index, io.olake.iceberg.rpc.RecordIngest.PartitionSpecField value) {
+        if (partitionFieldsBuilder_ == null) {
+          if (value == null) {
+            throw new NullPointerException();
+          }
+          ensurePartitionFieldsIsMutable();
+          partitionFields_.set(index, value);
+          onChanged();
+        } else {
+          partitionFieldsBuilder_.setMessage(index, value);
+        }
+        return this;
+      }
+      /**
+       * <pre>
+       * The table's current partition spec, in order. Empty when the table is unpartitioned.
+       * </pre>
+       *
+       * <code>repeated .io.olake.iceberg.rpc.PartitionSpecField partition_fields = 4;</code>
+       */
+      public Builder setPartitionFields(
+          int index, io.olake.iceberg.rpc.RecordIngest.PartitionSpecField.Builder builderForValue) {
+        if (partitionFieldsBuilder_ == null) {
+          ensurePartitionFieldsIsMutable();
+          partitionFields_.set(index, builderForValue.build());
+          onChanged();
+        } else {
+          partitionFieldsBuilder_.setMessage(index, builderForValue.build());
+        }
+        return this;
+      }
+      /**
+       * <pre>
+       * The table's current partition spec, in order. Empty when the table is unpartitioned.
+       * </pre>
+       *
+       * <code>repeated .io.olake.iceberg.rpc.PartitionSpecField partition_fields = 4;</code>
+       */
+      public Builder addPartitionFields(io.olake.iceberg.rpc.RecordIngest.PartitionSpecField value) {
+        if (partitionFieldsBuilder_ == null) {
+          if (value == null) {
+            throw new NullPointerException();
+          }
+          ensurePartitionFieldsIsMutable();
+          partitionFields_.add(value);
+          onChanged();
+        } else {
+          partitionFieldsBuilder_.addMessage(value);
+        }
+        return this;
+      }
+      /**
+       * <pre>
+       * The table's current partition spec, in order. Empty when the table is unpartitioned.
+       * </pre>
+       *
+       * <code>repeated .io.olake.iceberg.rpc.PartitionSpecField partition_fields = 4;</code>
+       */
+      public Builder addPartitionFields(
+          int index, io.olake.iceberg.rpc.RecordIngest.PartitionSpecField value) {
+        if (partitionFieldsBuilder_ == null) {
+          if (value == null) {
+            throw new NullPointerException();
+          }
+          ensurePartitionFieldsIsMutable();
+          partitionFields_.add(index, value);
+          onChanged();
+        } else {
+          partitionFieldsBuilder_.addMessage(index, value);
+        }
+        return this;
+      }
+      /**
+       * <pre>
+       * The table's current partition spec, in order. Empty when the table is unpartitioned.
+       * </pre>
+       *
+       * <code>repeated .io.olake.iceberg.rpc.PartitionSpecField partition_fields = 4;</code>
+       */
+      public Builder addPartitionFields(
+          io.olake.iceberg.rpc.RecordIngest.PartitionSpecField.Builder builderForValue) {
+        if (partitionFieldsBuilder_ == null) {
+          ensurePartitionFieldsIsMutable();
+          partitionFields_.add(builderForValue.build());
+          onChanged();
+        } else {
+          partitionFieldsBuilder_.addMessage(builderForValue.build());
+        }
+        return this;
+      }
+      /**
+       * <pre>
+       * The table's current partition spec, in order. Empty when the table is unpartitioned.
+       * </pre>
+       *
+       * <code>repeated .io.olake.iceberg.rpc.PartitionSpecField partition_fields = 4;</code>
+       */
+      public Builder addPartitionFields(
+          int index, io.olake.iceberg.rpc.RecordIngest.PartitionSpecField.Builder builderForValue) {
+        if (partitionFieldsBuilder_ == null) {
+          ensurePartitionFieldsIsMutable();
+          partitionFields_.add(index, builderForValue.build());
+          onChanged();
+        } else {
+          partitionFieldsBuilder_.addMessage(index, builderForValue.build());
+        }
+        return this;
+      }
+      /**
+       * <pre>
+       * The table's current partition spec, in order. Empty when the table is unpartitioned.
+       * </pre>
+       *
+       * <code>repeated .io.olake.iceberg.rpc.PartitionSpecField partition_fields = 4;</code>
+       */
+      public Builder addAllPartitionFields(
+          java.lang.Iterable<? extends io.olake.iceberg.rpc.RecordIngest.PartitionSpecField> values) {
+        if (partitionFieldsBuilder_ == null) {
+          ensurePartitionFieldsIsMutable();
+          com.google.protobuf.AbstractMessageLite.Builder.addAll(
+              values, partitionFields_);
+          onChanged();
+        } else {
+          partitionFieldsBuilder_.addAllMessages(values);
+        }
+        return this;
+      }
+      /**
+       * <pre>
+       * The table's current partition spec, in order. Empty when the table is unpartitioned.
+       * </pre>
+       *
+       * <code>repeated .io.olake.iceberg.rpc.PartitionSpecField partition_fields = 4;</code>
+       */
+      public Builder clearPartitionFields() {
+        if (partitionFieldsBuilder_ == null) {
+          partitionFields_ = java.util.Collections.emptyList();
+          bitField0_ = (bitField0_ & ~0x00000008);
+          onChanged();
+        } else {
+          partitionFieldsBuilder_.clear();
+        }
+        return this;
+      }
+      /**
+       * <pre>
+       * The table's current partition spec, in order. Empty when the table is unpartitioned.
+       * </pre>
+       *
+       * <code>repeated .io.olake.iceberg.rpc.PartitionSpecField partition_fields = 4;</code>
+       */
+      public Builder removePartitionFields(int index) {
+        if (partitionFieldsBuilder_ == null) {
+          ensurePartitionFieldsIsMutable();
+          partitionFields_.remove(index);
+          onChanged();
+        } else {
+          partitionFieldsBuilder_.remove(index);
+        }
+        return this;
+      }
+      /**
+       * <pre>
+       * The table's current partition spec, in order. Empty when the table is unpartitioned.
+       * </pre>
+       *
+       * <code>repeated .io.olake.iceberg.rpc.PartitionSpecField partition_fields = 4;</code>
+       */
+      public io.olake.iceberg.rpc.RecordIngest.PartitionSpecField.Builder getPartitionFieldsBuilder(
+          int index) {
+        return getPartitionFieldsFieldBuilder().getBuilder(index);
+      }
+      /**
+       * <pre>
+       * The table's current partition spec, in order. Empty when the table is unpartitioned.
+       * </pre>
+       *
+       * <code>repeated .io.olake.iceberg.rpc.PartitionSpecField partition_fields = 4;</code>
+       */
+      public io.olake.iceberg.rpc.RecordIngest.PartitionSpecFieldOrBuilder getPartitionFieldsOrBuilder(
+          int index) {
+        if (partitionFieldsBuilder_ == null) {
+          return partitionFields_.get(index);  } else {
+          return partitionFieldsBuilder_.getMessageOrBuilder(index);
+        }
+      }
+      /**
+       * <pre>
+       * The table's current partition spec, in order. Empty when the table is unpartitioned.
+       * </pre>
+       *
+       * <code>repeated .io.olake.iceberg.rpc.PartitionSpecField partition_fields = 4;</code>
+       */
+      public java.util.List<? extends io.olake.iceberg.rpc.RecordIngest.PartitionSpecFieldOrBuilder> 
+           getPartitionFieldsOrBuilderList() {
+        if (partitionFieldsBuilder_ != null) {
+          return partitionFieldsBuilder_.getMessageOrBuilderList();
+        } else {
+          return java.util.Collections.unmodifiableList(partitionFields_);
+        }
+      }
+      /**
+       * <pre>
+       * The table's current partition spec, in order. Empty when the table is unpartitioned.
+       * </pre>
+       *
+       * <code>repeated .io.olake.iceberg.rpc.PartitionSpecField partition_fields = 4;</code>
+       */
+      public io.olake.iceberg.rpc.RecordIngest.PartitionSpecField.Builder addPartitionFieldsBuilder() {
+        return getPartitionFieldsFieldBuilder().addBuilder(
+            io.olake.iceberg.rpc.RecordIngest.PartitionSpecField.getDefaultInstance());
+      }
+      /**
+       * <pre>
+       * The table's current partition spec, in order. Empty when the table is unpartitioned.
+       * </pre>
+       *
+       * <code>repeated .io.olake.iceberg.rpc.PartitionSpecField partition_fields = 4;</code>
+       */
+      public io.olake.iceberg.rpc.RecordIngest.PartitionSpecField.Builder addPartitionFieldsBuilder(
+          int index) {
+        return getPartitionFieldsFieldBuilder().addBuilder(
+            index, io.olake.iceberg.rpc.RecordIngest.PartitionSpecField.getDefaultInstance());
+      }
+      /**
+       * <pre>
+       * The table's current partition spec, in order. Empty when the table is unpartitioned.
+       * </pre>
+       *
+       * <code>repeated .io.olake.iceberg.rpc.PartitionSpecField partition_fields = 4;</code>
+       */
+      public java.util.List<io.olake.iceberg.rpc.RecordIngest.PartitionSpecField.Builder> 
+           getPartitionFieldsBuilderList() {
+        return getPartitionFieldsFieldBuilder().getBuilderList();
+      }
+      private com.google.protobuf.RepeatedFieldBuilderV3<
+          io.olake.iceberg.rpc.RecordIngest.PartitionSpecField, io.olake.iceberg.rpc.RecordIngest.PartitionSpecField.Builder, io.olake.iceberg.rpc.RecordIngest.PartitionSpecFieldOrBuilder> 
+          getPartitionFieldsFieldBuilder() {
+        if (partitionFieldsBuilder_ == null) {
+          partitionFieldsBuilder_ = new com.google.protobuf.RepeatedFieldBuilderV3<
+              io.olake.iceberg.rpc.RecordIngest.PartitionSpecField, io.olake.iceberg.rpc.RecordIngest.PartitionSpecField.Builder, io.olake.iceberg.rpc.RecordIngest.PartitionSpecFieldOrBuilder>(
+                  partitionFields_,
+                  ((bitField0_ & 0x00000008) != 0),
+                  getParentForChildren(),
+                  isClean());
+          partitionFields_ = null;
+        }
+        return partitionFieldsBuilder_;
+      }
+
+      private io.olake.iceberg.rpc.RecordIngest.TableWriteProperties writeProperties_;
+      private com.google.protobuf.SingleFieldBuilderV3<
+          io.olake.iceberg.rpc.RecordIngest.TableWriteProperties, io.olake.iceberg.rpc.RecordIngest.TableWriteProperties.Builder, io.olake.iceberg.rpc.RecordIngest.TableWritePropertiesOrBuilder> writePropertiesBuilder_;
+      /**
+       * <code>.io.olake.iceberg.rpc.TableWriteProperties write_properties = 5;</code>
+       * @return Whether the writeProperties field is set.
+       */
+      public boolean hasWriteProperties() {
+        return ((bitField0_ & 0x00000010) != 0);
+      }
+      /**
+       * <code>.io.olake.iceberg.rpc.TableWriteProperties write_properties = 5;</code>
+       * @return The writeProperties.
+       */
+      public io.olake.iceberg.rpc.RecordIngest.TableWriteProperties getWriteProperties() {
+        if (writePropertiesBuilder_ == null) {
+          return writeProperties_ == null ? io.olake.iceberg.rpc.RecordIngest.TableWriteProperties.getDefaultInstance() : writeProperties_;
+        } else {
+          return writePropertiesBuilder_.getMessage();
+        }
+      }
+      /**
+       * <code>.io.olake.iceberg.rpc.TableWriteProperties write_properties = 5;</code>
+       */
+      public Builder setWriteProperties(io.olake.iceberg.rpc.RecordIngest.TableWriteProperties value) {
+        if (writePropertiesBuilder_ == null) {
+          if (value == null) {
+            throw new NullPointerException();
+          }
+          writeProperties_ = value;
+        } else {
+          writePropertiesBuilder_.setMessage(value);
+        }
+        bitField0_ |= 0x00000010;
+        onChanged();
+        return this;
+      }
+      /**
+       * <code>.io.olake.iceberg.rpc.TableWriteProperties write_properties = 5;</code>
+       */
+      public Builder setWriteProperties(
+          io.olake.iceberg.rpc.RecordIngest.TableWriteProperties.Builder builderForValue) {
+        if (writePropertiesBuilder_ == null) {
+          writeProperties_ = builderForValue.build();
+        } else {
+          writePropertiesBuilder_.setMessage(builderForValue.build());
+        }
+        bitField0_ |= 0x00000010;
+        onChanged();
+        return this;
+      }
+      /**
+       * <code>.io.olake.iceberg.rpc.TableWriteProperties write_properties = 5;</code>
+       */
+      public Builder mergeWriteProperties(io.olake.iceberg.rpc.RecordIngest.TableWriteProperties value) {
+        if (writePropertiesBuilder_ == null) {
+          if (((bitField0_ & 0x00000010) != 0) &&
+            writeProperties_ != null &&
+            writeProperties_ != io.olake.iceberg.rpc.RecordIngest.TableWriteProperties.getDefaultInstance()) {
+            getWritePropertiesBuilder().mergeFrom(value);
+          } else {
+            writeProperties_ = value;
+          }
+        } else {
+          writePropertiesBuilder_.mergeFrom(value);
+        }
+        if (writeProperties_ != null) {
+          bitField0_ |= 0x00000010;
+          onChanged();
+        }
+        return this;
+      }
+      /**
+       * <code>.io.olake.iceberg.rpc.TableWriteProperties write_properties = 5;</code>
+       */
+      public Builder clearWriteProperties() {
+        bitField0_ = (bitField0_ & ~0x00000010);
+        writeProperties_ = null;
+        if (writePropertiesBuilder_ != null) {
+          writePropertiesBuilder_.dispose();
+          writePropertiesBuilder_ = null;
+        }
+        onChanged();
+        return this;
+      }
+      /**
+       * <code>.io.olake.iceberg.rpc.TableWriteProperties write_properties = 5;</code>
+       */
+      public io.olake.iceberg.rpc.RecordIngest.TableWriteProperties.Builder getWritePropertiesBuilder() {
+        bitField0_ |= 0x00000010;
+        onChanged();
+        return getWritePropertiesFieldBuilder().getBuilder();
+      }
+      /**
+       * <code>.io.olake.iceberg.rpc.TableWriteProperties write_properties = 5;</code>
+       */
+      public io.olake.iceberg.rpc.RecordIngest.TableWritePropertiesOrBuilder getWritePropertiesOrBuilder() {
+        if (writePropertiesBuilder_ != null) {
+          return writePropertiesBuilder_.getMessageOrBuilder();
+        } else {
+          return writeProperties_ == null ?
+              io.olake.iceberg.rpc.RecordIngest.TableWriteProperties.getDefaultInstance() : writeProperties_;
+        }
+      }
+      /**
+       * <code>.io.olake.iceberg.rpc.TableWriteProperties write_properties = 5;</code>
+       */
+      private com.google.protobuf.SingleFieldBuilderV3<
+          io.olake.iceberg.rpc.RecordIngest.TableWriteProperties, io.olake.iceberg.rpc.RecordIngest.TableWriteProperties.Builder, io.olake.iceberg.rpc.RecordIngest.TableWritePropertiesOrBuilder> 
+          getWritePropertiesFieldBuilder() {
+        if (writePropertiesBuilder_ == null) {
+          writePropertiesBuilder_ = new com.google.protobuf.SingleFieldBuilderV3<
+              io.olake.iceberg.rpc.RecordIngest.TableWriteProperties, io.olake.iceberg.rpc.RecordIngest.TableWriteProperties.Builder, io.olake.iceberg.rpc.RecordIngest.TableWritePropertiesOrBuilder>(
+                  getWriteProperties(),
+                  getParentForChildren(),
+                  isClean());
+          writeProperties_ = null;
+        }
+        return writePropertiesBuilder_;
+      }
+      @java.lang.Override
+      public final Builder setUnknownFields(
+          final com.google.protobuf.UnknownFieldSet unknownFields) {
+        return super.setUnknownFields(unknownFields);
+      }
+
+      @java.lang.Override
+      public final Builder mergeUnknownFields(
+          final com.google.protobuf.UnknownFieldSet unknownFields) {
+        return super.mergeUnknownFields(unknownFields);
+      }
+
+
+      // @@protoc_insertion_point(builder_scope:io.olake.iceberg.rpc.TableDescription)
+    }
+
+    // @@protoc_insertion_point(class_scope:io.olake.iceberg.rpc.TableDescription)
+    private static final io.olake.iceberg.rpc.RecordIngest.TableDescription DEFAULT_INSTANCE;
+    static {
+      DEFAULT_INSTANCE = new io.olake.iceberg.rpc.RecordIngest.TableDescription();
+    }
+
+    public static io.olake.iceberg.rpc.RecordIngest.TableDescription getDefaultInstance() {
+      return DEFAULT_INSTANCE;
+    }
+
+    private static final com.google.protobuf.Parser<TableDescription>
+        PARSER = new com.google.protobuf.AbstractParser<TableDescription>() {
+      @java.lang.Override
+      public TableDescription parsePartialFrom(
+          com.google.protobuf.CodedInputStream input,
+          com.google.protobuf.ExtensionRegistryLite extensionRegistry)
+          throws com.google.protobuf.InvalidProtocolBufferException {
+        Builder builder = newBuilder();
+        try {
+          builder.mergeFrom(input, extensionRegistry);
+        } catch (com.google.protobuf.InvalidProtocolBufferException e) {
+          throw e.setUnfinishedMessage(builder.buildPartial());
+        } catch (com.google.protobuf.UninitializedMessageException e) {
+          throw e.asInvalidProtocolBufferException().setUnfinishedMessage(builder.buildPartial());
+        } catch (java.io.IOException e) {
+          throw new com.google.protobuf.InvalidProtocolBufferException(e)
+              .setUnfinishedMessage(builder.buildPartial());
+        }
+        return builder.buildPartial();
+      }
+    };
+
+    public static com.google.protobuf.Parser<TableDescription> parser() {
+      return PARSER;
+    }
+
+    @java.lang.Override
+    public com.google.protobuf.Parser<TableDescription> getParserForType() {
+      return PARSER;
+    }
+
+    @java.lang.Override
+    public io.olake.iceberg.rpc.RecordIngest.TableDescription getDefaultInstanceForType() {
+      return DEFAULT_INSTANCE;
+    }
+
+  }
+
+  public interface PartitionSpecFieldOrBuilder extends
+      // @@protoc_insertion_point(interface_extends:io.olake.iceberg.rpc.PartitionSpecField)
+      com.google.protobuf.MessageOrBuilder {
+
+    /**
+     * <pre>
+     * The source column's name in the current schema (dotted when nested); empty when the
+     * column no longer exists.
+     * </pre>
+     *
+     * <code>string source_column = 1;</code>
+     * @return The sourceColumn.
+     */
+    java.lang.String getSourceColumn();
+    /**
+     * <pre>
+     * The source column's name in the current schema (dotted when nested); empty when the
+     * column no longer exists.
+     * </pre>
+     *
+     * <code>string source_column = 1;</code>
+     * @return The bytes for sourceColumn.
+     */
+    com.google.protobuf.ByteString
+        getSourceColumnBytes();
+
+    /**
+     * <code>int32 source_id = 2;</code>
+     * @return The sourceId.
+     */
+    int getSourceId();
+
+    /**
+     * <pre>
+     * As Iceberg prints it: "identity", "year", "month", "day", "hour", "bucket[16]",
+     * "truncate[10]" or "void".
+     * </pre>
+     *
+     * <code>string transform = 3;</code>
+     * @return The transform.
+     */
+    java.lang.String getTransform();
+    /**
+     * <pre>
+     * As Iceberg prints it: "identity", "year", "month", "day", "hour", "bucket[16]",
+     * "truncate[10]" or "void".
+     * </pre>
+     *
+     * <code>string transform = 3;</code>
+     * @return The bytes for transform.
+     */
+    com.google.protobuf.ByteString
+        getTransformBytes();
+
+    /**
+     * <code>int32 field_id = 4;</code>
+     * @return The fieldId.
+     */
+    int getFieldId();
+
+    /**
+     * <code>string name = 5;</code>
+     * @return The name.
+     */
+    java.lang.String getName();
+    /**
+     * <code>string name = 5;</code>
+     * @return The bytes for name.
+     */
+    com.google.protobuf.ByteString
+        getNameBytes();
+  }
+  /**
+   * Protobuf type {@code io.olake.iceberg.rpc.PartitionSpecField}
+   */
+  public static final class PartitionSpecField extends
+      com.google.protobuf.GeneratedMessageV3 implements
+      // @@protoc_insertion_point(message_implements:io.olake.iceberg.rpc.PartitionSpecField)
+      PartitionSpecFieldOrBuilder {
+  private static final long serialVersionUID = 0L;
+    // Use PartitionSpecField.newBuilder() to construct.
+    private PartitionSpecField(com.google.protobuf.GeneratedMessageV3.Builder<?> builder) {
+      super(builder);
+    }
+    private PartitionSpecField() {
+      sourceColumn_ = "";
+      transform_ = "";
+      name_ = "";
+    }
+
+    @java.lang.Override
+    @SuppressWarnings({"unused"})
+    protected java.lang.Object newInstance(
+        UnusedPrivateParameter unused) {
+      return new PartitionSpecField();
+    }
+
+    public static final com.google.protobuf.Descriptors.Descriptor
+        getDescriptor() {
+      return io.olake.iceberg.rpc.RecordIngest.internal_static_io_olake_iceberg_rpc_PartitionSpecField_descriptor;
+    }
+
+    @java.lang.Override
+    protected com.google.protobuf.GeneratedMessageV3.FieldAccessorTable
+        internalGetFieldAccessorTable() {
+      return io.olake.iceberg.rpc.RecordIngest.internal_static_io_olake_iceberg_rpc_PartitionSpecField_fieldAccessorTable
+          .ensureFieldAccessorsInitialized(
+              io.olake.iceberg.rpc.RecordIngest.PartitionSpecField.class, io.olake.iceberg.rpc.RecordIngest.PartitionSpecField.Builder.class);
+    }
+
+    public static final int SOURCE_COLUMN_FIELD_NUMBER = 1;
+    @SuppressWarnings("serial")
+    private volatile java.lang.Object sourceColumn_ = "";
+    /**
+     * <pre>
+     * The source column's name in the current schema (dotted when nested); empty when the
+     * column no longer exists.
+     * </pre>
+     *
+     * <code>string source_column = 1;</code>
+     * @return The sourceColumn.
+     */
+    @java.lang.Override
+    public java.lang.String getSourceColumn() {
+      java.lang.Object ref = sourceColumn_;
+      if (ref instanceof java.lang.String) {
+        return (java.lang.String) ref;
+      } else {
+        com.google.protobuf.ByteString bs = 
+            (com.google.protobuf.ByteString) ref;
+        java.lang.String s = bs.toStringUtf8();
+        sourceColumn_ = s;
+        return s;
+      }
+    }
+    /**
+     * <pre>
+     * The source column's name in the current schema (dotted when nested); empty when the
+     * column no longer exists.
+     * </pre>
+     *
+     * <code>string source_column = 1;</code>
+     * @return The bytes for sourceColumn.
+     */
+    @java.lang.Override
+    public com.google.protobuf.ByteString
+        getSourceColumnBytes() {
+      java.lang.Object ref = sourceColumn_;
+      if (ref instanceof java.lang.String) {
+        com.google.protobuf.ByteString b = 
+            com.google.protobuf.ByteString.copyFromUtf8(
+                (java.lang.String) ref);
+        sourceColumn_ = b;
+        return b;
+      } else {
+        return (com.google.protobuf.ByteString) ref;
+      }
+    }
+
+    public static final int SOURCE_ID_FIELD_NUMBER = 2;
+    private int sourceId_ = 0;
+    /**
+     * <code>int32 source_id = 2;</code>
+     * @return The sourceId.
+     */
+    @java.lang.Override
+    public int getSourceId() {
+      return sourceId_;
+    }
+
+    public static final int TRANSFORM_FIELD_NUMBER = 3;
+    @SuppressWarnings("serial")
+    private volatile java.lang.Object transform_ = "";
+    /**
+     * <pre>
+     * As Iceberg prints it: "identity", "year", "month", "day", "hour", "bucket[16]",
+     * "truncate[10]" or "void".
+     * </pre>
+     *
+     * <code>string transform = 3;</code>
+     * @return The transform.
+     */
+    @java.lang.Override
+    public java.lang.String getTransform() {
+      java.lang.Object ref = transform_;
+      if (ref instanceof java.lang.String) {
+        return (java.lang.String) ref;
+      } else {
+        com.google.protobuf.ByteString bs = 
+            (com.google.protobuf.ByteString) ref;
+        java.lang.String s = bs.toStringUtf8();
+        transform_ = s;
+        return s;
+      }
+    }
+    /**
+     * <pre>
+     * As Iceberg prints it: "identity", "year", "month", "day", "hour", "bucket[16]",
+     * "truncate[10]" or "void".
+     * </pre>
+     *
+     * <code>string transform = 3;</code>
+     * @return The bytes for transform.
+     */
+    @java.lang.Override
+    public com.google.protobuf.ByteString
+        getTransformBytes() {
+      java.lang.Object ref = transform_;
+      if (ref instanceof java.lang.String) {
+        com.google.protobuf.ByteString b = 
+            com.google.protobuf.ByteString.copyFromUtf8(
+                (java.lang.String) ref);
+        transform_ = b;
+        return b;
+      } else {
+        return (com.google.protobuf.ByteString) ref;
+      }
+    }
+
+    public static final int FIELD_ID_FIELD_NUMBER = 4;
+    private int fieldId_ = 0;
+    /**
+     * <code>int32 field_id = 4;</code>
+     * @return The fieldId.
+     */
+    @java.lang.Override
+    public int getFieldId() {
+      return fieldId_;
+    }
+
+    public static final int NAME_FIELD_NUMBER = 5;
+    @SuppressWarnings("serial")
+    private volatile java.lang.Object name_ = "";
+    /**
+     * <code>string name = 5;</code>
+     * @return The name.
+     */
+    @java.lang.Override
+    public java.lang.String getName() {
+      java.lang.Object ref = name_;
+      if (ref instanceof java.lang.String) {
+        return (java.lang.String) ref;
+      } else {
+        com.google.protobuf.ByteString bs = 
+            (com.google.protobuf.ByteString) ref;
+        java.lang.String s = bs.toStringUtf8();
+        name_ = s;
+        return s;
+      }
+    }
+    /**
+     * <code>string name = 5;</code>
+     * @return The bytes for name.
+     */
+    @java.lang.Override
+    public com.google.protobuf.ByteString
+        getNameBytes() {
+      java.lang.Object ref = name_;
+      if (ref instanceof java.lang.String) {
+        com.google.protobuf.ByteString b = 
+            com.google.protobuf.ByteString.copyFromUtf8(
+                (java.lang.String) ref);
+        name_ = b;
+        return b;
+      } else {
+        return (com.google.protobuf.ByteString) ref;
+      }
+    }
+
+    private byte memoizedIsInitialized = -1;
+    @java.lang.Override
+    public final boolean isInitialized() {
+      byte isInitialized = memoizedIsInitialized;
+      if (isInitialized == 1) return true;
+      if (isInitialized == 0) return false;
+
+      memoizedIsInitialized = 1;
+      return true;
+    }
+
+    @java.lang.Override
+    public void writeTo(com.google.protobuf.CodedOutputStream output)
+                        throws java.io.IOException {
+      if (!com.google.protobuf.GeneratedMessageV3.isStringEmpty(sourceColumn_)) {
+        com.google.protobuf.GeneratedMessageV3.writeString(output, 1, sourceColumn_);
+      }
+      if (sourceId_ != 0) {
+        output.writeInt32(2, sourceId_);
+      }
+      if (!com.google.protobuf.GeneratedMessageV3.isStringEmpty(transform_)) {
+        com.google.protobuf.GeneratedMessageV3.writeString(output, 3, transform_);
+      }
+      if (fieldId_ != 0) {
+        output.writeInt32(4, fieldId_);
+      }
+      if (!com.google.protobuf.GeneratedMessageV3.isStringEmpty(name_)) {
+        com.google.protobuf.GeneratedMessageV3.writeString(output, 5, name_);
+      }
+      getUnknownFields().writeTo(output);
+    }
+
+    @java.lang.Override
+    public int getSerializedSize() {
+      int size = memoizedSize;
+      if (size != -1) return size;
+
+      size = 0;
+      if (!com.google.protobuf.GeneratedMessageV3.isStringEmpty(sourceColumn_)) {
+        size += com.google.protobuf.GeneratedMessageV3.computeStringSize(1, sourceColumn_);
+      }
+      if (sourceId_ != 0) {
+        size += com.google.protobuf.CodedOutputStream
+          .computeInt32Size(2, sourceId_);
+      }
+      if (!com.google.protobuf.GeneratedMessageV3.isStringEmpty(transform_)) {
+        size += com.google.protobuf.GeneratedMessageV3.computeStringSize(3, transform_);
+      }
+      if (fieldId_ != 0) {
+        size += com.google.protobuf.CodedOutputStream
+          .computeInt32Size(4, fieldId_);
+      }
+      if (!com.google.protobuf.GeneratedMessageV3.isStringEmpty(name_)) {
+        size += com.google.protobuf.GeneratedMessageV3.computeStringSize(5, name_);
+      }
+      size += getUnknownFields().getSerializedSize();
+      memoizedSize = size;
+      return size;
+    }
+
+    @java.lang.Override
+    public boolean equals(final java.lang.Object obj) {
+      if (obj == this) {
+       return true;
+      }
+      if (!(obj instanceof io.olake.iceberg.rpc.RecordIngest.PartitionSpecField)) {
+        return super.equals(obj);
+      }
+      io.olake.iceberg.rpc.RecordIngest.PartitionSpecField other = (io.olake.iceberg.rpc.RecordIngest.PartitionSpecField) obj;
+
+      if (!getSourceColumn()
+          .equals(other.getSourceColumn())) return false;
+      if (getSourceId()
+          != other.getSourceId()) return false;
+      if (!getTransform()
+          .equals(other.getTransform())) return false;
+      if (getFieldId()
+          != other.getFieldId()) return false;
+      if (!getName()
+          .equals(other.getName())) return false;
+      if (!getUnknownFields().equals(other.getUnknownFields())) return false;
+      return true;
+    }
+
+    @java.lang.Override
+    public int hashCode() {
+      if (memoizedHashCode != 0) {
+        return memoizedHashCode;
+      }
+      int hash = 41;
+      hash = (19 * hash) + getDescriptor().hashCode();
+      hash = (37 * hash) + SOURCE_COLUMN_FIELD_NUMBER;
+      hash = (53 * hash) + getSourceColumn().hashCode();
+      hash = (37 * hash) + SOURCE_ID_FIELD_NUMBER;
+      hash = (53 * hash) + getSourceId();
+      hash = (37 * hash) + TRANSFORM_FIELD_NUMBER;
+      hash = (53 * hash) + getTransform().hashCode();
+      hash = (37 * hash) + FIELD_ID_FIELD_NUMBER;
+      hash = (53 * hash) + getFieldId();
+      hash = (37 * hash) + NAME_FIELD_NUMBER;
+      hash = (53 * hash) + getName().hashCode();
+      hash = (29 * hash) + getUnknownFields().hashCode();
+      memoizedHashCode = hash;
+      return hash;
+    }
+
+    public static io.olake.iceberg.rpc.RecordIngest.PartitionSpecField parseFrom(
+        java.nio.ByteBuffer data)
+        throws com.google.protobuf.InvalidProtocolBufferException {
+      return PARSER.parseFrom(data);
+    }
+    public static io.olake.iceberg.rpc.RecordIngest.PartitionSpecField parseFrom(
+        java.nio.ByteBuffer data,
+        com.google.protobuf.ExtensionRegistryLite extensionRegistry)
+        throws com.google.protobuf.InvalidProtocolBufferException {
+      return PARSER.parseFrom(data, extensionRegistry);
+    }
+    public static io.olake.iceberg.rpc.RecordIngest.PartitionSpecField parseFrom(
+        com.google.protobuf.ByteString data)
+        throws com.google.protobuf.InvalidProtocolBufferException {
+      return PARSER.parseFrom(data);
+    }
+    public static io.olake.iceberg.rpc.RecordIngest.PartitionSpecField parseFrom(
+        com.google.protobuf.ByteString data,
+        com.google.protobuf.ExtensionRegistryLite extensionRegistry)
+        throws com.google.protobuf.InvalidProtocolBufferException {
+      return PARSER.parseFrom(data, extensionRegistry);
+    }
+    public static io.olake.iceberg.rpc.RecordIngest.PartitionSpecField parseFrom(byte[] data)
+        throws com.google.protobuf.InvalidProtocolBufferException {
+      return PARSER.parseFrom(data);
+    }
+    public static io.olake.iceberg.rpc.RecordIngest.PartitionSpecField parseFrom(
+        byte[] data,
+        com.google.protobuf.ExtensionRegistryLite extensionRegistry)
+        throws com.google.protobuf.InvalidProtocolBufferException {
+      return PARSER.parseFrom(data, extensionRegistry);
+    }
+    public static io.olake.iceberg.rpc.RecordIngest.PartitionSpecField parseFrom(java.io.InputStream input)
+        throws java.io.IOException {
+      return com.google.protobuf.GeneratedMessageV3
+          .parseWithIOException(PARSER, input);
+    }
+    public static io.olake.iceberg.rpc.RecordIngest.PartitionSpecField parseFrom(
+        java.io.InputStream input,
+        com.google.protobuf.ExtensionRegistryLite extensionRegistry)
+        throws java.io.IOException {
+      return com.google.protobuf.GeneratedMessageV3
+          .parseWithIOException(PARSER, input, extensionRegistry);
+    }
+
+    public static io.olake.iceberg.rpc.RecordIngest.PartitionSpecField parseDelimitedFrom(java.io.InputStream input)
+        throws java.io.IOException {
+      return com.google.protobuf.GeneratedMessageV3
+          .parseDelimitedWithIOException(PARSER, input);
+    }
+
+    public static io.olake.iceberg.rpc.RecordIngest.PartitionSpecField parseDelimitedFrom(
+        java.io.InputStream input,
+        com.google.protobuf.ExtensionRegistryLite extensionRegistry)
+        throws java.io.IOException {
+      return com.google.protobuf.GeneratedMessageV3
+          .parseDelimitedWithIOException(PARSER, input, extensionRegistry);
+    }
+    public static io.olake.iceberg.rpc.RecordIngest.PartitionSpecField parseFrom(
+        com.google.protobuf.CodedInputStream input)
+        throws java.io.IOException {
+      return com.google.protobuf.GeneratedMessageV3
+          .parseWithIOException(PARSER, input);
+    }
+    public static io.olake.iceberg.rpc.RecordIngest.PartitionSpecField parseFrom(
+        com.google.protobuf.CodedInputStream input,
+        com.google.protobuf.ExtensionRegistryLite extensionRegistry)
+        throws java.io.IOException {
+      return com.google.protobuf.GeneratedMessageV3
+          .parseWithIOException(PARSER, input, extensionRegistry);
+    }
+
+    @java.lang.Override
+    public Builder newBuilderForType() { return newBuilder(); }
+    public static Builder newBuilder() {
+      return DEFAULT_INSTANCE.toBuilder();
+    }
+    public static Builder newBuilder(io.olake.iceberg.rpc.RecordIngest.PartitionSpecField prototype) {
+      return DEFAULT_INSTANCE.toBuilder().mergeFrom(prototype);
+    }
+    @java.lang.Override
+    public Builder toBuilder() {
+      return this == DEFAULT_INSTANCE
+          ? new Builder() : new Builder().mergeFrom(this);
+    }
+
+    @java.lang.Override
+    protected Builder newBuilderForType(
+        com.google.protobuf.GeneratedMessageV3.BuilderParent parent) {
+      Builder builder = new Builder(parent);
+      return builder;
+    }
+    /**
+     * Protobuf type {@code io.olake.iceberg.rpc.PartitionSpecField}
+     */
+    public static final class Builder extends
+        com.google.protobuf.GeneratedMessageV3.Builder<Builder> implements
+        // @@protoc_insertion_point(builder_implements:io.olake.iceberg.rpc.PartitionSpecField)
+        io.olake.iceberg.rpc.RecordIngest.PartitionSpecFieldOrBuilder {
+      public static final com.google.protobuf.Descriptors.Descriptor
+          getDescriptor() {
+        return io.olake.iceberg.rpc.RecordIngest.internal_static_io_olake_iceberg_rpc_PartitionSpecField_descriptor;
+      }
+
+      @java.lang.Override
+      protected com.google.protobuf.GeneratedMessageV3.FieldAccessorTable
+          internalGetFieldAccessorTable() {
+        return io.olake.iceberg.rpc.RecordIngest.internal_static_io_olake_iceberg_rpc_PartitionSpecField_fieldAccessorTable
+            .ensureFieldAccessorsInitialized(
+                io.olake.iceberg.rpc.RecordIngest.PartitionSpecField.class, io.olake.iceberg.rpc.RecordIngest.PartitionSpecField.Builder.class);
+      }
+
+      // Construct using io.olake.iceberg.rpc.RecordIngest.PartitionSpecField.newBuilder()
+      private Builder() {
+
+      }
+
+      private Builder(
+          com.google.protobuf.GeneratedMessageV3.BuilderParent parent) {
+        super(parent);
+
+      }
+      @java.lang.Override
+      public Builder clear() {
+        super.clear();
+        bitField0_ = 0;
+        sourceColumn_ = "";
+        sourceId_ = 0;
+        transform_ = "";
+        fieldId_ = 0;
+        name_ = "";
+        return this;
+      }
+
+      @java.lang.Override
+      public com.google.protobuf.Descriptors.Descriptor
+          getDescriptorForType() {
+        return io.olake.iceberg.rpc.RecordIngest.internal_static_io_olake_iceberg_rpc_PartitionSpecField_descriptor;
+      }
+
+      @java.lang.Override
+      public io.olake.iceberg.rpc.RecordIngest.PartitionSpecField getDefaultInstanceForType() {
+        return io.olake.iceberg.rpc.RecordIngest.PartitionSpecField.getDefaultInstance();
+      }
+
+      @java.lang.Override
+      public io.olake.iceberg.rpc.RecordIngest.PartitionSpecField build() {
+        io.olake.iceberg.rpc.RecordIngest.PartitionSpecField result = buildPartial();
+        if (!result.isInitialized()) {
+          throw newUninitializedMessageException(result);
+        }
+        return result;
+      }
+
+      @java.lang.Override
+      public io.olake.iceberg.rpc.RecordIngest.PartitionSpecField buildPartial() {
+        io.olake.iceberg.rpc.RecordIngest.PartitionSpecField result = new io.olake.iceberg.rpc.RecordIngest.PartitionSpecField(this);
+        if (bitField0_ != 0) { buildPartial0(result); }
+        onBuilt();
+        return result;
+      }
+
+      private void buildPartial0(io.olake.iceberg.rpc.RecordIngest.PartitionSpecField result) {
+        int from_bitField0_ = bitField0_;
+        if (((from_bitField0_ & 0x00000001) != 0)) {
+          result.sourceColumn_ = sourceColumn_;
+        }
+        if (((from_bitField0_ & 0x00000002) != 0)) {
+          result.sourceId_ = sourceId_;
+        }
+        if (((from_bitField0_ & 0x00000004) != 0)) {
+          result.transform_ = transform_;
+        }
+        if (((from_bitField0_ & 0x00000008) != 0)) {
+          result.fieldId_ = fieldId_;
+        }
+        if (((from_bitField0_ & 0x00000010) != 0)) {
+          result.name_ = name_;
+        }
+      }
+
+      @java.lang.Override
+      public Builder clone() {
+        return super.clone();
+      }
+      @java.lang.Override
+      public Builder setField(
+          com.google.protobuf.Descriptors.FieldDescriptor field,
+          java.lang.Object value) {
+        return super.setField(field, value);
+      }
+      @java.lang.Override
+      public Builder clearField(
+          com.google.protobuf.Descriptors.FieldDescriptor field) {
+        return super.clearField(field);
+      }
+      @java.lang.Override
+      public Builder clearOneof(
+          com.google.protobuf.Descriptors.OneofDescriptor oneof) {
+        return super.clearOneof(oneof);
+      }
+      @java.lang.Override
+      public Builder setRepeatedField(
+          com.google.protobuf.Descriptors.FieldDescriptor field,
+          int index, java.lang.Object value) {
+        return super.setRepeatedField(field, index, value);
+      }
+      @java.lang.Override
+      public Builder addRepeatedField(
+          com.google.protobuf.Descriptors.FieldDescriptor field,
+          java.lang.Object value) {
+        return super.addRepeatedField(field, value);
+      }
+      @java.lang.Override
+      public Builder mergeFrom(com.google.protobuf.Message other) {
+        if (other instanceof io.olake.iceberg.rpc.RecordIngest.PartitionSpecField) {
+          return mergeFrom((io.olake.iceberg.rpc.RecordIngest.PartitionSpecField)other);
+        } else {
+          super.mergeFrom(other);
+          return this;
+        }
+      }
+
+      public Builder mergeFrom(io.olake.iceberg.rpc.RecordIngest.PartitionSpecField other) {
+        if (other == io.olake.iceberg.rpc.RecordIngest.PartitionSpecField.getDefaultInstance()) return this;
+        if (!other.getSourceColumn().isEmpty()) {
+          sourceColumn_ = other.sourceColumn_;
+          bitField0_ |= 0x00000001;
+          onChanged();
+        }
+        if (other.getSourceId() != 0) {
+          setSourceId(other.getSourceId());
+        }
+        if (!other.getTransform().isEmpty()) {
+          transform_ = other.transform_;
+          bitField0_ |= 0x00000004;
+          onChanged();
+        }
+        if (other.getFieldId() != 0) {
+          setFieldId(other.getFieldId());
+        }
+        if (!other.getName().isEmpty()) {
+          name_ = other.name_;
+          bitField0_ |= 0x00000010;
+          onChanged();
+        }
+        this.mergeUnknownFields(other.getUnknownFields());
+        onChanged();
+        return this;
+      }
+
+      @java.lang.Override
+      public final boolean isInitialized() {
+        return true;
+      }
+
+      @java.lang.Override
+      public Builder mergeFrom(
+          com.google.protobuf.CodedInputStream input,
+          com.google.protobuf.ExtensionRegistryLite extensionRegistry)
+          throws java.io.IOException {
+        if (extensionRegistry == null) {
+          throw new java.lang.NullPointerException();
+        }
+        try {
+          boolean done = false;
+          while (!done) {
+            int tag = input.readTag();
+            switch (tag) {
+              case 0:
+                done = true;
+                break;
+              case 10: {
+                sourceColumn_ = input.readStringRequireUtf8();
+                bitField0_ |= 0x00000001;
+                break;
+              } // case 10
+              case 16: {
+                sourceId_ = input.readInt32();
+                bitField0_ |= 0x00000002;
+                break;
+              } // case 16
+              case 26: {
+                transform_ = input.readStringRequireUtf8();
+                bitField0_ |= 0x00000004;
+                break;
+              } // case 26
+              case 32: {
+                fieldId_ = input.readInt32();
+                bitField0_ |= 0x00000008;
+                break;
+              } // case 32
+              case 42: {
+                name_ = input.readStringRequireUtf8();
+                bitField0_ |= 0x00000010;
+                break;
+              } // case 42
+              default: {
+                if (!super.parseUnknownField(input, extensionRegistry, tag)) {
+                  done = true; // was an endgroup tag
+                }
+                break;
+              } // default:
+            } // switch (tag)
+          } // while (!done)
+        } catch (com.google.protobuf.InvalidProtocolBufferException e) {
+          throw e.unwrapIOException();
+        } finally {
+          onChanged();
+        } // finally
+        return this;
+      }
+      private int bitField0_;
+
+      private java.lang.Object sourceColumn_ = "";
+      /**
+       * <pre>
+       * The source column's name in the current schema (dotted when nested); empty when the
+       * column no longer exists.
+       * </pre>
+       *
+       * <code>string source_column = 1;</code>
+       * @return The sourceColumn.
+       */
+      public java.lang.String getSourceColumn() {
+        java.lang.Object ref = sourceColumn_;
+        if (!(ref instanceof java.lang.String)) {
+          com.google.protobuf.ByteString bs =
+              (com.google.protobuf.ByteString) ref;
+          java.lang.String s = bs.toStringUtf8();
+          sourceColumn_ = s;
+          return s;
+        } else {
+          return (java.lang.String) ref;
+        }
+      }
+      /**
+       * <pre>
+       * The source column's name in the current schema (dotted when nested); empty when the
+       * column no longer exists.
+       * </pre>
+       *
+       * <code>string source_column = 1;</code>
+       * @return The bytes for sourceColumn.
+       */
+      public com.google.protobuf.ByteString
+          getSourceColumnBytes() {
+        java.lang.Object ref = sourceColumn_;
+        if (ref instanceof String) {
+          com.google.protobuf.ByteString b = 
+              com.google.protobuf.ByteString.copyFromUtf8(
+                  (java.lang.String) ref);
+          sourceColumn_ = b;
+          return b;
+        } else {
+          return (com.google.protobuf.ByteString) ref;
+        }
+      }
+      /**
+       * <pre>
+       * The source column's name in the current schema (dotted when nested); empty when the
+       * column no longer exists.
+       * </pre>
+       *
+       * <code>string source_column = 1;</code>
+       * @param value The sourceColumn to set.
+       * @return This builder for chaining.
+       */
+      public Builder setSourceColumn(
+          java.lang.String value) {
+        if (value == null) { throw new NullPointerException(); }
+        sourceColumn_ = value;
+        bitField0_ |= 0x00000001;
+        onChanged();
+        return this;
+      }
+      /**
+       * <pre>
+       * The source column's name in the current schema (dotted when nested); empty when the
+       * column no longer exists.
+       * </pre>
+       *
+       * <code>string source_column = 1;</code>
+       * @return This builder for chaining.
+       */
+      public Builder clearSourceColumn() {
+        sourceColumn_ = getDefaultInstance().getSourceColumn();
+        bitField0_ = (bitField0_ & ~0x00000001);
+        onChanged();
+        return this;
+      }
+      /**
+       * <pre>
+       * The source column's name in the current schema (dotted when nested); empty when the
+       * column no longer exists.
+       * </pre>
+       *
+       * <code>string source_column = 1;</code>
+       * @param value The bytes for sourceColumn to set.
+       * @return This builder for chaining.
+       */
+      public Builder setSourceColumnBytes(
+          com.google.protobuf.ByteString value) {
+        if (value == null) { throw new NullPointerException(); }
+        checkByteStringIsUtf8(value);
+        sourceColumn_ = value;
+        bitField0_ |= 0x00000001;
+        onChanged();
+        return this;
+      }
+
+      private int sourceId_ ;
+      /**
+       * <code>int32 source_id = 2;</code>
+       * @return The sourceId.
+       */
+      @java.lang.Override
+      public int getSourceId() {
+        return sourceId_;
+      }
+      /**
+       * <code>int32 source_id = 2;</code>
+       * @param value The sourceId to set.
+       * @return This builder for chaining.
+       */
+      public Builder setSourceId(int value) {
+
+        sourceId_ = value;
+        bitField0_ |= 0x00000002;
+        onChanged();
+        return this;
+      }
+      /**
+       * <code>int32 source_id = 2;</code>
+       * @return This builder for chaining.
+       */
+      public Builder clearSourceId() {
+        bitField0_ = (bitField0_ & ~0x00000002);
+        sourceId_ = 0;
+        onChanged();
+        return this;
+      }
+
+      private java.lang.Object transform_ = "";
+      /**
+       * <pre>
+       * As Iceberg prints it: "identity", "year", "month", "day", "hour", "bucket[16]",
+       * "truncate[10]" or "void".
+       * </pre>
+       *
+       * <code>string transform = 3;</code>
+       * @return The transform.
+       */
+      public java.lang.String getTransform() {
+        java.lang.Object ref = transform_;
+        if (!(ref instanceof java.lang.String)) {
+          com.google.protobuf.ByteString bs =
+              (com.google.protobuf.ByteString) ref;
+          java.lang.String s = bs.toStringUtf8();
+          transform_ = s;
+          return s;
+        } else {
+          return (java.lang.String) ref;
+        }
+      }
+      /**
+       * <pre>
+       * As Iceberg prints it: "identity", "year", "month", "day", "hour", "bucket[16]",
+       * "truncate[10]" or "void".
+       * </pre>
+       *
+       * <code>string transform = 3;</code>
+       * @return The bytes for transform.
+       */
+      public com.google.protobuf.ByteString
+          getTransformBytes() {
+        java.lang.Object ref = transform_;
+        if (ref instanceof String) {
+          com.google.protobuf.ByteString b = 
+              com.google.protobuf.ByteString.copyFromUtf8(
+                  (java.lang.String) ref);
+          transform_ = b;
+          return b;
+        } else {
+          return (com.google.protobuf.ByteString) ref;
+        }
+      }
+      /**
+       * <pre>
+       * As Iceberg prints it: "identity", "year", "month", "day", "hour", "bucket[16]",
+       * "truncate[10]" or "void".
+       * </pre>
+       *
+       * <code>string transform = 3;</code>
+       * @param value The transform to set.
+       * @return This builder for chaining.
+       */
+      public Builder setTransform(
+          java.lang.String value) {
+        if (value == null) { throw new NullPointerException(); }
+        transform_ = value;
+        bitField0_ |= 0x00000004;
+        onChanged();
+        return this;
+      }
+      /**
+       * <pre>
+       * As Iceberg prints it: "identity", "year", "month", "day", "hour", "bucket[16]",
+       * "truncate[10]" or "void".
+       * </pre>
+       *
+       * <code>string transform = 3;</code>
+       * @return This builder for chaining.
+       */
+      public Builder clearTransform() {
+        transform_ = getDefaultInstance().getTransform();
+        bitField0_ = (bitField0_ & ~0x00000004);
+        onChanged();
+        return this;
+      }
+      /**
+       * <pre>
+       * As Iceberg prints it: "identity", "year", "month", "day", "hour", "bucket[16]",
+       * "truncate[10]" or "void".
+       * </pre>
+       *
+       * <code>string transform = 3;</code>
+       * @param value The bytes for transform to set.
+       * @return This builder for chaining.
+       */
+      public Builder setTransformBytes(
+          com.google.protobuf.ByteString value) {
+        if (value == null) { throw new NullPointerException(); }
+        checkByteStringIsUtf8(value);
+        transform_ = value;
+        bitField0_ |= 0x00000004;
+        onChanged();
+        return this;
+      }
+
+      private int fieldId_ ;
+      /**
+       * <code>int32 field_id = 4;</code>
+       * @return The fieldId.
+       */
+      @java.lang.Override
+      public int getFieldId() {
+        return fieldId_;
+      }
+      /**
+       * <code>int32 field_id = 4;</code>
+       * @param value The fieldId to set.
+       * @return This builder for chaining.
+       */
+      public Builder setFieldId(int value) {
+
+        fieldId_ = value;
+        bitField0_ |= 0x00000008;
+        onChanged();
+        return this;
+      }
+      /**
+       * <code>int32 field_id = 4;</code>
+       * @return This builder for chaining.
+       */
+      public Builder clearFieldId() {
+        bitField0_ = (bitField0_ & ~0x00000008);
+        fieldId_ = 0;
+        onChanged();
+        return this;
+      }
+
+      private java.lang.Object name_ = "";
+      /**
+       * <code>string name = 5;</code>
+       * @return The name.
+       */
+      public java.lang.String getName() {
+        java.lang.Object ref = name_;
+        if (!(ref instanceof java.lang.String)) {
+          com.google.protobuf.ByteString bs =
+              (com.google.protobuf.ByteString) ref;
+          java.lang.String s = bs.toStringUtf8();
+          name_ = s;
+          return s;
+        } else {
+          return (java.lang.String) ref;
+        }
+      }
+      /**
+       * <code>string name = 5;</code>
+       * @return The bytes for name.
+       */
+      public com.google.protobuf.ByteString
+          getNameBytes() {
+        java.lang.Object ref = name_;
+        if (ref instanceof String) {
+          com.google.protobuf.ByteString b = 
+              com.google.protobuf.ByteString.copyFromUtf8(
+                  (java.lang.String) ref);
+          name_ = b;
+          return b;
+        } else {
+          return (com.google.protobuf.ByteString) ref;
+        }
+      }
+      /**
+       * <code>string name = 5;</code>
+       * @param value The name to set.
+       * @return This builder for chaining.
+       */
+      public Builder setName(
+          java.lang.String value) {
+        if (value == null) { throw new NullPointerException(); }
+        name_ = value;
+        bitField0_ |= 0x00000010;
+        onChanged();
+        return this;
+      }
+      /**
+       * <code>string name = 5;</code>
+       * @return This builder for chaining.
+       */
+      public Builder clearName() {
+        name_ = getDefaultInstance().getName();
+        bitField0_ = (bitField0_ & ~0x00000010);
+        onChanged();
+        return this;
+      }
+      /**
+       * <code>string name = 5;</code>
+       * @param value The bytes for name to set.
+       * @return This builder for chaining.
+       */
+      public Builder setNameBytes(
+          com.google.protobuf.ByteString value) {
+        if (value == null) { throw new NullPointerException(); }
+        checkByteStringIsUtf8(value);
+        name_ = value;
+        bitField0_ |= 0x00000010;
+        onChanged();
+        return this;
+      }
+      @java.lang.Override
+      public final Builder setUnknownFields(
+          final com.google.protobuf.UnknownFieldSet unknownFields) {
+        return super.setUnknownFields(unknownFields);
+      }
+
+      @java.lang.Override
+      public final Builder mergeUnknownFields(
+          final com.google.protobuf.UnknownFieldSet unknownFields) {
+        return super.mergeUnknownFields(unknownFields);
+      }
+
+
+      // @@protoc_insertion_point(builder_scope:io.olake.iceberg.rpc.PartitionSpecField)
+    }
+
+    // @@protoc_insertion_point(class_scope:io.olake.iceberg.rpc.PartitionSpecField)
+    private static final io.olake.iceberg.rpc.RecordIngest.PartitionSpecField DEFAULT_INSTANCE;
+    static {
+      DEFAULT_INSTANCE = new io.olake.iceberg.rpc.RecordIngest.PartitionSpecField();
+    }
+
+    public static io.olake.iceberg.rpc.RecordIngest.PartitionSpecField getDefaultInstance() {
+      return DEFAULT_INSTANCE;
+    }
+
+    private static final com.google.protobuf.Parser<PartitionSpecField>
+        PARSER = new com.google.protobuf.AbstractParser<PartitionSpecField>() {
+      @java.lang.Override
+      public PartitionSpecField parsePartialFrom(
+          com.google.protobuf.CodedInputStream input,
+          com.google.protobuf.ExtensionRegistryLite extensionRegistry)
+          throws com.google.protobuf.InvalidProtocolBufferException {
+        Builder builder = newBuilder();
+        try {
+          builder.mergeFrom(input, extensionRegistry);
+        } catch (com.google.protobuf.InvalidProtocolBufferException e) {
+          throw e.setUnfinishedMessage(builder.buildPartial());
+        } catch (com.google.protobuf.UninitializedMessageException e) {
+          throw e.asInvalidProtocolBufferException().setUnfinishedMessage(builder.buildPartial());
+        } catch (java.io.IOException e) {
+          throw new com.google.protobuf.InvalidProtocolBufferException(e)
+              .setUnfinishedMessage(builder.buildPartial());
+        }
+        return builder.buildPartial();
+      }
+    };
+
+    public static com.google.protobuf.Parser<PartitionSpecField> parser() {
+      return PARSER;
+    }
+
+    @java.lang.Override
+    public com.google.protobuf.Parser<PartitionSpecField> getParserForType() {
+      return PARSER;
+    }
+
+    @java.lang.Override
+    public io.olake.iceberg.rpc.RecordIngest.PartitionSpecField getDefaultInstanceForType() {
+      return DEFAULT_INSTANCE;
+    }
+
+  }
+
+  public interface TableWritePropertiesOrBuilder extends
+      // @@protoc_insertion_point(interface_extends:io.olake.iceberg.rpc.TableWriteProperties)
+      com.google.protobuf.MessageOrBuilder {
+
+    /**
+     * <pre>
+     * write.target-file-size-bytes
+     * </pre>
+     *
+     * <code>optional int64 target_file_size_bytes = 1;</code>
+     * @return Whether the targetFileSizeBytes field is set.
+     */
+    boolean hasTargetFileSizeBytes();
+    /**
+     * <pre>
+     * write.target-file-size-bytes
+     * </pre>
+     *
+     * <code>optional int64 target_file_size_bytes = 1;</code>
+     * @return The targetFileSizeBytes.
+     */
+    long getTargetFileSizeBytes();
+
+    /**
+     * <pre>
+     * write.delete.target-file-size-bytes
+     * </pre>
+     *
+     * <code>optional int64 delete_target_file_size_bytes = 2;</code>
+     * @return Whether the deleteTargetFileSizeBytes field is set.
+     */
+    boolean hasDeleteTargetFileSizeBytes();
+    /**
+     * <pre>
+     * write.delete.target-file-size-bytes
+     * </pre>
+     *
+     * <code>optional int64 delete_target_file_size_bytes = 2;</code>
+     * @return The deleteTargetFileSizeBytes.
+     */
+    long getDeleteTargetFileSizeBytes();
+
+    /**
+     * <pre>
+     * write.parquet.compression-codec
+     * </pre>
+     *
+     * <code>optional string parquet_compression_codec = 3;</code>
+     * @return Whether the parquetCompressionCodec field is set.
+     */
+    boolean hasParquetCompressionCodec();
+    /**
+     * <pre>
+     * write.parquet.compression-codec
+     * </pre>
+     *
+     * <code>optional string parquet_compression_codec = 3;</code>
+     * @return The parquetCompressionCodec.
+     */
+    java.lang.String getParquetCompressionCodec();
+    /**
+     * <pre>
+     * write.parquet.compression-codec
+     * </pre>
+     *
+     * <code>optional string parquet_compression_codec = 3;</code>
+     * @return The bytes for parquetCompressionCodec.
+     */
+    com.google.protobuf.ByteString
+        getParquetCompressionCodecBytes();
+
+    /**
+     * <pre>
+     * write.parquet.compression-level
+     * </pre>
+     *
+     * <code>optional int32 parquet_compression_level = 4;</code>
+     * @return Whether the parquetCompressionLevel field is set.
+     */
+    boolean hasParquetCompressionLevel();
+    /**
+     * <pre>
+     * write.parquet.compression-level
+     * </pre>
+     *
+     * <code>optional int32 parquet_compression_level = 4;</code>
+     * @return The parquetCompressionLevel.
+     */
+    int getParquetCompressionLevel();
+
+    /**
+     * <pre>
+     * write.delete.parquet.compression-codec
+     * </pre>
+     *
+     * <code>optional string delete_parquet_compression_codec = 5;</code>
+     * @return Whether the deleteParquetCompressionCodec field is set.
+     */
+    boolean hasDeleteParquetCompressionCodec();
+    /**
+     * <pre>
+     * write.delete.parquet.compression-codec
+     * </pre>
+     *
+     * <code>optional string delete_parquet_compression_codec = 5;</code>
+     * @return The deleteParquetCompressionCodec.
+     */
+    java.lang.String getDeleteParquetCompressionCodec();
+    /**
+     * <pre>
+     * write.delete.parquet.compression-codec
+     * </pre>
+     *
+     * <code>optional string delete_parquet_compression_codec = 5;</code>
+     * @return The bytes for deleteParquetCompressionCodec.
+     */
+    com.google.protobuf.ByteString
+        getDeleteParquetCompressionCodecBytes();
+
+    /**
+     * <pre>
+     * write.delete.parquet.compression-level
+     * </pre>
+     *
+     * <code>optional int32 delete_parquet_compression_level = 6;</code>
+     * @return Whether the deleteParquetCompressionLevel field is set.
+     */
+    boolean hasDeleteParquetCompressionLevel();
+    /**
+     * <pre>
+     * write.delete.parquet.compression-level
+     * </pre>
+     *
+     * <code>optional int32 delete_parquet_compression_level = 6;</code>
+     * @return The deleteParquetCompressionLevel.
+     */
+    int getDeleteParquetCompressionLevel();
+
+    /**
+     * <pre>
+     * write.parquet.row-group-size-bytes
+     * </pre>
+     *
+     * <code>optional int64 parquet_row_group_size_bytes = 7;</code>
+     * @return Whether the parquetRowGroupSizeBytes field is set.
+     */
+    boolean hasParquetRowGroupSizeBytes();
+    /**
+     * <pre>
+     * write.parquet.row-group-size-bytes
+     * </pre>
+     *
+     * <code>optional int64 parquet_row_group_size_bytes = 7;</code>
+     * @return The parquetRowGroupSizeBytes.
+     */
+    long getParquetRowGroupSizeBytes();
+
+    /**
+     * <pre>
+     * write.delete.parquet.row-group-size-bytes
+     * </pre>
+     *
+     * <code>optional int64 delete_parquet_row_group_size_bytes = 8;</code>
+     * @return Whether the deleteParquetRowGroupSizeBytes field is set.
+     */
+    boolean hasDeleteParquetRowGroupSizeBytes();
+    /**
+     * <pre>
+     * write.delete.parquet.row-group-size-bytes
+     * </pre>
+     *
+     * <code>optional int64 delete_parquet_row_group_size_bytes = 8;</code>
+     * @return The deleteParquetRowGroupSizeBytes.
+     */
+    long getDeleteParquetRowGroupSizeBytes();
+
+    /**
+     * <pre>
+     * write.parquet.page-size-bytes
+     * </pre>
+     *
+     * <code>optional int64 parquet_page_size_bytes = 9;</code>
+     * @return Whether the parquetPageSizeBytes field is set.
+     */
+    boolean hasParquetPageSizeBytes();
+    /**
+     * <pre>
+     * write.parquet.page-size-bytes
+     * </pre>
+     *
+     * <code>optional int64 parquet_page_size_bytes = 9;</code>
+     * @return The parquetPageSizeBytes.
+     */
+    long getParquetPageSizeBytes();
+
+    /**
+     * <pre>
+     * write.parquet.page-row-limit
+     * </pre>
+     *
+     * <code>optional int32 parquet_page_row_limit = 10;</code>
+     * @return Whether the parquetPageRowLimit field is set.
+     */
+    boolean hasParquetPageRowLimit();
+    /**
+     * <pre>
+     * write.parquet.page-row-limit
+     * </pre>
+     *
+     * <code>optional int32 parquet_page_row_limit = 10;</code>
+     * @return The parquetPageRowLimit.
+     */
+    int getParquetPageRowLimit();
+
+    /**
+     * <pre>
+     * write.parquet.dict-size-bytes
+     * </pre>
+     *
+     * <code>optional int64 parquet_dict_size_bytes = 11;</code>
+     * @return Whether the parquetDictSizeBytes field is set.
+     */
+    boolean hasParquetDictSizeBytes();
+    /**
+     * <pre>
+     * write.parquet.dict-size-bytes
+     * </pre>
+     *
+     * <code>optional int64 parquet_dict_size_bytes = 11;</code>
+     * @return The parquetDictSizeBytes.
+     */
+    long getParquetDictSizeBytes();
+  }
+  /**
+   * <pre>
+   * The table's write properties. Each optional field is set only when the table sets the
+   * property; unset, the writer applies its own default.
+   * </pre>
+   *
+   * Protobuf type {@code io.olake.iceberg.rpc.TableWriteProperties}
+   */
+  public static final class TableWriteProperties extends
+      com.google.protobuf.GeneratedMessageV3 implements
+      // @@protoc_insertion_point(message_implements:io.olake.iceberg.rpc.TableWriteProperties)
+      TableWritePropertiesOrBuilder {
+  private static final long serialVersionUID = 0L;
+    // Use TableWriteProperties.newBuilder() to construct.
+    private TableWriteProperties(com.google.protobuf.GeneratedMessageV3.Builder<?> builder) {
+      super(builder);
+    }
+    private TableWriteProperties() {
+      parquetCompressionCodec_ = "";
+      deleteParquetCompressionCodec_ = "";
+    }
+
+    @java.lang.Override
+    @SuppressWarnings({"unused"})
+    protected java.lang.Object newInstance(
+        UnusedPrivateParameter unused) {
+      return new TableWriteProperties();
+    }
+
+    public static final com.google.protobuf.Descriptors.Descriptor
+        getDescriptor() {
+      return io.olake.iceberg.rpc.RecordIngest.internal_static_io_olake_iceberg_rpc_TableWriteProperties_descriptor;
+    }
+
+    @java.lang.Override
+    protected com.google.protobuf.GeneratedMessageV3.FieldAccessorTable
+        internalGetFieldAccessorTable() {
+      return io.olake.iceberg.rpc.RecordIngest.internal_static_io_olake_iceberg_rpc_TableWriteProperties_fieldAccessorTable
+          .ensureFieldAccessorsInitialized(
+              io.olake.iceberg.rpc.RecordIngest.TableWriteProperties.class, io.olake.iceberg.rpc.RecordIngest.TableWriteProperties.Builder.class);
+    }
+
+    private int bitField0_;
+    public static final int TARGET_FILE_SIZE_BYTES_FIELD_NUMBER = 1;
+    private long targetFileSizeBytes_ = 0L;
+    /**
+     * <pre>
+     * write.target-file-size-bytes
+     * </pre>
+     *
+     * <code>optional int64 target_file_size_bytes = 1;</code>
+     * @return Whether the targetFileSizeBytes field is set.
+     */
+    @java.lang.Override
+    public boolean hasTargetFileSizeBytes() {
+      return ((bitField0_ & 0x00000001) != 0);
+    }
+    /**
+     * <pre>
+     * write.target-file-size-bytes
+     * </pre>
+     *
+     * <code>optional int64 target_file_size_bytes = 1;</code>
+     * @return The targetFileSizeBytes.
+     */
+    @java.lang.Override
+    public long getTargetFileSizeBytes() {
+      return targetFileSizeBytes_;
+    }
+
+    public static final int DELETE_TARGET_FILE_SIZE_BYTES_FIELD_NUMBER = 2;
+    private long deleteTargetFileSizeBytes_ = 0L;
+    /**
+     * <pre>
+     * write.delete.target-file-size-bytes
+     * </pre>
+     *
+     * <code>optional int64 delete_target_file_size_bytes = 2;</code>
+     * @return Whether the deleteTargetFileSizeBytes field is set.
+     */
+    @java.lang.Override
+    public boolean hasDeleteTargetFileSizeBytes() {
+      return ((bitField0_ & 0x00000002) != 0);
+    }
+    /**
+     * <pre>
+     * write.delete.target-file-size-bytes
+     * </pre>
+     *
+     * <code>optional int64 delete_target_file_size_bytes = 2;</code>
+     * @return The deleteTargetFileSizeBytes.
+     */
+    @java.lang.Override
+    public long getDeleteTargetFileSizeBytes() {
+      return deleteTargetFileSizeBytes_;
+    }
+
+    public static final int PARQUET_COMPRESSION_CODEC_FIELD_NUMBER = 3;
+    @SuppressWarnings("serial")
+    private volatile java.lang.Object parquetCompressionCodec_ = "";
+    /**
+     * <pre>
+     * write.parquet.compression-codec
+     * </pre>
+     *
+     * <code>optional string parquet_compression_codec = 3;</code>
+     * @return Whether the parquetCompressionCodec field is set.
+     */
+    @java.lang.Override
+    public boolean hasParquetCompressionCodec() {
+      return ((bitField0_ & 0x00000004) != 0);
+    }
+    /**
+     * <pre>
+     * write.parquet.compression-codec
+     * </pre>
+     *
+     * <code>optional string parquet_compression_codec = 3;</code>
+     * @return The parquetCompressionCodec.
+     */
+    @java.lang.Override
+    public java.lang.String getParquetCompressionCodec() {
+      java.lang.Object ref = parquetCompressionCodec_;
+      if (ref instanceof java.lang.String) {
+        return (java.lang.String) ref;
+      } else {
+        com.google.protobuf.ByteString bs = 
+            (com.google.protobuf.ByteString) ref;
+        java.lang.String s = bs.toStringUtf8();
+        parquetCompressionCodec_ = s;
+        return s;
+      }
+    }
+    /**
+     * <pre>
+     * write.parquet.compression-codec
+     * </pre>
+     *
+     * <code>optional string parquet_compression_codec = 3;</code>
+     * @return The bytes for parquetCompressionCodec.
+     */
+    @java.lang.Override
+    public com.google.protobuf.ByteString
+        getParquetCompressionCodecBytes() {
+      java.lang.Object ref = parquetCompressionCodec_;
+      if (ref instanceof java.lang.String) {
+        com.google.protobuf.ByteString b = 
+            com.google.protobuf.ByteString.copyFromUtf8(
+                (java.lang.String) ref);
+        parquetCompressionCodec_ = b;
+        return b;
+      } else {
+        return (com.google.protobuf.ByteString) ref;
+      }
+    }
+
+    public static final int PARQUET_COMPRESSION_LEVEL_FIELD_NUMBER = 4;
+    private int parquetCompressionLevel_ = 0;
+    /**
+     * <pre>
+     * write.parquet.compression-level
+     * </pre>
+     *
+     * <code>optional int32 parquet_compression_level = 4;</code>
+     * @return Whether the parquetCompressionLevel field is set.
+     */
+    @java.lang.Override
+    public boolean hasParquetCompressionLevel() {
+      return ((bitField0_ & 0x00000008) != 0);
+    }
+    /**
+     * <pre>
+     * write.parquet.compression-level
+     * </pre>
+     *
+     * <code>optional int32 parquet_compression_level = 4;</code>
+     * @return The parquetCompressionLevel.
+     */
+    @java.lang.Override
+    public int getParquetCompressionLevel() {
+      return parquetCompressionLevel_;
+    }
+
+    public static final int DELETE_PARQUET_COMPRESSION_CODEC_FIELD_NUMBER = 5;
+    @SuppressWarnings("serial")
+    private volatile java.lang.Object deleteParquetCompressionCodec_ = "";
+    /**
+     * <pre>
+     * write.delete.parquet.compression-codec
+     * </pre>
+     *
+     * <code>optional string delete_parquet_compression_codec = 5;</code>
+     * @return Whether the deleteParquetCompressionCodec field is set.
+     */
+    @java.lang.Override
+    public boolean hasDeleteParquetCompressionCodec() {
+      return ((bitField0_ & 0x00000010) != 0);
+    }
+    /**
+     * <pre>
+     * write.delete.parquet.compression-codec
+     * </pre>
+     *
+     * <code>optional string delete_parquet_compression_codec = 5;</code>
+     * @return The deleteParquetCompressionCodec.
+     */
+    @java.lang.Override
+    public java.lang.String getDeleteParquetCompressionCodec() {
+      java.lang.Object ref = deleteParquetCompressionCodec_;
+      if (ref instanceof java.lang.String) {
+        return (java.lang.String) ref;
+      } else {
+        com.google.protobuf.ByteString bs = 
+            (com.google.protobuf.ByteString) ref;
+        java.lang.String s = bs.toStringUtf8();
+        deleteParquetCompressionCodec_ = s;
+        return s;
+      }
+    }
+    /**
+     * <pre>
+     * write.delete.parquet.compression-codec
+     * </pre>
+     *
+     * <code>optional string delete_parquet_compression_codec = 5;</code>
+     * @return The bytes for deleteParquetCompressionCodec.
+     */
+    @java.lang.Override
+    public com.google.protobuf.ByteString
+        getDeleteParquetCompressionCodecBytes() {
+      java.lang.Object ref = deleteParquetCompressionCodec_;
+      if (ref instanceof java.lang.String) {
+        com.google.protobuf.ByteString b = 
+            com.google.protobuf.ByteString.copyFromUtf8(
+                (java.lang.String) ref);
+        deleteParquetCompressionCodec_ = b;
+        return b;
+      } else {
+        return (com.google.protobuf.ByteString) ref;
+      }
+    }
+
+    public static final int DELETE_PARQUET_COMPRESSION_LEVEL_FIELD_NUMBER = 6;
+    private int deleteParquetCompressionLevel_ = 0;
+    /**
+     * <pre>
+     * write.delete.parquet.compression-level
+     * </pre>
+     *
+     * <code>optional int32 delete_parquet_compression_level = 6;</code>
+     * @return Whether the deleteParquetCompressionLevel field is set.
+     */
+    @java.lang.Override
+    public boolean hasDeleteParquetCompressionLevel() {
+      return ((bitField0_ & 0x00000020) != 0);
+    }
+    /**
+     * <pre>
+     * write.delete.parquet.compression-level
+     * </pre>
+     *
+     * <code>optional int32 delete_parquet_compression_level = 6;</code>
+     * @return The deleteParquetCompressionLevel.
+     */
+    @java.lang.Override
+    public int getDeleteParquetCompressionLevel() {
+      return deleteParquetCompressionLevel_;
+    }
+
+    public static final int PARQUET_ROW_GROUP_SIZE_BYTES_FIELD_NUMBER = 7;
+    private long parquetRowGroupSizeBytes_ = 0L;
+    /**
+     * <pre>
+     * write.parquet.row-group-size-bytes
+     * </pre>
+     *
+     * <code>optional int64 parquet_row_group_size_bytes = 7;</code>
+     * @return Whether the parquetRowGroupSizeBytes field is set.
+     */
+    @java.lang.Override
+    public boolean hasParquetRowGroupSizeBytes() {
+      return ((bitField0_ & 0x00000040) != 0);
+    }
+    /**
+     * <pre>
+     * write.parquet.row-group-size-bytes
+     * </pre>
+     *
+     * <code>optional int64 parquet_row_group_size_bytes = 7;</code>
+     * @return The parquetRowGroupSizeBytes.
+     */
+    @java.lang.Override
+    public long getParquetRowGroupSizeBytes() {
+      return parquetRowGroupSizeBytes_;
+    }
+
+    public static final int DELETE_PARQUET_ROW_GROUP_SIZE_BYTES_FIELD_NUMBER = 8;
+    private long deleteParquetRowGroupSizeBytes_ = 0L;
+    /**
+     * <pre>
+     * write.delete.parquet.row-group-size-bytes
+     * </pre>
+     *
+     * <code>optional int64 delete_parquet_row_group_size_bytes = 8;</code>
+     * @return Whether the deleteParquetRowGroupSizeBytes field is set.
+     */
+    @java.lang.Override
+    public boolean hasDeleteParquetRowGroupSizeBytes() {
+      return ((bitField0_ & 0x00000080) != 0);
+    }
+    /**
+     * <pre>
+     * write.delete.parquet.row-group-size-bytes
+     * </pre>
+     *
+     * <code>optional int64 delete_parquet_row_group_size_bytes = 8;</code>
+     * @return The deleteParquetRowGroupSizeBytes.
+     */
+    @java.lang.Override
+    public long getDeleteParquetRowGroupSizeBytes() {
+      return deleteParquetRowGroupSizeBytes_;
+    }
+
+    public static final int PARQUET_PAGE_SIZE_BYTES_FIELD_NUMBER = 9;
+    private long parquetPageSizeBytes_ = 0L;
+    /**
+     * <pre>
+     * write.parquet.page-size-bytes
+     * </pre>
+     *
+     * <code>optional int64 parquet_page_size_bytes = 9;</code>
+     * @return Whether the parquetPageSizeBytes field is set.
+     */
+    @java.lang.Override
+    public boolean hasParquetPageSizeBytes() {
+      return ((bitField0_ & 0x00000100) != 0);
+    }
+    /**
+     * <pre>
+     * write.parquet.page-size-bytes
+     * </pre>
+     *
+     * <code>optional int64 parquet_page_size_bytes = 9;</code>
+     * @return The parquetPageSizeBytes.
+     */
+    @java.lang.Override
+    public long getParquetPageSizeBytes() {
+      return parquetPageSizeBytes_;
+    }
+
+    public static final int PARQUET_PAGE_ROW_LIMIT_FIELD_NUMBER = 10;
+    private int parquetPageRowLimit_ = 0;
+    /**
+     * <pre>
+     * write.parquet.page-row-limit
+     * </pre>
+     *
+     * <code>optional int32 parquet_page_row_limit = 10;</code>
+     * @return Whether the parquetPageRowLimit field is set.
+     */
+    @java.lang.Override
+    public boolean hasParquetPageRowLimit() {
+      return ((bitField0_ & 0x00000200) != 0);
+    }
+    /**
+     * <pre>
+     * write.parquet.page-row-limit
+     * </pre>
+     *
+     * <code>optional int32 parquet_page_row_limit = 10;</code>
+     * @return The parquetPageRowLimit.
+     */
+    @java.lang.Override
+    public int getParquetPageRowLimit() {
+      return parquetPageRowLimit_;
+    }
+
+    public static final int PARQUET_DICT_SIZE_BYTES_FIELD_NUMBER = 11;
+    private long parquetDictSizeBytes_ = 0L;
+    /**
+     * <pre>
+     * write.parquet.dict-size-bytes
+     * </pre>
+     *
+     * <code>optional int64 parquet_dict_size_bytes = 11;</code>
+     * @return Whether the parquetDictSizeBytes field is set.
+     */
+    @java.lang.Override
+    public boolean hasParquetDictSizeBytes() {
+      return ((bitField0_ & 0x00000400) != 0);
+    }
+    /**
+     * <pre>
+     * write.parquet.dict-size-bytes
+     * </pre>
+     *
+     * <code>optional int64 parquet_dict_size_bytes = 11;</code>
+     * @return The parquetDictSizeBytes.
+     */
+    @java.lang.Override
+    public long getParquetDictSizeBytes() {
+      return parquetDictSizeBytes_;
+    }
+
+    private byte memoizedIsInitialized = -1;
+    @java.lang.Override
+    public final boolean isInitialized() {
+      byte isInitialized = memoizedIsInitialized;
+      if (isInitialized == 1) return true;
+      if (isInitialized == 0) return false;
+
+      memoizedIsInitialized = 1;
+      return true;
+    }
+
+    @java.lang.Override
+    public void writeTo(com.google.protobuf.CodedOutputStream output)
+                        throws java.io.IOException {
+      if (((bitField0_ & 0x00000001) != 0)) {
+        output.writeInt64(1, targetFileSizeBytes_);
+      }
+      if (((bitField0_ & 0x00000002) != 0)) {
+        output.writeInt64(2, deleteTargetFileSizeBytes_);
+      }
+      if (((bitField0_ & 0x00000004) != 0)) {
+        com.google.protobuf.GeneratedMessageV3.writeString(output, 3, parquetCompressionCodec_);
+      }
+      if (((bitField0_ & 0x00000008) != 0)) {
+        output.writeInt32(4, parquetCompressionLevel_);
+      }
+      if (((bitField0_ & 0x00000010) != 0)) {
+        com.google.protobuf.GeneratedMessageV3.writeString(output, 5, deleteParquetCompressionCodec_);
+      }
+      if (((bitField0_ & 0x00000020) != 0)) {
+        output.writeInt32(6, deleteParquetCompressionLevel_);
+      }
+      if (((bitField0_ & 0x00000040) != 0)) {
+        output.writeInt64(7, parquetRowGroupSizeBytes_);
+      }
+      if (((bitField0_ & 0x00000080) != 0)) {
+        output.writeInt64(8, deleteParquetRowGroupSizeBytes_);
+      }
+      if (((bitField0_ & 0x00000100) != 0)) {
+        output.writeInt64(9, parquetPageSizeBytes_);
+      }
+      if (((bitField0_ & 0x00000200) != 0)) {
+        output.writeInt32(10, parquetPageRowLimit_);
+      }
+      if (((bitField0_ & 0x00000400) != 0)) {
+        output.writeInt64(11, parquetDictSizeBytes_);
+      }
+      getUnknownFields().writeTo(output);
+    }
+
+    @java.lang.Override
+    public int getSerializedSize() {
+      int size = memoizedSize;
+      if (size != -1) return size;
+
+      size = 0;
+      if (((bitField0_ & 0x00000001) != 0)) {
+        size += com.google.protobuf.CodedOutputStream
+          .computeInt64Size(1, targetFileSizeBytes_);
+      }
+      if (((bitField0_ & 0x00000002) != 0)) {
+        size += com.google.protobuf.CodedOutputStream
+          .computeInt64Size(2, deleteTargetFileSizeBytes_);
+      }
+      if (((bitField0_ & 0x00000004) != 0)) {
+        size += com.google.protobuf.GeneratedMessageV3.computeStringSize(3, parquetCompressionCodec_);
+      }
+      if (((bitField0_ & 0x00000008) != 0)) {
+        size += com.google.protobuf.CodedOutputStream
+          .computeInt32Size(4, parquetCompressionLevel_);
+      }
+      if (((bitField0_ & 0x00000010) != 0)) {
+        size += com.google.protobuf.GeneratedMessageV3.computeStringSize(5, deleteParquetCompressionCodec_);
+      }
+      if (((bitField0_ & 0x00000020) != 0)) {
+        size += com.google.protobuf.CodedOutputStream
+          .computeInt32Size(6, deleteParquetCompressionLevel_);
+      }
+      if (((bitField0_ & 0x00000040) != 0)) {
+        size += com.google.protobuf.CodedOutputStream
+          .computeInt64Size(7, parquetRowGroupSizeBytes_);
+      }
+      if (((bitField0_ & 0x00000080) != 0)) {
+        size += com.google.protobuf.CodedOutputStream
+          .computeInt64Size(8, deleteParquetRowGroupSizeBytes_);
+      }
+      if (((bitField0_ & 0x00000100) != 0)) {
+        size += com.google.protobuf.CodedOutputStream
+          .computeInt64Size(9, parquetPageSizeBytes_);
+      }
+      if (((bitField0_ & 0x00000200) != 0)) {
+        size += com.google.protobuf.CodedOutputStream
+          .computeInt32Size(10, parquetPageRowLimit_);
+      }
+      if (((bitField0_ & 0x00000400) != 0)) {
+        size += com.google.protobuf.CodedOutputStream
+          .computeInt64Size(11, parquetDictSizeBytes_);
+      }
+      size += getUnknownFields().getSerializedSize();
+      memoizedSize = size;
+      return size;
+    }
+
+    @java.lang.Override
+    public boolean equals(final java.lang.Object obj) {
+      if (obj == this) {
+       return true;
+      }
+      if (!(obj instanceof io.olake.iceberg.rpc.RecordIngest.TableWriteProperties)) {
+        return super.equals(obj);
+      }
+      io.olake.iceberg.rpc.RecordIngest.TableWriteProperties other = (io.olake.iceberg.rpc.RecordIngest.TableWriteProperties) obj;
+
+      if (hasTargetFileSizeBytes() != other.hasTargetFileSizeBytes()) return false;
+      if (hasTargetFileSizeBytes()) {
+        if (getTargetFileSizeBytes()
+            != other.getTargetFileSizeBytes()) return false;
+      }
+      if (hasDeleteTargetFileSizeBytes() != other.hasDeleteTargetFileSizeBytes()) return false;
+      if (hasDeleteTargetFileSizeBytes()) {
+        if (getDeleteTargetFileSizeBytes()
+            != other.getDeleteTargetFileSizeBytes()) return false;
+      }
+      if (hasParquetCompressionCodec() != other.hasParquetCompressionCodec()) return false;
+      if (hasParquetCompressionCodec()) {
+        if (!getParquetCompressionCodec()
+            .equals(other.getParquetCompressionCodec())) return false;
+      }
+      if (hasParquetCompressionLevel() != other.hasParquetCompressionLevel()) return false;
+      if (hasParquetCompressionLevel()) {
+        if (getParquetCompressionLevel()
+            != other.getParquetCompressionLevel()) return false;
+      }
+      if (hasDeleteParquetCompressionCodec() != other.hasDeleteParquetCompressionCodec()) return false;
+      if (hasDeleteParquetCompressionCodec()) {
+        if (!getDeleteParquetCompressionCodec()
+            .equals(other.getDeleteParquetCompressionCodec())) return false;
+      }
+      if (hasDeleteParquetCompressionLevel() != other.hasDeleteParquetCompressionLevel()) return false;
+      if (hasDeleteParquetCompressionLevel()) {
+        if (getDeleteParquetCompressionLevel()
+            != other.getDeleteParquetCompressionLevel()) return false;
+      }
+      if (hasParquetRowGroupSizeBytes() != other.hasParquetRowGroupSizeBytes()) return false;
+      if (hasParquetRowGroupSizeBytes()) {
+        if (getParquetRowGroupSizeBytes()
+            != other.getParquetRowGroupSizeBytes()) return false;
+      }
+      if (hasDeleteParquetRowGroupSizeBytes() != other.hasDeleteParquetRowGroupSizeBytes()) return false;
+      if (hasDeleteParquetRowGroupSizeBytes()) {
+        if (getDeleteParquetRowGroupSizeBytes()
+            != other.getDeleteParquetRowGroupSizeBytes()) return false;
+      }
+      if (hasParquetPageSizeBytes() != other.hasParquetPageSizeBytes()) return false;
+      if (hasParquetPageSizeBytes()) {
+        if (getParquetPageSizeBytes()
+            != other.getParquetPageSizeBytes()) return false;
+      }
+      if (hasParquetPageRowLimit() != other.hasParquetPageRowLimit()) return false;
+      if (hasParquetPageRowLimit()) {
+        if (getParquetPageRowLimit()
+            != other.getParquetPageRowLimit()) return false;
+      }
+      if (hasParquetDictSizeBytes() != other.hasParquetDictSizeBytes()) return false;
+      if (hasParquetDictSizeBytes()) {
+        if (getParquetDictSizeBytes()
+            != other.getParquetDictSizeBytes()) return false;
+      }
+      if (!getUnknownFields().equals(other.getUnknownFields())) return false;
+      return true;
+    }
+
+    @java.lang.Override
+    public int hashCode() {
+      if (memoizedHashCode != 0) {
+        return memoizedHashCode;
+      }
+      int hash = 41;
+      hash = (19 * hash) + getDescriptor().hashCode();
+      if (hasTargetFileSizeBytes()) {
+        hash = (37 * hash) + TARGET_FILE_SIZE_BYTES_FIELD_NUMBER;
+        hash = (53 * hash) + com.google.protobuf.Internal.hashLong(
+            getTargetFileSizeBytes());
+      }
+      if (hasDeleteTargetFileSizeBytes()) {
+        hash = (37 * hash) + DELETE_TARGET_FILE_SIZE_BYTES_FIELD_NUMBER;
+        hash = (53 * hash) + com.google.protobuf.Internal.hashLong(
+            getDeleteTargetFileSizeBytes());
+      }
+      if (hasParquetCompressionCodec()) {
+        hash = (37 * hash) + PARQUET_COMPRESSION_CODEC_FIELD_NUMBER;
+        hash = (53 * hash) + getParquetCompressionCodec().hashCode();
+      }
+      if (hasParquetCompressionLevel()) {
+        hash = (37 * hash) + PARQUET_COMPRESSION_LEVEL_FIELD_NUMBER;
+        hash = (53 * hash) + getParquetCompressionLevel();
+      }
+      if (hasDeleteParquetCompressionCodec()) {
+        hash = (37 * hash) + DELETE_PARQUET_COMPRESSION_CODEC_FIELD_NUMBER;
+        hash = (53 * hash) + getDeleteParquetCompressionCodec().hashCode();
+      }
+      if (hasDeleteParquetCompressionLevel()) {
+        hash = (37 * hash) + DELETE_PARQUET_COMPRESSION_LEVEL_FIELD_NUMBER;
+        hash = (53 * hash) + getDeleteParquetCompressionLevel();
+      }
+      if (hasParquetRowGroupSizeBytes()) {
+        hash = (37 * hash) + PARQUET_ROW_GROUP_SIZE_BYTES_FIELD_NUMBER;
+        hash = (53 * hash) + com.google.protobuf.Internal.hashLong(
+            getParquetRowGroupSizeBytes());
+      }
+      if (hasDeleteParquetRowGroupSizeBytes()) {
+        hash = (37 * hash) + DELETE_PARQUET_ROW_GROUP_SIZE_BYTES_FIELD_NUMBER;
+        hash = (53 * hash) + com.google.protobuf.Internal.hashLong(
+            getDeleteParquetRowGroupSizeBytes());
+      }
+      if (hasParquetPageSizeBytes()) {
+        hash = (37 * hash) + PARQUET_PAGE_SIZE_BYTES_FIELD_NUMBER;
+        hash = (53 * hash) + com.google.protobuf.Internal.hashLong(
+            getParquetPageSizeBytes());
+      }
+      if (hasParquetPageRowLimit()) {
+        hash = (37 * hash) + PARQUET_PAGE_ROW_LIMIT_FIELD_NUMBER;
+        hash = (53 * hash) + getParquetPageRowLimit();
+      }
+      if (hasParquetDictSizeBytes()) {
+        hash = (37 * hash) + PARQUET_DICT_SIZE_BYTES_FIELD_NUMBER;
+        hash = (53 * hash) + com.google.protobuf.Internal.hashLong(
+            getParquetDictSizeBytes());
+      }
+      hash = (29 * hash) + getUnknownFields().hashCode();
+      memoizedHashCode = hash;
+      return hash;
+    }
+
+    public static io.olake.iceberg.rpc.RecordIngest.TableWriteProperties parseFrom(
+        java.nio.ByteBuffer data)
+        throws com.google.protobuf.InvalidProtocolBufferException {
+      return PARSER.parseFrom(data);
+    }
+    public static io.olake.iceberg.rpc.RecordIngest.TableWriteProperties parseFrom(
+        java.nio.ByteBuffer data,
+        com.google.protobuf.ExtensionRegistryLite extensionRegistry)
+        throws com.google.protobuf.InvalidProtocolBufferException {
+      return PARSER.parseFrom(data, extensionRegistry);
+    }
+    public static io.olake.iceberg.rpc.RecordIngest.TableWriteProperties parseFrom(
+        com.google.protobuf.ByteString data)
+        throws com.google.protobuf.InvalidProtocolBufferException {
+      return PARSER.parseFrom(data);
+    }
+    public static io.olake.iceberg.rpc.RecordIngest.TableWriteProperties parseFrom(
+        com.google.protobuf.ByteString data,
+        com.google.protobuf.ExtensionRegistryLite extensionRegistry)
+        throws com.google.protobuf.InvalidProtocolBufferException {
+      return PARSER.parseFrom(data, extensionRegistry);
+    }
+    public static io.olake.iceberg.rpc.RecordIngest.TableWriteProperties parseFrom(byte[] data)
+        throws com.google.protobuf.InvalidProtocolBufferException {
+      return PARSER.parseFrom(data);
+    }
+    public static io.olake.iceberg.rpc.RecordIngest.TableWriteProperties parseFrom(
+        byte[] data,
+        com.google.protobuf.ExtensionRegistryLite extensionRegistry)
+        throws com.google.protobuf.InvalidProtocolBufferException {
+      return PARSER.parseFrom(data, extensionRegistry);
+    }
+    public static io.olake.iceberg.rpc.RecordIngest.TableWriteProperties parseFrom(java.io.InputStream input)
+        throws java.io.IOException {
+      return com.google.protobuf.GeneratedMessageV3
+          .parseWithIOException(PARSER, input);
+    }
+    public static io.olake.iceberg.rpc.RecordIngest.TableWriteProperties parseFrom(
+        java.io.InputStream input,
+        com.google.protobuf.ExtensionRegistryLite extensionRegistry)
+        throws java.io.IOException {
+      return com.google.protobuf.GeneratedMessageV3
+          .parseWithIOException(PARSER, input, extensionRegistry);
+    }
+
+    public static io.olake.iceberg.rpc.RecordIngest.TableWriteProperties parseDelimitedFrom(java.io.InputStream input)
+        throws java.io.IOException {
+      return com.google.protobuf.GeneratedMessageV3
+          .parseDelimitedWithIOException(PARSER, input);
+    }
+
+    public static io.olake.iceberg.rpc.RecordIngest.TableWriteProperties parseDelimitedFrom(
+        java.io.InputStream input,
+        com.google.protobuf.ExtensionRegistryLite extensionRegistry)
+        throws java.io.IOException {
+      return com.google.protobuf.GeneratedMessageV3
+          .parseDelimitedWithIOException(PARSER, input, extensionRegistry);
+    }
+    public static io.olake.iceberg.rpc.RecordIngest.TableWriteProperties parseFrom(
+        com.google.protobuf.CodedInputStream input)
+        throws java.io.IOException {
+      return com.google.protobuf.GeneratedMessageV3
+          .parseWithIOException(PARSER, input);
+    }
+    public static io.olake.iceberg.rpc.RecordIngest.TableWriteProperties parseFrom(
+        com.google.protobuf.CodedInputStream input,
+        com.google.protobuf.ExtensionRegistryLite extensionRegistry)
+        throws java.io.IOException {
+      return com.google.protobuf.GeneratedMessageV3
+          .parseWithIOException(PARSER, input, extensionRegistry);
+    }
+
+    @java.lang.Override
+    public Builder newBuilderForType() { return newBuilder(); }
+    public static Builder newBuilder() {
+      return DEFAULT_INSTANCE.toBuilder();
+    }
+    public static Builder newBuilder(io.olake.iceberg.rpc.RecordIngest.TableWriteProperties prototype) {
+      return DEFAULT_INSTANCE.toBuilder().mergeFrom(prototype);
+    }
+    @java.lang.Override
+    public Builder toBuilder() {
+      return this == DEFAULT_INSTANCE
+          ? new Builder() : new Builder().mergeFrom(this);
+    }
+
+    @java.lang.Override
+    protected Builder newBuilderForType(
+        com.google.protobuf.GeneratedMessageV3.BuilderParent parent) {
+      Builder builder = new Builder(parent);
+      return builder;
+    }
+    /**
+     * <pre>
+     * The table's write properties. Each optional field is set only when the table sets the
+     * property; unset, the writer applies its own default.
+     * </pre>
+     *
+     * Protobuf type {@code io.olake.iceberg.rpc.TableWriteProperties}
+     */
+    public static final class Builder extends
+        com.google.protobuf.GeneratedMessageV3.Builder<Builder> implements
+        // @@protoc_insertion_point(builder_implements:io.olake.iceberg.rpc.TableWriteProperties)
+        io.olake.iceberg.rpc.RecordIngest.TableWritePropertiesOrBuilder {
+      public static final com.google.protobuf.Descriptors.Descriptor
+          getDescriptor() {
+        return io.olake.iceberg.rpc.RecordIngest.internal_static_io_olake_iceberg_rpc_TableWriteProperties_descriptor;
+      }
+
+      @java.lang.Override
+      protected com.google.protobuf.GeneratedMessageV3.FieldAccessorTable
+          internalGetFieldAccessorTable() {
+        return io.olake.iceberg.rpc.RecordIngest.internal_static_io_olake_iceberg_rpc_TableWriteProperties_fieldAccessorTable
+            .ensureFieldAccessorsInitialized(
+                io.olake.iceberg.rpc.RecordIngest.TableWriteProperties.class, io.olake.iceberg.rpc.RecordIngest.TableWriteProperties.Builder.class);
+      }
+
+      // Construct using io.olake.iceberg.rpc.RecordIngest.TableWriteProperties.newBuilder()
+      private Builder() {
+
+      }
+
+      private Builder(
+          com.google.protobuf.GeneratedMessageV3.BuilderParent parent) {
+        super(parent);
+
+      }
+      @java.lang.Override
+      public Builder clear() {
+        super.clear();
+        bitField0_ = 0;
+        targetFileSizeBytes_ = 0L;
+        deleteTargetFileSizeBytes_ = 0L;
+        parquetCompressionCodec_ = "";
+        parquetCompressionLevel_ = 0;
+        deleteParquetCompressionCodec_ = "";
+        deleteParquetCompressionLevel_ = 0;
+        parquetRowGroupSizeBytes_ = 0L;
+        deleteParquetRowGroupSizeBytes_ = 0L;
+        parquetPageSizeBytes_ = 0L;
+        parquetPageRowLimit_ = 0;
+        parquetDictSizeBytes_ = 0L;
+        return this;
+      }
+
+      @java.lang.Override
+      public com.google.protobuf.Descriptors.Descriptor
+          getDescriptorForType() {
+        return io.olake.iceberg.rpc.RecordIngest.internal_static_io_olake_iceberg_rpc_TableWriteProperties_descriptor;
+      }
+
+      @java.lang.Override
+      public io.olake.iceberg.rpc.RecordIngest.TableWriteProperties getDefaultInstanceForType() {
+        return io.olake.iceberg.rpc.RecordIngest.TableWriteProperties.getDefaultInstance();
+      }
+
+      @java.lang.Override
+      public io.olake.iceberg.rpc.RecordIngest.TableWriteProperties build() {
+        io.olake.iceberg.rpc.RecordIngest.TableWriteProperties result = buildPartial();
+        if (!result.isInitialized()) {
+          throw newUninitializedMessageException(result);
+        }
+        return result;
+      }
+
+      @java.lang.Override
+      public io.olake.iceberg.rpc.RecordIngest.TableWriteProperties buildPartial() {
+        io.olake.iceberg.rpc.RecordIngest.TableWriteProperties result = new io.olake.iceberg.rpc.RecordIngest.TableWriteProperties(this);
+        if (bitField0_ != 0) { buildPartial0(result); }
+        onBuilt();
+        return result;
+      }
+
+      private void buildPartial0(io.olake.iceberg.rpc.RecordIngest.TableWriteProperties result) {
+        int from_bitField0_ = bitField0_;
+        int to_bitField0_ = 0;
+        if (((from_bitField0_ & 0x00000001) != 0)) {
+          result.targetFileSizeBytes_ = targetFileSizeBytes_;
+          to_bitField0_ |= 0x00000001;
+        }
+        if (((from_bitField0_ & 0x00000002) != 0)) {
+          result.deleteTargetFileSizeBytes_ = deleteTargetFileSizeBytes_;
+          to_bitField0_ |= 0x00000002;
+        }
+        if (((from_bitField0_ & 0x00000004) != 0)) {
+          result.parquetCompressionCodec_ = parquetCompressionCodec_;
+          to_bitField0_ |= 0x00000004;
+        }
+        if (((from_bitField0_ & 0x00000008) != 0)) {
+          result.parquetCompressionLevel_ = parquetCompressionLevel_;
+          to_bitField0_ |= 0x00000008;
+        }
+        if (((from_bitField0_ & 0x00000010) != 0)) {
+          result.deleteParquetCompressionCodec_ = deleteParquetCompressionCodec_;
+          to_bitField0_ |= 0x00000010;
+        }
+        if (((from_bitField0_ & 0x00000020) != 0)) {
+          result.deleteParquetCompressionLevel_ = deleteParquetCompressionLevel_;
+          to_bitField0_ |= 0x00000020;
+        }
+        if (((from_bitField0_ & 0x00000040) != 0)) {
+          result.parquetRowGroupSizeBytes_ = parquetRowGroupSizeBytes_;
+          to_bitField0_ |= 0x00000040;
+        }
+        if (((from_bitField0_ & 0x00000080) != 0)) {
+          result.deleteParquetRowGroupSizeBytes_ = deleteParquetRowGroupSizeBytes_;
+          to_bitField0_ |= 0x00000080;
+        }
+        if (((from_bitField0_ & 0x00000100) != 0)) {
+          result.parquetPageSizeBytes_ = parquetPageSizeBytes_;
+          to_bitField0_ |= 0x00000100;
+        }
+        if (((from_bitField0_ & 0x00000200) != 0)) {
+          result.parquetPageRowLimit_ = parquetPageRowLimit_;
+          to_bitField0_ |= 0x00000200;
+        }
+        if (((from_bitField0_ & 0x00000400) != 0)) {
+          result.parquetDictSizeBytes_ = parquetDictSizeBytes_;
+          to_bitField0_ |= 0x00000400;
+        }
+        result.bitField0_ |= to_bitField0_;
+      }
+
+      @java.lang.Override
+      public Builder clone() {
+        return super.clone();
+      }
+      @java.lang.Override
+      public Builder setField(
+          com.google.protobuf.Descriptors.FieldDescriptor field,
+          java.lang.Object value) {
+        return super.setField(field, value);
+      }
+      @java.lang.Override
+      public Builder clearField(
+          com.google.protobuf.Descriptors.FieldDescriptor field) {
+        return super.clearField(field);
+      }
+      @java.lang.Override
+      public Builder clearOneof(
+          com.google.protobuf.Descriptors.OneofDescriptor oneof) {
+        return super.clearOneof(oneof);
+      }
+      @java.lang.Override
+      public Builder setRepeatedField(
+          com.google.protobuf.Descriptors.FieldDescriptor field,
+          int index, java.lang.Object value) {
+        return super.setRepeatedField(field, index, value);
+      }
+      @java.lang.Override
+      public Builder addRepeatedField(
+          com.google.protobuf.Descriptors.FieldDescriptor field,
+          java.lang.Object value) {
+        return super.addRepeatedField(field, value);
+      }
+      @java.lang.Override
+      public Builder mergeFrom(com.google.protobuf.Message other) {
+        if (other instanceof io.olake.iceberg.rpc.RecordIngest.TableWriteProperties) {
+          return mergeFrom((io.olake.iceberg.rpc.RecordIngest.TableWriteProperties)other);
+        } else {
+          super.mergeFrom(other);
+          return this;
+        }
+      }
+
+      public Builder mergeFrom(io.olake.iceberg.rpc.RecordIngest.TableWriteProperties other) {
+        if (other == io.olake.iceberg.rpc.RecordIngest.TableWriteProperties.getDefaultInstance()) return this;
+        if (other.hasTargetFileSizeBytes()) {
+          setTargetFileSizeBytes(other.getTargetFileSizeBytes());
+        }
+        if (other.hasDeleteTargetFileSizeBytes()) {
+          setDeleteTargetFileSizeBytes(other.getDeleteTargetFileSizeBytes());
+        }
+        if (other.hasParquetCompressionCodec()) {
+          parquetCompressionCodec_ = other.parquetCompressionCodec_;
+          bitField0_ |= 0x00000004;
+          onChanged();
+        }
+        if (other.hasParquetCompressionLevel()) {
+          setParquetCompressionLevel(other.getParquetCompressionLevel());
+        }
+        if (other.hasDeleteParquetCompressionCodec()) {
+          deleteParquetCompressionCodec_ = other.deleteParquetCompressionCodec_;
+          bitField0_ |= 0x00000010;
+          onChanged();
+        }
+        if (other.hasDeleteParquetCompressionLevel()) {
+          setDeleteParquetCompressionLevel(other.getDeleteParquetCompressionLevel());
+        }
+        if (other.hasParquetRowGroupSizeBytes()) {
+          setParquetRowGroupSizeBytes(other.getParquetRowGroupSizeBytes());
+        }
+        if (other.hasDeleteParquetRowGroupSizeBytes()) {
+          setDeleteParquetRowGroupSizeBytes(other.getDeleteParquetRowGroupSizeBytes());
+        }
+        if (other.hasParquetPageSizeBytes()) {
+          setParquetPageSizeBytes(other.getParquetPageSizeBytes());
+        }
+        if (other.hasParquetPageRowLimit()) {
+          setParquetPageRowLimit(other.getParquetPageRowLimit());
+        }
+        if (other.hasParquetDictSizeBytes()) {
+          setParquetDictSizeBytes(other.getParquetDictSizeBytes());
+        }
+        this.mergeUnknownFields(other.getUnknownFields());
+        onChanged();
+        return this;
+      }
+
+      @java.lang.Override
+      public final boolean isInitialized() {
+        return true;
+      }
+
+      @java.lang.Override
+      public Builder mergeFrom(
+          com.google.protobuf.CodedInputStream input,
+          com.google.protobuf.ExtensionRegistryLite extensionRegistry)
+          throws java.io.IOException {
+        if (extensionRegistry == null) {
+          throw new java.lang.NullPointerException();
+        }
+        try {
+          boolean done = false;
+          while (!done) {
+            int tag = input.readTag();
+            switch (tag) {
+              case 0:
+                done = true;
+                break;
+              case 8: {
+                targetFileSizeBytes_ = input.readInt64();
+                bitField0_ |= 0x00000001;
+                break;
+              } // case 8
+              case 16: {
+                deleteTargetFileSizeBytes_ = input.readInt64();
+                bitField0_ |= 0x00000002;
+                break;
+              } // case 16
+              case 26: {
+                parquetCompressionCodec_ = input.readStringRequireUtf8();
+                bitField0_ |= 0x00000004;
+                break;
+              } // case 26
+              case 32: {
+                parquetCompressionLevel_ = input.readInt32();
+                bitField0_ |= 0x00000008;
+                break;
+              } // case 32
+              case 42: {
+                deleteParquetCompressionCodec_ = input.readStringRequireUtf8();
+                bitField0_ |= 0x00000010;
+                break;
+              } // case 42
+              case 48: {
+                deleteParquetCompressionLevel_ = input.readInt32();
+                bitField0_ |= 0x00000020;
+                break;
+              } // case 48
+              case 56: {
+                parquetRowGroupSizeBytes_ = input.readInt64();
+                bitField0_ |= 0x00000040;
+                break;
+              } // case 56
+              case 64: {
+                deleteParquetRowGroupSizeBytes_ = input.readInt64();
+                bitField0_ |= 0x00000080;
+                break;
+              } // case 64
+              case 72: {
+                parquetPageSizeBytes_ = input.readInt64();
+                bitField0_ |= 0x00000100;
+                break;
+              } // case 72
+              case 80: {
+                parquetPageRowLimit_ = input.readInt32();
+                bitField0_ |= 0x00000200;
+                break;
+              } // case 80
+              case 88: {
+                parquetDictSizeBytes_ = input.readInt64();
+                bitField0_ |= 0x00000400;
+                break;
+              } // case 88
+              default: {
+                if (!super.parseUnknownField(input, extensionRegistry, tag)) {
+                  done = true; // was an endgroup tag
+                }
+                break;
+              } // default:
+            } // switch (tag)
+          } // while (!done)
+        } catch (com.google.protobuf.InvalidProtocolBufferException e) {
+          throw e.unwrapIOException();
+        } finally {
+          onChanged();
+        } // finally
+        return this;
+      }
+      private int bitField0_;
+
+      private long targetFileSizeBytes_ ;
+      /**
+       * <pre>
+       * write.target-file-size-bytes
+       * </pre>
+       *
+       * <code>optional int64 target_file_size_bytes = 1;</code>
+       * @return Whether the targetFileSizeBytes field is set.
+       */
+      @java.lang.Override
+      public boolean hasTargetFileSizeBytes() {
+        return ((bitField0_ & 0x00000001) != 0);
+      }
+      /**
+       * <pre>
+       * write.target-file-size-bytes
+       * </pre>
+       *
+       * <code>optional int64 target_file_size_bytes = 1;</code>
+       * @return The targetFileSizeBytes.
+       */
+      @java.lang.Override
+      public long getTargetFileSizeBytes() {
+        return targetFileSizeBytes_;
+      }
+      /**
+       * <pre>
+       * write.target-file-size-bytes
+       * </pre>
+       *
+       * <code>optional int64 target_file_size_bytes = 1;</code>
+       * @param value The targetFileSizeBytes to set.
+       * @return This builder for chaining.
+       */
+      public Builder setTargetFileSizeBytes(long value) {
+
+        targetFileSizeBytes_ = value;
+        bitField0_ |= 0x00000001;
+        onChanged();
+        return this;
+      }
+      /**
+       * <pre>
+       * write.target-file-size-bytes
+       * </pre>
+       *
+       * <code>optional int64 target_file_size_bytes = 1;</code>
+       * @return This builder for chaining.
+       */
+      public Builder clearTargetFileSizeBytes() {
+        bitField0_ = (bitField0_ & ~0x00000001);
+        targetFileSizeBytes_ = 0L;
+        onChanged();
+        return this;
+      }
+
+      private long deleteTargetFileSizeBytes_ ;
+      /**
+       * <pre>
+       * write.delete.target-file-size-bytes
+       * </pre>
+       *
+       * <code>optional int64 delete_target_file_size_bytes = 2;</code>
+       * @return Whether the deleteTargetFileSizeBytes field is set.
+       */
+      @java.lang.Override
+      public boolean hasDeleteTargetFileSizeBytes() {
+        return ((bitField0_ & 0x00000002) != 0);
+      }
+      /**
+       * <pre>
+       * write.delete.target-file-size-bytes
+       * </pre>
+       *
+       * <code>optional int64 delete_target_file_size_bytes = 2;</code>
+       * @return The deleteTargetFileSizeBytes.
+       */
+      @java.lang.Override
+      public long getDeleteTargetFileSizeBytes() {
+        return deleteTargetFileSizeBytes_;
+      }
+      /**
+       * <pre>
+       * write.delete.target-file-size-bytes
+       * </pre>
+       *
+       * <code>optional int64 delete_target_file_size_bytes = 2;</code>
+       * @param value The deleteTargetFileSizeBytes to set.
+       * @return This builder for chaining.
+       */
+      public Builder setDeleteTargetFileSizeBytes(long value) {
+
+        deleteTargetFileSizeBytes_ = value;
+        bitField0_ |= 0x00000002;
+        onChanged();
+        return this;
+      }
+      /**
+       * <pre>
+       * write.delete.target-file-size-bytes
+       * </pre>
+       *
+       * <code>optional int64 delete_target_file_size_bytes = 2;</code>
+       * @return This builder for chaining.
+       */
+      public Builder clearDeleteTargetFileSizeBytes() {
+        bitField0_ = (bitField0_ & ~0x00000002);
+        deleteTargetFileSizeBytes_ = 0L;
+        onChanged();
+        return this;
+      }
+
+      private java.lang.Object parquetCompressionCodec_ = "";
+      /**
+       * <pre>
+       * write.parquet.compression-codec
+       * </pre>
+       *
+       * <code>optional string parquet_compression_codec = 3;</code>
+       * @return Whether the parquetCompressionCodec field is set.
+       */
+      public boolean hasParquetCompressionCodec() {
+        return ((bitField0_ & 0x00000004) != 0);
+      }
+      /**
+       * <pre>
+       * write.parquet.compression-codec
+       * </pre>
+       *
+       * <code>optional string parquet_compression_codec = 3;</code>
+       * @return The parquetCompressionCodec.
+       */
+      public java.lang.String getParquetCompressionCodec() {
+        java.lang.Object ref = parquetCompressionCodec_;
+        if (!(ref instanceof java.lang.String)) {
+          com.google.protobuf.ByteString bs =
+              (com.google.protobuf.ByteString) ref;
+          java.lang.String s = bs.toStringUtf8();
+          parquetCompressionCodec_ = s;
+          return s;
+        } else {
+          return (java.lang.String) ref;
+        }
+      }
+      /**
+       * <pre>
+       * write.parquet.compression-codec
+       * </pre>
+       *
+       * <code>optional string parquet_compression_codec = 3;</code>
+       * @return The bytes for parquetCompressionCodec.
+       */
+      public com.google.protobuf.ByteString
+          getParquetCompressionCodecBytes() {
+        java.lang.Object ref = parquetCompressionCodec_;
+        if (ref instanceof String) {
+          com.google.protobuf.ByteString b = 
+              com.google.protobuf.ByteString.copyFromUtf8(
+                  (java.lang.String) ref);
+          parquetCompressionCodec_ = b;
+          return b;
+        } else {
+          return (com.google.protobuf.ByteString) ref;
+        }
+      }
+      /**
+       * <pre>
+       * write.parquet.compression-codec
+       * </pre>
+       *
+       * <code>optional string parquet_compression_codec = 3;</code>
+       * @param value The parquetCompressionCodec to set.
+       * @return This builder for chaining.
+       */
+      public Builder setParquetCompressionCodec(
+          java.lang.String value) {
+        if (value == null) { throw new NullPointerException(); }
+        parquetCompressionCodec_ = value;
+        bitField0_ |= 0x00000004;
+        onChanged();
+        return this;
+      }
+      /**
+       * <pre>
+       * write.parquet.compression-codec
+       * </pre>
+       *
+       * <code>optional string parquet_compression_codec = 3;</code>
+       * @return This builder for chaining.
+       */
+      public Builder clearParquetCompressionCodec() {
+        parquetCompressionCodec_ = getDefaultInstance().getParquetCompressionCodec();
+        bitField0_ = (bitField0_ & ~0x00000004);
+        onChanged();
+        return this;
+      }
+      /**
+       * <pre>
+       * write.parquet.compression-codec
+       * </pre>
+       *
+       * <code>optional string parquet_compression_codec = 3;</code>
+       * @param value The bytes for parquetCompressionCodec to set.
+       * @return This builder for chaining.
+       */
+      public Builder setParquetCompressionCodecBytes(
+          com.google.protobuf.ByteString value) {
+        if (value == null) { throw new NullPointerException(); }
+        checkByteStringIsUtf8(value);
+        parquetCompressionCodec_ = value;
+        bitField0_ |= 0x00000004;
+        onChanged();
+        return this;
+      }
+
+      private int parquetCompressionLevel_ ;
+      /**
+       * <pre>
+       * write.parquet.compression-level
+       * </pre>
+       *
+       * <code>optional int32 parquet_compression_level = 4;</code>
+       * @return Whether the parquetCompressionLevel field is set.
+       */
+      @java.lang.Override
+      public boolean hasParquetCompressionLevel() {
+        return ((bitField0_ & 0x00000008) != 0);
+      }
+      /**
+       * <pre>
+       * write.parquet.compression-level
+       * </pre>
+       *
+       * <code>optional int32 parquet_compression_level = 4;</code>
+       * @return The parquetCompressionLevel.
+       */
+      @java.lang.Override
+      public int getParquetCompressionLevel() {
+        return parquetCompressionLevel_;
+      }
+      /**
+       * <pre>
+       * write.parquet.compression-level
+       * </pre>
+       *
+       * <code>optional int32 parquet_compression_level = 4;</code>
+       * @param value The parquetCompressionLevel to set.
+       * @return This builder for chaining.
+       */
+      public Builder setParquetCompressionLevel(int value) {
+
+        parquetCompressionLevel_ = value;
+        bitField0_ |= 0x00000008;
+        onChanged();
+        return this;
+      }
+      /**
+       * <pre>
+       * write.parquet.compression-level
+       * </pre>
+       *
+       * <code>optional int32 parquet_compression_level = 4;</code>
+       * @return This builder for chaining.
+       */
+      public Builder clearParquetCompressionLevel() {
+        bitField0_ = (bitField0_ & ~0x00000008);
+        parquetCompressionLevel_ = 0;
+        onChanged();
+        return this;
+      }
+
+      private java.lang.Object deleteParquetCompressionCodec_ = "";
+      /**
+       * <pre>
+       * write.delete.parquet.compression-codec
+       * </pre>
+       *
+       * <code>optional string delete_parquet_compression_codec = 5;</code>
+       * @return Whether the deleteParquetCompressionCodec field is set.
+       */
+      public boolean hasDeleteParquetCompressionCodec() {
+        return ((bitField0_ & 0x00000010) != 0);
+      }
+      /**
+       * <pre>
+       * write.delete.parquet.compression-codec
+       * </pre>
+       *
+       * <code>optional string delete_parquet_compression_codec = 5;</code>
+       * @return The deleteParquetCompressionCodec.
+       */
+      public java.lang.String getDeleteParquetCompressionCodec() {
+        java.lang.Object ref = deleteParquetCompressionCodec_;
+        if (!(ref instanceof java.lang.String)) {
+          com.google.protobuf.ByteString bs =
+              (com.google.protobuf.ByteString) ref;
+          java.lang.String s = bs.toStringUtf8();
+          deleteParquetCompressionCodec_ = s;
+          return s;
+        } else {
+          return (java.lang.String) ref;
+        }
+      }
+      /**
+       * <pre>
+       * write.delete.parquet.compression-codec
+       * </pre>
+       *
+       * <code>optional string delete_parquet_compression_codec = 5;</code>
+       * @return The bytes for deleteParquetCompressionCodec.
+       */
+      public com.google.protobuf.ByteString
+          getDeleteParquetCompressionCodecBytes() {
+        java.lang.Object ref = deleteParquetCompressionCodec_;
+        if (ref instanceof String) {
+          com.google.protobuf.ByteString b = 
+              com.google.protobuf.ByteString.copyFromUtf8(
+                  (java.lang.String) ref);
+          deleteParquetCompressionCodec_ = b;
+          return b;
+        } else {
+          return (com.google.protobuf.ByteString) ref;
+        }
+      }
+      /**
+       * <pre>
+       * write.delete.parquet.compression-codec
+       * </pre>
+       *
+       * <code>optional string delete_parquet_compression_codec = 5;</code>
+       * @param value The deleteParquetCompressionCodec to set.
+       * @return This builder for chaining.
+       */
+      public Builder setDeleteParquetCompressionCodec(
+          java.lang.String value) {
+        if (value == null) { throw new NullPointerException(); }
+        deleteParquetCompressionCodec_ = value;
+        bitField0_ |= 0x00000010;
+        onChanged();
+        return this;
+      }
+      /**
+       * <pre>
+       * write.delete.parquet.compression-codec
+       * </pre>
+       *
+       * <code>optional string delete_parquet_compression_codec = 5;</code>
+       * @return This builder for chaining.
+       */
+      public Builder clearDeleteParquetCompressionCodec() {
+        deleteParquetCompressionCodec_ = getDefaultInstance().getDeleteParquetCompressionCodec();
+        bitField0_ = (bitField0_ & ~0x00000010);
+        onChanged();
+        return this;
+      }
+      /**
+       * <pre>
+       * write.delete.parquet.compression-codec
+       * </pre>
+       *
+       * <code>optional string delete_parquet_compression_codec = 5;</code>
+       * @param value The bytes for deleteParquetCompressionCodec to set.
+       * @return This builder for chaining.
+       */
+      public Builder setDeleteParquetCompressionCodecBytes(
+          com.google.protobuf.ByteString value) {
+        if (value == null) { throw new NullPointerException(); }
+        checkByteStringIsUtf8(value);
+        deleteParquetCompressionCodec_ = value;
+        bitField0_ |= 0x00000010;
+        onChanged();
+        return this;
+      }
+
+      private int deleteParquetCompressionLevel_ ;
+      /**
+       * <pre>
+       * write.delete.parquet.compression-level
+       * </pre>
+       *
+       * <code>optional int32 delete_parquet_compression_level = 6;</code>
+       * @return Whether the deleteParquetCompressionLevel field is set.
+       */
+      @java.lang.Override
+      public boolean hasDeleteParquetCompressionLevel() {
+        return ((bitField0_ & 0x00000020) != 0);
+      }
+      /**
+       * <pre>
+       * write.delete.parquet.compression-level
+       * </pre>
+       *
+       * <code>optional int32 delete_parquet_compression_level = 6;</code>
+       * @return The deleteParquetCompressionLevel.
+       */
+      @java.lang.Override
+      public int getDeleteParquetCompressionLevel() {
+        return deleteParquetCompressionLevel_;
+      }
+      /**
+       * <pre>
+       * write.delete.parquet.compression-level
+       * </pre>
+       *
+       * <code>optional int32 delete_parquet_compression_level = 6;</code>
+       * @param value The deleteParquetCompressionLevel to set.
+       * @return This builder for chaining.
+       */
+      public Builder setDeleteParquetCompressionLevel(int value) {
+
+        deleteParquetCompressionLevel_ = value;
+        bitField0_ |= 0x00000020;
+        onChanged();
+        return this;
+      }
+      /**
+       * <pre>
+       * write.delete.parquet.compression-level
+       * </pre>
+       *
+       * <code>optional int32 delete_parquet_compression_level = 6;</code>
+       * @return This builder for chaining.
+       */
+      public Builder clearDeleteParquetCompressionLevel() {
+        bitField0_ = (bitField0_ & ~0x00000020);
+        deleteParquetCompressionLevel_ = 0;
+        onChanged();
+        return this;
+      }
+
+      private long parquetRowGroupSizeBytes_ ;
+      /**
+       * <pre>
+       * write.parquet.row-group-size-bytes
+       * </pre>
+       *
+       * <code>optional int64 parquet_row_group_size_bytes = 7;</code>
+       * @return Whether the parquetRowGroupSizeBytes field is set.
+       */
+      @java.lang.Override
+      public boolean hasParquetRowGroupSizeBytes() {
+        return ((bitField0_ & 0x00000040) != 0);
+      }
+      /**
+       * <pre>
+       * write.parquet.row-group-size-bytes
+       * </pre>
+       *
+       * <code>optional int64 parquet_row_group_size_bytes = 7;</code>
+       * @return The parquetRowGroupSizeBytes.
+       */
+      @java.lang.Override
+      public long getParquetRowGroupSizeBytes() {
+        return parquetRowGroupSizeBytes_;
+      }
+      /**
+       * <pre>
+       * write.parquet.row-group-size-bytes
+       * </pre>
+       *
+       * <code>optional int64 parquet_row_group_size_bytes = 7;</code>
+       * @param value The parquetRowGroupSizeBytes to set.
+       * @return This builder for chaining.
+       */
+      public Builder setParquetRowGroupSizeBytes(long value) {
+
+        parquetRowGroupSizeBytes_ = value;
+        bitField0_ |= 0x00000040;
+        onChanged();
+        return this;
+      }
+      /**
+       * <pre>
+       * write.parquet.row-group-size-bytes
+       * </pre>
+       *
+       * <code>optional int64 parquet_row_group_size_bytes = 7;</code>
+       * @return This builder for chaining.
+       */
+      public Builder clearParquetRowGroupSizeBytes() {
+        bitField0_ = (bitField0_ & ~0x00000040);
+        parquetRowGroupSizeBytes_ = 0L;
+        onChanged();
+        return this;
+      }
+
+      private long deleteParquetRowGroupSizeBytes_ ;
+      /**
+       * <pre>
+       * write.delete.parquet.row-group-size-bytes
+       * </pre>
+       *
+       * <code>optional int64 delete_parquet_row_group_size_bytes = 8;</code>
+       * @return Whether the deleteParquetRowGroupSizeBytes field is set.
+       */
+      @java.lang.Override
+      public boolean hasDeleteParquetRowGroupSizeBytes() {
+        return ((bitField0_ & 0x00000080) != 0);
+      }
+      /**
+       * <pre>
+       * write.delete.parquet.row-group-size-bytes
+       * </pre>
+       *
+       * <code>optional int64 delete_parquet_row_group_size_bytes = 8;</code>
+       * @return The deleteParquetRowGroupSizeBytes.
+       */
+      @java.lang.Override
+      public long getDeleteParquetRowGroupSizeBytes() {
+        return deleteParquetRowGroupSizeBytes_;
+      }
+      /**
+       * <pre>
+       * write.delete.parquet.row-group-size-bytes
+       * </pre>
+       *
+       * <code>optional int64 delete_parquet_row_group_size_bytes = 8;</code>
+       * @param value The deleteParquetRowGroupSizeBytes to set.
+       * @return This builder for chaining.
+       */
+      public Builder setDeleteParquetRowGroupSizeBytes(long value) {
+
+        deleteParquetRowGroupSizeBytes_ = value;
+        bitField0_ |= 0x00000080;
+        onChanged();
+        return this;
+      }
+      /**
+       * <pre>
+       * write.delete.parquet.row-group-size-bytes
+       * </pre>
+       *
+       * <code>optional int64 delete_parquet_row_group_size_bytes = 8;</code>
+       * @return This builder for chaining.
+       */
+      public Builder clearDeleteParquetRowGroupSizeBytes() {
+        bitField0_ = (bitField0_ & ~0x00000080);
+        deleteParquetRowGroupSizeBytes_ = 0L;
+        onChanged();
+        return this;
+      }
+
+      private long parquetPageSizeBytes_ ;
+      /**
+       * <pre>
+       * write.parquet.page-size-bytes
+       * </pre>
+       *
+       * <code>optional int64 parquet_page_size_bytes = 9;</code>
+       * @return Whether the parquetPageSizeBytes field is set.
+       */
+      @java.lang.Override
+      public boolean hasParquetPageSizeBytes() {
+        return ((bitField0_ & 0x00000100) != 0);
+      }
+      /**
+       * <pre>
+       * write.parquet.page-size-bytes
+       * </pre>
+       *
+       * <code>optional int64 parquet_page_size_bytes = 9;</code>
+       * @return The parquetPageSizeBytes.
+       */
+      @java.lang.Override
+      public long getParquetPageSizeBytes() {
+        return parquetPageSizeBytes_;
+      }
+      /**
+       * <pre>
+       * write.parquet.page-size-bytes
+       * </pre>
+       *
+       * <code>optional int64 parquet_page_size_bytes = 9;</code>
+       * @param value The parquetPageSizeBytes to set.
+       * @return This builder for chaining.
+       */
+      public Builder setParquetPageSizeBytes(long value) {
+
+        parquetPageSizeBytes_ = value;
+        bitField0_ |= 0x00000100;
+        onChanged();
+        return this;
+      }
+      /**
+       * <pre>
+       * write.parquet.page-size-bytes
+       * </pre>
+       *
+       * <code>optional int64 parquet_page_size_bytes = 9;</code>
+       * @return This builder for chaining.
+       */
+      public Builder clearParquetPageSizeBytes() {
+        bitField0_ = (bitField0_ & ~0x00000100);
+        parquetPageSizeBytes_ = 0L;
+        onChanged();
+        return this;
+      }
+
+      private int parquetPageRowLimit_ ;
+      /**
+       * <pre>
+       * write.parquet.page-row-limit
+       * </pre>
+       *
+       * <code>optional int32 parquet_page_row_limit = 10;</code>
+       * @return Whether the parquetPageRowLimit field is set.
+       */
+      @java.lang.Override
+      public boolean hasParquetPageRowLimit() {
+        return ((bitField0_ & 0x00000200) != 0);
+      }
+      /**
+       * <pre>
+       * write.parquet.page-row-limit
+       * </pre>
+       *
+       * <code>optional int32 parquet_page_row_limit = 10;</code>
+       * @return The parquetPageRowLimit.
+       */
+      @java.lang.Override
+      public int getParquetPageRowLimit() {
+        return parquetPageRowLimit_;
+      }
+      /**
+       * <pre>
+       * write.parquet.page-row-limit
+       * </pre>
+       *
+       * <code>optional int32 parquet_page_row_limit = 10;</code>
+       * @param value The parquetPageRowLimit to set.
+       * @return This builder for chaining.
+       */
+      public Builder setParquetPageRowLimit(int value) {
+
+        parquetPageRowLimit_ = value;
+        bitField0_ |= 0x00000200;
+        onChanged();
+        return this;
+      }
+      /**
+       * <pre>
+       * write.parquet.page-row-limit
+       * </pre>
+       *
+       * <code>optional int32 parquet_page_row_limit = 10;</code>
+       * @return This builder for chaining.
+       */
+      public Builder clearParquetPageRowLimit() {
+        bitField0_ = (bitField0_ & ~0x00000200);
+        parquetPageRowLimit_ = 0;
+        onChanged();
+        return this;
+      }
+
+      private long parquetDictSizeBytes_ ;
+      /**
+       * <pre>
+       * write.parquet.dict-size-bytes
+       * </pre>
+       *
+       * <code>optional int64 parquet_dict_size_bytes = 11;</code>
+       * @return Whether the parquetDictSizeBytes field is set.
+       */
+      @java.lang.Override
+      public boolean hasParquetDictSizeBytes() {
+        return ((bitField0_ & 0x00000400) != 0);
+      }
+      /**
+       * <pre>
+       * write.parquet.dict-size-bytes
+       * </pre>
+       *
+       * <code>optional int64 parquet_dict_size_bytes = 11;</code>
+       * @return The parquetDictSizeBytes.
+       */
+      @java.lang.Override
+      public long getParquetDictSizeBytes() {
+        return parquetDictSizeBytes_;
+      }
+      /**
+       * <pre>
+       * write.parquet.dict-size-bytes
+       * </pre>
+       *
+       * <code>optional int64 parquet_dict_size_bytes = 11;</code>
+       * @param value The parquetDictSizeBytes to set.
+       * @return This builder for chaining.
+       */
+      public Builder setParquetDictSizeBytes(long value) {
+
+        parquetDictSizeBytes_ = value;
+        bitField0_ |= 0x00000400;
+        onChanged();
+        return this;
+      }
+      /**
+       * <pre>
+       * write.parquet.dict-size-bytes
+       * </pre>
+       *
+       * <code>optional int64 parquet_dict_size_bytes = 11;</code>
+       * @return This builder for chaining.
+       */
+      public Builder clearParquetDictSizeBytes() {
+        bitField0_ = (bitField0_ & ~0x00000400);
+        parquetDictSizeBytes_ = 0L;
+        onChanged();
+        return this;
+      }
+      @java.lang.Override
+      public final Builder setUnknownFields(
+          final com.google.protobuf.UnknownFieldSet unknownFields) {
+        return super.setUnknownFields(unknownFields);
+      }
+
+      @java.lang.Override
+      public final Builder mergeUnknownFields(
+          final com.google.protobuf.UnknownFieldSet unknownFields) {
+        return super.mergeUnknownFields(unknownFields);
+      }
+
+
+      // @@protoc_insertion_point(builder_scope:io.olake.iceberg.rpc.TableWriteProperties)
+    }
+
+    // @@protoc_insertion_point(class_scope:io.olake.iceberg.rpc.TableWriteProperties)
+    private static final io.olake.iceberg.rpc.RecordIngest.TableWriteProperties DEFAULT_INSTANCE;
+    static {
+      DEFAULT_INSTANCE = new io.olake.iceberg.rpc.RecordIngest.TableWriteProperties();
+    }
+
+    public static io.olake.iceberg.rpc.RecordIngest.TableWriteProperties getDefaultInstance() {
+      return DEFAULT_INSTANCE;
+    }
+
+    private static final com.google.protobuf.Parser<TableWriteProperties>
+        PARSER = new com.google.protobuf.AbstractParser<TableWriteProperties>() {
+      @java.lang.Override
+      public TableWriteProperties parsePartialFrom(
+          com.google.protobuf.CodedInputStream input,
+          com.google.protobuf.ExtensionRegistryLite extensionRegistry)
+          throws com.google.protobuf.InvalidProtocolBufferException {
+        Builder builder = newBuilder();
+        try {
+          builder.mergeFrom(input, extensionRegistry);
+        } catch (com.google.protobuf.InvalidProtocolBufferException e) {
+          throw e.setUnfinishedMessage(builder.buildPartial());
+        } catch (com.google.protobuf.UninitializedMessageException e) {
+          throw e.asInvalidProtocolBufferException().setUnfinishedMessage(builder.buildPartial());
+        } catch (java.io.IOException e) {
+          throw new com.google.protobuf.InvalidProtocolBufferException(e)
+              .setUnfinishedMessage(builder.buildPartial());
+        }
+        return builder.buildPartial();
+      }
+    };
+
+    public static com.google.protobuf.Parser<TableWriteProperties> parser() {
+      return PARSER;
+    }
+
+    @java.lang.Override
+    public com.google.protobuf.Parser<TableWriteProperties> getParserForType() {
+      return PARSER;
+    }
+
+    @java.lang.Override
+    public io.olake.iceberg.rpc.RecordIngest.TableWriteProperties getDefaultInstanceForType() {
       return DEFAULT_INSTANCE;
     }
 
@@ -11267,6 +18986,63 @@ public final class RecordIngest {
        */
       io.olake.iceberg.rpc.RecordIngest.ArrowPayload.FileMetadata.PartitionValueOrBuilder getPartitionValuesOrBuilder(
           int index);
+
+      /**
+       * <pre>
+       * Data files: the NaN values of each float and double column, by field ID, zeros included. The
+       * Parquet footer has no NaN count, and its min/max leave NaN out.
+       * </pre>
+       *
+       * <code>map&lt;int32, int64&gt; nan_value_counts = 6;</code>
+       */
+      int getNanValueCountsCount();
+      /**
+       * <pre>
+       * Data files: the NaN values of each float and double column, by field ID, zeros included. The
+       * Parquet footer has no NaN count, and its min/max leave NaN out.
+       * </pre>
+       *
+       * <code>map&lt;int32, int64&gt; nan_value_counts = 6;</code>
+       */
+      boolean containsNanValueCounts(
+          int key);
+      /**
+       * Use {@link #getNanValueCountsMap()} instead.
+       */
+      @java.lang.Deprecated
+      java.util.Map<java.lang.Integer, java.lang.Long>
+      getNanValueCounts();
+      /**
+       * <pre>
+       * Data files: the NaN values of each float and double column, by field ID, zeros included. The
+       * Parquet footer has no NaN count, and its min/max leave NaN out.
+       * </pre>
+       *
+       * <code>map&lt;int32, int64&gt; nan_value_counts = 6;</code>
+       */
+      java.util.Map<java.lang.Integer, java.lang.Long>
+      getNanValueCountsMap();
+      /**
+       * <pre>
+       * Data files: the NaN values of each float and double column, by field ID, zeros included. The
+       * Parquet footer has no NaN count, and its min/max leave NaN out.
+       * </pre>
+       *
+       * <code>map&lt;int32, int64&gt; nan_value_counts = 6;</code>
+       */
+      long getNanValueCountsOrDefault(
+          int key,
+          long defaultValue);
+      /**
+       * <pre>
+       * Data files: the NaN values of each float and double column, by field ID, zeros included. The
+       * Parquet footer has no NaN count, and its min/max leave NaN out.
+       * </pre>
+       *
+       * <code>map&lt;int32, int64&gt; nan_value_counts = 6;</code>
+       */
+      long getNanValueCountsOrThrow(
+          int key);
     }
     /**
      * Protobuf type {@code io.olake.iceberg.rpc.ArrowPayload.FileMetadata}
@@ -11298,6 +19074,18 @@ public final class RecordIngest {
         return io.olake.iceberg.rpc.RecordIngest.internal_static_io_olake_iceberg_rpc_ArrowPayload_FileMetadata_descriptor;
       }
 
+      @SuppressWarnings({"rawtypes"})
+      @java.lang.Override
+      protected com.google.protobuf.MapFieldReflectionAccessor internalGetMapFieldReflection(
+          int number) {
+        switch (number) {
+          case 6:
+            return internalGetNanValueCounts();
+          default:
+            throw new RuntimeException(
+                "Invalid map field number: " + number);
+        }
+      }
       @java.lang.Override
       protected com.google.protobuf.GeneratedMessageV3.FieldAccessorTable
           internalGetFieldAccessorTable() {
@@ -12963,6 +20751,103 @@ public final class RecordIngest {
         return partitionValues_.get(index);
       }
 
+      public static final int NAN_VALUE_COUNTS_FIELD_NUMBER = 6;
+      private static final class NanValueCountsDefaultEntryHolder {
+        static final com.google.protobuf.MapEntry<
+            java.lang.Integer, java.lang.Long> defaultEntry =
+                com.google.protobuf.MapEntry
+                .<java.lang.Integer, java.lang.Long>newDefaultInstance(
+                    io.olake.iceberg.rpc.RecordIngest.internal_static_io_olake_iceberg_rpc_ArrowPayload_FileMetadata_NanValueCountsEntry_descriptor, 
+                    com.google.protobuf.WireFormat.FieldType.INT32,
+                    0,
+                    com.google.protobuf.WireFormat.FieldType.INT64,
+                    0L);
+      }
+      @SuppressWarnings("serial")
+      private com.google.protobuf.MapField<
+          java.lang.Integer, java.lang.Long> nanValueCounts_;
+      private com.google.protobuf.MapField<java.lang.Integer, java.lang.Long>
+      internalGetNanValueCounts() {
+        if (nanValueCounts_ == null) {
+          return com.google.protobuf.MapField.emptyMapField(
+              NanValueCountsDefaultEntryHolder.defaultEntry);
+        }
+        return nanValueCounts_;
+      }
+      public int getNanValueCountsCount() {
+        return internalGetNanValueCounts().getMap().size();
+      }
+      /**
+       * <pre>
+       * Data files: the NaN values of each float and double column, by field ID, zeros included. The
+       * Parquet footer has no NaN count, and its min/max leave NaN out.
+       * </pre>
+       *
+       * <code>map&lt;int32, int64&gt; nan_value_counts = 6;</code>
+       */
+      @java.lang.Override
+      public boolean containsNanValueCounts(
+          int key) {
+
+        return internalGetNanValueCounts().getMap().containsKey(key);
+      }
+      /**
+       * Use {@link #getNanValueCountsMap()} instead.
+       */
+      @java.lang.Override
+      @java.lang.Deprecated
+      public java.util.Map<java.lang.Integer, java.lang.Long> getNanValueCounts() {
+        return getNanValueCountsMap();
+      }
+      /**
+       * <pre>
+       * Data files: the NaN values of each float and double column, by field ID, zeros included. The
+       * Parquet footer has no NaN count, and its min/max leave NaN out.
+       * </pre>
+       *
+       * <code>map&lt;int32, int64&gt; nan_value_counts = 6;</code>
+       */
+      @java.lang.Override
+      public java.util.Map<java.lang.Integer, java.lang.Long> getNanValueCountsMap() {
+        return internalGetNanValueCounts().getMap();
+      }
+      /**
+       * <pre>
+       * Data files: the NaN values of each float and double column, by field ID, zeros included. The
+       * Parquet footer has no NaN count, and its min/max leave NaN out.
+       * </pre>
+       *
+       * <code>map&lt;int32, int64&gt; nan_value_counts = 6;</code>
+       */
+      @java.lang.Override
+      public long getNanValueCountsOrDefault(
+          int key,
+          long defaultValue) {
+
+        java.util.Map<java.lang.Integer, java.lang.Long> map =
+            internalGetNanValueCounts().getMap();
+        return map.containsKey(key) ? map.get(key) : defaultValue;
+      }
+      /**
+       * <pre>
+       * Data files: the NaN values of each float and double column, by field ID, zeros included. The
+       * Parquet footer has no NaN count, and its min/max leave NaN out.
+       * </pre>
+       *
+       * <code>map&lt;int32, int64&gt; nan_value_counts = 6;</code>
+       */
+      @java.lang.Override
+      public long getNanValueCountsOrThrow(
+          int key) {
+
+        java.util.Map<java.lang.Integer, java.lang.Long> map =
+            internalGetNanValueCounts().getMap();
+        if (!map.containsKey(key)) {
+          throw new java.lang.IllegalArgumentException();
+        }
+        return map.get(key);
+      }
+
       private byte memoizedIsInitialized = -1;
       @java.lang.Override
       public final boolean isInitialized() {
@@ -12989,6 +20874,12 @@ public final class RecordIngest {
         for (int i = 0; i < partitionValues_.size(); i++) {
           output.writeMessage(5, partitionValues_.get(i));
         }
+        com.google.protobuf.GeneratedMessageV3
+          .serializeIntegerMapTo(
+            output,
+            internalGetNanValueCounts(),
+            NanValueCountsDefaultEntryHolder.defaultEntry,
+            6);
         getUnknownFields().writeTo(output);
       }
 
@@ -13011,6 +20902,16 @@ public final class RecordIngest {
         for (int i = 0; i < partitionValues_.size(); i++) {
           size += com.google.protobuf.CodedOutputStream
             .computeMessageSize(5, partitionValues_.get(i));
+        }
+        for (java.util.Map.Entry<java.lang.Integer, java.lang.Long> entry
+             : internalGetNanValueCounts().getMap().entrySet()) {
+          com.google.protobuf.MapEntry<java.lang.Integer, java.lang.Long>
+          nanValueCounts__ = NanValueCountsDefaultEntryHolder.defaultEntry.newBuilderForType()
+              .setKey(entry.getKey())
+              .setValue(entry.getValue())
+              .build();
+          size += com.google.protobuf.CodedOutputStream
+              .computeMessageSize(6, nanValueCounts__);
         }
         size += getUnknownFields().getSerializedSize();
         memoizedSize = size;
@@ -13035,6 +20936,8 @@ public final class RecordIngest {
             != other.getRecordCount()) return false;
         if (!getPartitionValuesList()
             .equals(other.getPartitionValuesList())) return false;
+        if (!internalGetNanValueCounts().equals(
+            other.internalGetNanValueCounts())) return false;
         if (!getUnknownFields().equals(other.getUnknownFields())) return false;
         return true;
       }
@@ -13056,6 +20959,10 @@ public final class RecordIngest {
         if (getPartitionValuesCount() > 0) {
           hash = (37 * hash) + PARTITION_VALUES_FIELD_NUMBER;
           hash = (53 * hash) + getPartitionValuesList().hashCode();
+        }
+        if (!internalGetNanValueCounts().getMap().isEmpty()) {
+          hash = (37 * hash) + NAN_VALUE_COUNTS_FIELD_NUMBER;
+          hash = (53 * hash) + internalGetNanValueCounts().hashCode();
         }
         hash = (29 * hash) + getUnknownFields().hashCode();
         memoizedHashCode = hash;
@@ -13166,6 +21073,28 @@ public final class RecordIngest {
           return io.olake.iceberg.rpc.RecordIngest.internal_static_io_olake_iceberg_rpc_ArrowPayload_FileMetadata_descriptor;
         }
 
+        @SuppressWarnings({"rawtypes"})
+        protected com.google.protobuf.MapFieldReflectionAccessor internalGetMapFieldReflection(
+            int number) {
+          switch (number) {
+            case 6:
+              return internalGetNanValueCounts();
+            default:
+              throw new RuntimeException(
+                  "Invalid map field number: " + number);
+          }
+        }
+        @SuppressWarnings({"rawtypes"})
+        protected com.google.protobuf.MapFieldReflectionAccessor internalGetMutableMapFieldReflection(
+            int number) {
+          switch (number) {
+            case 6:
+              return internalGetMutableNanValueCounts();
+            default:
+              throw new RuntimeException(
+                  "Invalid map field number: " + number);
+          }
+        }
         @java.lang.Override
         protected com.google.protobuf.GeneratedMessageV3.FieldAccessorTable
             internalGetFieldAccessorTable() {
@@ -13198,6 +21127,7 @@ public final class RecordIngest {
             partitionValuesBuilder_.clear();
           }
           bitField0_ = (bitField0_ & ~0x00000008);
+          internalGetMutableNanValueCounts().clear();
           return this;
         }
 
@@ -13252,6 +21182,10 @@ public final class RecordIngest {
           }
           if (((from_bitField0_ & 0x00000004) != 0)) {
             result.recordCount_ = recordCount_;
+          }
+          if (((from_bitField0_ & 0x00000010) != 0)) {
+            result.nanValueCounts_ = internalGetNanValueCounts();
+            result.nanValueCounts_.makeImmutable();
           }
         }
 
@@ -13338,6 +21272,9 @@ public final class RecordIngest {
               }
             }
           }
+          internalGetMutableNanValueCounts().mergeFrom(
+              other.internalGetNanValueCounts());
+          bitField0_ |= 0x00000010;
           this.mergeUnknownFields(other.getUnknownFields());
           onChanged();
           return this;
@@ -13392,6 +21329,15 @@ public final class RecordIngest {
                   }
                   break;
                 } // case 42
+                case 50: {
+                  com.google.protobuf.MapEntry<java.lang.Integer, java.lang.Long>
+                  nanValueCounts__ = input.readMessage(
+                      NanValueCountsDefaultEntryHolder.defaultEntry.getParserForType(), extensionRegistry);
+                  internalGetMutableNanValueCounts().getMutableMap().put(
+                      nanValueCounts__.getKey(), nanValueCounts__.getValue());
+                  bitField0_ |= 0x00000010;
+                  break;
+                } // case 50
                 default: {
                   if (!super.parseUnknownField(input, extensionRegistry, tag)) {
                     done = true; // was an endgroup tag
@@ -13823,6 +21769,166 @@ public final class RecordIngest {
             partitionValues_ = null;
           }
           return partitionValuesBuilder_;
+        }
+
+        private com.google.protobuf.MapField<
+            java.lang.Integer, java.lang.Long> nanValueCounts_;
+        private com.google.protobuf.MapField<java.lang.Integer, java.lang.Long>
+            internalGetNanValueCounts() {
+          if (nanValueCounts_ == null) {
+            return com.google.protobuf.MapField.emptyMapField(
+                NanValueCountsDefaultEntryHolder.defaultEntry);
+          }
+          return nanValueCounts_;
+        }
+        private com.google.protobuf.MapField<java.lang.Integer, java.lang.Long>
+            internalGetMutableNanValueCounts() {
+          if (nanValueCounts_ == null) {
+            nanValueCounts_ = com.google.protobuf.MapField.newMapField(
+                NanValueCountsDefaultEntryHolder.defaultEntry);
+          }
+          if (!nanValueCounts_.isMutable()) {
+            nanValueCounts_ = nanValueCounts_.copy();
+          }
+          bitField0_ |= 0x00000010;
+          onChanged();
+          return nanValueCounts_;
+        }
+        public int getNanValueCountsCount() {
+          return internalGetNanValueCounts().getMap().size();
+        }
+        /**
+         * <pre>
+         * Data files: the NaN values of each float and double column, by field ID, zeros included. The
+         * Parquet footer has no NaN count, and its min/max leave NaN out.
+         * </pre>
+         *
+         * <code>map&lt;int32, int64&gt; nan_value_counts = 6;</code>
+         */
+        @java.lang.Override
+        public boolean containsNanValueCounts(
+            int key) {
+
+          return internalGetNanValueCounts().getMap().containsKey(key);
+        }
+        /**
+         * Use {@link #getNanValueCountsMap()} instead.
+         */
+        @java.lang.Override
+        @java.lang.Deprecated
+        public java.util.Map<java.lang.Integer, java.lang.Long> getNanValueCounts() {
+          return getNanValueCountsMap();
+        }
+        /**
+         * <pre>
+         * Data files: the NaN values of each float and double column, by field ID, zeros included. The
+         * Parquet footer has no NaN count, and its min/max leave NaN out.
+         * </pre>
+         *
+         * <code>map&lt;int32, int64&gt; nan_value_counts = 6;</code>
+         */
+        @java.lang.Override
+        public java.util.Map<java.lang.Integer, java.lang.Long> getNanValueCountsMap() {
+          return internalGetNanValueCounts().getMap();
+        }
+        /**
+         * <pre>
+         * Data files: the NaN values of each float and double column, by field ID, zeros included. The
+         * Parquet footer has no NaN count, and its min/max leave NaN out.
+         * </pre>
+         *
+         * <code>map&lt;int32, int64&gt; nan_value_counts = 6;</code>
+         */
+        @java.lang.Override
+        public long getNanValueCountsOrDefault(
+            int key,
+            long defaultValue) {
+
+          java.util.Map<java.lang.Integer, java.lang.Long> map =
+              internalGetNanValueCounts().getMap();
+          return map.containsKey(key) ? map.get(key) : defaultValue;
+        }
+        /**
+         * <pre>
+         * Data files: the NaN values of each float and double column, by field ID, zeros included. The
+         * Parquet footer has no NaN count, and its min/max leave NaN out.
+         * </pre>
+         *
+         * <code>map&lt;int32, int64&gt; nan_value_counts = 6;</code>
+         */
+        @java.lang.Override
+        public long getNanValueCountsOrThrow(
+            int key) {
+
+          java.util.Map<java.lang.Integer, java.lang.Long> map =
+              internalGetNanValueCounts().getMap();
+          if (!map.containsKey(key)) {
+            throw new java.lang.IllegalArgumentException();
+          }
+          return map.get(key);
+        }
+        public Builder clearNanValueCounts() {
+          bitField0_ = (bitField0_ & ~0x00000010);
+          internalGetMutableNanValueCounts().getMutableMap()
+              .clear();
+          return this;
+        }
+        /**
+         * <pre>
+         * Data files: the NaN values of each float and double column, by field ID, zeros included. The
+         * Parquet footer has no NaN count, and its min/max leave NaN out.
+         * </pre>
+         *
+         * <code>map&lt;int32, int64&gt; nan_value_counts = 6;</code>
+         */
+        public Builder removeNanValueCounts(
+            int key) {
+
+          internalGetMutableNanValueCounts().getMutableMap()
+              .remove(key);
+          return this;
+        }
+        /**
+         * Use alternate mutation accessors instead.
+         */
+        @java.lang.Deprecated
+        public java.util.Map<java.lang.Integer, java.lang.Long>
+            getMutableNanValueCounts() {
+          bitField0_ |= 0x00000010;
+          return internalGetMutableNanValueCounts().getMutableMap();
+        }
+        /**
+         * <pre>
+         * Data files: the NaN values of each float and double column, by field ID, zeros included. The
+         * Parquet footer has no NaN count, and its min/max leave NaN out.
+         * </pre>
+         *
+         * <code>map&lt;int32, int64&gt; nan_value_counts = 6;</code>
+         */
+        public Builder putNanValueCounts(
+            int key,
+            long value) {
+
+
+          internalGetMutableNanValueCounts().getMutableMap()
+              .put(key, value);
+          bitField0_ |= 0x00000010;
+          return this;
+        }
+        /**
+         * <pre>
+         * Data files: the NaN values of each float and double column, by field ID, zeros included. The
+         * Parquet footer has no NaN count, and its min/max leave NaN out.
+         * </pre>
+         *
+         * <code>map&lt;int32, int64&gt; nan_value_counts = 6;</code>
+         */
+        public Builder putAllNanValueCounts(
+            java.util.Map<java.lang.Integer, java.lang.Long> values) {
+          internalGetMutableNanValueCounts().getMutableMap()
+              .putAll(values);
+          bitField0_ |= 0x00000010;
+          return this;
         }
         @java.lang.Override
         public final Builder setUnknownFields(
@@ -28534,6 +36640,31 @@ io.olake.iceberg.rpc.RecordIngest.IcebergPayload.IceRecord.FieldValue defaultVal
     com.google.protobuf.GeneratedMessageV3.FieldAccessorTable
       internal_static_io_olake_iceberg_rpc_RecordIngestResponse_fieldAccessorTable;
   private static final com.google.protobuf.Descriptors.Descriptor
+    internal_static_io_olake_iceberg_rpc_IcebergSchema_descriptor;
+  private static final 
+    com.google.protobuf.GeneratedMessageV3.FieldAccessorTable
+      internal_static_io_olake_iceberg_rpc_IcebergSchema_fieldAccessorTable;
+  private static final com.google.protobuf.Descriptors.Descriptor
+    internal_static_io_olake_iceberg_rpc_IcebergField_descriptor;
+  private static final 
+    com.google.protobuf.GeneratedMessageV3.FieldAccessorTable
+      internal_static_io_olake_iceberg_rpc_IcebergField_fieldAccessorTable;
+  private static final com.google.protobuf.Descriptors.Descriptor
+    internal_static_io_olake_iceberg_rpc_TableDescription_descriptor;
+  private static final 
+    com.google.protobuf.GeneratedMessageV3.FieldAccessorTable
+      internal_static_io_olake_iceberg_rpc_TableDescription_fieldAccessorTable;
+  private static final com.google.protobuf.Descriptors.Descriptor
+    internal_static_io_olake_iceberg_rpc_PartitionSpecField_descriptor;
+  private static final 
+    com.google.protobuf.GeneratedMessageV3.FieldAccessorTable
+      internal_static_io_olake_iceberg_rpc_PartitionSpecField_fieldAccessorTable;
+  private static final com.google.protobuf.Descriptors.Descriptor
+    internal_static_io_olake_iceberg_rpc_TableWriteProperties_descriptor;
+  private static final 
+    com.google.protobuf.GeneratedMessageV3.FieldAccessorTable
+      internal_static_io_olake_iceberg_rpc_TableWriteProperties_fieldAccessorTable;
+  private static final com.google.protobuf.Descriptors.Descriptor
     internal_static_io_olake_iceberg_rpc_FilePositionMap_descriptor;
   private static final 
     com.google.protobuf.GeneratedMessageV3.FieldAccessorTable
@@ -28558,6 +36689,11 @@ io.olake.iceberg.rpc.RecordIngest.IcebergPayload.IceRecord.FieldValue defaultVal
   private static final 
     com.google.protobuf.GeneratedMessageV3.FieldAccessorTable
       internal_static_io_olake_iceberg_rpc_ArrowPayload_FileMetadata_PartitionValue_fieldAccessorTable;
+  private static final com.google.protobuf.Descriptors.Descriptor
+    internal_static_io_olake_iceberg_rpc_ArrowPayload_FileMetadata_NanValueCountsEntry_descriptor;
+  private static final 
+    com.google.protobuf.GeneratedMessageV3.FieldAccessorTable
+      internal_static_io_olake_iceberg_rpc_ArrowPayload_FileMetadata_NanValueCountsEntry_fieldAccessorTable;
   private static final com.google.protobuf.Descriptors.Descriptor
     internal_static_io_olake_iceberg_rpc_ArrowPayload_FileUploadRequest_descriptor;
   private static final 
@@ -28653,12 +36789,12 @@ io.olake.iceberg.rpc.RecordIngest.IcebergPayload.IceRecord.FieldValue defaultVal
   static {
     java.lang.String[] descriptorData = {
       "\n\023record_ingest.proto\022\024io.olake.iceberg." +
-      "rpc\"\240\013\n\016IcebergPayload\022>\n\004type\030\001 \001(\01620.i" +
+      "rpc\"\315\013\n\016IcebergPayload\022>\n\004type\030\001 \001(\01620.i" +
       "o.olake.iceberg.rpc.IcebergPayload.Paylo" +
       "adType\022?\n\010metadata\030\002 \001(\0132-.io.olake.iceb" +
       "erg.rpc.IcebergPayload.Metadata\022?\n\007recor" +
       "ds\030\003 \003(\0132..io.olake.iceberg.rpc.IcebergP" +
-      "ayload.IceRecord\032\314\003\n\010Metadata\022\027\n\017dest_ta" +
+      "ayload.IceRecord\032\371\003\n\010Metadata\022\027\n\017dest_ta" +
       "ble_name\030\001 \001(\t\022\021\n\tthread_id\030\002 \001(\t\022\035\n\020ide" +
       "ntifier_field\030\003 \001(\tH\000\210\001\001\022@\n\006schema\030\004 \003(\013" +
       "20.io.olake.iceberg.rpc.IcebergPayload.S" +
@@ -28668,118 +36804,163 @@ io.olake.iceberg.rpc.RecordIngest.IcebergPayload.IceRecord.FieldValue defaultVal
       "ayload.PartitionField\022\035\n\020base_snapshot_i" +
       "d\030\n \001(\003H\001\210\001\001\022D\n\013delete_mode\030\013 \001(\0162/.io.o" +
       "lake.iceberg.rpc.IcebergPayload.DeleteMo" +
-      "de\022!\n\031declare_identifier_fields\030\014 \001(\010B\023\n" +
-      "\021_identifier_fieldB\023\n\021_base_snapshot_id\032" +
-      ",\n\013SchemaField\022\020\n\010ice_type\030\001 \001(\t\022\013\n\003key\030" +
-      "\002 \001(\t\0322\n\016PartitionField\022\r\n\005field\030\001 \001(\t\022\021" +
-      "\n\ttransform\030\002 \001(\t\032\210\003\n\tIceRecord\022I\n\006field" +
-      "s\030\001 \003(\01329.io.olake.iceberg.rpc.IcebergPa" +
-      "yload.IceRecord.FieldValue\022\023\n\013record_typ" +
-      "e\030\002 \001(\t\022\035\n\020delete_file_path\030\003 \001(\tH\000\210\001\001\022\034" +
-      "\n\017delete_position\030\004 \001(\003H\001\210\001\001\032\264\001\n\nFieldVa" +
-      "lue\022\026\n\014string_value\030\001 \001(\tH\000\022\023\n\tint_value" +
-      "\030\002 \001(\005H\000\022\024\n\nlong_value\030\003 \001(\003H\000\022\025\n\013float_" +
-      "value\030\004 \001(\002H\000\022\026\n\014double_value\030\005 \001(\001H\000\022\024\n" +
-      "\nbool_value\030\006 \001(\010H\000\022\025\n\013bytes_value\030\007 \001(\014" +
-      "H\000B\007\n\005valueB\023\n\021_delete_file_pathB\022\n\020_del" +
-      "ete_position\"\217\001\n\013PayloadType\022\013\n\007RECORDS\020" +
-      "\000\022\n\n\006COMMIT\020\001\022\021\n\rEVOLVE_SCHEMA\020\002\022\016\n\nDROP" +
-      "_TABLE\020\003\022\027\n\023GET_OR_CREATE_TABLE\020\004\022\030\n\024REF" +
-      "RESH_TABLE_SCHEMA\020\005\022\021\n\rCLOSE_SESSION\020\006\"~" +
-      "\n\nDeleteMode\022\033\n\027DELETE_MODE_UNSPECIFIED\020" +
-      "\000\022\030\n\024DELETE_MODE_EQUALITY\020\001\022\030\n\024DELETE_MO" +
-      "DE_POSITION\020\002\022\037\n\033DELETE_MODE_DELETION_VE" +
-      "CTOR\020\003\"\306\001\n\024RecordIngestResponse\022\016\n\006resul" +
-      "t\030\001 \001(\t\022\017\n\007success\030\002 \001(\010\022\027\n\017olake_2pc_st" +
-      "ate\030\003 \001(\t\022\023\n\013snapshot_id\030\004 \001(\003\022\034\n\024has_eq" +
-      "uality_deletes\030\005 \001(\010\022A\n\022file_position_ma" +
-      "ps\030\006 \003(\0132%.io.olake.iceberg.rpc.FilePosi" +
-      "tionMap\"\252\001\n\017FilePositionMap\022\021\n\tfile_path" +
-      "\030\001 \001(\t\022;\n\006ranges\030\002 \003(\0132+.io.olake.iceber" +
-      "g.rpc.FilePositionMap.Range\032G\n\005Range\022\027\n\017" +
-      "batch_start_idx\030\001 \001(\005\022\026\n\016start_position\030" +
-      "\002 \001(\003\022\r\n\005count\030\003 \001(\005\"\266\n\n\014ArrowPayload\022<\n" +
-      "\004type\030\001 \001(\0162..io.olake.iceberg.rpc.Arrow" +
-      "Payload.PayloadType\022=\n\010metadata\030\002 \001(\0132+." +
-      "io.olake.iceberg.rpc.ArrowPayload.Metada" +
-      "ta\032\370\002\n\014FileMetadata\022\021\n\tfile_type\030\001 \001(\t\022\021" +
-      "\n\tfile_path\030\002 \001(\t\022\024\n\014record_count\030\003 \001(\003\022" +
-      "X\n\020partition_values\030\005 \003(\0132>.io.olake.ice" +
-      "berg.rpc.ArrowPayload.FileMetadata.Parti" +
-      "tionValue\032\321\001\n\016PartitionValue\022\023\n\tint_valu" +
-      "e\030\001 \001(\005H\000\022\024\n\nlong_value\030\002 \001(\003H\000\022\026\n\014strin" +
-      "g_value\030\003 \001(\tH\000\022\025\n\013float_value\030\004 \001(\002H\000\022\026" +
-      "\n\014double_value\030\005 \001(\001H\000\022\024\n\nbool_value\030\006 \001" +
-      "(\010H\000\022\025\n\013bytes_value\030\007 \001(\014H\000\022\027\n\rdecimal_v" +
-      "alue\030\010 \001(\tH\000B\007\n\005value\0329\n\021FileUploadReque" +
-      "st\022\021\n\tfile_data\030\001 \001(\014\022\021\n\tfile_path\030\002 \001(\t" +
-      "\032\363\001\n\023DeletionVectorBatch\022M\n\007entries\030\001 \003(" +
-      "\0132<.io.olake.iceberg.rpc.ArrowPayload.De" +
-      "letionVectorBatch.Entry\032\214\001\n\005Entry\022\026\n\016dat" +
-      "a_file_path\030\001 \001(\t\022\021\n\tpositions\030\002 \003(\003\022X\n\020" +
-      "partition_values\030\003 \003(\0132>.io.olake.iceber" +
-      "g.rpc.ArrowPayload.FileMetadata.Partitio" +
-      "nValue\032\217\003\n\010Metadata\022\027\n\017dest_table_name\030\001" +
-      " \001(\t\022\021\n\tthread_id\030\002 \001(\t\022F\n\rfile_metadata" +
-      "\030\003 \003(\0132/.io.olake.iceberg.rpc.ArrowPaylo" +
-      "ad.FileMetadata\022N\n\013file_upload\030\004 \001(\01324.i" +
-      "o.olake.iceberg.rpc.ArrowPayload.FileUpl" +
-      "oadRequestH\000\210\001\001\022\017\n\007payload\030\006 \001(\t\022\035\n\020base" +
-      "_snapshot_id\030\007 \001(\003H\001\210\001\001\022U\n\020deletion_vect" +
-      "ors\030\010 \001(\01326.io.olake.iceberg.rpc.ArrowPa" +
-      "yload.DeletionVectorBatchH\002\210\001\001B\016\n\014_file_" +
-      "uploadB\023\n\021_base_snapshot_idB\023\n\021_deletion" +
-      "_vectors\"k\n\013PayloadType\022\017\n\013UPLOAD_FILE\020\000" +
-      "\022\027\n\023REGISTER_AND_COMMIT\020\001\022\016\n\nJSONSCHEMA\020" +
-      "\002\022\014\n\010FILEPATH\020\003\022\024\n\020DELETION_VECTORS\020\004\"\335\001" +
-      "\n\023ArrowIngestResponse\022\016\n\006result\030\001 \001(\t\022U\n" +
-      "\016icebergSchemas\030\002 \003(\0132=.io.olake.iceberg" +
-      ".rpc.ArrowIngestResponse.IcebergSchemasE" +
-      "ntry\022\030\n\013snapshot_id\030\003 \001(\003H\000\210\001\001\0325\n\023Iceber" +
-      "gSchemasEntry\022\013\n\003key\030\001 \001(\t\022\r\n\005value\030\002 \001(" +
-      "\t:\0028\001B\016\n\014_snapshot_id\"^\n\025TableIndexScanR" +
-      "equest\022\021\n\tthread_id\030\001 \001(\t\022\035\n\020from_snapsh" +
-      "ot_id\030\002 \001(\003H\000\210\001\001B\023\n\021_from_snapshot_id\"\254\001" +
-      "\n\023TableIndexScanBatch\022@\n\007entries\030\001 \003(\0132/" +
-      ".io.olake.iceberg.rpc.TableIndexScanBatc" +
-      "h.Entry\022\023\n\013snapshot_id\030\002 \001(\003\032>\n\005Entry\022\020\n" +
-      "\010olake_id\030\001 \001(\t\022\021\n\tfile_path\030\002 \001(\t\022\020\n\010po" +
-      "sition\030\003 \001(\003\"x\n\035MigrateEqualityDeletesRe" +
-      "quest\022\021\n\tthread_id\030\001 \001(\t\022D\n\013target_mode\030" +
-      "\002 \001(\0162/.io.olake.iceberg.rpc.IcebergPayl" +
-      "oad.DeleteMode\"y\n\036MigrateEqualityDeletes" +
-      "Response\022\023\n\013snapshot_id\030\001 \001(\003\022\036\n\026rewritt" +
-      "en_delete_files\030\002 \001(\003\022\"\n\032positional_dele" +
-      "tes_written\030\003 \001(\003\"\370\001\n\017ReadRowsRequest\022\021\n" +
-      "\tthread_id\030\001 \001(\t\022=\n\005files\030\002 \003(\0132..io.ola" +
-      "ke.iceberg.rpc.ReadRowsRequest.FileRows\022" +
-      "\021\n\tmax_bytes\030\003 \001(\003\032(\n\003Row\022\020\n\010position\030\001 " +
-      "\001(\003\022\017\n\007columns\030\002 \003(\t\032V\n\010FileRows\022\021\n\tfile" +
-      "_path\030\001 \001(\t\0227\n\004rows\030\002 \003(\0132).io.olake.ice" +
-      "berg.rpc.ReadRowsRequest.Row\"\242\002\n\rReadRow" +
-      "sBatch\0225\n\004rows\030\001 \003(\0132\'.io.olake.iceberg." +
-      "rpc.ReadRowsBatch.Row\032\331\001\n\003Row\022\021\n\tfile_pa" +
-      "th\030\001 \001(\t\022\020\n\010position\030\002 \001(\003\022C\n\006values\030\003 \003" +
-      "(\01323.io.olake.iceberg.rpc.ReadRowsBatch." +
-      "Row.ValuesEntry\032h\n\013ValuesEntry\022\013\n\003key\030\001 " +
-      "\001(\t\022H\n\005value\030\002 \001(\01329.io.olake.iceberg.rp" +
-      "c.IcebergPayload.IceRecord.FieldValue:\0028" +
-      "\0012v\n\023RecordIngestService\022_\n\013SendRecords\022" +
-      "$.io.olake.iceberg.rpc.IcebergPayload\032*." +
-      "io.olake.iceberg.rpc.RecordIngestRespons" +
-      "e2q\n\022ArrowIngestService\022[\n\nIcebergAPI\022\"." +
-      "io.olake.iceberg.rpc.ArrowPayload\032).io.o" +
-      "lake.iceberg.rpc.ArrowIngestResponse2\345\002\n" +
-      "\021TableIndexService\022p\n\024ScanTableForIndexi" +
-      "ng\022+.io.olake.iceberg.rpc.TableIndexScan" +
-      "Request\032).io.olake.iceberg.rpc.TableInde" +
-      "xScanBatch0\001\022\203\001\n\026MigrateEqualityDeletes\022" +
-      "3.io.olake.iceberg.rpc.MigrateEqualityDe" +
-      "letesRequest\0324.io.olake.iceberg.rpc.Migr" +
-      "ateEqualityDeletesResponse\022X\n\010ReadRows\022%" +
-      ".io.olake.iceberg.rpc.ReadRowsRequest\032#." +
-      "io.olake.iceberg.rpc.ReadRowsBatch0\001B\035B\014" +
-      "RecordIngestZ\riceberg/protob\006proto3"
+      "de\022!\n\031declare_identifier_fields\030\014 \001(\010\022\023\n" +
+      "\013schema_only\030\r \001(\010\022\026\n\016describe_table\030\016 \001" +
+      "(\010B\023\n\021_identifier_fieldB\023\n\021_base_snapsho" +
+      "t_id\032,\n\013SchemaField\022\020\n\010ice_type\030\001 \001(\t\022\013\n" +
+      "\003key\030\002 \001(\t\0322\n\016PartitionField\022\r\n\005field\030\001 " +
+      "\001(\t\022\021\n\ttransform\030\002 \001(\t\032\210\003\n\tIceRecord\022I\n\006" +
+      "fields\030\001 \003(\01329.io.olake.iceberg.rpc.Iceb" +
+      "ergPayload.IceRecord.FieldValue\022\023\n\013recor" +
+      "d_type\030\002 \001(\t\022\035\n\020delete_file_path\030\003 \001(\tH\000" +
+      "\210\001\001\022\034\n\017delete_position\030\004 \001(\003H\001\210\001\001\032\264\001\n\nFi" +
+      "eldValue\022\026\n\014string_value\030\001 \001(\tH\000\022\023\n\tint_" +
+      "value\030\002 \001(\005H\000\022\024\n\nlong_value\030\003 \001(\003H\000\022\025\n\013f" +
+      "loat_value\030\004 \001(\002H\000\022\026\n\014double_value\030\005 \001(\001" +
+      "H\000\022\024\n\nbool_value\030\006 \001(\010H\000\022\025\n\013bytes_value\030" +
+      "\007 \001(\014H\000B\007\n\005valueB\023\n\021_delete_file_pathB\022\n" +
+      "\020_delete_position\"\217\001\n\013PayloadType\022\013\n\007REC" +
+      "ORDS\020\000\022\n\n\006COMMIT\020\001\022\021\n\rEVOLVE_SCHEMA\020\002\022\016\n" +
+      "\nDROP_TABLE\020\003\022\027\n\023GET_OR_CREATE_TABLE\020\004\022\030" +
+      "\n\024REFRESH_TABLE_SCHEMA\020\005\022\021\n\rCLOSE_SESSIO" +
+      "N\020\006\"~\n\nDeleteMode\022\033\n\027DELETE_MODE_UNSPECI" +
+      "FIED\020\000\022\030\n\024DELETE_MODE_EQUALITY\020\001\022\030\n\024DELE" +
+      "TE_MODE_POSITION\020\002\022\037\n\033DELETE_MODE_DELETI" +
+      "ON_VECTOR\020\003\"\304\002\n\024RecordIngestResponse\022\016\n\006" +
+      "result\030\001 \001(\t\022\017\n\007success\030\002 \001(\010\022\027\n\017olake_2" +
+      "pc_state\030\003 \001(\t\022\023\n\013snapshot_id\030\004 \001(\003\022\034\n\024h" +
+      "as_equality_deletes\030\005 \001(\010\022A\n\022file_positi" +
+      "on_maps\030\006 \003(\0132%.io.olake.iceberg.rpc.Fil" +
+      "ePositionMap\0229\n\014table_schema\030\007 \001(\0132#.io." +
+      "olake.iceberg.rpc.IcebergSchema\022A\n\021table" +
+      "_description\030\010 \001(\0132&.io.olake.iceberg.rp" +
+      "c.TableDescription\"t\n\rIcebergSchema\022\021\n\ts" +
+      "chema_id\030\001 \001(\005\0222\n\006fields\030\002 \003(\0132\".io.olak" +
+      "e.iceberg.rpc.IcebergField\022\034\n\024identifier" +
+      "_field_ids\030\003 \003(\005\"\211\001\n\014IcebergField\022\n\n\002id\030" +
+      "\001 \001(\005\022\014\n\004name\030\002 \001(\t\022\014\n\004type\030\003 \001(\t\022\020\n\010req" +
+      "uired\030\004 \001(\010\0222\n\006fields\030\005 \003(\0132\".io.olake.i" +
+      "ceberg.rpc.IcebergField\022\013\n\003doc\030\006 \001(\t\"\356\001\n" +
+      "\020TableDescription\022\026\n\016format_version\030\001 \001(" +
+      "\005\022\035\n\025has_identifier_fields\030\002 \001(\010\022\031\n\021part" +
+      "ition_spec_id\030\003 \001(\005\022B\n\020partition_fields\030" +
+      "\004 \003(\0132(.io.olake.iceberg.rpc.PartitionSp" +
+      "ecField\022D\n\020write_properties\030\005 \001(\0132*.io.o" +
+      "lake.iceberg.rpc.TableWriteProperties\"q\n" +
+      "\022PartitionSpecField\022\025\n\rsource_column\030\001 \001" +
+      "(\t\022\021\n\tsource_id\030\002 \001(\005\022\021\n\ttransform\030\003 \001(\t" +
+      "\022\020\n\010field_id\030\004 \001(\005\022\014\n\004name\030\005 \001(\t\"\302\006\n\024Tab" +
+      "leWriteProperties\022#\n\026target_file_size_by" +
+      "tes\030\001 \001(\003H\000\210\001\001\022*\n\035delete_target_file_siz" +
+      "e_bytes\030\002 \001(\003H\001\210\001\001\022&\n\031parquet_compressio" +
+      "n_codec\030\003 \001(\tH\002\210\001\001\022&\n\031parquet_compressio" +
+      "n_level\030\004 \001(\005H\003\210\001\001\022-\n delete_parquet_com" +
+      "pression_codec\030\005 \001(\tH\004\210\001\001\022-\n delete_parq" +
+      "uet_compression_level\030\006 \001(\005H\005\210\001\001\022)\n\034parq" +
+      "uet_row_group_size_bytes\030\007 \001(\003H\006\210\001\001\0220\n#d" +
+      "elete_parquet_row_group_size_bytes\030\010 \001(\003" +
+      "H\007\210\001\001\022$\n\027parquet_page_size_bytes\030\t \001(\003H\010" +
+      "\210\001\001\022#\n\026parquet_page_row_limit\030\n \001(\005H\t\210\001\001" +
+      "\022$\n\027parquet_dict_size_bytes\030\013 \001(\003H\n\210\001\001B\031" +
+      "\n\027_target_file_size_bytesB \n\036_delete_tar" +
+      "get_file_size_bytesB\034\n\032_parquet_compress" +
+      "ion_codecB\034\n\032_parquet_compression_levelB" +
+      "#\n!_delete_parquet_compression_codecB#\n!" +
+      "_delete_parquet_compression_levelB\037\n\035_pa" +
+      "rquet_row_group_size_bytesB&\n$_delete_pa" +
+      "rquet_row_group_size_bytesB\032\n\030_parquet_p" +
+      "age_size_bytesB\031\n\027_parquet_page_row_limi" +
+      "tB\032\n\030_parquet_dict_size_bytes\"\252\001\n\017FilePo" +
+      "sitionMap\022\021\n\tfile_path\030\001 \001(\t\022;\n\006ranges\030\002" +
+      " \003(\0132+.io.olake.iceberg.rpc.FilePosition" +
+      "Map.Range\032G\n\005Range\022\027\n\017batch_start_idx\030\001 " +
+      "\001(\005\022\026\n\016start_position\030\002 \001(\003\022\r\n\005count\030\003 \001" +
+      "(\005\"\314\013\n\014ArrowPayload\022<\n\004type\030\001 \001(\0162..io.o" +
+      "lake.iceberg.rpc.ArrowPayload.PayloadTyp" +
+      "e\022=\n\010metadata\030\002 \001(\0132+.io.olake.iceberg.r" +
+      "pc.ArrowPayload.Metadata\032\216\004\n\014FileMetadat" +
+      "a\022\021\n\tfile_type\030\001 \001(\t\022\021\n\tfile_path\030\002 \001(\t\022" +
+      "\024\n\014record_count\030\003 \001(\003\022X\n\020partition_value" +
+      "s\030\005 \003(\0132>.io.olake.iceberg.rpc.ArrowPayl" +
+      "oad.FileMetadata.PartitionValue\022]\n\020nan_v" +
+      "alue_counts\030\006 \003(\0132C.io.olake.iceberg.rpc" +
+      ".ArrowPayload.FileMetadata.NanValueCount" +
+      "sEntry\032\321\001\n\016PartitionValue\022\023\n\tint_value\030\001" +
+      " \001(\005H\000\022\024\n\nlong_value\030\002 \001(\003H\000\022\026\n\014string_v" +
+      "alue\030\003 \001(\tH\000\022\025\n\013float_value\030\004 \001(\002H\000\022\026\n\014d" +
+      "ouble_value\030\005 \001(\001H\000\022\024\n\nbool_value\030\006 \001(\010H" +
+      "\000\022\025\n\013bytes_value\030\007 \001(\014H\000\022\027\n\rdecimal_valu" +
+      "e\030\010 \001(\tH\000B\007\n\005value\0325\n\023NanValueCountsEntr" +
+      "y\022\013\n\003key\030\001 \001(\005\022\r\n\005value\030\002 \001(\003:\0028\001\0329\n\021Fil" +
+      "eUploadRequest\022\021\n\tfile_data\030\001 \001(\014\022\021\n\tfil" +
+      "e_path\030\002 \001(\t\032\363\001\n\023DeletionVectorBatch\022M\n\007" +
+      "entries\030\001 \003(\0132<.io.olake.iceberg.rpc.Arr" +
+      "owPayload.DeletionVectorBatch.Entry\032\214\001\n\005" +
+      "Entry\022\026\n\016data_file_path\030\001 \001(\t\022\021\n\tpositio" +
+      "ns\030\002 \003(\003\022X\n\020partition_values\030\003 \003(\0132>.io." +
+      "olake.iceberg.rpc.ArrowPayload.FileMetad" +
+      "ata.PartitionValue\032\217\003\n\010Metadata\022\027\n\017dest_" +
+      "table_name\030\001 \001(\t\022\021\n\tthread_id\030\002 \001(\t\022F\n\rf" +
+      "ile_metadata\030\003 \003(\0132/.io.olake.iceberg.rp" +
+      "c.ArrowPayload.FileMetadata\022N\n\013file_uplo" +
+      "ad\030\004 \001(\01324.io.olake.iceberg.rpc.ArrowPay" +
+      "load.FileUploadRequestH\000\210\001\001\022\017\n\007payload\030\006" +
+      " \001(\t\022\035\n\020base_snapshot_id\030\007 \001(\003H\001\210\001\001\022U\n\020d" +
+      "eletion_vectors\030\010 \001(\01326.io.olake.iceberg" +
+      ".rpc.ArrowPayload.DeletionVectorBatchH\002\210" +
+      "\001\001B\016\n\014_file_uploadB\023\n\021_base_snapshot_idB" +
+      "\023\n\021_deletion_vectors\"k\n\013PayloadType\022\017\n\013U" +
+      "PLOAD_FILE\020\000\022\027\n\023REGISTER_AND_COMMIT\020\001\022\016\n" +
+      "\nJSONSCHEMA\020\002\022\014\n\010FILEPATH\020\003\022\024\n\020DELETION_" +
+      "VECTORS\020\004\"\335\001\n\023ArrowIngestResponse\022\016\n\006res" +
+      "ult\030\001 \001(\t\022U\n\016icebergSchemas\030\002 \003(\0132=.io.o" +
+      "lake.iceberg.rpc.ArrowIngestResponse.Ice" +
+      "bergSchemasEntry\022\030\n\013snapshot_id\030\003 \001(\003H\000\210" +
+      "\001\001\0325\n\023IcebergSchemasEntry\022\013\n\003key\030\001 \001(\t\022\r" +
+      "\n\005value\030\002 \001(\t:\0028\001B\016\n\014_snapshot_id\"^\n\025Tab" +
+      "leIndexScanRequest\022\021\n\tthread_id\030\001 \001(\t\022\035\n" +
+      "\020from_snapshot_id\030\002 \001(\003H\000\210\001\001B\023\n\021_from_sn" +
+      "apshot_id\"\254\001\n\023TableIndexScanBatch\022@\n\007ent" +
+      "ries\030\001 \003(\0132/.io.olake.iceberg.rpc.TableI" +
+      "ndexScanBatch.Entry\022\023\n\013snapshot_id\030\002 \001(\003" +
+      "\032>\n\005Entry\022\020\n\010olake_id\030\001 \001(\t\022\021\n\tfile_path" +
+      "\030\002 \001(\t\022\020\n\010position\030\003 \001(\003\"x\n\035MigrateEqual" +
+      "ityDeletesRequest\022\021\n\tthread_id\030\001 \001(\t\022D\n\013" +
+      "target_mode\030\002 \001(\0162/.io.olake.iceberg.rpc" +
+      ".IcebergPayload.DeleteMode\"y\n\036MigrateEqu" +
+      "alityDeletesResponse\022\023\n\013snapshot_id\030\001 \001(" +
+      "\003\022\036\n\026rewritten_delete_files\030\002 \001(\003\022\"\n\032pos" +
+      "itional_deletes_written\030\003 \001(\003\"\370\001\n\017ReadRo" +
+      "wsRequest\022\021\n\tthread_id\030\001 \001(\t\022=\n\005files\030\002 " +
+      "\003(\0132..io.olake.iceberg.rpc.ReadRowsReque" +
+      "st.FileRows\022\021\n\tmax_bytes\030\003 \001(\003\032(\n\003Row\022\020\n" +
+      "\010position\030\001 \001(\003\022\017\n\007columns\030\002 \003(\t\032V\n\010File" +
+      "Rows\022\021\n\tfile_path\030\001 \001(\t\0227\n\004rows\030\002 \003(\0132)." +
+      "io.olake.iceberg.rpc.ReadRowsRequest.Row" +
+      "\"\242\002\n\rReadRowsBatch\0225\n\004rows\030\001 \003(\0132\'.io.ol" +
+      "ake.iceberg.rpc.ReadRowsBatch.Row\032\331\001\n\003Ro" +
+      "w\022\021\n\tfile_path\030\001 \001(\t\022\020\n\010position\030\002 \001(\003\022C" +
+      "\n\006values\030\003 \003(\01323.io.olake.iceberg.rpc.Re" +
+      "adRowsBatch.Row.ValuesEntry\032h\n\013ValuesEnt" +
+      "ry\022\013\n\003key\030\001 \001(\t\022H\n\005value\030\002 \001(\01329.io.olak" +
+      "e.iceberg.rpc.IcebergPayload.IceRecord.F" +
+      "ieldValue:\0028\0012v\n\023RecordIngestService\022_\n\013" +
+      "SendRecords\022$.io.olake.iceberg.rpc.Icebe" +
+      "rgPayload\032*.io.olake.iceberg.rpc.RecordI" +
+      "ngestResponse2q\n\022ArrowIngestService\022[\n\nI" +
+      "cebergAPI\022\".io.olake.iceberg.rpc.ArrowPa" +
+      "yload\032).io.olake.iceberg.rpc.ArrowIngest" +
+      "Response2\345\002\n\021TableIndexService\022p\n\024ScanTa" +
+      "bleForIndexing\022+.io.olake.iceberg.rpc.Ta" +
+      "bleIndexScanRequest\032).io.olake.iceberg.r" +
+      "pc.TableIndexScanBatch0\001\022\203\001\n\026MigrateEqua" +
+      "lityDeletes\0223.io.olake.iceberg.rpc.Migra" +
+      "teEqualityDeletesRequest\0324.io.olake.iceb" +
+      "erg.rpc.MigrateEqualityDeletesResponse\022X" +
+      "\n\010ReadRows\022%.io.olake.iceberg.rpc.ReadRo" +
+      "wsRequest\032#.io.olake.iceberg.rpc.ReadRow" +
+      "sBatch0\001B\035B\014RecordIngestZ\riceberg/protob" +
+      "\006proto3"
     };
     descriptor = com.google.protobuf.Descriptors.FileDescriptor
       .internalBuildGeneratedFileFrom(descriptorData,
@@ -28796,7 +36977,7 @@ io.olake.iceberg.rpc.RecordIngest.IcebergPayload.IceRecord.FieldValue defaultVal
     internal_static_io_olake_iceberg_rpc_IcebergPayload_Metadata_fieldAccessorTable = new
       com.google.protobuf.GeneratedMessageV3.FieldAccessorTable(
         internal_static_io_olake_iceberg_rpc_IcebergPayload_Metadata_descriptor,
-        new java.lang.String[] { "DestTableName", "ThreadId", "IdentifierField", "Schema", "Payload", "Namespace", "Upsert", "PartitionFields", "BaseSnapshotId", "DeleteMode", "DeclareIdentifierFields", });
+        new java.lang.String[] { "DestTableName", "ThreadId", "IdentifierField", "Schema", "Payload", "Namespace", "Upsert", "PartitionFields", "BaseSnapshotId", "DeleteMode", "DeclareIdentifierFields", "SchemaOnly", "DescribeTable", });
     internal_static_io_olake_iceberg_rpc_IcebergPayload_SchemaField_descriptor =
       internal_static_io_olake_iceberg_rpc_IcebergPayload_descriptor.getNestedTypes().get(1);
     internal_static_io_olake_iceberg_rpc_IcebergPayload_SchemaField_fieldAccessorTable = new
@@ -28826,9 +37007,39 @@ io.olake.iceberg.rpc.RecordIngest.IcebergPayload.IceRecord.FieldValue defaultVal
     internal_static_io_olake_iceberg_rpc_RecordIngestResponse_fieldAccessorTable = new
       com.google.protobuf.GeneratedMessageV3.FieldAccessorTable(
         internal_static_io_olake_iceberg_rpc_RecordIngestResponse_descriptor,
-        new java.lang.String[] { "Result", "Success", "Olake2PcState", "SnapshotId", "HasEqualityDeletes", "FilePositionMaps", });
-    internal_static_io_olake_iceberg_rpc_FilePositionMap_descriptor =
+        new java.lang.String[] { "Result", "Success", "Olake2PcState", "SnapshotId", "HasEqualityDeletes", "FilePositionMaps", "TableSchema", "TableDescription", });
+    internal_static_io_olake_iceberg_rpc_IcebergSchema_descriptor =
       getDescriptor().getMessageTypes().get(2);
+    internal_static_io_olake_iceberg_rpc_IcebergSchema_fieldAccessorTable = new
+      com.google.protobuf.GeneratedMessageV3.FieldAccessorTable(
+        internal_static_io_olake_iceberg_rpc_IcebergSchema_descriptor,
+        new java.lang.String[] { "SchemaId", "Fields", "IdentifierFieldIds", });
+    internal_static_io_olake_iceberg_rpc_IcebergField_descriptor =
+      getDescriptor().getMessageTypes().get(3);
+    internal_static_io_olake_iceberg_rpc_IcebergField_fieldAccessorTable = new
+      com.google.protobuf.GeneratedMessageV3.FieldAccessorTable(
+        internal_static_io_olake_iceberg_rpc_IcebergField_descriptor,
+        new java.lang.String[] { "Id", "Name", "Type", "Required", "Fields", "Doc", });
+    internal_static_io_olake_iceberg_rpc_TableDescription_descriptor =
+      getDescriptor().getMessageTypes().get(4);
+    internal_static_io_olake_iceberg_rpc_TableDescription_fieldAccessorTable = new
+      com.google.protobuf.GeneratedMessageV3.FieldAccessorTable(
+        internal_static_io_olake_iceberg_rpc_TableDescription_descriptor,
+        new java.lang.String[] { "FormatVersion", "HasIdentifierFields", "PartitionSpecId", "PartitionFields", "WriteProperties", });
+    internal_static_io_olake_iceberg_rpc_PartitionSpecField_descriptor =
+      getDescriptor().getMessageTypes().get(5);
+    internal_static_io_olake_iceberg_rpc_PartitionSpecField_fieldAccessorTable = new
+      com.google.protobuf.GeneratedMessageV3.FieldAccessorTable(
+        internal_static_io_olake_iceberg_rpc_PartitionSpecField_descriptor,
+        new java.lang.String[] { "SourceColumn", "SourceId", "Transform", "FieldId", "Name", });
+    internal_static_io_olake_iceberg_rpc_TableWriteProperties_descriptor =
+      getDescriptor().getMessageTypes().get(6);
+    internal_static_io_olake_iceberg_rpc_TableWriteProperties_fieldAccessorTable = new
+      com.google.protobuf.GeneratedMessageV3.FieldAccessorTable(
+        internal_static_io_olake_iceberg_rpc_TableWriteProperties_descriptor,
+        new java.lang.String[] { "TargetFileSizeBytes", "DeleteTargetFileSizeBytes", "ParquetCompressionCodec", "ParquetCompressionLevel", "DeleteParquetCompressionCodec", "DeleteParquetCompressionLevel", "ParquetRowGroupSizeBytes", "DeleteParquetRowGroupSizeBytes", "ParquetPageSizeBytes", "ParquetPageRowLimit", "ParquetDictSizeBytes", });
+    internal_static_io_olake_iceberg_rpc_FilePositionMap_descriptor =
+      getDescriptor().getMessageTypes().get(7);
     internal_static_io_olake_iceberg_rpc_FilePositionMap_fieldAccessorTable = new
       com.google.protobuf.GeneratedMessageV3.FieldAccessorTable(
         internal_static_io_olake_iceberg_rpc_FilePositionMap_descriptor,
@@ -28840,7 +37051,7 @@ io.olake.iceberg.rpc.RecordIngest.IcebergPayload.IceRecord.FieldValue defaultVal
         internal_static_io_olake_iceberg_rpc_FilePositionMap_Range_descriptor,
         new java.lang.String[] { "BatchStartIdx", "StartPosition", "Count", });
     internal_static_io_olake_iceberg_rpc_ArrowPayload_descriptor =
-      getDescriptor().getMessageTypes().get(3);
+      getDescriptor().getMessageTypes().get(8);
     internal_static_io_olake_iceberg_rpc_ArrowPayload_fieldAccessorTable = new
       com.google.protobuf.GeneratedMessageV3.FieldAccessorTable(
         internal_static_io_olake_iceberg_rpc_ArrowPayload_descriptor,
@@ -28850,13 +37061,19 @@ io.olake.iceberg.rpc.RecordIngest.IcebergPayload.IceRecord.FieldValue defaultVal
     internal_static_io_olake_iceberg_rpc_ArrowPayload_FileMetadata_fieldAccessorTable = new
       com.google.protobuf.GeneratedMessageV3.FieldAccessorTable(
         internal_static_io_olake_iceberg_rpc_ArrowPayload_FileMetadata_descriptor,
-        new java.lang.String[] { "FileType", "FilePath", "RecordCount", "PartitionValues", });
+        new java.lang.String[] { "FileType", "FilePath", "RecordCount", "PartitionValues", "NanValueCounts", });
     internal_static_io_olake_iceberg_rpc_ArrowPayload_FileMetadata_PartitionValue_descriptor =
       internal_static_io_olake_iceberg_rpc_ArrowPayload_FileMetadata_descriptor.getNestedTypes().get(0);
     internal_static_io_olake_iceberg_rpc_ArrowPayload_FileMetadata_PartitionValue_fieldAccessorTable = new
       com.google.protobuf.GeneratedMessageV3.FieldAccessorTable(
         internal_static_io_olake_iceberg_rpc_ArrowPayload_FileMetadata_PartitionValue_descriptor,
         new java.lang.String[] { "IntValue", "LongValue", "StringValue", "FloatValue", "DoubleValue", "BoolValue", "BytesValue", "DecimalValue", "Value", });
+    internal_static_io_olake_iceberg_rpc_ArrowPayload_FileMetadata_NanValueCountsEntry_descriptor =
+      internal_static_io_olake_iceberg_rpc_ArrowPayload_FileMetadata_descriptor.getNestedTypes().get(1);
+    internal_static_io_olake_iceberg_rpc_ArrowPayload_FileMetadata_NanValueCountsEntry_fieldAccessorTable = new
+      com.google.protobuf.GeneratedMessageV3.FieldAccessorTable(
+        internal_static_io_olake_iceberg_rpc_ArrowPayload_FileMetadata_NanValueCountsEntry_descriptor,
+        new java.lang.String[] { "Key", "Value", });
     internal_static_io_olake_iceberg_rpc_ArrowPayload_FileUploadRequest_descriptor =
       internal_static_io_olake_iceberg_rpc_ArrowPayload_descriptor.getNestedTypes().get(1);
     internal_static_io_olake_iceberg_rpc_ArrowPayload_FileUploadRequest_fieldAccessorTable = new
@@ -28882,7 +37099,7 @@ io.olake.iceberg.rpc.RecordIngest.IcebergPayload.IceRecord.FieldValue defaultVal
         internal_static_io_olake_iceberg_rpc_ArrowPayload_Metadata_descriptor,
         new java.lang.String[] { "DestTableName", "ThreadId", "FileMetadata", "FileUpload", "Payload", "BaseSnapshotId", "DeletionVectors", });
     internal_static_io_olake_iceberg_rpc_ArrowIngestResponse_descriptor =
-      getDescriptor().getMessageTypes().get(4);
+      getDescriptor().getMessageTypes().get(9);
     internal_static_io_olake_iceberg_rpc_ArrowIngestResponse_fieldAccessorTable = new
       com.google.protobuf.GeneratedMessageV3.FieldAccessorTable(
         internal_static_io_olake_iceberg_rpc_ArrowIngestResponse_descriptor,
@@ -28894,13 +37111,13 @@ io.olake.iceberg.rpc.RecordIngest.IcebergPayload.IceRecord.FieldValue defaultVal
         internal_static_io_olake_iceberg_rpc_ArrowIngestResponse_IcebergSchemasEntry_descriptor,
         new java.lang.String[] { "Key", "Value", });
     internal_static_io_olake_iceberg_rpc_TableIndexScanRequest_descriptor =
-      getDescriptor().getMessageTypes().get(5);
+      getDescriptor().getMessageTypes().get(10);
     internal_static_io_olake_iceberg_rpc_TableIndexScanRequest_fieldAccessorTable = new
       com.google.protobuf.GeneratedMessageV3.FieldAccessorTable(
         internal_static_io_olake_iceberg_rpc_TableIndexScanRequest_descriptor,
         new java.lang.String[] { "ThreadId", "FromSnapshotId", });
     internal_static_io_olake_iceberg_rpc_TableIndexScanBatch_descriptor =
-      getDescriptor().getMessageTypes().get(6);
+      getDescriptor().getMessageTypes().get(11);
     internal_static_io_olake_iceberg_rpc_TableIndexScanBatch_fieldAccessorTable = new
       com.google.protobuf.GeneratedMessageV3.FieldAccessorTable(
         internal_static_io_olake_iceberg_rpc_TableIndexScanBatch_descriptor,
@@ -28912,19 +37129,19 @@ io.olake.iceberg.rpc.RecordIngest.IcebergPayload.IceRecord.FieldValue defaultVal
         internal_static_io_olake_iceberg_rpc_TableIndexScanBatch_Entry_descriptor,
         new java.lang.String[] { "OlakeId", "FilePath", "Position", });
     internal_static_io_olake_iceberg_rpc_MigrateEqualityDeletesRequest_descriptor =
-      getDescriptor().getMessageTypes().get(7);
+      getDescriptor().getMessageTypes().get(12);
     internal_static_io_olake_iceberg_rpc_MigrateEqualityDeletesRequest_fieldAccessorTable = new
       com.google.protobuf.GeneratedMessageV3.FieldAccessorTable(
         internal_static_io_olake_iceberg_rpc_MigrateEqualityDeletesRequest_descriptor,
         new java.lang.String[] { "ThreadId", "TargetMode", });
     internal_static_io_olake_iceberg_rpc_MigrateEqualityDeletesResponse_descriptor =
-      getDescriptor().getMessageTypes().get(8);
+      getDescriptor().getMessageTypes().get(13);
     internal_static_io_olake_iceberg_rpc_MigrateEqualityDeletesResponse_fieldAccessorTable = new
       com.google.protobuf.GeneratedMessageV3.FieldAccessorTable(
         internal_static_io_olake_iceberg_rpc_MigrateEqualityDeletesResponse_descriptor,
         new java.lang.String[] { "SnapshotId", "RewrittenDeleteFiles", "PositionalDeletesWritten", });
     internal_static_io_olake_iceberg_rpc_ReadRowsRequest_descriptor =
-      getDescriptor().getMessageTypes().get(9);
+      getDescriptor().getMessageTypes().get(14);
     internal_static_io_olake_iceberg_rpc_ReadRowsRequest_fieldAccessorTable = new
       com.google.protobuf.GeneratedMessageV3.FieldAccessorTable(
         internal_static_io_olake_iceberg_rpc_ReadRowsRequest_descriptor,
@@ -28942,7 +37159,7 @@ io.olake.iceberg.rpc.RecordIngest.IcebergPayload.IceRecord.FieldValue defaultVal
         internal_static_io_olake_iceberg_rpc_ReadRowsRequest_FileRows_descriptor,
         new java.lang.String[] { "FilePath", "Rows", });
     internal_static_io_olake_iceberg_rpc_ReadRowsBatch_descriptor =
-      getDescriptor().getMessageTypes().get(10);
+      getDescriptor().getMessageTypes().get(15);
     internal_static_io_olake_iceberg_rpc_ReadRowsBatch_fieldAccessorTable = new
       com.google.protobuf.GeneratedMessageV3.FieldAccessorTable(
         internal_static_io_olake_iceberg_rpc_ReadRowsBatch_descriptor,

@@ -183,14 +183,18 @@ func (s *ConfiguredStream) GetSyncMode() SyncMode {
 }
 
 func (s *ConfiguredStream) GetDestinationDatabase(icebergDB *string) string {
-	destDB := resolveConfigurableField(s.StreamMetadata.DestinationDatabase, s.Stream.DestinationDatabase)
-	if destDB != "" {
-		return utils.Reformat(destDB)
+	if override := s.DestinationDatabaseOverride(); override != "" {
+		return override
 	}
 	if icebergDB != nil && *icebergDB != "" {
 		return *icebergDB
 	}
 	return s.Stream.Namespace
+}
+
+// DestinationDatabaseOverride is the stream's own destination database, reformatted; "" when it sets none.
+func (s *ConfiguredStream) DestinationDatabaseOverride() string {
+	return utils.Reformat(resolveConfigurableField(s.StreamMetadata.DestinationDatabase, s.Stream.DestinationDatabase))
 }
 
 func (s *ConfiguredStream) GetDestinationTable() string {
