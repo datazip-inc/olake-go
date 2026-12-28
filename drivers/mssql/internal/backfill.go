@@ -223,12 +223,13 @@ func (m *MSSQL) splitViaPrimaryKey(ctx context.Context, stream types.StreamInter
 		// Query for the next chunk boundary value
 		var nextValRaw interface{}
 		err := m.client.QueryRowContext(ctx, query, args...).Scan(&nextValRaw)
-		// Stop if we've reached the end of the table
-		if err == sql.ErrNoRows || nextValRaw == nil {
-			break
-		}
-		if err != nil {
+		// A failed query also leaves nextValRaw nil, so check the error before taking nil as the end of the table
+		if err != nil && !errors.Is(err, sql.ErrNoRows) {
 			return nil, fmt.Errorf("failed to get next chunk end: %w", err)
+		}
+		// Stop if we've reached the end of the table
+		if nextValRaw == nil {
+			break
 		}
 		// Create a chunk between current and next boundary
 		if currentVal != nil {
@@ -271,13 +272,14 @@ func (m *MSSQL) splitViaPhysLoc(ctx context.Context, stream types.StreamInterfac
 	for {
 		var next []byte
 		err := m.client.QueryRowContext(ctx, query, current).Scan(&next)
+		// A failed query also leaves next nil, so check the error before taking nil as the end of the table
+		if err != nil && !errors.Is(err, sql.ErrNoRows) {
+			return nil, fmt.Errorf("failed to get next %%physloc%% chunk end: %w", err)
+		}
 		// End of table reached: no more rows with physloc > current
-		if err == sql.ErrNoRows || next == nil || bytes.Equal(current, next) {
+		if next == nil || bytes.Equal(current, next) {
 			chunks.Insert(types.Chunk{Min: utils.HexEncode(current), Max: nil})
 			break
-		}
-		if err != nil {
-			return nil, fmt.Errorf("failed to get next %%physloc%% chunk end: %w", err)
 		}
 		chunks.Insert(types.Chunk{Min: utils.HexEncode(current), Max: utils.HexEncode(next)})
 		current = next
