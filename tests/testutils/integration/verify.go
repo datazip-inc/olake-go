@@ -91,6 +91,33 @@ func verifyParquetTableSkipped(ctx context.Context, t *testing.T, spark sql.Spar
 	require.NoError(t, err, "failed to list the Parquet files of %s after %d attempts", tableName, maxRetries)
 }
 
+// verifyNoCDCColumns fails if tableName in db carries a CDC metadata column (_cdc_timestamp or one of the driver's
+// source-log coordinates, such as _cdc_lsn). A sync writes them only for the streams it reads in cdc or strict_cdc
+// mode, so a table synced in incremental mode has none. A Parquet table with no data file has no schema to check.
+func verifyNoCDCColumns(t *testing.T, destinationType, db, tableName string) {
+	t.Helper()
+	ctx := t.Context()
+	spark, err := testutils.SparkSession(ctx, t)
+	require.NoError(t, err, "Failed to connect to Spark Connect server")
+
+	table := fmt.Sprintf("%s.%s.%s", testutils.IcebergCatalog, db, tableName)
+	if destinationType == "parquet" {
+		table = fmt.Sprintf("`%s_view_%d`", tableName, time.Now().UnixNano())
+		if err := testutils.CreateParquetView(ctx, t, spark, table, db, tableName); err != nil {
+			require.Containsf(t, err.Error(), "PATH_NOT_FOUND", "failed to read the parquet files of %s/%s", db, tableName)
+			return
+		}
+	} else {
+		refreshTable(ctx, t, spark, table)
+	}
+
+	schema, _ := testutils.DescribeSchema(ctx, t, spark, table)
+	for column := range schema {
+		require.Falsef(t, strings.HasPrefix(column, "_cdc_"),
+			"%s table %s/%s carries the CDC metadata column %q, but its stream is not synced in cdc or strict_cdc mode", destinationType, db, tableName, column)
+	}
+}
+
 // TODO: Refactor parsing logic into a reusable utility functions
 // verifyIcebergSync verifies that data was correctly synchronized to Iceberg.
 //

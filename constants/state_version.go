@@ -58,13 +58,20 @@ import (
 //     * Values and decimal cursors keep the column's exact digits and scale.
 //     * Older state keeps those columns as Float64 so existing destination columns do not change type.
 //
-//   - Version 10: (Current Version) MySQL TIMESTAMP is read in UTC; DATE and DATETIME map to Date and DateTime, with no zone.
+//   - Version 10: MySQL TIMESTAMP is read in UTC; DATE and DATETIME map to Date and DateTime, with no zone.
 //     * MySQL TIMESTAMP is read as its UTC instant: the session runs at time_zone '+00:00' (a time_zone or loc
 //       in jdbc_url_params is ignored) and the binlog is formatted in UTC.
 //     * MySQL DATE maps to Date and DATETIME to DateTime, where both were Timestamp: in Iceberg a date and a
 //       timestamp without zone, in Parquet a DATE and a TIMESTAMP with isAdjustedToUTC=false.
 //     * Every driver: the arrow writer's day and hour partition values of a timestamptz round down before 1970
 //       and no longer saturate outside 1677-2262, as Iceberg counts them.
+//
+//   - Version 11: (Current Version) CDC metadata columns are written only for cdc and strict_cdc streams.
+//     * Discover leaves _cdc_timestamp and each driver's source-log coordinates (_cdc_lsn, _cdc_binlog_file_name,
+//       _cdc_binlog_file_pos, _cdc_resume_token, _cdc_start_lsn, _cdc_seqval) out of the catalog; sync adds them
+//       to the streams it reads in cdc or strict_cdc mode.
+//     * The parquet writer no longer puts _cdc_timestamp into every file.
+//     * Older state keeps writing them for every sync mode so an existing destination does not lose columns.
 
 var (
 	// LatestStateVersion is the current version of the state file format.

@@ -174,15 +174,15 @@ func TestPostgresProduceSchema(t *testing.T) {
 			wantSyncModes:    []types.SyncMode{types.FULLREFRESH, types.INCREMENTAL},
 		},
 		{
-			name: "a cdc source adds the lsn column and the cdc sync modes",
+			// the lsn column is not part of the discovered schema: a sync adds it to its cdc streams
+			name: "a cdc source adds the cdc sync modes",
 			statements: []string{
 				`CREATE TABLE events (id bigint PRIMARY KEY)`,
 			},
 			table: "events",
 			cdc:   true,
 			wantColumns: map[string][]types.DataType{
-				"id":         {types.Int64},
-				waljs.CDCLSN: {types.String, types.Null},
+				"id": {types.Int64},
 			},
 			wantPrimaryKey:   []string{"id"},
 			wantCursorFields: []string{"id"},
@@ -234,6 +234,10 @@ func TestPostgresProduceSchema(t *testing.T) {
 			require.ElementsMatch(t, tc.wantSyncModes, stream.SupportedSyncModes.Array())
 		})
 	}
+}
+
+func TestPostgresCDCMetadataColumns(t *testing.T) {
+	require.Equal(t, map[string]types.DataType{waljs.CDCLSN: types.String}, (&Postgres{}).CDCMetadataColumns())
 }
 
 func TestPostgresSetup(t *testing.T) {

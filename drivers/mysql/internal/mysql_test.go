@@ -574,6 +574,13 @@ func TestBinlogTimeZone(t *testing.T) {
 	}
 }
 
+func TestMySQLCDCMetadataColumns(t *testing.T) {
+	require.Equal(t, map[string]types.DataType{
+		binlog.CDCBinlogFileName: types.String,
+		binlog.CDCBinlogFilePos:  types.Int64,
+	}, (&MySQL{}).CDCMetadataColumns())
+}
+
 // TestMySQLSetupUTCSession checks that from state version 10 every connection the pool opens runs in a UTC
 // session, even when jdbc_url_params set the zone in a way the DSN filter does not catch.
 func TestMySQLSetupUTCSession(t *testing.T) {
@@ -794,16 +801,15 @@ func TestMySQLProduceSchema(t *testing.T) {
 			wantSyncModes:    []types.SyncMode{types.FULLREFRESH, types.INCREMENTAL},
 		},
 		{
-			name: "a cdc source adds the binlog position columns and the cdc sync modes",
+			// the binlog position columns are not part of the discovered schema: a sync adds them to its cdc streams
+			name: "a cdc source adds the cdc sync modes",
 			statements: []string{
 				`CREATE TABLE events (id bigint PRIMARY KEY)`,
 			},
 			table: "events",
 			cdc:   true,
 			wantColumns: map[string][]types.DataType{
-				"id":                     {types.Int64},
-				binlog.CDCBinlogFileName: {types.String, types.Null},
-				binlog.CDCBinlogFilePos:  {types.Int64, types.Null},
+				"id": {types.Int64},
 			},
 			wantPrimaryKey:   []string{"id"},
 			wantCursorFields: []string{"id"},

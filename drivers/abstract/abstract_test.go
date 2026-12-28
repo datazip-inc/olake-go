@@ -292,28 +292,108 @@ func TestGenerateThreadID(t *testing.T) {
 	assert.NotEqual(t, first, second)
 }
 
-func TestSupportsCdcColumn(t *testing.T) {
+func TestInjectCDCColumns(t *testing.T) {
 	testCases := []struct {
-		name         string
-		driverType   string
-		cdcSupported bool
-		expected     bool
+		name            string
+		driverColumns   map[string]types.DataType
+		selectedColumns []string
 	}{
-		// a cdc-capable relational driver adds the olake cdc timestamp column
-		{name: "postgres with cdc", driverType: "postgres", cdcSupported: true, expected: true},
-		// kafka has no cdc timestamp column even when cdc is on
-		{name: "kafka with cdc", driverType: string(constants.Kafka), cdcSupported: true, expected: false},
-		// cdc off means the column is not added
-		{name: "postgres without cdc", driverType: "postgres", cdcSupported: false, expected: false},
+		{
+			name: "injects common and driver columns into schema",
+			driverColumns: map[string]types.DataType{
+				"_cdc_lsn": types.String,
+			},
+		},
+		{
+			// the injected columns are olake columns, so they are emitted without being
+			// listed in selected_columns; the user's selection must stay untouched
+			name: "leaves a configured selected columns list untouched",
+			driverColumns: map[string]types.DataType{
+				"_cdc_lsn": types.String,
+			},
+			selectedColumns: []string{"id", "name"},
+		},
+		{
+			name:          "kafka driver has no extra columns",
+			driverColumns: nil,
+		},
 	}
 
 	for _, tc := range testCases {
 		t.Run(tc.name, func(t *testing.T) {
-			driver := NewAbstractDriver(context.Background(), stubDriver{
-				typ:          tc.driverType,
+			stream := types.NewStream("users", "public", nil)
+			stream.UpsertField("id", types.Int64, false, false)
+			configured := stream.Wrap(0)
+			if tc.selectedColumns != nil {
+				configured.StreamMetadata.SelectedColumns = &types.SelectedColumns{
+					Columns:        tc.selectedColumns,
+					SyncNewColumns: false,
+				}
+			}
+
+			injectCDCColumns(stubDriver{cdcColumns: tc.driverColumns}, []types.StreamInterface{configured})
+
+			hasCdcTimestamp, cdcTimestampProp := stream.Schema.GetProperty(constants.CdcTimestamp)
+			assert.True(t, hasCdcTimestamp)
+			assert.True(t, cdcTimestampProp.OlakeColumn, "expected %s to be marked as an olake column", constants.CdcTimestamp)
+
+			for col := range tc.driverColumns {
+				found, prop := stream.Schema.GetProperty(col)
+				assert.True(t, found, "expected driver CDC column %s in schema", col)
+				assert.True(t, prop.OlakeColumn, "expected driver CDC column %s to be marked as an olake column", col)
+			}
+
+			if tc.selectedColumns != nil {
+				assert.Equal(t, tc.selectedColumns, configured.StreamMetadata.SelectedColumns.Columns,
+					"injection must not mutate the configured column selection")
+			}
+		})
+	}
+}
+
+// A stream read in full refresh or incremental mode carries the CDC metadata columns only when the
+// sync resumes from a state older than version 11, which wrote them for every stream of a
+// CDC-enabled source.
+func TestReadCDCColumnsByStateVersion(t *testing.T) {
+	const cdcLSN = "_cdc_lsn"
+
+	testCases := []struct {
+		name         string
+		stateVersion int
+		cdcSupported bool
+		wantColumns  bool
+	}{
+		{name: "state version 11 leaves them out", stateVersion: 11, cdcSupported: true, wantColumns: false},
+		{name: "state version 10 keeps them on a cdc-enabled source", stateVersion: 10, cdcSupported: true, wantColumns: true},
+		// discover never added them for a source without cdc, so there is nothing to keep
+		{name: "state version 10 adds none on a source without cdc", stateVersion: 10, cdcSupported: false, wantColumns: false},
+	}
+
+	for _, tc := range testCases {
+		t.Run(tc.name, func(t *testing.T) {
+			old := constants.LoadedStateVersion
+			t.Cleanup(func() { constants.LoadedStateVersion = old })
+			constants.LoadedStateVersion = tc.stateVersion
+
+			fullRefresh := syncTestStream("full_refresh", types.FULLREFRESH)
+			incremental := syncTestStream("incremental", types.INCREMENTAL)
+			pool := newSyncTestPool(t, newSyncTestTables(), fullRefresh, incremental)
+
+			driver := NewAbstractDriver(t.Context(), stubDriver{
+				typ:          "postgres",
 				cdcSupported: tc.cdcSupported,
+				cdcColumns:   map[string]types.DataType{cdcLSN: types.String},
 			})
-			assert.Equal(t, tc.expected, driver.supportsCdcColumn())
+			driver.SetupState(newSyncTestState(t, ""))
+
+			require.NoError(t, driver.Read(t.Context(), pool, []types.StreamInterface{fullRefresh}, nil, []types.StreamInterface{incremental}))
+
+			for _, stream := range []*types.ConfiguredStream{fullRefresh, incremental} {
+				for _, column := range []string{constants.CdcTimestamp, cdcLSN} {
+					found, _ := stream.Schema().GetProperty(column)
+					assert.Equalf(t, tc.wantColumns, found, "%s in the schema of the %s stream", column, stream.Name())
+				}
+			}
 		})
 	}
 }
@@ -453,6 +533,7 @@ type stubDriver struct {
 	cdcSupported   bool
 	streamNames    []types.StreamID
 	streamNamesErr error
+	cdcColumns     map[string]types.DataType
 	schemaErr      error
 	maxConnections int
 	// chunks answers GetOrSplitChunks; nil splits every table into no chunks
@@ -513,7 +594,8 @@ func (s stubDriver) StreamIncrementalChanges(ctx context.Context, _ types.Stream
 	rows, readErr := s.incrementalRows()
 	return pushStubRows(ctx, rows, readErr, processFn)
 }
-func (s stubDriver) CDCSupported() bool { return s.cdcSupported }
+func (s stubDriver) CDCSupported() bool                            { return s.cdcSupported }
+func (s stubDriver) CDCMetadataColumns() map[string]types.DataType { return s.cdcColumns }
 func (s stubDriver) ChangeStreamConfig() (bool, bool, bool) {
 	return s.changeStreamMode == "sequential", s.changeStreamMode == "parallel", s.changeStreamMode == "concurrent"
 }

@@ -280,6 +280,15 @@ func (th *TestHandler) runSyncCases(ctx context.Context, t *testing.T, destinati
 				t.Fatalf("%s test failed: %v", tc.Name, err)
 			}
 
+			// only a cdc or strict_cdc stream carries the CDC metadata columns, so an incremental one has none
+			if !isCDC {
+				for _, spec := range scenario.active() {
+					if !spec.ExpectSkipped {
+						verifyNoCDCColumns(t, destination, th.DestinationDB, th.TableName(spec.TableKey))
+					}
+				}
+			}
+
 			// a run shares its steps between Iceberg and Parquet (PartitionRuns gives the same CDC steps to both), and
 			// Parquet has no Iceberg table, so the duplicate check runs on Iceberg only
 			if tc.VerifyNoDuplicates && destination != "parquet" {
