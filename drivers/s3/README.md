@@ -46,6 +46,8 @@ Use the `json` block to override parsing of JSON files.
 | --- | --- | --- | --- |
 | `line_delimited` | boolean | `true` | When true, treat each line as a separate record; set to false for JSON arrays or single objects |
 
+During sync, a JSON array must have a closing bracket and may be followed only by whitespace. A truncated array or extra data after it causes a sync error.
+
 ### Parquet-specific tuning
 Use the `parquet` block to control how Parquet files are read.
 | Field | Type | Default | Description |

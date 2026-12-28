@@ -4,6 +4,7 @@ import (
 	"bytes"
 	"context"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"io"
 
@@ -129,6 +130,10 @@ func (p *JSONParser) StreamRecords(ctx context.Context, reader io.Reader, callba
 
 			var record map[string]interface{}
 			if err := decoder.Decode(&record); err != nil {
+				var typeErr *json.UnmarshalTypeError
+				if !errors.As(err, &typeErr) {
+					return fmt.Errorf("failed to decode JSON array record %d: %w", recordCount, err)
+				}
 				logger.Warnf("Error reading JSON record %d: %v", recordCount, err)
 				continue
 			}
@@ -137,6 +142,21 @@ func (p *JSONParser) StreamRecords(ctx context.Context, reader io.Reader, callba
 				return fmt.Errorf("failed to process record: %w", err)
 			}
 			recordCount++
+		}
+
+		// More also stops at EOF, so consume the closing delimiter explicitly.
+		token, err = decoder.Token()
+		if err != nil {
+			return fmt.Errorf("failed to read JSON array end: %w", err)
+		}
+		if token != json.Delim(']') {
+			return fmt.Errorf("expected JSON array end")
+		}
+		if _, err = decoder.Token(); err != io.EOF {
+			if err != nil {
+				return fmt.Errorf("unexpected data after JSON array: %w", err)
+			}
+			return fmt.Errorf("unexpected data after JSON array")
 		}
 	}
 
