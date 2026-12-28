@@ -7,14 +7,9 @@ import (
 	"strings"
 	"time"
 
-	"github.com/datazip-inc/olake/constants"
 	"github.com/datazip-inc/olake/types"
 	"github.com/datazip-inc/olake/utils"
 )
-
-// uint32Int64StateVersion is the first state version that detects uint and uint32 values as Int64.
-// Older state keeps detecting them as Int32 so existing destination columns do not change type on upgrade.
-const uint32Int64StateVersion = 11
 
 var timeType = reflect.TypeOf(time.Time{})
 
@@ -32,7 +27,7 @@ func TypeFromValue(v interface{}) types.DataType {
 		return types.Int64
 	case uint, uint32:
 		// Int32 cannot hold values above 2^31-1; state below version 11 keeps it so existing columns keep their type
-		if constants.LoadedStateVersion >= uint32Int64StateVersion {
+		if utils.IsUint32Supported() {
 			return types.Int64
 		}
 		return types.Int32
@@ -150,7 +145,7 @@ func typeFromValueReflect(v interface{}) types.DataType {
 		return types.Int64
 	case reflect.Uint, reflect.Uint32:
 		// Int32 cannot hold values above 2^31-1; state below version 11 keeps it so existing columns keep their type
-		if constants.LoadedStateVersion >= uint32Int64StateVersion {
+		if utils.IsUint32Supported() {
 			return types.Int64
 		}
 		return types.Int32
