@@ -4,6 +4,7 @@ import (
 	"encoding/base64"
 	"os"
 	"path/filepath"
+	"strings"
 	"testing"
 
 	"github.com/stretchr/testify/assert"
@@ -101,6 +102,67 @@ func TestGetHostID(t *testing.T) {
 			assert.Equal(t, hashID(tc.wantSeed), id)
 			assert.Regexp(t, "^[0-9a-f]{32}$", id)
 		})
+	}
+}
+
+// TestProductUUID covers SMBIOS UUIDs that different machines share: each must give no ID, as
+// one ID for them would merge different users. Real UUIDs that look like them must still count.
+func TestProductUUID(t *testing.T) {
+	testCases := []struct {
+		name   string
+		uuid   string
+		vendor string // sys_vendor
+		want   bool   // whether the UUID is used
+	}{
+		{name: "vm", uuid: "ec2a1b2c-3d4e-5f60-7182-93a4b5c6d7e8", want: true},
+		{name: "all zeros", uuid: "00000000-0000-0000-0000-000000000000"},
+		{name: "all fs", uuid: "FFFFFFFF-FFFF-FFFF-FFFF-FFFFFFFFFFFF"},
+		{name: "one repeated byte", uuid: "58585858-5858-5858-5858-585858585858"},
+		{name: "two digits", uuid: "ffffffff-ffff-0000-0000-000000000000"},
+		{name: "ends in fs", uuid: "12345678-ffff-ffff-ffff-ffffffffffff"},
+		{name: "ami placeholder", uuid: "03000200-0400-0500-0006-000700080009"},
+		// SMBIOS before 2.6 keeps the raw byte order
+		{name: "ami placeholder in raw byte order", uuid: "00020003-0004-0005-0006-000700080009"},
+		{name: "insyde placeholder", uuid: "12345678-1234-5678-90AB-CDDEEFAABBCC"},
+		{name: "hpe placeholder in raw byte order", uuid: "00112233-4455-6677-8899-aabbccddeeff"},
+		{name: "dell with a blank service tag", uuid: "4c4c4544-0000-2010-8020-80c04f202020"},
+		// uuid3(nil UUID, "primary"): the same on every Multipass VM named primary
+		{name: "multipass", uuid: "f7f64bd7-202a-3f88-b6a9-b6e3b211a3e2", vendor: "QEMU\n"},
+		// uuid5(KubeVirt's namespace, "testvm"): the same on every KubeVirt VM named testvm
+		{name: "kubevirt", uuid: "5a9fc181-957e-5c32-9e5a-2de5e9673531", vendor: "KubeVirt\n"},
+		// GCP's UUIDs are version 5 of the project, zone and name: unique; made up
+		{name: "gcp", uuid: "9b2c4d6e-8f10-5a3b-9c4d-5e6f7a8b9c0d", vendor: "Google\n", want: true},
+		{name: "qemu with a version digit but not the rfc variant", uuid: "6f1c2d3e-4b5a-3978-4a9b-0c1d2e3f4a5b", vendor: "QEMU\n", want: true},
+		// Dell encodes the service tag, which can look like a version 3 UUID; made up
+		{name: "dell", uuid: "4c4c4544-0036-3510-8048-b2c04f593732", vendor: "Dell Inc.\n", want: true},
+		// Supermicro boards use zeros and the MAC; made up
+		{name: "supermicro", uuid: "00000000-0000-0000-0000-0cc47a1b2c3d", vendor: "Supermicro\n", want: true},
+		{name: "qemu with a random uuid", uuid: "6f1c2d3e-4b5a-4978-8a9b-0c1d2e3f4a5b", vendor: "QEMU\n", want: true},
+	}
+
+	for _, tc := range testCases {
+		t.Run(tc.name, func(t *testing.T) {
+			dir := t.TempDir()
+			pointAt(t, &productUUIDPath, filepath.Join(dir, "product_uuid"), tc.uuid+"\n")
+			pointAt(t, &sysVendorPath, filepath.Join(dir, "sys_vendor"), tc.vendor)
+
+			if tc.want {
+				assert.Equal(t, strings.ToLower(tc.uuid), productUUID())
+			} else {
+				assert.Empty(t, productUUID())
+			}
+		})
+	}
+}
+
+// TestPlaceholderUUIDsAreRejected checks every listed placeholder in both byte orders: an entry
+// with a typo or capitals would never match, and its machines would merge into one user again.
+func TestPlaceholderUUIDsAreRejected(t *testing.T) {
+	for _, placeholder := range placeholderUUIDs {
+		digits := strings.ReplaceAll(placeholder, "-", "")
+		require.Regexp(t, "^[0-9a-f]{32}$", digits, placeholder)
+		assert.True(t, isSharedUUID(digits), placeholder)
+		assert.True(t, isSharedUUID(swapUUIDFields(digits)), placeholder)
 	}
 }
 
