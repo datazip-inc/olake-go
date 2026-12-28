@@ -197,6 +197,63 @@ func TestPostgresGetOrSplitChunks(t *testing.T) {
 			},
 		},
 		{
+			name: "an empty table is one chunk without bounds",
+			statements: []string{
+				`CREATE TABLE empties (id int PRIMARY KEY)`,
+			},
+			table:       "empties",
+			chunkColumn: "id",
+			key:         []string{"id"},
+			wantRows:    0,
+			wantChunks: []types.Chunk{
+				{Min: nil, Max: nil},
+			},
+		},
+		{
+			name: "a text chunk column splits on its values, quotes included",
+			statements: []string{
+				`CREATE TABLE names (id text PRIMARY KEY)`,
+				`INSERT INTO names SELECT 'o''neil ' || lpad(g::text, 6, '0') FROM generate_series(1, 25000) g`,
+			},
+			table:       "names",
+			chunkColumn: "id",
+			key:         []string{"id"},
+			wantRows:    25000,
+		},
+		{
+			name: "a date chunk column splits on its values",
+			statements: []string{
+				`CREATE TABLE days (id date PRIMARY KEY)`,
+				`INSERT INTO days SELECT date '1960-01-01' + g FROM generate_series(1, 25000) g`,
+			},
+			table:       "days",
+			chunkColumn: "id",
+			key:         []string{"id"},
+			wantRows:    25000,
+		},
+		{
+			name: "a timestamp chunk column keeps its microseconds",
+			statements: []string{
+				`CREATE TABLE stamps (id timestamp PRIMARY KEY)`,
+				`INSERT INTO stamps SELECT timestamp '2024-01-01' + g * interval '1 microsecond' FROM generate_series(1, 25000) g`,
+			},
+			table:       "stamps",
+			chunkColumn: "id",
+			key:         []string{"id"},
+			wantRows:    25000,
+		},
+		{
+			name: "a timestamptz chunk column splits on its values",
+			statements: []string{
+				`CREATE TABLE moments (id timestamptz PRIMARY KEY)`,
+				`INSERT INTO moments SELECT timestamptz '2024-01-01 00:00:00+05:30' + g * interval '1 second' FROM generate_series(1, 25000) g`,
+			},
+			table:       "moments",
+			chunkColumn: "id",
+			key:         []string{"id"},
+			wantRows:    25000,
+		},
+		{
 			name: "a chunk column outside the primary key fails",
 			statements: []string{
 				`CREATE TABLE notes (id int PRIMARY KEY, author int)`,
@@ -343,6 +400,18 @@ func TestPostgresChunkIterator(t *testing.T) {
 			chunkColumn: "id",
 			chunk:       types.Chunk{Min: int64(4), Max: nil},
 			want:        map[string]int64{"4": 4, "5": 4},
+		},
+		{
+			// A resumed sync reads its chunks from the state file, where a time is text.
+			name: "reads a timestamp chunk restored from the state",
+			statements: []string{
+				`CREATE TABLE stamps (id timestamp PRIMARY KEY)`,
+				`INSERT INTO stamps SELECT timestamp '2024-01-01' + g * interval '1 day' FROM generate_series(0, 4) g`,
+			},
+			table:       "stamps",
+			chunkColumn: "id",
+			chunk:       types.Chunk{Min: "2024-01-02T00:00:00Z", Max: "2024-01-04T00:00:00Z"},
+			want:        map[string]int64{"2024-01-02 00:00:00 +0000 UTC": 8, "2024-01-03 00:00:00 +0000 UTC": 8},
 		},
 		{
 			name:       "fails on a filter it cannot parse",
