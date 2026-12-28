@@ -1,5 +1,5 @@
 {
-  "latest_state_version": 10,
+  "latest_state_version": 11,
   "baselines": [
     {
       "state_version": 0,
@@ -66,6 +66,12 @@
       "release_tag": "v1.3.0",
       "drivers": "*",
       "note": "mysql TIMESTAMP is read as its UTC instant on every path (session time_zone '+00:00', binlog formatted in UTC; jdbc_url_params time_zone and loc are ignored); mysql DATE maps to date and DATETIME to timestamp without zone instead of timestamptz; every driver: arrow-writer day/hour partition values of timestamptz round down before 1970 and no longer saturate outside 1677-2262"
+    },
+    {
+      "state_version": 11,
+      "release_tag": "v1.3.3",
+      "drivers": "mongodb,mysql",
+      "note": "unsigned 32-bit values are detected as Int64 instead of Int32, where a value above 2^31-1 wrapped negative: a mongodb top-level BSON Timestamp, and mysql _cdc_binlog_file_pos on a table created before CDC was enabled; older state keeps Int32"
     }
   ]
 }

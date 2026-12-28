@@ -40,7 +40,7 @@
     "note": "G1 (BSON regex serialized with Go field names, not lowercase keys, fixed v0.3.14) needs no rule: its threshold sits below the v0.3.17 floor",
     "rules": [
       {"columns": ["_id", "_olake_id"], "type_only": true, "note": "_id is a server-generated ObjectID, so it cannot match across two independent runs; _olake_id hashes it, so it is as non-deterministic as its source"},
-      {"columns": ["created_timestamp"], "exclude_below": "v1.3.2", "note": "a top-level BSON Timestamp reaches the writer as its uint32 seconds, which were typed Int32 before #1633 (values above 2^31-1 wrapped negative); since #1633 they are Int64, so an existing int column widens to bigint on upgrade, accepted without a state-version gate"}
+      {"columns": ["created_timestamp"], "exclude_below": "v1.3.3", "note": "a top-level BSON Timestamp was typed Int32 before state version 11 (values above 2^31-1 wrapped negative). Older state keeps detecting Int32, but the parquet writer starts from the catalog type, so once the candidate re-discovers the stream its new files hold Int64; the catalog type cannot be gated, as it reads the same as a real Int64 field"}
     ]
   },
   "mssql": {

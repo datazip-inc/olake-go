@@ -7,6 +7,7 @@ import (
 	"strings"
 	"time"
 
+	"github.com/datazip-inc/olake/constants"
 	"github.com/datazip-inc/olake/types"
 	"github.com/datazip-inc/olake/utils"
 )
@@ -23,9 +24,14 @@ func TypeFromValue(v interface{}) types.DataType {
 		return types.Bool
 	case int, int8, int16, int32, uint8, uint16:
 		return types.Int32
-	case int64, uint, uint32, uint64:
-		// uint32 and uint go up to 2^32-1 and beyond, which Int32 cannot hold
+	case int64, uint64:
 		return types.Int64
+	case uint, uint32:
+		// Int32 cannot hold values above 2^31-1; state below version 11 keeps it so existing columns keep their type
+		if constants.LoadedStateVersion > 10 {
+			return types.Int64
+		}
+		return types.Int32
 	case float32:
 		return types.Float32
 	case float64:
@@ -136,8 +142,14 @@ func typeFromValueReflect(v interface{}) types.DataType {
 		return types.Bool
 	case reflect.Int, reflect.Int8, reflect.Int16, reflect.Int32, reflect.Uint8, reflect.Uint16:
 		return types.Int32
-	case reflect.Int64, reflect.Uint, reflect.Uint32, reflect.Uint64:
+	case reflect.Int64, reflect.Uint64:
 		return types.Int64
+	case reflect.Uint, reflect.Uint32:
+		// Int32 cannot hold values above 2^31-1; state below version 11 keeps it so existing columns keep their type
+		if constants.LoadedStateVersion > 10 {
+			return types.Int64
+		}
+		return types.Int32
 	case reflect.Float32:
 		return types.Float32
 	case reflect.Float64:

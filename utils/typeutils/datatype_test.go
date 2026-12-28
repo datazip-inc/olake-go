@@ -129,21 +129,29 @@ func TestTypeFromValueUnsigned(t *testing.T) {
 	uint32Value := uint32(math.MaxUint32)
 
 	testCases := []struct {
-		name     string
-		input    any
-		expected types.DataType
+		name         string
+		stateVersion int
+		input        any
+		expected     types.DataType
 	}{
-		{name: "uint32_max", input: uint32(math.MaxUint32), expected: types.Int64},
-		{name: "uint32_above_int32_max", input: uint32(2516592271), expected: types.Int64},
-		{name: "uint", input: uint(1), expected: types.Int64},
-		{name: "uint32_pointer", input: &uint32Value, expected: types.Int64},
-		{name: "named_uint32_by_reflect", input: namedUint32(1), expected: types.Int64},
-		{name: "uint16_stays_int32", input: uint16(math.MaxUint16), expected: types.Int32},
-		{name: "int_stays_int32", input: int(1), expected: types.Int32},
+		{name: "uint32_max", stateVersion: 11, input: uint32(math.MaxUint32), expected: types.Int64},
+		{name: "uint", stateVersion: 11, input: uint(1), expected: types.Int64},
+		{name: "uint32_pointer", stateVersion: 11, input: &uint32Value, expected: types.Int64},
+		{name: "named_uint32_by_reflect", stateVersion: 11, input: namedUint32(1), expected: types.Int64},
+		{name: "uint16_stays_int32", stateVersion: 11, input: uint16(math.MaxUint16), expected: types.Int32},
+		{name: "uint32_max_before_version_11", stateVersion: 10, input: uint32(math.MaxUint32), expected: types.Int32},
+		{name: "uint_before_version_11", stateVersion: 10, input: uint(1), expected: types.Int32},
+		{name: "uint32_pointer_before_version_11", stateVersion: 10, input: &uint32Value, expected: types.Int32},
+		{name: "named_uint32_by_reflect_before_version_11", stateVersion: 10, input: namedUint32(1), expected: types.Int32},
+		{name: "uint64_before_version_11", stateVersion: 10, input: uint64(1), expected: types.Int64},
 	}
+
+	old := constants.LoadedStateVersion
+	t.Cleanup(func() { constants.LoadedStateVersion = old })
 
 	for _, tc := range testCases {
 		t.Run(tc.name, func(t *testing.T) {
+			constants.LoadedStateVersion = tc.stateVersion
 			assert.Equal(t, tc.expected, TypeFromValue(tc.input))
 		})
 	}
