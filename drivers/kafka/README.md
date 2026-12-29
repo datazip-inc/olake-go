@@ -107,6 +107,15 @@ Add Kafka credentials in following format in `source.json` file. To check more a
             },
             ```
 
+## Schema Registry client
+
+Go callers using `pkg/kafka.SchemaRegistryClient` can call
+`FetchLatestSchema(subject)` for the current version or
+`FetchSchemaBySubject(subject, version)` for a specific positive version.
+Both lookups query the registry directly and return the schema type and, for
+Avro, a codec. When decoding a Kafka message, the driver uses the schema ID
+carried in that message.
+
 ## Commands
 ### Discover Command
 The *Discover* command reads the topics and writes two files next to the source file:

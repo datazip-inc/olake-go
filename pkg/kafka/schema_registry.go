@@ -3,11 +3,13 @@ package kafka
 import (
 	"encoding/json"
 	"fmt"
+	"math"
 	"net/http"
+	"net/url"
+	"strconv"
 	"time"
 
 	"github.com/datazip-inc/olake/types"
-	"github.com/datazip-inc/olake/utils"
 	"github.com/datazip-inc/olake/utils/errs"
 	"github.com/datazip-inc/olake/utils/typeutils"
 	"github.com/linkedin/goavro/v2"
@@ -41,16 +43,51 @@ func (c *SchemaRegistryClient) schemaRegistryGetRequest(path string) (*http.Resp
 	return c.httpClient.Do(req)
 }
 
-// TODO: fetch schema by subject strategy if needed (e.g. latest, version specific)
-// currently we only fetch by ID which is sufficient for deserialization of consumed messages
+// FetchSchema looks up a schema by the ID carried in a Kafka message.
 func (c *SchemaRegistryClient) FetchSchema(schemaID uint32) (*types.RegisteredSchema, error) {
-	// if schema exists previously
 	if schema, ok := c.schemaMap.Load(schemaID); ok {
 		return schema.(*types.RegisteredSchema), nil
 	}
 
-	// fetch schema from registry
-	resp, err := c.schemaRegistryGetRequest(fmt.Sprintf("/schemas/ids/%d", schemaID))
+	schema, err := c.fetchSchema(fmt.Sprintf("/schemas/ids/%d", schemaID), fmt.Sprintf("schema ID %d", schemaID))
+	if err != nil {
+		return nil, err
+	}
+	c.schemaMap.Store(schemaID, schema)
+	return schema, nil
+}
+
+// FetchLatestSchema returns the latest schema registered under subject.
+// It queries the registry on every call so it can see newly registered versions.
+func (c *SchemaRegistryClient) FetchLatestSchema(subject string) (*types.RegisteredSchema, error) {
+	return c.fetchSubjectVersion(subject, "latest")
+}
+
+// FetchSchemaBySubject returns a specific version of the schema registered under subject.
+func (c *SchemaRegistryClient) FetchSchemaBySubject(subject string, version int) (*types.RegisteredSchema, error) {
+	if version < 1 || version > math.MaxInt32 {
+		return nil, fmt.Errorf("schema version must be between 1 and %d, got %d", math.MaxInt32, version)
+	}
+	return c.fetchSubjectVersion(subject, strconv.Itoa(version))
+}
+
+func (c *SchemaRegistryClient) fetchSubjectVersion(subject, version string) (*types.RegisteredSchema, error) {
+	if subject == "" {
+		return nil, fmt.Errorf("schema subject is required")
+	}
+	escapedSubject := url.PathEscape(subject)
+	switch subject {
+	case ".":
+		escapedSubject = "%2E"
+	case "..":
+		escapedSubject = "%2E%2E"
+	}
+	path := fmt.Sprintf("/subjects/%s/versions/%s", escapedSubject, version)
+	return c.fetchSchema(path, fmt.Sprintf("subject %q version %s", subject, version))
+}
+
+func (c *SchemaRegistryClient) fetchSchema(path, description string) (*types.RegisteredSchema, error) {
+	resp, err := c.schemaRegistryGetRequest(path)
 	if err != nil {
 		return nil, fmt.Errorf("failed to fetch schema: %w", err)
 	}
@@ -58,7 +95,7 @@ func (c *SchemaRegistryClient) FetchSchema(schemaID uint32) (*types.RegisteredSc
 
 	if resp.StatusCode != http.StatusOK {
 		return nil, registryStatusFailure(resp.StatusCode,
-			fmt.Errorf("schema registry returned status %d for schema ID %d", resp.StatusCode, schemaID))
+			fmt.Errorf("schema registry returned status %d for %s", resp.StatusCode, description))
 	}
 
 	var schemaResp struct {
@@ -69,31 +106,27 @@ func (c *SchemaRegistryClient) FetchSchema(schemaID uint32) (*types.RegisteredSc
 		return nil, fmt.Errorf("failed to decode schema response: %w", err)
 	}
 
-	// determine schema type
 	schemaType := types.SchemaType(schemaResp.SchemaType)
-
-	// Note: AVRO is the default (if no schema type is shown on the response, the type is AVRO), PROTOBUF, JSON [official docs: https://docs.confluent.io/platform/current/schema-registry/develop/api.html]
-	schemaType = utils.Ternary(schemaType == "", types.SchemaTypeAvro, schemaType).(types.SchemaType)
+	if schemaType == "" {
+		schemaType = types.SchemaTypeAvro
+	}
 
 	registered := &types.RegisteredSchema{
 		SchemaType: schemaType,
 	}
 
-	// parse Avro codec if schema type is Avro
 	if schemaType == types.SchemaTypeAvro {
 		normalizedSchema, err := typeutils.NormalizeAvroSchema(schemaResp.Schema)
 		if err != nil {
-			return nil, fmt.Errorf("failed to normalize schema ID %d: %w", schemaID, err)
+			return nil, fmt.Errorf("failed to normalize %s: %w", description, err)
 		}
 		codec, err := goavro.NewCodec(normalizedSchema)
 		if err != nil {
-			return nil, fmt.Errorf("failed to create Avro codec for schema ID %d: %w", schemaID, err)
+			return nil, fmt.Errorf("failed to create Avro codec for %s: %w", description, err)
 		}
 		registered.Codec = codec
 	}
 
-	// cache the schema
-	c.schemaMap.Store(schemaID, registered)
 	return registered, nil
 }
 

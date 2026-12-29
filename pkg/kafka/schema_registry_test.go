@@ -27,7 +27,7 @@ func startSchemaRegistryForTest(t *testing.T, status int, body string) (*httptes
 	seen := &schemaRegistryRequestForTest{}
 	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		seen.count.Add(1)
-		seen.path.Store(r.URL.Path)
+		seen.path.Store(r.URL.EscapedPath())
 		seen.authorization.Store(r.Header.Get("Authorization"))
 		seen.accept.Store(r.Header.Get("Accept"))
 		w.WriteHeader(status)
@@ -35,6 +35,83 @@ func startSchemaRegistryForTest(t *testing.T, status int, body string) (*httptes
 	}))
 	t.Cleanup(server.Close)
 	return server, seen
+}
+
+func TestSchemaRegistryClientFetchSubjectVersion(t *testing.T) {
+	const orderSchema = `{"schema":"{\"type\":\"record\",\"name\":\"Order\",\"fields\":[{\"name\":\"id\",\"type\":\"long\"}]}","id":7,"version":1}`
+	var latestRequests atomic.Int32
+	var idRequests atomic.Int32
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		assert.Equal(t, http.MethodGet, r.Method)
+		assert.Equal(t, "Bearer token", r.Header.Get("Authorization"))
+		assert.Equal(t, "application/vnd.schemaregistry.v1+json", r.Header.Get("Accept"))
+		switch r.URL.EscapedPath() {
+		case "/subjects/orders%2Fnew%3F%23%20value/versions/latest":
+			if latestRequests.Add(1) == 1 {
+				_, _ = w.Write([]byte(orderSchema))
+			} else {
+				_, _ = w.Write([]byte(`{"id":8,"version":2,"schema":"{}","schemaType":"JSON"}`))
+			}
+		case "/subjects/orders%2Fnew%3F%23%20value/versions/1":
+			_, _ = w.Write([]byte(orderSchema))
+		case "/schemas/ids/7":
+			idRequests.Add(1)
+			_, _ = w.Write([]byte(orderSchema))
+		default:
+			http.NotFound(w, r)
+		}
+	}))
+	t.Cleanup(server.Close)
+	client := &SchemaRegistryClient{Endpoint: server.URL, BearerToken: "token"}
+	client.Init()
+
+	const subject = "orders/new?# value"
+	first, err := client.FetchLatestSchema(subject)
+	require.NoError(t, err)
+	require.Equal(t, types.SchemaTypeAvro, first.SchemaType)
+	require.NotNil(t, first.Codec)
+	decoded, _, err := first.Codec.NativeFromBinary([]byte{0x54})
+	require.NoError(t, err)
+	assert.Equal(t, map[string]any{"id": int64(42)}, decoded)
+
+	latest, err := client.FetchLatestSchema(subject)
+	require.NoError(t, err)
+	assert.Equal(t, types.SchemaTypeJSON, latest.SchemaType)
+	assert.Nil(t, latest.Codec)
+
+	pinned, err := client.FetchSchemaBySubject(subject, 1)
+	require.NoError(t, err)
+	assert.Equal(t, types.SchemaTypeAvro, pinned.SchemaType)
+	require.NotNil(t, pinned.Codec)
+
+	byID, err := client.FetchSchema(7)
+	require.NoError(t, err)
+	cached, err := client.FetchSchema(7)
+	require.NoError(t, err)
+	assert.Same(t, byID, cached)
+	assert.EqualValues(t, 1, idRequests.Load())
+	assert.EqualValues(t, 2, latestRequests.Load())
+}
+
+func TestSchemaRegistryClientSubjectLookupErrors(t *testing.T) {
+	server, seen := startSchemaRegistryForTest(t, http.StatusNotFound, "")
+	client := &SchemaRegistryClient{Endpoint: server.URL}
+	client.Init()
+
+	_, err := client.FetchLatestSchema("")
+	require.ErrorContains(t, err, "schema subject is required")
+	for _, version := range []int{0, -1} {
+		_, err := client.FetchSchemaBySubject("orders-value", version)
+		require.ErrorContains(t, err, "schema version must be between")
+	}
+	assert.Zero(t, seen.count.Load())
+
+	_, err = client.FetchSchemaBySubject("orders-value", 2)
+	require.ErrorContains(t, err, `status 404 for subject "orders-value" version 2`)
+	failure := errs.From(err)
+	assert.Equal(t, errs.ObjectNotFound, failure.Category)
+	assert.Equal(t, "schema_registry.http_404", failure.Code)
+	assert.Equal(t, "/subjects/orders-value/versions/2", seen.path.Load())
 }
 
 func TestSchemaRegistryClientInit(t *testing.T) {
