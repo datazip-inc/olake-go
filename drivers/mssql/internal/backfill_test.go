@@ -211,6 +211,29 @@ func TestMSSQLGetOrSplitChunks(t *testing.T) {
 			wantToSync: 40,
 		},
 		{
+			name: "a hierarchyid key walks from the root in the server's order",
+			statements: walked("id hierarchyid PRIMARY KEY",
+				"hierarchyid::GetRoot()", "hierarchyid::Parse('/1/')"),
+			table:      "orders",
+			chunkBytes: 1,
+			want:       splitAt("0x", "0x58"),
+			wantRows:   2,
+			wantToSync: 40,
+		},
+		{
+			name: "a sampled hierarchyid chunk column reads every row once",
+			statements: []string{
+				`CREATE TABLE dbo.orders (id int PRIMARY KEY, node hierarchyid NOT NULL UNIQUE, note char(900) NOT NULL)`,
+				`INSERT INTO dbo.orders SELECT n, hierarchyid::Parse(CONCAT('/', n, '/')), 'order note' FROM ` + rows,
+			},
+			table:       "orders",
+			chunkColumn: "node",
+			chunkBytes:  60000,
+			wantCount:   6,
+			wantRows:    200,
+			wantToSync:  200,
+		},
+		{
 			name: "a binary key splits into chunks that read every row once",
 			statements: []string{
 				`CREATE TABLE dbo.orders (id varbinary(4) PRIMARY KEY, note char(900) NOT NULL)`,

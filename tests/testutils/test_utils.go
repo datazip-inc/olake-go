@@ -234,10 +234,10 @@ import (
 // process ends (Mongo.Setup, drivers/mongodb/internal/mon.go:177). No user can hit it: every command exits when Setup
 // fails.
 //
-// KNOWN BUG: a SQL Server key of type datetimeoffset, rowversion or hierarchyid fails the scan. A binary key puts
+// KNOWN BUG: a SQL Server key of type datetimeoffset or rowversion fails the scan. A binary key puts
 // nearly all rows in one or two chunks, though each is read once, and its split never ends when sampling finds too few
 // keys (drivers/mssql/internal/backfill.go:210). As part of a composite key it repeats rows or fails the sync
-// (normalizeBoundaryValue, drivers/mssql/internal/backfill.go:448).
+// (normalizeBoundaryValue, drivers/mssql/internal/backfill.go). Composite keys containing hierarchyid remain unsupported.
 //
 // KNOWN BUG: a SQL Server that uses the certificate it generated for itself can be out of reach over ssl: Go refuses
 // the negative serial number such a certificate can have, unless GODEBUG holds x509negativeserial=1 (buildURI,

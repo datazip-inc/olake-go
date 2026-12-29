@@ -342,13 +342,11 @@ func (m *MSSQL) dataTypeConverter(value interface{}, columnType string) (interfa
 			}
 		}
 		return fmt.Sprintf("%s", value), nil
-	// TODO: check how to handle hierarchyid datatype
 	case "hierarchyid":
 		if val, ok := value.(string); ok {
 			return val, nil
 		}
-		// Note: This returns a hex representation, not the hierarchical path format
-		// For proper "/1/2/3/" format, cast in SQL using col.ToString()
+		// Preserve the hexadecimal representation used in existing destinations and row IDs.
 		return fmt.Sprintf("%x", value), nil
 	case "time":
 		return typeutils.ReformatTimeValue(value)

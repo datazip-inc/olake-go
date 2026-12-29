@@ -53,9 +53,18 @@ func (m *MSSQL) ChunkIterator(ctx context.Context, stream types.StreamInterface,
 	logger.Debugf("Starting backfill from %v to %v with filter: %s, args: %v", chunk.Min, chunk.Max, filter, args)
 
 	var stmt string
-	if len(keyCols) > 0 {
+	if len(keyCols) == 1 && (hasHexChunkBound(chunk.Min) || hasHexChunkBound(chunk.Max)) {
+		columnType, err := m.getColumnTypeMSSQL(ctx, stream, keyCols[0])
+		if err != nil {
+			return fmt.Errorf("failed to get chunk column type: %w", err)
+		}
+		if strings.EqualFold(columnType, "hierarchyid") {
+			stmt, args = hierarchyIDChunkScanQuery(stream, keyCols[0], chunk, filter, args)
+		}
+	}
+	if stmt == "" && len(keyCols) > 0 {
 		stmt = jdbc.MSSQLChunkScanQuery(stream, keyCols, chunk, filter)
-	} else {
+	} else if stmt == "" {
 		stmt = jdbc.MSSQLPhysLocChunkScanQuery(stream, chunk, filter)
 	}
 
@@ -207,6 +216,12 @@ func (m *MSSQL) splitViaPrimaryKey(ctx context.Context, stream types.StreamInter
 	// For composite PKs, the boundary is a comma-separated CONCAT string.
 	// The nested loop reconstructs the partial-key args that MSSQLNextChunkEndQuery expects.
 	query := jdbc.MSSQLNextChunkEndQuery(stream, pkCols, chunkSize)
+	if len(pkCols) == 1 && strings.EqualFold(columnType, "hierarchyid") {
+		column := jdbc.QuoteIdentifier(pkCols[0], constants.MSSQL)
+		table := jdbc.QuoteTable(stream.Namespace(), stream.Name(), constants.MSSQL)
+		query = fmt.Sprintf("SELECT %s FROM %s WHERE %s > %s ORDER BY %s OFFSET %d ROWS FETCH NEXT 1 ROWS ONLY",
+			column, table, column, hierarchyIDBound("@p1"), column, chunkSize-1)
+	}
 	currentVal := minVal
 	for {
 		// Split the current composite key value into individual column parts
@@ -224,11 +239,14 @@ func (m *MSSQL) splitViaPrimaryKey(ctx context.Context, stream types.StreamInter
 		var nextValRaw interface{}
 		err := m.client.QueryRowContext(ctx, query, args...).Scan(&nextValRaw)
 		// Stop if we've reached the end of the table
-		if err == sql.ErrNoRows || nextValRaw == nil {
+		if err == sql.ErrNoRows {
 			break
 		}
 		if err != nil {
 			return nil, fmt.Errorf("failed to get next chunk end: %w", err)
+		}
+		if nextValRaw == nil {
+			break
 		}
 		// Create a chunk between current and next boundary
 		if currentVal != nil {
@@ -443,6 +461,35 @@ func (m *MSSQL) getColumnTypeMSSQL(ctx context.Context, stream types.StreamInter
 		return "", err
 	}
 	return dataType, nil
+}
+
+// A hierarchyid chunk bound uses the existing 0x-prefixed binary format, including 0x for the root.
+func hasHexChunkBound(value any) bool {
+	bound, ok := value.(string)
+	return ok && strings.HasPrefix(bound, "0x")
+}
+
+func hierarchyIDBound(parameter string) string {
+	return "CAST(CONVERT(varbinary(max), " + parameter + ", 1) AS hierarchyid)"
+}
+
+func hierarchyIDChunkScanQuery(stream types.StreamInterface, key string, chunk types.Chunk, filter string, args []any) (string, []any) {
+	column := jdbc.QuoteIdentifier(key, constants.MSSQL)
+	table := jdbc.QuoteTable(stream.Namespace(), stream.Name(), constants.MSSQL)
+	var conditions []string
+	if filter != "" {
+		conditions = append(conditions, "("+filter+")")
+	}
+	if chunk.Min != nil {
+		conditions = append(conditions, column+" >= "+hierarchyIDBound("@olake_chunk_min"))
+		args = append(args, sql.Named("olake_chunk_min", chunk.Min))
+	}
+	if chunk.Max != nil {
+		conditions = append(conditions, column+" < "+hierarchyIDBound("@olake_chunk_max"))
+		args = append(args, sql.Named("olake_chunk_max", chunk.Max))
+	}
+	return fmt.Sprintf("SELECT * FROM %s WITH (READPAST) WHERE %s ORDER BY %s",
+		table, strings.Join(conditions, " AND "), column), args
 }
 
 // normalizeBoundaryValue converts key boundary values into a stable SQL-safe string form
