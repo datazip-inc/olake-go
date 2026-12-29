@@ -187,4 +187,4 @@ make test.discover.s3
 make test.sync.s3
 ```
 
-Find more at [S3 Docs](https://olake.io/docs/category/s3)
+Find more at [S3 Docs](https://olake.io/docs/connectors/s3/)
