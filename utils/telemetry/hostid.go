@@ -156,13 +156,13 @@ func isSharedUUID(digits string) bool {
 		}
 	}
 	// Some VM tools derive the UUID from the VM's name (version 3 or 5), so every user's VM with the
-	// same name has the same one: Multipass 1.16.2+ on QEMU ("primary", "docker") and KubeVirt up to
-	// 1.4. Real machines can look version 3 or 5 too (Dell puts service tag characters there, GCP
-	// uses version 5), so only these vendors' are dropped.
+	// same name has the same one: Multipass 1.16.2+ on QEMU ("primary", "docker") and KubeVirt before
+	// 1.6, which OpenShift Virtualization shows as "Red Hat". Real machines can look version 3 or 5 too
+	// (Dell puts service tag characters there, GCP uses version 5), so only these vendors' are dropped.
 	if (digits[12] == '3' || digits[12] == '5') && strings.ContainsRune("89ab", rune(digits[16])) {
 		vendor, _ := os.ReadFile(sysVendorPath)
 		switch strings.TrimSpace(string(vendor)) {
-		case "QEMU", "KubeVirt":
+		case "QEMU", "KubeVirt", "Red Hat":
 			return true
 		}
 	}

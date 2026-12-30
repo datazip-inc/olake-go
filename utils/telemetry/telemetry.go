@@ -628,8 +628,9 @@ func getUserID(eventProps map[string]interface{}) (userID, source string) {
 	// check if id file exists
 	configFolder := viper.GetString(constants.TelemetryFolder)
 	if configFolder != "" {
-		if idBytes, err := os.ReadFile(filepath.Join(configFolder, fmt.Sprintf("%s.txt", userIDFile))); err == nil {
-			uID := strings.Trim(string(idBytes), `"`)
+		// A missing file reads as empty; so does one from a first run on a full disk. Neither holds an ID.
+		idBytes, _ := os.ReadFile(filepath.Join(configFolder, fmt.Sprintf("%s.txt", userIDFile)))
+		if uID := strings.Trim(string(idBytes), `"`); strings.TrimSpace(uID) != "" {
 			return uID, idSourceUserIDFile
 		}
 	}

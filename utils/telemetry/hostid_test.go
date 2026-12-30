@@ -130,6 +130,10 @@ func TestProductUUID(t *testing.T) {
 		{name: "multipass", uuid: "f7f64bd7-202a-3f88-b6a9-b6e3b211a3e2", vendor: "QEMU\n"},
 		// uuid5(KubeVirt's namespace, "testvm"): the same on every KubeVirt VM named testvm
 		{name: "kubevirt", uuid: "5a9fc181-957e-5c32-9e5a-2de5e9673531", vendor: "KubeVirt\n"},
+		// the same KubeVirt UUID, as OpenShift Virtualization shows it
+		{name: "openshift virtualization", uuid: "5a9fc181-957e-5c32-9e5a-2de5e9673531", vendor: "Red Hat\n"},
+		// other Red Hat VMs (KVM on RHEL, KubeVirt from 1.6) get random UUIDs, which are version 4
+		{name: "red hat with a random uuid", uuid: "375ee8ed-a6f3-47a8-8f36-71ac7bb9f960", vendor: "Red Hat\n", want: true},
 		// GCP's UUIDs are version 5 of the project, zone and name: unique; made up
 		{name: "gcp", uuid: "9b2c4d6e-8f10-5a3b-9c4d-5e6f7a8b9c0d", vendor: "Google\n", want: true},
 		{name: "qemu with a version digit but not the rfc variant", uuid: "6f1c2d3e-4b5a-3978-4a9b-0c1d2e3f4a5b", vendor: "QEMU\n", want: true},

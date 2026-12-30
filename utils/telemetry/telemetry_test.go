@@ -801,7 +801,7 @@ func TestGetUserID(t *testing.T) {
 	hostID := hashID("k8s\x00" + testSAUID)
 	testCases := []struct {
 		name          string
-		fileBody      string // written to <config folder>/user_id.txt; empty means no file
+		fileBody      string // written to <telemetry folder>/user_id.txt when writeFile is set
 		writeFile     bool
 		eventProps    map[string]any
 		telemetryJSON string
@@ -813,10 +813,13 @@ func TestGetUserID(t *testing.T) {
 	}{
 		// the file is written by a previous run and read back verbatim
 		{name: "plain id from file", fileBody: "abc123", writeFile: true, expectedID: "abc123", wantSource: idSourceUserIDFile},
-		// logger.FileLogger writes JSON, so the id comes back quoted and must be trimmed
+		// logger.FileLoggerWithPath writes JSON, so the id comes back quoted and must be trimmed
 		{name: "quoted id is trimmed", fileBody: `"abc123"`, writeFile: true, expectedID: "abc123", wantSource: idSourceUserIDFile},
-		// an empty file is still a successful read, so it is honored rather than regenerated
-		{name: "empty file", fileBody: "", writeFile: true, expectedID: "", wantSource: idSourceUserIDFile},
+		// anything else is kept as it is: trimming more would give an existing user a new id
+		{name: "trailing newline is kept", fileBody: "abc123\n", writeFile: true, expectedID: "abc123\n", wantSource: idSourceUserIDFile},
+		// a disk that was full on the first run leaves an empty file, which must not be the id forever
+		{name: "empty file is replaced", fileBody: "", writeFile: true, hostUID: testSAUID, expectedID: hostID, wantSource: idSourceK8s},
+		{name: "blank file is replaced", fileBody: "\n", writeFile: true, generated: true, wantSource: idSourceRandom},
 		// first run on a machine with no trusted machine value
 		{name: "no file, id is generated", generated: true, wantSource: idSourceRandom},
 		// first run in this folder on a machine with a trusted machine value: every folder gets the same id
@@ -879,7 +882,7 @@ func TestGetUserID(t *testing.T) {
 	}
 }
 
-// TestGeneratedUserIDPersists covers the round trip that keeps one machine one user: the first call generates and writes the id, later calls read it back through logger.FileLogger's JSON quotes.
+// TestGeneratedUserIDPersists covers the round trip that keeps one machine one user: the first call generates and writes the id, later calls read it back through logger.FileLoggerWithPath's JSON quotes.
 func TestGeneratedUserIDPersists(t *testing.T) {
 	dir := t.TempDir()
 	viper.Set(constants.TelemetryFolder, dir)
@@ -982,7 +985,7 @@ func TestLoadEventProps(t *testing.T) {
 		{name: "directory at the path is ignored", setup: "mkdir"},
 		// the standalone CLI case, and by far the common one
 		{name: "absent file is ignored", setup: "absent"},
-		{name: "no config folder", setup: "no-folder"},
+		{name: "no telemetry folder", setup: "no-folder"},
 		{name: "unopenable path", setup: "unopenable"},
 	}
 
