@@ -1041,23 +1041,111 @@ func TestMySQLChunkIterator(t *testing.T) {
 	}
 }
 
-func TestIndexOrderGap(t *testing.T) {
+func TestOrderableIndexPrefix(t *testing.T) {
 	tests := []struct {
 		name       string
-		hasPrefix  bool
+		prefixes   []bool
 		directions []string
+		wantLen    int
 		wantGap    bool
 	}{
-		{"all ascending", false, []string{"A", "A"}, false},
-		{"all descending is read backward", false, []string{"D", "D"}, false},
-		{"single part", false, []string{"A"}, false},
-		{"mixed directions", false, []string{"A", "D"}, true},
-		{"prefix part", true, []string{"A", "A"}, true},
-		{"prefix part and mixed directions", true, []string{"D", "A"}, true},
+		{"all ascending", []bool{false, false}, []string{"A", "A"}, 2, false},
+		{"all descending is read backward", []bool{false, false}, []string{"D", "D"}, 2, false},
+		{"single part", []bool{false}, []string{"A"}, 1, false},
+		{"mixed directions", []bool{false, false}, []string{"A", "D"}, 1, true},
+		{"mixed directions after two descending parts", []bool{false, false, false}, []string{"D", "D", "A"}, 2, true},
+		{"prefix on trailing part", []bool{false, true}, []string{"A", "A"}, 1, true},
+		{"prefix on first part", []bool{true, false}, []string{"A", "A"}, 0, true},
+		{"prefix before direction change", []bool{false, true, false}, []string{"A", "A", "D"}, 1, true},
+		{"direction change before prefix", []bool{false, false, true}, []string{"A", "D", "D"}, 1, true},
 	}
 	for _, tc := range tests {
 		t.Run(tc.name, func(t *testing.T) {
-			assert.Equal(t, tc.wantGap, indexOrderGap(tc.hasPrefix, tc.directions) != "")
+			gotLen, gap := orderableIndexPrefix(tc.prefixes, tc.directions)
+			assert.Equal(t, tc.wantLen, gotLen)
+			assert.Equal(t, tc.wantGap, gap != "")
+		})
+	}
+}
+
+func TestPlanChunksOrderablePrefix(t *testing.T) {
+	type indexRow struct {
+		name      string
+		column    string
+		prefix    bool
+		direction string
+	}
+	tests := []struct {
+		name    string
+		columns []string
+		rows    []indexRow
+		want    []string
+	}{
+		{
+			name:    "full orderable ascending index",
+			columns: []string{"a", "b"},
+			rows: []indexRow{
+				{"PRIMARY", "b", false, "A"},
+				{"PRIMARY", "a", false, "A"},
+			},
+			want: []string{"b", "a"},
+		},
+		{
+			name:    "full orderable descending index",
+			columns: []string{"a", "b"},
+			rows: []indexRow{
+				{"PRIMARY", "b", false, "D"},
+				{"PRIMARY", "a", false, "D"},
+			},
+			want: []string{"b", "a"},
+		},
+		{
+			name:    "prefix on trailing part truncates to leading prefix",
+			columns: []string{"a", "b"},
+			rows: []indexRow{
+				{"PRIMARY", "a", false, "A"},
+				{"PRIMARY", "b", true, "A"},
+			},
+			want: []string{"a"},
+		},
+		{
+			name:    "mixed directions truncate to matching leading parts",
+			columns: []string{"a", "b", "c"},
+			rows: []indexRow{
+				{"PRIMARY", "a", false, "D"},
+				{"PRIMARY", "b", false, "D"},
+				{"PRIMARY", "c", false, "A"},
+			},
+			want: []string{"a", "b"},
+		},
+		{
+			name:    "prefix on first part keeps full index columns",
+			columns: []string{"a", "b"},
+			rows: []indexRow{
+				{"PRIMARY", "a", true, "A"},
+				{"PRIMARY", "b", false, "A"},
+			},
+			want: []string{"a", "b"},
+		},
+	}
+	for _, tc := range tests {
+		t.Run(tc.name, func(t *testing.T) {
+			db, mock, err := sqlmock.New()
+			require.NoError(t, err)
+			defer db.Close()
+			rows := sqlmock.NewRows([]string{"INDEX_NAME", "COLUMN_NAME", "PREFIX", "COLLATION"})
+			for _, r := range tc.rows {
+				rows.AddRow(r.name, r.column, r.prefix, r.direction)
+			}
+			mock.ExpectQuery(regexp.QuoteMeta(jdbc.MySQLIndexColumnsQuery())).
+				WithArgs("shop", "orders").
+				WillReturnRows(rows)
+			m := &MySQL{client: sqlx.NewDb(db, "mysql")}
+			stream := types.NewStream("orders", "shop", nil).Wrap(0)
+			got, err := m.planChunks(t.Context(), stream, tc.columns)
+			require.NoError(t, err)
+			assert.Equal(t, chunkPlan{Columns: tc.want}, got)
+			require.NoError(t, mock.ExpectationsWereMet())
 		})
 	}
 }
