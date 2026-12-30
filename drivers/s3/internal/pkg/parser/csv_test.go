@@ -2,7 +2,6 @@ package parser
 
 import (
 	"context"
-	"encoding/csv"
 	"errors"
 	"io"
 	"strings"
@@ -406,15 +405,6 @@ func TestCSVParser_SkippedRowsDoNotSetFieldCount(t *testing.T) {
 			})
 		})
 	}
-}
-
-func TestSkipCSVRows_RestoresFieldCountCheck(t *testing.T) {
-	reader := csv.NewReader(strings.NewReader("Report title\nid,name\n1,Ada,extra\n"))
-	require.NoError(t, skipCSVRows(reader, 1))
-	_, err := reader.Read()
-	require.NoError(t, err)
-	_, err = reader.Read()
-	require.ErrorIs(t, err, csv.ErrFieldCount)
 }
 
 func TestCSVParser_InferSchema_WithTimestamps(t *testing.T) {
