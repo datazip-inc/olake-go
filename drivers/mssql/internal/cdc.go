@@ -534,11 +534,11 @@ func (m *MSSQL) fetchTableChangesInLSNRange(ctx context.Context, stream types.St
 			switch opCode {
 			case 1:
 				if err := processFn(ctx, abstract.NewCDCChange(stream, now, "delete", record, extraColumns, rowBytes, nil)); err != nil {
-					return fmt.Errorf("failed to process MSSQL CDC delete change: %w", err)
+					return fmt.Errorf("failed to process MSSQL CDC change (delete): %w", err)
 				}
 			case 2:
 				if err := processFn(ctx, abstract.NewCDCChange(stream, now, "insert", record, extraColumns, rowBytes, nil)); err != nil {
-					return fmt.Errorf("failed to process MSSQL CDC insert change: %w", err)
+					return fmt.Errorf("failed to process MSSQL CDC change (insert): %w", err)
 				}
 			case 3:
 				pendingBefore = &pendingUpdateBefore{
@@ -569,14 +569,14 @@ func (m *MSSQL) fetchTableChangesInLSNRange(ctx context.Context, stream types.St
 
 			if pkChanged {
 				if err := processFn(ctx, abstract.NewCDCChange(stream, now, "delete", pendingBefore.record, pendingBefore.extraColumns, pendingBefore.rowBytes, nil)); err != nil {
-					return fmt.Errorf("failed to process MSSQL CDC delete change for PK update: %w", err)
+					return fmt.Errorf("failed to process MSSQL CDC change (delete for PK update): %w", err)
 				}
 				if err := processFn(ctx, abstract.NewCDCChange(stream, now, "insert", record, extraColumns, rowBytes, nil)); err != nil {
-					return fmt.Errorf("failed to process MSSQL CDC insert change for PK update: %w", err)
+					return fmt.Errorf("failed to process MSSQL CDC change (insert for PK update): %w", err)
 				}
 			} else {
 				if err := processFn(ctx, abstract.NewCDCChange(stream, now, "update", record, extraColumns, rowBytes, nil)); err != nil {
-					return fmt.Errorf("failed to process MSSQL CDC update change: %w", err)
+					return fmt.Errorf("failed to process MSSQL CDC change (update): %w", err)
 				}
 			}
 

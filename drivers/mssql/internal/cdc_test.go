@@ -1568,6 +1568,7 @@ func TestMSSQLFetchTableChangesInLSNRange_DeleteCallbackFailure(t *testing.T) {
 
 	err := m.fetchTableChangesInLSNRange(context.Background(), stream, capture, fromLSNHex, toLSNHex, processFn)
 	require.Error(t, err)
+	assert.Contains(t, err.Error(), "failed to process MSSQL CDC change")
 	assert.Contains(t, err.Error(), "delete sink write failed")
 	assert.True(t, deleteCalled)
 	assert.False(t, insertCalled, "insert callback must never be invoked if delete callback fails")
@@ -1630,6 +1631,7 @@ func TestMSSQLFetchTableChangesInLSNRange_InsertCallbackFailure(t *testing.T) {
 
 	err := m.fetchTableChangesInLSNRange(context.Background(), stream, capture, fromLSNHex, toLSNHex, processFn)
 	require.Error(t, err)
+	assert.Contains(t, err.Error(), "failed to process MSSQL CDC change")
 	assert.Contains(t, err.Error(), "insert sink write failed")
 	assert.True(t, deleteCalled)
 	assert.True(t, insertCalled)
