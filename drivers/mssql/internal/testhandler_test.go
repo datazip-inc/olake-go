@@ -41,7 +41,7 @@ func connectStandard(t *testing.T, config *Config, statements ...string) *MSSQL 
 	}
 	config.UpdateMethod = map[string]any{"type": "Standalone"}
 	m := &MSSQL{config: config}
-	require.NoError(t, m.Setup(t.Context()))
+	require.NoError(t, setupDriver(t.Context(), m))
 	t.Cleanup(func() { _ = m.Close() })
 	return m
 }

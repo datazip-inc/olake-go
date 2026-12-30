@@ -151,7 +151,7 @@ func TestMSSQLProduceSchema(t *testing.T) {
 				config.UpdateMethod = map[string]any{"type": "CDC"}
 			}
 			m := &MSSQL{config: config}
-			require.NoError(t, m.Setup(t.Context()))
+			require.NoError(t, setupDriver(t.Context(), m))
 			t.Cleanup(func() { _ = m.Close() })
 			ctx, cancel := context.WithCancel(t.Context())
 			defer cancel()
@@ -317,7 +317,7 @@ func TestMSSQLSetup(t *testing.T) {
 			m := &MSSQL{config: config}
 			t.Cleanup(func() { _ = m.Close() })
 
-			err := m.Setup(t.Context())
+			err := setupDriver(t.Context(), m)
 			if tc.wantErr != "" {
 				require.ErrorContains(t, err, tc.wantErr)
 				return

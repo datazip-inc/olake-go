@@ -278,9 +278,28 @@ func unsampledStreams(streams []types.StreamID, streamMap *sync.Map) []string {
 	return unsampled
 }
 
-// TODO: move prerequisite handling out of each driver's Setup and into this layer.
 func (a *AbstractDriver) Setup(ctx context.Context) error {
-	return a.driver.Setup(ctx)
+	setupCtx := ctx
+	if timeout, ok := a.driver.(SetupTimeoutProvider); ok {
+		var cancel context.CancelFunc
+		setupCtx, cancel = context.WithTimeout(ctx, timeout.SetupTimeout())
+		defer cancel()
+	}
+
+	if err := a.driver.Setup(setupCtx); err != nil {
+		return err
+	}
+
+	if setup, ok := a.driver.(PrerequisiteSetup); ok {
+		results := RunPrerequisites(setupCtx, setup.PrerequisiteChecks())
+		setup.SetPrerequisites(results)
+		if err := RequireCDCPrerequisites(a.driver.Type(), results); err != nil {
+			return err
+		}
+		return setup.SetupAfterPrerequisites(setupCtx)
+	}
+
+	return nil
 }
 
 func (a *AbstractDriver) ClearState(streams []types.StreamInterface) (*types.State, error) {

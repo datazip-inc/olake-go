@@ -451,6 +451,7 @@ func TestDiscover(t *testing.T) {
 type stubDriver struct {
 	typ            string
 	cdcSupported   bool
+	setup          func(context.Context) error
 	streamNames    []types.StreamID
 	streamNamesErr error
 	schemaErr      error
@@ -472,7 +473,10 @@ type stubDriver struct {
 func (s stubDriver) GetConfigRef() Config { return nil }
 func (s stubDriver) Spec() any            { return nil }
 func (s stubDriver) Type() string         { return s.typ }
-func (s stubDriver) Setup(context.Context) error {
+func (s stubDriver) Setup(ctx context.Context) error {
+	if s.setup != nil {
+		return s.setup(ctx)
+	}
 	return nil
 }
 func (s stubDriver) SetupState(*types.State) {}

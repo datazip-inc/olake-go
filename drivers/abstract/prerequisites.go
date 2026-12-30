@@ -28,11 +28,26 @@ type Prerequisite struct {
 	Check       func(ctx context.Context) (current string, ok bool, err error)
 }
 
-// PrerequisiteReporter is implemented by drivers that run prerequisite checks during Setup.
-// Setup records the results and fails on unmet required checks only when the config
-// explicitly selects CDC.
+// PrerequisiteReporter returns the prerequisite results recorded during setup.
 type PrerequisiteReporter interface {
 	Prerequisites() types.PrerequisiteResults
+}
+
+// PrerequisiteSetup lets the abstract layer run a driver's checks after its connection is ready,
+// then complete driver-specific setup that depends on their results.
+type PrerequisiteSetup interface {
+	// PrerequisiteChecks returns checks to run after driver setup establishes its connection.
+	PrerequisiteChecks() []Prerequisite
+	// SetPrerequisites records the results returned by RunPrerequisites.
+	SetPrerequisites(types.PrerequisiteResults)
+	// SetupAfterPrerequisites completes driver-specific setup after required checks pass.
+	SetupAfterPrerequisites(context.Context) error
+}
+
+// SetupTimeoutProvider optionally bounds driver setup and its prerequisites as one operation.
+type SetupTimeoutProvider interface {
+	// SetupTimeout returns the maximum duration for setup, including prerequisite checks.
+	SetupTimeout() time.Duration
 }
 
 // RunPrerequisites evaluates every check (no early exit) and orders the results
@@ -80,9 +95,9 @@ func RunPrerequisites(ctx context.Context, checks []Prerequisite) types.Prerequi
 	return results
 }
 
-// RequireCDCPrerequisites returns an error when a required check did not pass. A driver calls it
-// from Setup when the config explicitly selects CDC, so that test connection fails instead of
-// reporting a source that cannot sync. A check that ran and failed is a CDC precondition failure;
+// RequireCDCPrerequisites returns an error when a required check did not pass. The abstract layer
+// calls it when the config explicitly selects CDC, so test connection fails instead of reporting a
+// source that cannot sync. A check that ran and failed is a CDC precondition failure;
 // when every failure is a check that could not be evaluated, the causes are kept so the failure
 // is classified by them (network, permission, timeout) rather than as a misconfiguration.
 func RequireCDCPrerequisites(driverType string, prerequisites types.PrerequisiteResults) error {
@@ -115,7 +130,7 @@ func RequireCDCPrerequisites(driverType string, prerequisites types.Prerequisite
 		strings.Join(names, ", "), errors.Join(causes...))
 }
 
-// Prerequisites returns the checks recorded by the driver's Setup, if it runs any.
+// Prerequisites returns the checks recorded by the abstract setup flow, if the driver has any.
 func (a *AbstractDriver) Prerequisites() types.PrerequisiteResults {
 	if r, ok := a.driver.(PrerequisiteReporter); ok {
 		return r.Prerequisites()

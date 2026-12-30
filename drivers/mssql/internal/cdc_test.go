@@ -109,7 +109,7 @@ func TestMSSQLStreamChanges(t *testing.T) {
 			require.NoError(t, mssqltest.EnableCDC(t.Context(), config.Database, "users"))
 			config.UpdateMethod = map[string]any{"type": "CDC"}
 			m := &MSSQL{config: config}
-			require.NoError(t, m.Setup(t.Context()))
+			require.NoError(t, setupDriver(t.Context(), m))
 			t.Cleanup(func() { _ = m.Close() })
 			m.SetupState(&types.State{RWMutex: &sync.RWMutex{}, Type: types.StreamType})
 			stream := types.NewStream("users", "dbo", nil).Wrap(0)
@@ -201,7 +201,7 @@ func TestMSSQLPostCDC(t *testing.T) {
 			require.NoError(t, mssqltest.EnableCDC(t.Context(), config.Database, "users"))
 			config.UpdateMethod = map[string]any{"type": "CDC"}
 			m := &MSSQL{config: config}
-			require.NoError(t, m.Setup(t.Context()))
+			require.NoError(t, setupDriver(t.Context(), m))
 			t.Cleanup(func() { _ = m.Close() })
 			stream := types.NewStream("users", "dbo", nil).Wrap(0)
 			state := &types.State{RWMutex: &sync.RWMutex{}, Type: types.StreamType}
@@ -344,7 +344,7 @@ func TestMSSQLPreCDC(t *testing.T) {
 				config.PrimaryConfig = &PrimaryConfig{Host: config.Host, Port: config.Port, Username: config.Username, Password: config.Password}
 			}
 			m := &MSSQL{config: config}
-			require.NoError(t, m.Setup(t.Context()))
+			require.NoError(t, setupDriver(t.Context(), m))
 			t.Cleanup(func() { _ = m.Close() })
 			m.isReadReplica = tc.readReplica
 			// The capture job sets start LSNs and records schema changes as it reads the log, so a row

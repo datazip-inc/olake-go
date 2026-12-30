@@ -716,7 +716,7 @@ func TestMongoStreamChanges(t *testing.T) {
 			t.Parallel()
 			config := testConfig(testhandler.New(t), mongodbtest.Source)
 			m := &Mongo{config: config}
-			require.NoError(t, m.Setup(t.Context()))
+			require.NoError(t, setupDriver(t.Context(), m))
 			t.Cleanup(func() { _ = m.Close(context.Background()) })
 			createOpts := options.CreateCollection()
 			if tc.preImages {

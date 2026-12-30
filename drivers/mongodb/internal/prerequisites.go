@@ -89,7 +89,7 @@ func (m *Mongo) checkOplogRetention(ctx context.Context) (string, bool, error) {
 	return utils.HumanDuration(window), window >= constants.RecommendedCDCLogRetention, nil
 }
 
-// Prerequisites returns the CDC setup checks evaluated in Setup.
+// Prerequisites returns the CDC setup checks evaluated by the abstract layer.
 func (m *Mongo) Prerequisites() types.PrerequisiteResults {
 	return m.prerequisites
 }

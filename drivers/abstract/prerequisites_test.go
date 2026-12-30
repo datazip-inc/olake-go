@@ -13,13 +13,32 @@ import (
 	"github.com/stretchr/testify/require"
 )
 
-// reportingDriver is a stubDriver that reports prerequisite results from its Setup.
+// reportingDriver is a stubDriver that reports previously recorded prerequisite results.
 type reportingDriver struct {
 	stubDriver
 	prerequisites types.PrerequisiteResults
 }
 
 func (r reportingDriver) Prerequisites() types.PrerequisiteResults { return r.prerequisites }
+
+type prerequisiteSetupDriver struct {
+	stubDriver
+	checks        []Prerequisite
+	prerequisites types.PrerequisiteResults
+	finalized     bool
+}
+
+func (d *prerequisiteSetupDriver) PrerequisiteChecks() []Prerequisite { return d.checks }
+func (d *prerequisiteSetupDriver) SetPrerequisites(results types.PrerequisiteResults) {
+	d.prerequisites = results
+}
+func (d *prerequisiteSetupDriver) SetupAfterPrerequisites(context.Context) error {
+	d.finalized = true
+	return nil
+}
+func (d *prerequisiteSetupDriver) Prerequisites() types.PrerequisiteResults {
+	return d.prerequisites
+}
 
 func staticCheck(name string, required bool, current string, ok bool, err error) Prerequisite {
 	return Prerequisite{
@@ -186,4 +205,56 @@ func TestAbstractDriverPrerequisites(t *testing.T) {
 			assert.Equal(t, tc.want, driver.Prerequisites())
 		})
 	}
+}
+
+func TestAbstractDriverSetupRunsPrerequisitesAfterDriverSetup(t *testing.T) {
+	connected := false
+	driver := &prerequisiteSetupDriver{
+		stubDriver: stubDriver{
+			typ: "mysql",
+			setup: func(context.Context) error {
+				connected = true
+				return nil
+			},
+		},
+		checks: []Prerequisite{{
+			Name: "binlog_format", Required: true, Recommended: "ROW",
+			Check: func(context.Context) (string, bool, error) {
+				require.True(t, connected, "prerequisite check must run after driver setup")
+				return "ROW", true, nil
+			},
+		}},
+	}
+
+	err := NewAbstractDriver(context.Background(), driver).Setup(context.Background())
+
+	require.NoError(t, err)
+	require.True(t, driver.finalized)
+	require.Equal(t, types.PrerequisiteResults{{
+		Name: "binlog_format", Required: true, Passed: true,
+		CurrentValue: "ROW", RecommendedValue: "ROW",
+	}}, driver.Prerequisites())
+}
+
+func TestAbstractDriverSetupStopsBeforeFinalizationOnFailedPrerequisite(t *testing.T) {
+	driver := &prerequisiteSetupDriver{
+		stubDriver: stubDriver{typ: "mysql"},
+		checks:     []Prerequisite{staticCheck("binlog_format", true, "STATEMENT", false, nil)},
+	}
+
+	err := NewAbstractDriver(context.Background(), driver).Setup(context.Background())
+
+	require.Error(t, err)
+	assert.Contains(t, err.Error(), "required CDC prerequisites not met: binlog_format")
+	assert.False(t, driver.finalized)
+	assert.Equal(t, "STATEMENT", driver.Prerequisites()[0].CurrentValue)
+}
+
+func TestAbstractDriverSetupFinalizesWhenDriverHasNoPrerequisiteChecks(t *testing.T) {
+	driver := &prerequisiteSetupDriver{stubDriver: stubDriver{typ: "mongodb"}}
+
+	err := NewAbstractDriver(context.Background(), driver).Setup(context.Background())
+
+	require.NoError(t, err)
+	assert.True(t, driver.finalized)
 }

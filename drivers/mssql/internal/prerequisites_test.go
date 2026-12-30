@@ -7,6 +7,7 @@ import (
 	"testing"
 
 	"github.com/DATA-DOG/go-sqlmock"
+	"github.com/datazip-inc/olake/drivers/abstract"
 	"github.com/datazip-inc/olake/drivers/mssql/internal/mssqltest"
 	"github.com/datazip-inc/olake/pkg/jdbc"
 	"github.com/datazip-inc/olake/types"
@@ -16,6 +17,10 @@ import (
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 )
+
+func setupDriver(ctx context.Context, driver abstract.DriverInterface) error {
+	return abstract.NewAbstractDriver(ctx, driver).Setup(ctx)
+}
 
 // newMockClient returns an sqlx client backed by sqlmock; queries must match exactly.
 func newMockClient(t *testing.T) (*sqlx.DB, sqlmock.Sqlmock) {
@@ -385,7 +390,7 @@ func TestMSSQLPrerequisites(t *testing.T) {
 				useReader(t, config)
 			}
 			m := &MSSQL{config: config}
-			require.NoError(t, m.Setup(t.Context()))
+			require.NoError(t, setupDriver(t.Context(), m))
 			t.Cleanup(func() { _ = m.Close() })
 
 			got := map[string]string{}

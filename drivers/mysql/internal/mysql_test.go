@@ -515,7 +515,7 @@ func TestMySQLGetStreamNames(t *testing.T) {
 				mock.ExpectQuery(jdbc.MySQLDiscoverTablesQuery()).WithArgs("olake").WillReturnRows(tc.discovered)
 			} else {
 				m = &MySQL{config: testConfig(testhandler.New(t))}
-				require.NoError(t, m.Setup(t.Context()))
+				require.NoError(t, setupDriver(t.Context(), m))
 				t.Cleanup(func() { _ = m.Close() })
 				for _, table := range tc.tables {
 					_, err := m.client.ExecContext(t.Context(), table)
@@ -619,7 +619,7 @@ func TestMySQLSetupUTCSession(t *testing.T) {
 			config := baseConfig
 			config.JDBCURLParams = tc.params
 			m := &MySQL{config: &config}
-			require.NoError(t, m.Setup(t.Context()))
+			require.NoError(t, setupDriver(t.Context(), m))
 			t.Cleanup(func() { _ = m.Close() })
 			// no idle connections, so each query runs on a new connection
 			m.client.SetMaxIdleConns(0)
@@ -822,7 +822,7 @@ func TestMySQLProduceSchema(t *testing.T) {
 	for _, tc := range testCases {
 		t.Run(tc.name, func(t *testing.T) {
 			m := &MySQL{config: testConfig(testhandler.New(t))}
-			require.NoError(t, m.Setup(t.Context()))
+			require.NoError(t, setupDriver(t.Context(), m))
 			t.Cleanup(func() { _ = m.Close() })
 			m.CDCSupport = tc.cdc
 			for _, statement := range tc.statements {
@@ -951,7 +951,7 @@ func TestMySQLSetup(t *testing.T) {
 			tc.configure(config)
 			m := &MySQL{config: config}
 
-			err := m.Setup(t.Context())
+			err := setupDriver(t.Context(), m)
 			t.Cleanup(func() { _ = m.Close() })
 			if tc.wantErr != "" {
 				require.ErrorContains(t, err, tc.wantErr)

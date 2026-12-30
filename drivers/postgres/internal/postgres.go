@@ -71,23 +71,28 @@ const (
 )
 
 type Postgres struct {
-	client     *sqlx.DB
-	version    int // server_version_num of the connected server (e.g. 140005), read in Setup
-	sizer      ctidSizer
-	sshClient  *ssh.Client
-	config     *Config // postgres driver connection config
-	CDCSupport bool    // indicates if the Postgres instance supports CDC
-	cdcConfig  CDC
-	replicator waljs.Replicator
-	state      *types.State // reference to globally present state
-	streams    []types.StreamInterface
-	// prerequisites holds the CDC setup checks evaluated in Setup; when the config selects CDC,
-	// unmet required checks fail Setup via abstract.RequireCDCPrerequisites.
+	client      *sqlx.DB
+	version     int // server_version_num of the connected server (e.g. 140005), read in Setup
+	sizer       ctidSizer
+	sshClient   *ssh.Client
+	config      *Config // postgres driver connection config
+	CDCSupport  bool    // indicates if the Postgres instance supports CDC
+	cdcConfig   CDC
+	cdcSelected bool
+	replicator  waljs.Replicator
+	state       *types.State // reference to globally present state
+	streams     []types.StreamInterface
+	// prerequisites holds the CDC setup checks evaluated by the abstract layer.
 	prerequisites types.PrerequisiteResults
 }
 
 func (p *Postgres) CDCSupported() bool {
 	return p.CDCSupport
+}
+
+// SetupTimeout bounds connection setup and its prerequisite checks.
+func (p *Postgres) SetupTimeout() time.Duration {
+	return 2 * time.Minute
 }
 
 func (p *Postgres) Setup(ctx context.Context) error {
@@ -129,9 +134,6 @@ func (p *Postgres) Setup(ctx context.Context) error {
 	sqlxDB := sqlx.NewDb(db, "pgx")
 	sqlxDB.SetMaxOpenConns(p.config.MaxThreads)
 	pgClient := sqlxDB.Unsafe()
-	ctx, cancel := context.WithTimeout(ctx, 2*time.Minute)
-	defer cancel()
-
 	// force a connection and test that it worked
 	err = pgClient.PingContext(ctx)
 	if err != nil {
@@ -158,17 +160,30 @@ func (p *Postgres) Setup(ctx context.Context) error {
 			cdc.InitialWaitTime = defaultCDCInitialWaitTime
 		}
 
-		// The config selects CDC, so an unmet requirement fails the connection test rather than
-		// leaving a source that cannot sync.
-		p.prerequisites = abstract.RunPrerequisites(ctx, p.prerequisiteChecks(cdc))
-		if err := abstract.RequireCDCPrerequisites(p.Type(), p.prerequisites); err != nil {
-			return err
-		}
-		p.CDCSupport = true
+		p.cdcSelected = true
 		p.cdcConfig = *cdc
 	} else {
 		logger.Info("Standard Replication is selected")
 	}
+	return nil
+}
+
+// PrerequisiteChecks returns CDC checks when CDC was selected.
+func (p *Postgres) PrerequisiteChecks() []abstract.Prerequisite {
+	if !p.cdcSelected {
+		return nil
+	}
+	return p.prerequisiteChecks(&p.cdcConfig)
+}
+
+// SetPrerequisites records results from the abstract setup flow.
+func (p *Postgres) SetPrerequisites(results types.PrerequisiteResults) {
+	p.prerequisites = results
+}
+
+// SetupAfterPrerequisites enables CDC after required checks pass.
+func (p *Postgres) SetupAfterPrerequisites(context.Context) error {
+	p.CDCSupport = p.cdcSelected
 	return nil
 }
 

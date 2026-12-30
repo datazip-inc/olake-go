@@ -30,11 +30,11 @@ type MSSQL struct {
 	lsnMap        sync.Map
 	streams       []types.StreamInterface
 	cdcSupported  bool
+	cdcSelected   bool
 	isReadReplica bool
 	sshClient     *ssh.Client
 	primaryClient *sqlx.DB
-	// prerequisites holds the CDC setup checks evaluated in Setup; when the config selects CDC,
-	// unmet required checks fail Setup via abstract.RequireCDCPrerequisites.
+	// prerequisites holds the CDC setup checks evaluated by the abstract layer.
 	prerequisites types.PrerequisiteResults
 }
 
@@ -97,32 +97,38 @@ func (m *MSSQL) Setup(ctx context.Context) error {
 		logger.Info("connected to primary node successfully for capture instance management")
 	}
 
-	var cdcSelected bool
 	switch utils.UpdateMethodType(m.config.UpdateMethod) {
 	case constants.UpdateMethodStandalone:
 		logger.Info("Standard Replication is selected")
 		return nil
 	case constants.UpdateMethodCDC:
 		logger.Info("Found CDC Configuration")
-		cdcSelected = true
+		m.cdcSelected = true
 	default:
 		// Config predates update_method: CDC stays available, and the prerequisites are
 		// reported without blocking anything (legacy sources must keep syncing).
 		logger.Info("No update method configured, keeping CDC available for this source")
 	}
-	// needs isReadReplica and primaryClient, both set above
-	m.prerequisites = abstract.RunPrerequisites(ctx, m.prerequisiteChecks(cdcSelected))
-	if cdcSelected {
-		// The config selects CDC, so an unmet requirement fails the connection test rather than
-		// leaving a source that cannot sync.
-		if err := abstract.RequireCDCPrerequisites(m.Type(), m.prerequisites); err != nil {
-			return err
-		}
+	return nil
+}
+
+// PrerequisiteChecks returns CDC checks for the configured mode and connection topology.
+func (m *MSSQL) PrerequisiteChecks() []abstract.Prerequisite {
+	if utils.UpdateMethodType(m.config.UpdateMethod) == constants.UpdateMethodStandalone {
+		return nil
 	}
-	// Reached once the required checks pass (CDC selected), or for a legacy config whose checks
-	// are advisory. Legacy sources keep CDC only when the database has it enabled, so discovery
-	// defaults to incremental instead of a CDC mode that would fail in PreCDC.
-	m.cdcSupported = cdcSelected || legacyCDCSupported(m.prerequisites)
+	return m.prerequisiteChecks(m.cdcSelected)
+}
+
+// SetPrerequisites records results from the abstract setup flow.
+func (m *MSSQL) SetPrerequisites(results types.PrerequisiteResults) {
+	m.prerequisites = results
+}
+
+// SetupAfterPrerequisites derives CDC support from the configured mode and check results.
+func (m *MSSQL) SetupAfterPrerequisites(context.Context) error {
+	// Legacy config keeps CDC only when the database reports it enabled.
+	m.cdcSupported = m.cdcSelected || legacyCDCSupported(m.prerequisites)
 	return nil
 }
 

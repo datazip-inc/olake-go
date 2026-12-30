@@ -115,7 +115,7 @@ func (m *MSSQL) checkDBOwner(ctx context.Context) (string, bool, error) {
 	return "db_owner", true, nil
 }
 
-// Prerequisites returns the CDC setup checks evaluated in Setup.
+// Prerequisites returns the CDC setup checks evaluated by the abstract layer.
 func (m *MSSQL) Prerequisites() types.PrerequisiteResults {
 	return m.prerequisites
 }

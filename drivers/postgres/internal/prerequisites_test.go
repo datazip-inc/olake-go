@@ -7,6 +7,7 @@ import (
 	"testing"
 
 	"github.com/DATA-DOG/go-sqlmock"
+	"github.com/datazip-inc/olake/drivers/abstract"
 	"github.com/datazip-inc/olake/drivers/postgres/internal/postgrestest"
 	"github.com/datazip-inc/olake/drivers/postgres/internal/waljs"
 	"github.com/datazip-inc/olake/pkg/jdbc"
@@ -17,6 +18,10 @@ import (
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 )
+
+func setupDriver(ctx context.Context, driver abstract.DriverInterface) error {
+	return abstract.NewAbstractDriver(ctx, driver).Setup(ctx)
+}
 
 const (
 	slotExistsQuery  = `SELECT EXISTS (SELECT 1 FROM pg_replication_slots WHERE slot_name = $1 AND database = current_database())`
@@ -384,7 +389,7 @@ func TestPostgresPrerequisites(t *testing.T) {
 				config.UpdateMethod = map[string]any{"replication_slot": config.Database, "publication": "olake_publication"}
 			}
 			p := &Postgres{config: config}
-			require.NoError(t, p.Setup(t.Context()))
+			require.NoError(t, setupDriver(t.Context(), p))
 			t.Cleanup(p.CloseConnection)
 
 			var gotWalLevel *types.PrerequisiteResult

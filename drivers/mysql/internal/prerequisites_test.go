@@ -7,6 +7,7 @@ import (
 	"testing"
 
 	"github.com/DATA-DOG/go-sqlmock"
+	"github.com/datazip-inc/olake/drivers/abstract"
 	"github.com/datazip-inc/olake/drivers/mysql/internal/binlog"
 	"github.com/datazip-inc/olake/pkg/jdbc"
 	"github.com/datazip-inc/olake/utils/testutils/testhandler"
@@ -15,6 +16,10 @@ import (
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 )
+
+func setupDriver(ctx context.Context, driver abstract.DriverInterface) error {
+	return abstract.NewAbstractDriver(ctx, driver).Setup(ctx)
+}
 
 // newMockMySQL returns a driver backed by sqlmock; queries must match the jdbc strings exactly.
 func newMockMySQL(t *testing.T) (*MySQL, sqlmock.Sqlmock) {
@@ -417,7 +422,7 @@ func TestMySQLPrerequisites(t *testing.T) {
 				useUser(t, config, grants...)
 			}
 			m := &MySQL{config: config}
-			err := m.Setup(t.Context())
+			err := setupDriver(t.Context(), m)
 			t.Cleanup(func() { _ = m.Close() })
 			if tc.wantErr != "" {
 				require.ErrorContains(t, err, tc.wantErr)
