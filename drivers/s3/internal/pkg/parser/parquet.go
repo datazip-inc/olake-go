@@ -5,6 +5,7 @@ import (
 	"encoding/base64"
 	"fmt"
 	"io"
+	"math"
 	"math/big"
 	"slices"
 	"time"
@@ -217,7 +218,11 @@ func (p *ParquetParser) streamRowGroupColumns(ctx context.Context, rowGroup pq.R
 			// A flat field owns exactly one leaf column, in order, so colIdx indexes both.
 			var value any
 			if colIdx < len(columnData) && rowIdx < int64(len(columnData[colIdx])) {
-				value = parquetValueToInterfaceWithType(columnData[colIdx][rowIdx], field.Type())
+				converted, err := parquetValueToInterfaceWithType(columnData[colIdx][rowIdx], field.Type())
+				if err != nil {
+					return fmt.Errorf("failed to convert column %s: %w", field.Name(), err)
+				}
+				value = converted
 			}
 			record[field.Name()] = value
 		}
@@ -326,7 +331,11 @@ func (d *rowDecoder) decode(row pq.Row) (map[string]any, error) {
 			// physical values into any-typed destinations. convertReconstructed walks the
 			// value alongside the schema to give every nested leaf the same conversion a plain
 			// leaf column gets.
-			record[field.Name()] = convertReconstructed(groups[field.Name()], field)
+			converted, err := convertReconstructed(groups[field.Name()], field)
+			if err != nil {
+				return nil, fmt.Errorf("failed to convert column %s: %w", field.Name(), err)
+			}
+			record[field.Name()] = converted
 			continue
 		}
 		// Plain leaves default to nil so a column absent from the row still yields its key;
@@ -346,7 +355,11 @@ func (d *rowDecoder) decode(row pq.Row) (map[string]any, error) {
 			continue
 		}
 		field := d.fields[fieldIdx]
-		record[field.Name()] = parquetValueToInterfaceWithType(row[i], field.Type())
+		converted, err := parquetValueToInterfaceWithType(row[i], field.Type())
+		if err != nil {
+			return nil, fmt.Errorf("failed to convert column %s: %w", field.Name(), err)
+		}
+		record[field.Name()] = converted
 	}
 	return record, nil
 }
@@ -376,9 +389,9 @@ func leafCount(node pq.Node) int {
 // int32 day count or int64 tick count reconstruction assigns into any-typed destinations.
 // A value whose shape does not match its node falls back to normalizeReconstructed rather
 // than guessing.
-func convertReconstructed(value any, node pq.Node) any {
+func convertReconstructed(value any, node pq.Node) (any, error) {
 	if value == nil {
-		return nil
+		return nil, nil
 	}
 	if node.Leaf() {
 		return convertLeafNode(value, node)
@@ -398,65 +411,111 @@ func convertReconstructed(value any, node pq.Node) any {
 // convertLeafNode converts a reconstructed leaf value. A repeated leaf reconstructs into a
 // slice of its leaf values; a single leaf is rewrapped as a parquet value of the column's own
 // type so it routes through the exact conversion plain leaf columns get.
-func convertLeafNode(value any, node pq.Node) any {
+func convertLeafNode(value any, node pq.Node) (any, error) {
 	if elements, ok := value.([]any); ok {
 		for i, element := range elements {
-			elements[i] = convertReconstructed(element, node)
+			converted, err := convertReconstructed(element, node)
+			if err != nil {
+				return nil, err
+			}
+			elements[i] = converted
 		}
-		return elements
+		return elements, nil
+	}
+	// Reconstruction renders an INT32/INT64-backed decimal as a float64 of its scaled value
+	// (12345 at scale 2 arrives as 123.45), which pq.ValueOf would tag DOUBLE and the decimal
+	// decoder would reject. Recover the decimal at the column's scale instead: rounding to
+	// scale digits restores the stored unscaled integer exactly whenever it fits float64's
+	// integer range, and the precision check in convertDecimalValue still applies.
+	if logicalType := node.Type().LogicalType(); logicalType != nil && logicalType.Decimal != nil {
+		if f, ok := reconstructedFloat(value); ok {
+			if math.IsNaN(f) || math.IsInf(f, 0) {
+				return nil, fmt.Errorf("decimal value %v is not finite", f)
+			}
+			dec := decimal.NewFromFloatWithExponent(f, -logicalType.Decimal.Scale)
+			return convertDecimalValue(dec, logicalType.Decimal.Precision, logicalType.Decimal.Scale)
+		}
 	}
 	return parquetValueToInterfaceWithType(pq.ValueOf(value), node.Type())
+}
+
+// reconstructedFloat reports the float64 form of a reconstructed leaf value, widening float32.
+func reconstructedFloat(value any) (float64, bool) {
+	switch v := value.(type) {
+	case float64:
+		return v, true
+	case float32:
+		return float64(v), true
+	default:
+		return 0, false
+	}
 }
 
 // convertListNode converts the elements of a LIST-annotated group, resolving the element node
 // so each entry gets its leaf conversion. A value whose shape does not match falls back to
 // normalizeReconstructed rather than guessing.
-func convertListNode(value any, node pq.Node) any {
+func convertListNode(value any, node pq.Node) (any, error) {
 	if element := listElementNode(node); element != nil {
 		if elements, ok := value.([]any); ok {
 			for i, entry := range elements {
-				elements[i] = convertReconstructed(entry, element)
+				converted, err := convertReconstructed(entry, element)
+				if err != nil {
+					return nil, err
+				}
+				elements[i] = converted
 			}
-			return elements
+			return elements, nil
 		}
 	}
-	return normalizeReconstructed(value)
+	return normalizeReconstructed(value), nil
 }
 
 // convertMapNode converts the values of a MAP-annotated group, resolving the value node so
 // each entry gets its leaf conversion. A value whose shape does not match falls back to
 // normalizeReconstructed rather than guessing.
-func convertMapNode(value any, node pq.Node) any {
+func convertMapNode(value any, node pq.Node) (any, error) {
 	if valueNode := mapValueNode(node); valueNode != nil {
 		if entries, ok := value.(map[string]any); ok {
 			for key, entry := range entries {
-				entries[key] = convertReconstructed(entry, valueNode)
+				converted, err := convertReconstructed(entry, valueNode)
+				if err != nil {
+					return nil, err
+				}
+				entries[key] = converted
 			}
-			return entries
+			return entries, nil
 		}
 	}
-	return normalizeReconstructed(value)
+	return normalizeReconstructed(value), nil
 }
 
 // convertStructNode converts a nested struct group. A repeated struct reconstructs into a
 // slice of struct values; a single struct into a map keyed by field name. A value whose shape
 // does not match falls back to normalizeReconstructed rather than guessing.
-func convertStructNode(value any, node pq.Node) any {
+func convertStructNode(value any, node pq.Node) (any, error) {
 	if elements, ok := value.([]any); ok && node.Repeated() {
 		for i, element := range elements {
-			elements[i] = convertReconstructed(element, node)
+			converted, err := convertReconstructed(element, node)
+			if err != nil {
+				return nil, err
+			}
+			elements[i] = converted
 		}
-		return elements
+		return elements, nil
 	}
 	if entries, ok := value.(map[string]any); ok {
 		for _, field := range node.Fields() {
 			if entry, ok := entries[field.Name()]; ok {
-				entries[field.Name()] = convertReconstructed(entry, field)
+				converted, err := convertReconstructed(entry, field)
+				if err != nil {
+					return nil, fmt.Errorf("failed to convert field %s: %w", field.Name(), err)
+				}
+				entries[field.Name()] = converted
 			}
 		}
-		return entries
+		return entries, nil
 	}
-	return normalizeReconstructed(value)
+	return normalizeReconstructed(value), nil
 }
 
 // listElementNode resolves the element node of a LIST-annotated group the way parquet-go's
@@ -645,23 +704,26 @@ func mapParquetPhysicalType(pqType pq.Type) types.DataType {
 // parquetValueToInterfaceWithType converts a parquet.Value to a Go interface{}. A logical type
 // annotation gives the value its semantic meaning; a value with none (or one the logical
 // handling leaves through) is converted from its physical type.
-func parquetValueToInterfaceWithType(val pq.Value, fieldType pq.Type) interface{} {
+func parquetValueToInterfaceWithType(val pq.Value, fieldType pq.Type) (interface{}, error) {
 	if val.IsNull() {
-		return nil
+		return nil, nil
 	}
-	if v, handled := convertLogicalValue(val, fieldType); handled {
-		return v
+	if v, handled, err := convertLogicalValue(val, fieldType); handled {
+		return v, err
 	}
-	return convertPhysicalValue(val)
+	return convertPhysicalValue(val), nil
 }
 
 // convertLogicalValue converts a value carrying a logical type annotation, returning handled
 // false when the column has no annotation or one it does not own (UUID with an unexpected byte
 // count, unsigned widths other than 32) so the caller applies the physical conversion instead.
-func convertLogicalValue(val pq.Value, fieldType pq.Type) (interface{}, bool) {
+// A handled value that cannot be converted (a decimal wider than its declared precision, say)
+// returns an error: writing NULL for it would silently corrupt the destination while the sync
+// reports success.
+func convertLogicalValue(val pq.Value, fieldType pq.Type) (interface{}, bool, error) {
 	logicalType := fieldType.LogicalType()
 	if logicalType == nil {
-		return nil, false
+		return nil, false, nil
 	}
 
 	switch {
@@ -670,7 +732,7 @@ func convertLogicalValue(val pq.Value, fieldType pq.Type) (interface{}, bool) {
 	// matches what the database drivers emit for a date.
 	case logicalType.Date != nil:
 		seconds := int64(val.Int32()) * 86400
-		return time.Unix(seconds, 0).UTC(), true
+		return time.Unix(seconds, 0).UTC(), true, nil
 
 	// Timestamp (stored as INT64 with different precision). Millis and micros must not be
 	// scaled up into nanoseconds: int64 nanoseconds only span about 1678-2262, so a timestamp
@@ -680,13 +742,13 @@ func convertLogicalValue(val pq.Value, fieldType pq.Type) (interface{}, bool) {
 		rawValue := val.Int64()
 		switch {
 		case logicalType.Timestamp.Unit.Nanos != nil:
-			return time.Unix(0, rawValue).UTC(), true
+			return time.Unix(0, rawValue).UTC(), true, nil
 		case logicalType.Timestamp.Unit.Micros != nil:
-			return time.UnixMicro(rawValue).UTC(), true
+			return time.UnixMicro(rawValue).UTC(), true, nil
 		case logicalType.Timestamp.Unit.Millis != nil:
-			return time.UnixMilli(rawValue).UTC(), true
+			return time.UnixMilli(rawValue).UTC(), true, nil
 		default:
-			return time.Unix(rawValue, 0).UTC(), true
+			return time.Unix(rawValue, 0).UTC(), true, nil
 		}
 
 	// Time (stored as INT32 or INT64 with different precision), converted to seconds.
@@ -697,40 +759,30 @@ func convertLogicalValue(val pq.Value, fieldType pq.Type) (interface{}, bool) {
 		}
 		switch {
 		case logicalType.Time.Unit.Nanos != nil:
-			return rawValue / 1_000_000_000, true
+			return rawValue / 1_000_000_000, true, nil
 		case logicalType.Time.Unit.Micros != nil:
-			return rawValue / 1_000_000, true
+			return rawValue / 1_000_000, true, nil
 		case logicalType.Time.Unit.Millis != nil:
-			return rawValue / 1_000, true
+			return rawValue / 1_000, true, nil
 		default:
-			return rawValue, true
+			return rawValue, true, nil
 		}
 
 	// Decimal stored as INT32/INT64/BYTE_ARRAY/FIXED_LEN_BYTE_ARRAY.
 	case logicalType.Decimal != nil:
 		dec, err := decodeParquetDecimal(val, logicalType.Decimal.Scale)
 		if err != nil {
-			logger.Warnf("decimal decode failed: %v", err)
-			return nil, true
+			return nil, true, fmt.Errorf("failed to decode decimal value: %w", err)
 		}
-		dataType := types.NumericOf(int64(logicalType.Decimal.Precision), int64(logicalType.Decimal.Scale))
-		if dataType == types.Float64 {
-			v, _ := dec.Float64()
-			return v, true
-		}
-		v, err := typeutils.ReformatValue(dataType, dec.String())
-		if err != nil {
-			logger.Warnf("decimal decode failed: %v", err)
-			return nil, true
-		}
-		return v, true
+		v, err := convertDecimalValue(dec, logicalType.Decimal.Precision, logicalType.Decimal.Scale)
+		return v, true, err
 
 	// UUID (stored as a 16 byte FIXED_LEN_BYTE_ARRAY) as the canonical 8-4-4-4-12 hex string,
 	// matching what the database drivers emit. An unexpected byte count falls through to the
 	// physical byte-array handling rather than surface an opaque blob under a UUID label.
 	case logicalType.UUID != nil:
 		if b := val.ByteArray(); len(b) == 16 {
-			return fmt.Sprintf("%x-%x-%x-%x-%x", b[0:4], b[4:6], b[6:8], b[8:10], b[10:16]), true
+			return fmt.Sprintf("%x-%x-%x-%x-%x", b[0:4], b[4:6], b[6:8], b[8:10], b[10:16]), true, nil
 		}
 		logger.Warnf("uuid column carried %d bytes, expected 16", len(val.ByteArray()))
 
@@ -741,10 +793,26 @@ func convertLogicalValue(val pq.Value, fieldType pq.Type) (interface{}, bool) {
 	case logicalType.Integer != nil && !logicalType.Integer.IsSigned && logicalType.Integer.BitWidth == 32 &&
 		constants.LoadedStateVersion >= parquetTypeStateVersion:
 		//nolint:gosec // G115: reinterpreting the physical bits as unsigned is the intent
-		return int64(uint32(val.Int32())), true
+		return int64(uint32(val.Int32())), true, nil
 	}
 
-	return nil, false
+	return nil, false, nil
+}
+
+// convertDecimalValue renders a decoded decimal in the destination type NumericOf picks for
+// its precision and scale. A value wider than the declared precision fails here instead of
+// being written as NULL.
+func convertDecimalValue(dec decimal.Decimal, precision, scale int32) (interface{}, error) {
+	dataType := types.NumericOf(int64(precision), int64(scale))
+	if dataType == types.Float64 {
+		v, _ := dec.Float64()
+		return v, nil
+	}
+	v, err := typeutils.ReformatValue(dataType, dec.String())
+	if err != nil {
+		return nil, fmt.Errorf("decimal value %s does not fit %s: %w", dec.String(), dataType, err)
+	}
+	return v, nil
 }
 
 // convertPhysicalValue converts a value from its physical type. Int32 and Float keep their
