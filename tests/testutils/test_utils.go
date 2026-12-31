@@ -270,12 +270,6 @@ import (
 // strings, so the split fails, or the chunk scan does with ORA-01410 (Oracle.ChunkIterator,
 // drivers/oracle/internal/backfill.go:50). TestOracleGetOrSplitChunks expects the failure.
 //
-// KNOWN BUG: a Postgres chunk_column on an empty table fails the backfill: the only chunk has no bounds, so its scan
-// query ends in a bare WHERE (splitTableIntoChunks, drivers/postgres/internal/backfill.go:192).
-//
-// KNOWN BUG: a Postgres chunk_column of a text or timestamp type fails the backfill, because the split and the chunk
-// scan put its values in the query unquoted (nextChunkEnd, drivers/postgres/internal/backfill.go:215).
-//
 // KNOWN BUG: a Postgres host name that only the SSH bastion resolves fails, because pgx looks the host up locally
 // before it dials (Postgres.Setup, drivers/postgres/internal/postgres.go:123). The product fix is to set LookupFunc
 // too.

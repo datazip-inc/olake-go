@@ -258,27 +258,49 @@ func PostgresWalLSNQuery() string {
 func PostgresNextChunkEndQuery(stream types.StreamInterface, filterColumn string, filterValue interface{}) string {
 	quotedColumn := QuoteIdentifier(filterColumn, constants.Postgres)
 	quotedTable := QuoteTable(stream.Namespace(), stream.Name(), constants.Postgres)
-	baseCond := fmt.Sprintf(`%s > %v`, quotedColumn, filterValue)
+	baseCond := fmt.Sprintf(`%s > %s`, quotedColumn, postgresChunkBound(filterColumn, filterValue))
 	return fmt.Sprintf(`SELECT MAX(%s) FROM (SELECT %s FROM %s WHERE %s ORDER BY %s ASC LIMIT %d) AS T`,
 		quotedColumn, quotedColumn, quotedTable, baseCond, quotedColumn, 10000)
 }
 
-// PostgresBuildSplitScanQuery builds a chunk scan query for PostgreSQL
+// postgresChunkBound formats a chunk bound for a query. Text and time bounds are quoted, and Postgres reads the
+// literal as the column's type. ctid bounds are already quoted where the chunks are built.
+func postgresChunkBound(column string, bound any) string {
+	if column == "ctid" {
+		return fmt.Sprint(bound)
+	}
+	switch value := bound.(type) {
+	case string:
+		return "'" + strings.ReplaceAll(value, "'", "''") + "'"
+	case time.Time:
+		return "'" + value.Format(time.RFC3339Nano) + "'"
+	default:
+		return fmt.Sprint(value)
+	}
+}
+
+// PostgresChunkScanQuery builds a chunk scan query for PostgreSQL. A chunk without bounds, as an empty table
+// gets, scans the whole table.
 func PostgresChunkScanQuery(stream types.StreamInterface, filterColumn string, chunk types.Chunk, filter string) string {
 	quotedFilterColumn := QuoteIdentifier(filterColumn, constants.Postgres)
 	quotedTable := QuoteTable(stream.Namespace(), stream.Name(), constants.Postgres)
 
-	chunkCond := ""
-	if chunk.Min != nil && chunk.Max != nil {
-		chunkCond = fmt.Sprintf("%s >= %v AND %s < %v", quotedFilterColumn, chunk.Min, quotedFilterColumn, chunk.Max)
-	} else if chunk.Min != nil {
-		chunkCond = fmt.Sprintf("%s >= %v", quotedFilterColumn, chunk.Min)
-	} else if chunk.Max != nil {
-		chunkCond = fmt.Sprintf("%s < %v", quotedFilterColumn, chunk.Max)
+	var conditions []string
+	if chunk.Min != nil {
+		conditions = append(conditions, fmt.Sprintf("%s >= %s", quotedFilterColumn, postgresChunkBound(filterColumn, chunk.Min)))
+	}
+	if chunk.Max != nil {
+		conditions = append(conditions, fmt.Sprintf("%s < %s", quotedFilterColumn, postgresChunkBound(filterColumn, chunk.Max)))
+	}
+	if filter != "" {
+		conditions = append(conditions, fmt.Sprintf("(%s)", filter))
 	}
 
-	chunkCond = utils.Ternary(filter != "" && chunkCond != "", fmt.Sprintf("(%s) AND (%s)", chunkCond, filter), chunkCond).(string)
-	return fmt.Sprintf(`SELECT * FROM %s WHERE %s`, quotedTable, chunkCond)
+	query := fmt.Sprintf("SELECT * FROM %s", quotedTable)
+	if len(conditions) > 0 {
+		query += " WHERE " + strings.Join(conditions, " AND ")
+	}
+	return query
 }
 
 // buildLexicographicChunkCondition builds a WHERE condition for a chunk scan using
