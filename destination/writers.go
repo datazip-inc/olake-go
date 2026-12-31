@@ -139,7 +139,8 @@ func NewWriterPool(ctx context.Context, config *types.WriterConfig, syncStreams 
 	err = adapter.Check(ctx)
 	stopCheck()
 	if err != nil {
-		// TODO: shut the pool down before returning; a failed Check leaves the writer, such as Iceberg's JVM, running.
+		// The caller gets no pool to shut down. ctx may be what failed the check, so it is not used here.
+		pool.Shutdown(context.Background())
 		return nil, fmt.Errorf("failed to test destination: %w", err)
 	}
 

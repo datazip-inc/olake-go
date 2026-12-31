@@ -330,6 +330,7 @@ func (e *poolTestEvents) list() []string {
 type poolTestWriter struct {
 	Writer
 	events     *poolTestEvents
+	checkErr   error
 	setupErr   error
 	filterErr  error
 	evolve     bool
@@ -340,7 +341,7 @@ type poolTestWriter struct {
 	closeErr   error
 }
 
-func (w *poolTestWriter) Check(context.Context) error { return nil }
+func (w *poolTestWriter) Check(context.Context) error { return w.checkErr }
 
 func (w *poolTestWriter) Setup(_ context.Context, stream types.StreamInterface, schema any, opts *Options) (any, *types.MetadataState, error) {
 	w.events.add("setup %s schema=%v indexed=%t", stream.ID(), schema, opts.TableIndex != nil)
@@ -417,6 +418,7 @@ func TestNewWriterPool(t *testing.T) {
 		name        string
 		destination types.DestinationType
 		startErr    error
+		checkErr    error
 		// indexDirIsFile points the index folder at a file, so no index can open
 		indexDirIsFile bool
 		wantErr        string
@@ -439,6 +441,13 @@ func TestNewWriterPool(t *testing.T) {
 			wantErr:     "failed to initialize destination: catalog unreachable",
 		},
 		{
+			name:        "a destination that fails its check is shut down",
+			destination: poolTestDestination,
+			checkErr:    catalogDown,
+			wantErr:     "failed to test destination: catalog unreachable",
+			wantEvents:  []string{"shutdown"},
+		},
+		{
 			name:           "an index that cannot open fails the pool and shuts the destination down",
 			destination:    types.Iceberg,
 			indexDirIsFile: true,
@@ -455,7 +464,7 @@ func TestNewWriterPool(t *testing.T) {
 				require.NoError(t, os.WriteFile(indexDir, nil, 0o600))
 			}
 			t.Setenv(constants.IndexDBDir, indexDir)
-			writer := &poolTestWriter{events: &poolTestEvents{}}
+			writer := &poolTestWriter{events: &poolTestEvents{}, checkErr: tc.checkErr}
 			servePoolTestWriter(t, tc.destination, writer, tc.startErr, nil)
 			orders := poolTestStreams()
 
