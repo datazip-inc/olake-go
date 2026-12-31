@@ -4,14 +4,52 @@ import (
 	"context"
 	"maps"
 	"slices"
+	"strings"
 	"testing"
 	"time"
 
 	"github.com/datazip-inc/olake/drivers/s3/internal/pkg/parser"
+	"github.com/datazip-inc/olake/pkg/objstorage"
 	"github.com/datazip-inc/olake/types"
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 )
+
+type prefixTestStore struct {
+	objstorage.Store
+}
+
+func (prefixTestStore) List(_ context.Context, prefix string, visit func(objstorage.ObjectInfo) error) error {
+	for _, key := range []string{"orders/2026/current.csv", "orders_archive/2026/archive.csv"} {
+		if strings.HasPrefix(key, prefix) {
+			if err := visit(objstorage.ObjectInfo{Key: key}); err != nil {
+				return err
+			}
+		}
+	}
+	return nil
+}
+
+func TestGetStreamNamesPathPrefix(t *testing.T) {
+	for _, test := range []struct {
+		prefix  string
+		streams []types.StreamID
+	}{
+		{"orders/", []types.StreamID{{Namespace: "s3", Name: "2026"}}},
+		{"/orders/", []types.StreamID{{Namespace: "s3", Name: "2026"}}},
+		{"orders", []types.StreamID{{Namespace: "s3", Name: "2026"}, {Namespace: "s3", Name: "_archive"}}},
+	} {
+		t.Run(test.prefix, func(t *testing.T) {
+			config := &Config{BucketName: "test-bucket", Region: "us-east-1", FileFormat: FormatCSV, PathPrefix: test.prefix}
+			require.NoError(t, config.Validate())
+			driver := &S3{config: config, store: prefixTestStore{}}
+
+			streams, err := driver.GetStreamNames(t.Context())
+			require.NoError(t, err)
+			require.ElementsMatch(t, test.streams, streams)
+		})
+	}
+}
 
 // TestExtractStreamName tests the folder grouping logic (always level 1)
 func TestExtractStreamName(t *testing.T) {
@@ -32,6 +70,12 @@ func TestExtractStreamName(t *testing.T) {
 			pathPrefix:         "data/raw",
 			fileKey:            "data/raw/users/2024-01-01/data.csv",
 			expectedStreamName: "users",
+		},
+		{
+			name:               "preserve grouping with an empty first path segment",
+			pathPrefix:         "data/raw/",
+			fileKey:            "data/raw//users/data.csv",
+			expectedStreamName: "",
 		},
 		{
 			name:               "file at root level - no folders",
