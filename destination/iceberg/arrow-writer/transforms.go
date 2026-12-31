@@ -158,9 +158,10 @@ func identityTransform(val any, colType string) (pathStr string, typedVal any, e
 		case "date":
 			return t.Format("2006-01-02"), typeutils.NewDate(t).EpochDays(), nil
 		case "timestamp":
-			return t.Format("2006-01-02T15:04:05"), t.UnixMicro(), nil
+			// The path picks the file a row goes to, so it keeps the micros the partition value has
+			return t.Format("2006-01-02T15:04:05.999999"), t.UnixMicro(), nil
 		default:
-			return t.Format("2006-01-02T15:04:05-07:00"), t.UnixMicro(), nil
+			return t.Format("2006-01-02T15:04:05.999999-07:00"), t.UnixMicro(), nil
 		}
 	default:
 		if isBytes, _ := types.IsIcebergBytes(colType); isBytes {

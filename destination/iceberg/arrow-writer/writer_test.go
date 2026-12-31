@@ -750,6 +750,29 @@ func TestArrowWriterWrite(t *testing.T) {
 	}
 }
 
+// TestGetRecordPartitionSubSecond checks that times within one second get partitions of their own: the partition key
+// picks the file a row goes to, and a file is committed with the partition value of its first row.
+func TestGetRecordPartitionSubSecond(t *testing.T) {
+	second := time.Date(2024, 3, 5, 7, 8, 9, 0, time.UTC)
+	for _, colType := range []string{"timestamp", "timestamptz"} {
+		t.Run(colType, func(t *testing.T) {
+			w := &ArrowWriter{
+				schema:        map[string]string{"seen": colType},
+				partitionInfo: []internal.PartitionInfo{{Field: "seen", SchemaField: "seen", Transform: "identity"}},
+			}
+			partitions := map[string]any{}
+			for _, offset := range []time.Duration{0, time.Microsecond, time.Millisecond, 500 * time.Millisecond} {
+				seen := second.Add(offset)
+				key, values, err := w.getRecordPartition(change("1", "c", map[string]any{"seen": seen}), second)
+				require.NoError(t, err)
+				require.Equal(t, []any{seen.UnixMicro()}, values)
+				require.NotContains(t, partitions, key)
+				partitions[key] = values[0]
+			}
+		})
+	}
+}
+
 func TestArrowWriterClose(t *testing.T) {
 	testCases := []struct {
 		name       string
