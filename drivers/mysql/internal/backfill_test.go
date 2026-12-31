@@ -313,6 +313,15 @@ func TestMySQLGetOrSplitChunks(t *testing.T) {
 		}
 		return append(chunks, types.Chunk{Min: lower, Max: nil})
 	}
+	// splitTextAt is splitAt for a key with text in it, whose boundaries are marked as holding that text as hex
+	splitTextAt := func(bounds ...string) []types.Chunk {
+		chunks := splitAt(bounds...)
+		for i := range chunks {
+			chunks[i].TextAsHex = true
+		}
+		return chunks
+	}
+	asHex := func(text string) string { return fmt.Sprintf("%X", text) }
 
 	// the stream the mock server describes: codes "aa" to "az" in three chunks' worth of data
 	codes := types.NewStream("orders", "shop", nil).WithPrimaryKey("code").Wrap(0)
@@ -390,21 +399,21 @@ func TestMySQLGetOrSplitChunks(t *testing.T) {
 		{
 			name:       "a string key splits on the boundaries mysql aligns",
 			statements: orders("id varchar(3) PRIMARY KEY", "CONCAT('c', LPAD(n, 2, '0'))"),
-			want:       splitAt("c01", "c31", "c60"),
+			want:       splitTextAt(asHex("c01"), asHex("c31"), asHex("c60")),
 			wantToSync: 60,
 			wantIndex:  "PRIMARY",
 		},
 		{
 			name:       "a string key with a quote splits on boundaries that keep it",
 			statements: orders("id varchar(7) COLLATE utf8mb4_bin PRIMARY KEY", "CONCAT('it''s ', LPAD(n, 2, '0'))"),
-			want:       splitAt("it's 01", "it's 31", "it's 60"),
+			want:       splitTextAt(asHex("it's 01"), asHex("it's 31"), asHex("it's 60")),
 			wantToSync: 60,
 			wantIndex:  "PRIMARY",
 		},
 		{
 			name:       "a string key outside the split's character set walks the key",
 			statements: orders("id varchar(12) CHARACTER SET latin1 PRIMARY KEY", "CONCAT('é', LPAD(n, 2, '0'))"),
-			want:       splitAt("é01", "é22", "é43"),
+			want:       splitTextAt(asHex("é01"), asHex("é22"), asHex("é43")),
 			wantToSync: 60,
 			wantIndex:  "PRIMARY",
 		},
@@ -545,7 +554,7 @@ func TestMySQLGetOrSplitChunks(t *testing.T) {
 			// a prefix part cannot order the full column, so its boundaries sort, but the chunks still cover the table
 			name:       "a primary key with a prefix part splits in index order",
 			statements: orders("tenant int, path varchar(30), PRIMARY KEY (tenant, path(4))", "n DIV 10, CONCAT(LPAD(n, 3, '0'), 'xxxxxxxxxx')"),
-			want:       splitAt("0,001xxxxxxxxxx", "2,022xxxxxxxxxx", "4,043xxxxxxxxxx"),
+			want:       splitTextAt("0,"+asHex("001xxxxxxxxxx"), "2,"+asHex("022xxxxxxxxxx"), "4,"+asHex("043xxxxxxxxxx")),
 			wantToSync: 60,
 		},
 		{
@@ -605,16 +614,36 @@ func TestMySQLGetOrSplitChunks(t *testing.T) {
 			wantErr:    "failed to fetch column datatype and max length for column code",
 		},
 		{
-			// KNOWN BUG: the walk takes the failed query for the end of the table, so only the commit reports it
 			name: "a connection lost during the key walk fails the split",
 			expect: func(mock sqlmock.Sqlmock) {
 				expectKey(mock).WillReturnRows(sqlmock.NewRows([]string{"DATA_TYPE", "CHARACTER_MAXIMUM_LENGTH", "COLLATION_NAME"}).AddRow("text", 65535, "utf8mb4_bin"))
 				mock.ExpectBegin()
 				mock.ExpectQuery(chunkEndQuery).WithArgs("aa").WillReturnError(connectionLost)
-				mock.ExpectCommit().WillReturnError(connectionLost)
+				mock.ExpectRollback()
 			},
 			wantToSync: 1000,
-			wantErr:    connectionLost.Error(),
+			wantErr:    "failed to get next chunk end: " + connectionLost.Error(),
+		},
+		{
+			name: "boundaries that come round again fail the split",
+			expect: func(mock sqlmock.Sqlmock) {
+				expectKey(mock).WillReturnRows(sqlmock.NewRows([]string{"DATA_TYPE", "CHARACTER_MAXIMUM_LENGTH", "COLLATION_NAME"}).AddRow("text", 65535, "utf8mb4_bin"))
+				mock.ExpectBegin()
+				mock.ExpectQuery(chunkEndQuery).WithArgs("aa").WillReturnRows(sqlmock.NewRows([]string{"key_str"}).AddRow("am"))
+				mock.ExpectQuery(chunkEndQuery).WithArgs("am").WillReturnRows(sqlmock.NewRows([]string{"key_str"}).AddRow("at"))
+				mock.ExpectQuery(chunkEndQuery).WithArgs("at").WillReturnRows(sqlmock.NewRows([]string{"key_str"}).AddRow("am"))
+				mock.ExpectRollback()
+			},
+			wantToSync: 1000,
+			wantErr:    "returned a boundary it had returned before",
+		},
+		{
+			// before state version 8 a boundary holds its text as it is, so a comma in a value still cuts it short
+			name:         "a comma in a text key fails the split before state version 8",
+			stateVersion: 7,
+			statements:   orders("name varchar(20), num int, PRIMARY KEY (name, num)", "CONCAT('Smith, ', n), n"),
+			wantToSync:   60,
+			wantErr:      "returned a boundary it had returned before",
 		},
 	}
 	for _, tc := range testCases {
@@ -808,6 +837,133 @@ func TestMySQLBackfillMatchesSource(t *testing.T) {
 			want := sourceRows(t, m)
 			require.Len(t, want, 300)
 			assert.Equal(t, want, readAll(t, reader, stream, chunks.Array()), "every source row read once, with the same values")
+		})
+	}
+}
+
+// TestMySQLBackfillTextKeys splits and reads tables whose key text holds what a chunk boundary could be cut or
+// quoted wrongly on: commas, quotes, backslashes, spaces at either end, an empty string, letters outside ASCII.
+// Every source row must be read once, in the sync that split the table and after a restart.
+func TestMySQLBackfillTextKeys(t *testing.T) {
+	testutils.UseStateFile(t)
+	destination.RegisteredWriters[chunkTestDestination] = func(any) (destination.Writer, func(context.Context), error) {
+		return checkOnlyWriter{}, nil, nil
+	}
+	t.Cleanup(func() { delete(destination.RegisteredWriters, chunkTestDestination) })
+	// small chunks, so the rows split into several
+	defaultBytes := constants.EffectiveParquetSize
+	constants.EffectiveParquetSize = 2048
+	t.Cleanup(func() { constants.EffectiveParquetSize = defaultBytes })
+
+	// names returns count rows of each format, the row number filled in, and an empty string
+	names := func(count int, formats ...string) []string {
+		values := []string{""}
+		for _, format := range formats {
+			for n := range count {
+				values = append(values, fmt.Sprintf(format, n))
+			}
+		}
+		return values
+	}
+	ascii := []string{"Smith, %d", "O'Brien %d", `C:\new\%d`, `end %d\`, " lead %d", "trail %d ", `"quoted", %d`, ",%d", "a,,%d,"}
+	unicode := append([]string{"Zoë, %d", "\tØrsted %d", "東京, %d", "😀, %d"}, ascii...)
+
+	testCases := []struct {
+		name string
+		// key is the definition of the key columns and the primary key; every table also has the row number n
+		key string
+		// columns are the key columns filled with the name
+		columns []string
+		names   []string
+	}{
+		{
+			name:    "many rows share the text before a comma in a composite key",
+			key:     "name varchar(40) NOT NULL, PRIMARY KEY (name, n)",
+			columns: []string{"name"}, names: names(200, "Smith, %d"),
+		},
+		{
+			name:    "a composite key of text and number",
+			key:     "name varchar(40) NOT NULL, PRIMARY KEY (name, n)",
+			columns: []string{"name"}, names: names(20, unicode...),
+		},
+		{
+			name:    "a composite key of two texts",
+			key:     "name varchar(40) NOT NULL, other varchar(40) NOT NULL, PRIMARY KEY (name, other)",
+			columns: []string{"name", "other"}, names: names(20, unicode...),
+		},
+		{
+			name:    "a composite key in a binary collation",
+			key:     "name varchar(40) COLLATE utf8mb4_bin NOT NULL, PRIMARY KEY (name, n)",
+			columns: []string{"name"}, names: names(20, unicode...),
+		},
+		{
+			name:    "a composite key in latin1",
+			key:     "name varchar(40) CHARACTER SET latin1 NOT NULL, PRIMARY KEY (name, n)",
+			columns: []string{"name"}, names: names(20, append([]string{"Zoë, %d"}, ascii...)...),
+		},
+		{
+			name:    "a single key with letters outside ASCII",
+			key:     "name varchar(40) NOT NULL, PRIMARY KEY (name)",
+			columns: []string{"name"}, names: names(20, unicode...),
+		},
+		{
+			name:    "a single key of ASCII text",
+			key:     "name varchar(40) NOT NULL, PRIMARY KEY (name)",
+			columns: []string{"name"}, names: names(20, ascii...),
+		},
+	}
+	for _, tc := range testCases {
+		t.Run(tc.name, func(t *testing.T) {
+			want := make([]string, len(tc.names))
+			rows := make([]string, len(tc.names))
+			for n, name := range tc.names {
+				want[n] = fmt.Sprintf("%d|%s", n, name)
+				rows[n] = fmt.Sprintf("(%d%s)", n, strings.Repeat(fmt.Sprintf(", _utf8mb4 X'%x'", name), len(tc.columns)))
+			}
+			sort.Strings(want)
+			m := standardSource(t,
+				fmt.Sprintf("CREATE TABLE people (n int NOT NULL, %s)", tc.key),
+				fmt.Sprintf("INSERT INTO people (n, %s) VALUES %s", strings.Join(tc.columns, ", "), strings.Join(rows, ", ")),
+				"ANALYZE TABLE people",
+			)
+			discovered, err := m.ProduceSchema(t.Context(), types.StreamID{Namespace: m.config.Database, Name: "people"})
+			require.NoError(t, err)
+			stream := discovered.Wrap(0)
+			// a mode that saves its chunks, and how to read them, in the state
+			stream.StreamMetadata.SyncMode = types.CDC
+			state := &types.State{RWMutex: &sync.RWMutex{}, Type: types.StreamType}
+			m.SetupState(state)
+			pool, err := destination.NewWriterPool(t.Context(), &types.WriterConfig{Type: chunkTestDestination}, nil, 1)
+			require.NoError(t, err)
+
+			// a split that never ends fails here instead of hanging the test
+			ctx, cancel := context.WithTimeout(t.Context(), 20*time.Second)
+			defer cancel()
+			chunks, err := m.GetOrSplitChunks(ctx, pool, stream)
+			require.NoError(t, err)
+			require.Greater(t, chunks.Len(), 3, "the table splits into several chunks")
+			state.SetChunks(stream.Self(), chunks)
+
+			// what a restart keeps: the state file, reloaded from JSON, and no plan in memory
+			data, err := json.Marshal(state)
+			require.NoError(t, err)
+			reloaded := &types.State{RWMutex: &sync.RWMutex{}}
+			require.NoError(t, json.Unmarshal(data, reloaded))
+			restarted := &MySQL{client: m.client, config: m.config, typeMapping: m.typeMapping, chunkPlans: &sync.Map{}}
+			restarted.SetupState(reloaded)
+
+			for when, reader := range map[string]*MySQL{"in the sync that split the table": m, "after a restart": restarted} {
+				var got []string
+				for _, chunk := range reader.state.GetChunks(stream.Self()).Array() {
+					err := reader.ChunkIterator(t.Context(), stream, chunk, func(_ context.Context, record map[string]any, _ int64) error {
+						got = append(got, formatRecord(record, "n", "name"))
+						return nil
+					})
+					require.NoError(t, err, "chunk %v", chunk)
+				}
+				sort.Strings(got)
+				assert.Equal(t, want, got, "every source row read once %s", when)
+			}
 		})
 	}
 }
@@ -1060,4 +1216,35 @@ func TestIndexOrderGap(t *testing.T) {
 			assert.Equal(t, tc.wantGap, indexOrderGap(tc.hasPrefix, tc.directions) != "")
 		})
 	}
+}
+
+// TestMySQLChunksOfAnOlderState reads chunks as a state saved them before their text became hex: bounds of plain
+// text, without the text_as_hex mark. Every row must come back once, so a backfill can resume after an upgrade.
+func TestMySQLChunksOfAnOlderState(t *testing.T) {
+	testutils.UseStateFile(t)
+	const rows = 40
+	m := standardSource(t,
+		"CREATE TABLE people (name varchar(20) NOT NULL, seq int NOT NULL, PRIMARY KEY (name, seq))",
+		"INSERT INTO people (name, seq) WITH RECURSIVE seq (n) AS (SELECT 1 UNION ALL SELECT n + 1 FROM seq WHERE n < 40) SELECT CONCAT('O''Né ', LPAD(n, 2, '0')), n FROM seq",
+	)
+	discovered, err := m.ProduceSchema(t.Context(), types.StreamID{Namespace: m.config.Database, Name: "people"})
+	require.NoError(t, err)
+	var chunks []types.Chunk
+	require.NoError(t, json.Unmarshal([]byte(`[{"min": null, "max": "O'Né 10,10"}, {"min": "O'Né 10,10", "max": "O'Né 30,30"}, {"min": "O'Né 30,30", "max": null}]`), &chunks))
+
+	reads := map[string]int{}
+	var perChunk []int
+	for _, chunk := range chunks {
+		count := 0
+		err := m.ChunkIterator(t.Context(), discovered.Wrap(0), chunk, func(_ context.Context, record map[string]any, _ int64) error {
+			reads[formatRecord(record, "name", "seq")]++
+			count++
+			return nil
+		})
+		require.NoError(t, err)
+		perChunk = append(perChunk, count)
+	}
+
+	assert.Equal(t, []int{9, 20, 11}, perChunk)
+	assert.Len(t, reads, rows)
 }

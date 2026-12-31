@@ -861,11 +861,18 @@ func TestDecodeChunkValue(t *testing.T) {
 			stateVersion: 8,
 			column:       "hash",
 			value:        "update12",
-			wantErr:      "failed to decode the chunk boundary of binary column[hash]",
+			wantErr:      "failed to decode the chunk boundary of column[hash]",
 		},
 		{
-			name:         "a text column keeps a value that looks like hex",
+			name:         "hex in a text column is its text",
 			stateVersion: 8,
+			column:       "region",
+			value:        "2CC3A920",
+			want:         ",é ",
+		},
+		{
+			name:         "a text column keeps its value before state version 8",
+			stateVersion: 7,
 			column:       "region",
 			value:        "2C",
 			want:         "2C",
@@ -908,10 +915,10 @@ func TestNextChunkEndQuery(t *testing.T) {
 				"WHERE (`hash` > ?) ORDER BY `hash` LIMIT 1 OFFSET 20) AS subquery",
 		},
 		{
-			name:         "only the binary column of a composite key comes back as hex",
+			name:         "the binary and the text column of a composite key come back as hex",
 			stateVersion: 8,
 			columns:      []string{"hash", "region"},
-			want: "SELECT CONCAT_WS(',', HEX(`hash`), `region`) AS key_str FROM (SELECT `hash`, `region` FROM `shop`.`orders` " +
+			want: "SELECT CONCAT_WS(',', HEX(`hash`), HEX(CONVERT(`region` USING utf8mb4))) AS key_str FROM (SELECT `hash`, `region` FROM `shop`.`orders` " +
 				"WHERE (`hash` > ?) OR (`hash` = ? AND `region` > ?) ORDER BY `hash`, `region` LIMIT 1 OFFSET 20) AS subquery",
 		},
 		{
@@ -938,11 +945,11 @@ func TestMinMaxQueryMySQL(t *testing.T) {
 		want         string
 	}{
 		{
-			name:         "only the binary column of a composite key comes back as hex",
+			name:         "the binary and the text column of a composite key come back as hex",
 			stateVersion: 8,
 			columns:      []string{"hash", "region"},
-			want: "SELECT (SELECT CONCAT_WS(',', HEX(`hash`), `region`) FROM `shop`.`orders` ORDER BY `hash`, `region` LIMIT 1) AS min_value, " +
-				"(SELECT CONCAT_WS(',', HEX(`hash`), `region`) FROM `shop`.`orders` ORDER BY `hash` DESC, `region` DESC LIMIT 1) AS max_value",
+			want: "SELECT (SELECT CONCAT_WS(',', HEX(`hash`), HEX(CONVERT(`region` USING utf8mb4))) FROM `shop`.`orders` ORDER BY `hash`, `region` LIMIT 1) AS min_value, " +
+				"(SELECT CONCAT_WS(',', HEX(`hash`), HEX(CONVERT(`region` USING utf8mb4))) FROM `shop`.`orders` ORDER BY `hash` DESC, `region` DESC LIMIT 1) AS max_value",
 		},
 		{
 			name:         "a binary key comes back as text before state version 8",
@@ -1019,6 +1026,12 @@ func TestMysqlChunkScanQuery(t *testing.T) {
 			filterColumns: []string{"hash", "region"},
 			chunk:         types.Chunk{Min: "2C5C27FF,2C"},
 			want:          "SELECT * FROM `shop`.`orders` WHERE ((`hash` > X'2C5C27FF') OR (`hash` = X'2C5C27FF' AND `region` >= '2C'))",
+		},
+		{
+			name:          "a chunk marked as hex compares its text columns with the text",
+			filterColumns: []string{"region", "id"},
+			chunk:         types.Chunk{Min: "2C5C2720,7", TextAsHex: true},
+			want:          "SELECT * FROM `shop`.`orders` WHERE ((`region` > _utf8mb4 X'2C5C2720') OR (`region` = _utf8mb4 X'2C5C2720' AND `id` >= '7'))",
 		},
 	}
 

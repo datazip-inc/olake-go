@@ -208,6 +208,7 @@ func (m *MSSQL) splitViaPrimaryKey(ctx context.Context, stream types.StreamInter
 	// The nested loop reconstructs the partial-key args that MSSQLNextChunkEndQuery expects.
 	query := jdbc.MSSQLNextChunkEndQuery(stream, pkCols, chunkSize)
 	currentVal := minVal
+	seen := types.NewSet(normalizeBoundaryValue(minVal, pkCols, columnType))
 	for {
 		// Split the current composite key value into individual column parts
 		columns := strings.Split(normalizeBoundaryValue(currentVal, pkCols, columnType), ",")
@@ -223,18 +224,24 @@ func (m *MSSQL) splitViaPrimaryKey(ctx context.Context, stream types.StreamInter
 		// Query for the next chunk boundary value
 		var nextValRaw interface{}
 		err := m.client.QueryRowContext(ctx, query, args...).Scan(&nextValRaw)
-		// Stop if we've reached the end of the table
-		if err == sql.ErrNoRows || nextValRaw == nil {
-			break
-		}
-		if err != nil {
+		if err != nil && err != sql.ErrNoRows {
 			return nil, fmt.Errorf("failed to get next chunk end: %w", err)
 		}
+		// Stop if we've reached the end of the table
+		if nextValRaw == nil {
+			break
+		}
+		nextVal := normalizeBoundaryValue(nextValRaw, pkCols, columnType)
+		// Each query depends on the last boundary alone, so one that comes back would come back for ever
+		if seen.Exists(nextVal) {
+			return nil, fmt.Errorf("%w: failed to split stream[%s]: the chunk boundary query on key columns %v returned a boundary it had returned before", constants.ErrNonRetryable, stream.ID(), pkCols)
+		}
+		seen.Insert(nextVal)
 		// Create a chunk between current and next boundary
 		if currentVal != nil {
 			chunks.Insert(types.Chunk{
 				Min: normalizeBoundaryValue(currentVal, pkCols, columnType),
-				Max: normalizeBoundaryValue(nextValRaw, pkCols, columnType),
+				Max: nextVal,
 			})
 		}
 		currentVal = nextValRaw
@@ -271,13 +278,13 @@ func (m *MSSQL) splitViaPhysLoc(ctx context.Context, stream types.StreamInterfac
 	for {
 		var next []byte
 		err := m.client.QueryRowContext(ctx, query, current).Scan(&next)
+		if err != nil && err != sql.ErrNoRows {
+			return nil, fmt.Errorf("failed to get next %%physloc%% chunk end: %w", err)
+		}
 		// End of table reached: no more rows with physloc > current
-		if err == sql.ErrNoRows || next == nil || bytes.Equal(current, next) {
+		if next == nil || bytes.Equal(current, next) {
 			chunks.Insert(types.Chunk{Min: utils.HexEncode(current), Max: nil})
 			break
-		}
-		if err != nil {
-			return nil, fmt.Errorf("failed to get next %%physloc%% chunk end: %w", err)
 		}
 		chunks.Insert(types.Chunk{Min: utils.HexEncode(current), Max: utils.HexEncode(next)})
 		current = next

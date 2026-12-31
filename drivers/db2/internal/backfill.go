@@ -128,6 +128,7 @@ func (d *DB2) splitTableIntoChunks(ctx context.Context, stream types.StreamInter
 		// chunks generation based on range
 		query := jdbc.DB2NextChunkEndQuery(stream, pkColumns, chunkSize)
 		currentVal := minVal
+		seen := types.NewSet(utils.ConvertToString(minVal))
 		for {
 			columns := strings.Split(utils.ConvertToString(currentVal), ",")
 
@@ -140,15 +141,22 @@ func (d *DB2) splitTableIntoChunks(ctx context.Context, stream types.StreamInter
 			}
 			var nextValRaw interface{}
 			err := d.client.QueryRowContext(ctx, query, args...).Scan(&nextValRaw)
-			if err == sql.ErrNoRows || nextValRaw == nil {
-				break
-			} else if err != nil {
+			if err != nil && err != sql.ErrNoRows {
 				return nil, fmt.Errorf("failed to get next chunk end: %w", err)
 			}
+			if nextValRaw == nil {
+				break
+			}
+			nextVal := utils.ConvertToString(nextValRaw)
+			// Each query depends on the last boundary alone, so one that comes back would come back for ever
+			if seen.Exists(nextVal) {
+				return nil, fmt.Errorf("%w: failed to split stream[%s]: the chunk boundary query on key columns %v returned a boundary it had returned before", constants.ErrNonRetryable, stream.ID(), pkColumns)
+			}
+			seen.Insert(nextVal)
 			if currentVal != nil && nextValRaw != nil {
 				chunks.Insert(types.Chunk{
 					Min: utils.ConvertToString(currentVal),
-					Max: utils.ConvertToString(nextValRaw),
+					Max: nextVal,
 				})
 			}
 			currentVal = nextValRaw

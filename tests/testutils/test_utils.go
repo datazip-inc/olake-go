@@ -183,24 +183,21 @@ import (
 // (drivers/mysql/internal/chunk_plan.go:28) never read the rows where it is NULL, and SQL Server syncs no row of the
 // table (drivers/mssql/internal/backfill.go:183).
 //
-// KNOWN BUG: a comma in a text key splits it, because chunk bounds join a key's parts with commas. The split can then
-// go on forever on DB2 (drivers/db2/internal/backfill.go:129), MySQL (drivers/mysql/internal/backfill.go:242) and SQL
-// Server (drivers/mssql/internal/backfill.go:210), and the chunks fail or repeat rows, as they do for leading spaces,
-// which are trimmed (buildLexicographicChunkCondition, pkg/jdbc/jdbc.go:274; for DB2, DB2PKChunkScanQuery, :1881).
+// KNOWN BUG: a comma in a text key splits it on DB2 and SQL Server, because chunk bounds join a key's parts with
+// commas. The split can then fail on a boundary that comes round again (drivers/db2/internal/backfill.go:153 and
+// drivers/mssql/internal/backfill.go:237), and the chunks fail or repeat rows, as they do for leading spaces, which are
+// trimmed (buildLexicographicChunkCondition, pkg/jdbc/jdbc.go:317; for DB2, DB2PKChunkScanQuery, :1931). MySQL does the
+// same only under a state older than version 8, which cannot tell a text column from a binary one.
 //
-// KNOWN BUG: a failed query for the next chunk bound passes for the end of the table, so the rest of the table becomes
-// one chunk and the error is lost: DB2 (drivers/db2/internal/backfill.go:140), SQL Server
-// (drivers/mssql/internal/backfill.go:224 and :272) and MySQL (drivers/mysql/internal/backfill.go:262).
-//
-// KNOWN BUG: chunk scans quote every bound as plain text, but SQL Server needs N'...' for nvarchar, and MySQL needs \
-// escaped and a BIT as a number. Such keys lose rows, repeat them or fail the sync (buildLexicographicChunkCondition,
-// pkg/jdbc/jdbc.go:263).
+// KNOWN BUG: chunk scans quote every bound as plain text, but SQL Server needs N'...' for nvarchar, and MySQL needs a
+// BIT as a number and, under a state older than version 8, \ escaped. Such keys lose rows, repeat them or fail the sync
+// (buildLexicographicChunkCondition, pkg/jdbc/jdbc.go:317).
 //
 // KNOWN BUG: a DB2 key of type date, time, timestamp or bit data fails the sync, as does a text key with a quote in it
-// (DB2PKChunkScanQuery, pkg/jdbc/jdbc.go:1881).
+// (DB2PKChunkScanQuery, pkg/jdbc/jdbc.go:1931).
 //
 // KNOWN BUG: SQL Server's row estimate adds the rows up once per allocation unit, so a table with a varchar(max) column
-// counts each row twice (MSSQLTableRowStatsQuery, pkg/jdbc/jdbc.go:1159).
+// counts each row twice (MSSQLTableRowStatsQuery, pkg/jdbc/jdbc.go:1219).
 //
 // KNOWN BUG: Reader.Capture returns from a failed scan without closing its rows (pkg/jdbc/reader.go:50). No user can
 // hit it: every caller rolls its transaction back, which closes them.
@@ -237,7 +234,7 @@ import (
 // KNOWN BUG: a SQL Server key of type datetimeoffset, rowversion or hierarchyid fails the scan. A binary key puts
 // nearly all rows in one or two chunks, though each is read once, and its split never ends when sampling finds too few
 // keys (drivers/mssql/internal/backfill.go:210). As part of a composite key it repeats rows or fails the sync
-// (normalizeBoundaryValue, drivers/mssql/internal/backfill.go:448).
+// (normalizeBoundaryValue, drivers/mssql/internal/backfill.go:455).
 //
 // KNOWN BUG: a SQL Server that uses the certificate it generated for itself can be out of reach over ssl: Go refuses
 // the negative serial number such a certificate can have, unless GODEBUG holds x509negativeserial=1 (buildURI,
@@ -254,7 +251,7 @@ import (
 // TestMSSQLPrerequisites keeps a table captured.
 //
 // KNOWN BUG: MySQL string keys that mostly share a prefix keep doubling the split query, up to 49,152 subselects and
-// 2.4 GB on the server for a table of 60 rows (splitEvenlyForString, drivers/mysql/internal/backfill.go:389).
+// 2.4 GB on the server for a table of 60 rows (splitEvenlyForString, drivers/mysql/internal/backfill.go:409).
 //
 // KNOWN BUG: MySQL CDC drops the changes in a TransactionPayloadEvent (binlog_transaction_compression=ON,
 // drivers/mysql/internal/binlog/binlog.go:251), in a PARTIAL_UPDATE_ROWS_EVENT (binlog_row_value_options=PARTIAL_JSON)
@@ -303,7 +300,7 @@ import (
 // of with "--config not passed" (protocol/discover.go:48 and protocol/sync.go:39).
 //
 // KNOWN BUG: a stream state key that is not a string would end the walk over the keys and silently leave out the ones
-// after it (StreamState.MarshalJSON, types/state.go:309). No user can hit it: the product stores only string keys.
+// after it (StreamState.MarshalJSON, types/state.go:312). No user can hit it: the product stores only string keys.
 //
 // KNOWN BUG: ConcurrentC returns an iterator's error without waiting for the executions it already scheduled, so they
 // run on (utils/concurrent.go:99). No user can hit it: no product code calls ConcurrentC.

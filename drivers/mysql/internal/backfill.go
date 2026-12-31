@@ -157,7 +157,11 @@ func (m *MySQL) GetOrSplitChunks(ctx context.Context, pool *destination.WriterPo
 		numericChunkBounds = isNumericAndEvenDistributed(minVal, maxVal, approxRowCount, chunkSize, dataType, m.typeMapping)
 		if numericChunkBounds == nil {
 			// 2. If not numeric, check for supported String strategy
-			stringChunkBounds = isStringSupportedPK(minVal, maxVal, dataMaxLength, dataType)
+			minText, maxText, err := decodeExtremes(stream, pkColumns[0], minVal, maxVal)
+			if err != nil {
+				return nil, err
+			}
+			stringChunkBounds = isStringSupportedPK(minText, maxText, dataMaxLength, dataType)
 		}
 	}
 
@@ -225,9 +229,11 @@ func (m *MySQL) splitViaPrimaryKey(ctx context.Context, stream types.StreamInter
 		if minVal == nil {
 			return nil
 		}
+		textAsHex := jdbc.HasTextColumn(stream, pkColumns)
 		chunks.Insert(types.Chunk{
-			Min: nil,
-			Max: utils.ConvertToString(minVal),
+			Min:       nil,
+			Max:       utils.ConvertToString(minVal),
+			TextAsHex: textAsHex,
 		})
 
 		logger.Infof("Stream %s extremes - min: %v, max: %v", stream.ID(), utils.ConvertToString(minVal), utils.ConvertToString(maxVal))
@@ -235,6 +241,7 @@ func (m *MySQL) splitViaPrimaryKey(ctx context.Context, stream types.StreamInter
 		// Generate chunks based on range
 		query := jdbc.NextChunkEndQuery(stream, pkColumns, chunkSize)
 		currentVal := minVal
+		seen := types.NewSet(utils.ConvertToString(minVal))
 		for {
 			// Split the current value into parts
 			columns := strings.Split(utils.ConvertToString(currentVal), ",")
@@ -254,23 +261,32 @@ func (m *MySQL) splitViaPrimaryKey(ctx context.Context, stream types.StreamInter
 
 			var nextValRaw any
 			err := tx.QueryRowContext(ctx, query, args...).Scan(&nextValRaw)
-			if err == sql.ErrNoRows || nextValRaw == nil {
-				break
-			} else if err != nil {
+			if err != nil && err != sql.ErrNoRows {
 				return fmt.Errorf("failed to get next chunk end: %w", err)
 			}
+			if nextValRaw == nil {
+				break
+			}
+			nextVal := utils.ConvertToString(nextValRaw)
+			// Each query depends on the last boundary alone, so one that comes back would come back for ever
+			if seen.Exists(nextVal) {
+				return fmt.Errorf("%w: failed to split stream[%s]: the chunk boundary query on key columns %v returned a boundary it had returned before", constants.ErrNonRetryable, stream.ID(), pkColumns)
+			}
+			seen.Insert(nextVal)
 			if currentVal != nil {
 				chunks.Insert(types.Chunk{
-					Min: utils.ConvertToString(currentVal),
-					Max: utils.ConvertToString(nextValRaw),
+					Min:       utils.ConvertToString(currentVal),
+					Max:       nextVal,
+					TextAsHex: textAsHex,
 				})
 			}
 			currentVal = nextValRaw
 		}
 		if currentVal != nil {
 			chunks.Insert(types.Chunk{
-				Min: utils.ConvertToString(currentVal),
-				Max: nil,
+				Min:       utils.ConvertToString(currentVal),
+				Max:       nil,
+				TextAsHex: textAsHex,
 			})
 		}
 
@@ -421,20 +437,24 @@ func (m *MySQL) splitEvenlyForString(ctx context.Context, stream types.StreamInt
 	chunkBoundaries = condenseStrings(chunkBoundaries, expectedChunks)
 
 	// Convert ordered boundary values into open-ended chunks.
+	textAsHex := jdbc.HasTextColumn(stream, []string{pkColumn})
 	chunks := types.NewSet[types.Chunk]()
 	chunks.Insert(types.Chunk{
-		Min: nil,
-		Max: chunkBoundaries[0],
+		Min:       nil,
+		Max:       jdbc.EncodeChunkValue(stream, pkColumn, chunkBoundaries[0]),
+		TextAsHex: textAsHex,
 	})
 	for idx := 1; idx < len(chunkBoundaries); idx++ {
 		chunks.Insert(types.Chunk{
-			Min: chunkBoundaries[idx-1],
-			Max: chunkBoundaries[idx],
+			Min:       jdbc.EncodeChunkValue(stream, pkColumn, chunkBoundaries[idx-1]),
+			Max:       jdbc.EncodeChunkValue(stream, pkColumn, chunkBoundaries[idx]),
+			TextAsHex: textAsHex,
 		})
 	}
 	chunks.Insert(types.Chunk{
-		Min: chunkBoundaries[len(chunkBoundaries)-1],
-		Max: nil,
+		Min:       jdbc.EncodeChunkValue(stream, pkColumn, chunkBoundaries[len(chunkBoundaries)-1]),
+		Max:       nil,
+		TextAsHex: textAsHex,
 	})
 	return chunks, nil
 }
@@ -443,6 +463,19 @@ func (m *MySQL) getTableExtremes(ctx context.Context, stream types.StreamInterfa
 	query := jdbc.MinMaxQueryMySQL(stream, pkColumns)
 	err = m.client.QueryRowContext(ctx, query).Scan(&minVal, &maxVal)
 	return minVal, maxVal, err
+}
+
+// decodeExtremes returns the values of the key column behind the extremes getTableExtremes read; an empty table has none
+func decodeExtremes(stream types.StreamInterface, pkColumn string, minVal, maxVal any) (minText, maxText any, err error) {
+	if minVal == nil || maxVal == nil {
+		return nil, nil, nil
+	}
+	minText, err = jdbc.DecodeChunkValue(stream, pkColumn, utils.ConvertToString(minVal))
+	if err != nil {
+		return nil, nil, err
+	}
+	maxText, err = jdbc.DecodeChunkValue(stream, pkColumn, utils.ConvertToString(maxVal))
+	return minText, maxText, err
 }
 
 // isNumericAndEvenDistributed checks if the pk column, typed through typeMapping, is numeric and evenly distributed

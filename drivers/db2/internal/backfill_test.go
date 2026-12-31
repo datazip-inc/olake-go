@@ -63,6 +63,11 @@ func TestDB2GetOrSplitChunks(t *testing.T) {
 	rowCount := func(mock sqlmock.Sqlmock, stream types.StreamInterface, rows int64) {
 		mock.ExpectQuery(jdbc.DB2ApproxRowCountQuery(stream)).WillReturnRows(sqlmock.NewRows([]string{"card"}).AddRow(rows))
 	}
+	expectKeyWalk := func(mock sqlmock.Sqlmock) {
+		rowCount(mock, byID, 1000)
+		mock.ExpectQuery(jdbc.DB2AvgRowSizeQuery(byID)).WillReturnRows(sqlmock.NewRows([]string{"avg_row_size"}).AddRow("1024"))
+		mock.ExpectQuery(jdbc.DB2MinMaxPKQuery(byID, []string{"ID"})).WillReturnRows(sqlmock.NewRows([]string{"min_key", "max_key"}).AddRow("a", "z"))
+	}
 	// 100 orders numbered from 1
 	orders := []string{
 		`CREATE TABLE "%[1]s".ORDERS (ID INTEGER NOT NULL PRIMARY KEY, NOTE VARCHAR(40))`,
@@ -190,6 +195,29 @@ func TestDB2GetOrSplitChunks(t *testing.T) {
 			},
 			wantToSync: 1000,
 			wantErr:    "failed to get avg row size",
+		},
+		{
+			name:   "a connection lost during the key walk fails the split",
+			stream: byID,
+			expect: func(mock sqlmock.Sqlmock) {
+				expectKeyWalk(mock)
+				mock.ExpectQuery(jdbc.DB2NextChunkEndQuery(byID, []string{"ID"}, constants.EffectiveParquetSize/1024)).WithArgs("a").WillReturnError(connectionLost)
+			},
+			wantToSync: 1000,
+			wantErr:    "failed to get next chunk end",
+		},
+		{
+			name:   "boundaries that come round again fail the split",
+			stream: byID,
+			expect: func(mock sqlmock.Sqlmock) {
+				expectKeyWalk(mock)
+				for _, bound := range [][2]string{{"a", "b"}, {"b", "c"}, {"c", "b"}} {
+					mock.ExpectQuery(jdbc.DB2NextChunkEndQuery(byID, []string{"ID"}, constants.EffectiveParquetSize/1024)).WithArgs(bound[0]).
+						WillReturnRows(sqlmock.NewRows([]string{"key"}).AddRow(bound[1]))
+				}
+			},
+			wantToSync: 1000,
+			wantErr:    "returned a boundary it had returned before",
 		},
 		{
 			name:   "a connection lost at the row id range fails the split",

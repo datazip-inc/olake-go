@@ -96,6 +96,11 @@ func TestMSSQLGetOrSplitChunks(t *testing.T) {
 		expectServer(mock, 16, 3)
 		mock.ExpectQuery(jdbc.MSSQLIAMWalkPermissionQuery()).WillReturnRows(sqlmock.NewRows([]string{"probe"}))
 	}
+	expectKeyWalk := func(mock sqlmock.Sqlmock) {
+		mock.ExpectQuery(jdbc.MSSQLPKSampleBoundaryQuery(keyed, []string{"id"}, utils.ComputeSamplePercent(1000, 1))).WillReturnRows(sqlmock.NewRows([]string{"id"}))
+		mock.ExpectQuery(jdbc.MinMaxQueryMSSQL(keyed, []string{"id"})).WillReturnRows(sqlmock.NewRows([]string{"min_value", "max_value"}).AddRow("a", "z"))
+		mock.ExpectQuery(jdbc.MSSQLColumnTypeQuery()).WithArgs("dbo", "orders", "id").WillReturnRows(sqlmock.NewRows([]string{"data_type"}).AddRow("varchar"))
+	}
 	expectPhysLocSplit := func(mock sqlmock.Sqlmock) {
 		mock.ExpectQuery(jdbc.MSSQLPhysLocExtremesQuery(heap)).
 			WillReturnRows(sqlmock.NewRows([]string{"min", "max"}).AddRow([]byte{0x50, 0, 0, 0, 1, 0, 0, 0}, []byte{0x60, 0, 0, 0, 1, 0, 0, 0}))
@@ -382,6 +387,41 @@ func TestMSSQLGetOrSplitChunks(t *testing.T) {
 			},
 			wantToSync: 1000,
 			wantErr:    "failed to get table column type",
+		},
+		{
+			name:   "a connection lost at the next physical location fails the split",
+			stream: heap,
+			expect: func(mock sqlmock.Sqlmock) {
+				expectServer(mock, 10, 3)
+				mock.ExpectQuery(jdbc.MSSQLPhysLocExtremesQuery(heap)).
+					WillReturnRows(sqlmock.NewRows([]string{"min", "max"}).AddRow([]byte{0x50, 0, 0, 0, 1, 0, 0, 0}, []byte{0x60, 0, 0, 0, 1, 0, 0, 0}))
+				mock.ExpectQuery(jdbc.MSSQLPhysLocNextChunkEndQuery(heap, constants.EffectiveParquetSize/1024)).WillReturnError(connectionLost)
+			},
+			wantToSync: 1000,
+			wantErr:    "failed to get next %physloc% chunk end",
+		},
+		{
+			name:   "a connection lost during the key walk fails the split",
+			stream: keyed,
+			expect: func(mock sqlmock.Sqlmock) {
+				expectKeyWalk(mock)
+				mock.ExpectQuery(jdbc.MSSQLNextChunkEndQuery(keyed, []string{"id"}, constants.EffectiveParquetSize/1024)).WithArgs("a").WillReturnError(connectionLost)
+			},
+			wantToSync: 1000,
+			wantErr:    "failed to get next chunk end",
+		},
+		{
+			name:   "boundaries that come round again fail the split",
+			stream: keyed,
+			expect: func(mock sqlmock.Sqlmock) {
+				expectKeyWalk(mock)
+				for _, bound := range [][2]string{{"a", "b"}, {"b", "c"}, {"c", "b"}} {
+					mock.ExpectQuery(jdbc.MSSQLNextChunkEndQuery(keyed, []string{"id"}, constants.EffectiveParquetSize/1024)).WithArgs(bound[0]).
+						WillReturnRows(sqlmock.NewRows([]string{"id"}).AddRow(bound[1]))
+				}
+			},
+			wantToSync: 1000,
+			wantErr:    "returned a boundary it had returned before",
 		},
 	}
 

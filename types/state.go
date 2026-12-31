@@ -41,6 +41,9 @@ type GlobalState struct {
 type Chunk struct {
 	Min any `json:"min"`
 	Max any `json:"max"`
+	// TextAsHex tells that Min and Max hold the text key columns as the hex of their UTF-8 bytes. A chunk of an older
+	// state lacks it and holds the text itself.
+	TextAsHex bool `json:"text_as_hex,omitempty"`
 }
 
 type StreamState struct {
