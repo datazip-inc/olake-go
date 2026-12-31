@@ -671,6 +671,7 @@ func init() {
 	var server *serverInstance
 	var icebergConfig *Config
 	destination.RegisteredWriters[types.Iceberg] = func(config any) (destination.Writer, func(ctx context.Context), error) {
+		inUse.Store(true)
 		if icebergConfig != nil || server != nil {
 			// for already initialized writer, return the same server and config instance
 			return &Iceberg{

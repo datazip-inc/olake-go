@@ -4,10 +4,13 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"net"
+	"syscall"
 	"testing"
 
 	"github.com/stretchr/testify/require"
 	"go.mongodb.org/mongo-driver/bson"
+	"go.mongodb.org/mongo-driver/mongo"
 	"go.mongodb.org/mongo-driver/mongo/description"
 	mongodriver "go.mongodb.org/mongo-driver/x/mongo/driver"
 	"go.mongodb.org/mongo-driver/x/mongo/driver/topology"
@@ -124,6 +127,49 @@ func TestClassify(t *testing.T) {
 			want: errs.Failure{
 				Category:     errs.Timeout,
 				ClassifiedBy: errs.ClassifiedByStdlib,
+				Code:         "deadline_exceeded",
+			},
+		},
+		{
+			name: "a server selection that failed before a canceled cleanup keeps its reason",
+			cause: fmt.Errorf("%w: post cdc error: %w", topology.ServerSelectionError{
+				Desc: description.Topology{
+					Servers: []description.Server{
+						{
+							LastError: &net.OpError{Op: "dial", Net: "tcp", Err: syscall.ECONNREFUSED},
+						},
+					},
+				},
+			}, context.Canceled),
+			want: errs.Failure{
+				Category:     errs.NetworkUnreachable,
+				ClassifiedBy: errs.ClassifiedByStdlib,
+				Code:         "connection_refused",
+				Component:    "mongodb",
+			},
+		},
+		{
+			name: "a command lost on the wire is read by the socket error under it, not as code 0",
+			cause: mongo.CommandError{
+				Code:    0,
+				Labels:  []string{"NetworkError"},
+				Wrapped: &net.OpError{Op: "read", Net: "tcp", Err: syscall.ECONNRESET},
+			},
+			want: errs.Failure{
+				Category:     errs.NetworkUnreachable,
+				ClassifiedBy: errs.ClassifiedByStdlib,
+				Code:         "connection_reset",
+				Component:    "mongodb",
+			},
+		},
+		{
+			name:  "a command lost on the wire with nothing readable under it is unreachable",
+			cause: mongo.CommandError{Code: 0, Labels: []string{"NetworkError"}, Wrapped: errors.New("connection closed")},
+			want: errs.Failure{
+				Category:     errs.NetworkUnreachable,
+				ClassifiedBy: errs.ClassifiedByVendor,
+				Code:         "NetworkError",
+				Component:    "mongodb",
 			},
 		},
 		{
@@ -132,6 +178,7 @@ func TestClassify(t *testing.T) {
 			want: errs.Failure{
 				Category:     errs.Canceled,
 				ClassifiedBy: errs.ClassifiedByStdlib,
+				Code:         "context_canceled",
 			},
 		},
 	}

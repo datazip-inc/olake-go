@@ -22,6 +22,7 @@ import (
 	"github.com/datazip-inc/olake/destination"
 	"github.com/datazip-inc/olake/pkg/jdbc"
 	"github.com/datazip-inc/olake/types"
+	"github.com/datazip-inc/olake/utils/errs"
 	"github.com/datazip-inc/olake/utils/testutils"
 	"github.com/datazip-inc/olake/utils/typeutils"
 	"github.com/jmoiron/sqlx"
@@ -365,6 +366,7 @@ func TestMySQLGetOrSplitChunks(t *testing.T) {
 		// wantReadIndex is the index the chunk reads use when it is not wantIndex: a filter's own index
 		wantReadIndex string
 		wantErr       string
+		wantCode      string
 	}{
 		{
 			name:       "an evenly spread integer key splits into ranges of one chunk's rows",
@@ -498,7 +500,8 @@ func TestMySQLGetOrSplitChunks(t *testing.T) {
 				`ANALYZE TABLE orders`,
 				`INSERT INTO orders VALUES (1)`,
 			},
-			wantErr: "Please run ANALYZE TABLE",
+			wantErr:  "Please run ANALYZE TABLE",
+			wantCode: codeTableStatsMissing,
 		},
 		{
 			name: "a user who may not read the table fails its check for rows",
@@ -663,6 +666,10 @@ func TestMySQLGetOrSplitChunks(t *testing.T) {
 			assert.Equal(t, tc.wantToSync, pool.GetStats().TotalRecordsToSync.Load(), "records to sync come from the table statistics")
 			if tc.wantErr != "" {
 				require.ErrorContains(t, err, tc.wantErr)
+				if tc.wantCode != "" {
+					require.Equal(t, tc.wantCode, errs.From(err).Code)
+					require.Equal(t, errs.ConfigInvalid, errs.From(err).Category)
+				}
 				return
 			}
 			require.NoError(t, err)

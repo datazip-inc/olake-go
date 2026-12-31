@@ -11,6 +11,7 @@ import (
 	"github.com/datazip-inc/olake/drivers/abstract"
 	"github.com/datazip-inc/olake/pkg/jdbc"
 	"github.com/datazip-inc/olake/types"
+	"github.com/datazip-inc/olake/utils/errs"
 	"github.com/go-mysql-org/go-mysql/mysql"
 	"github.com/go-mysql-org/go-mysql/replication"
 	"github.com/stretchr/testify/assert"
@@ -296,6 +297,8 @@ func TestResolveColumnsRejectsSchemaDrift(t *testing.T) {
 		&replication.RowsEvent{Table: baseTableMap()})
 	require.Error(t, err)
 	assert.Contains(t, err.Error(), "schema drift")
+	assert.Equal(t, errs.SchemaUnsupported, errs.From(err).Category)
+	assert.Equal(t, codeSchemaDrift, errs.From(err).Code)
 }
 
 func TestResolveColumnsWithoutSchemaClient(t *testing.T) {

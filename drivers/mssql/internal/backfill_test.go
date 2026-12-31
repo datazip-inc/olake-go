@@ -14,6 +14,7 @@ import (
 	"github.com/datazip-inc/olake/pkg/jdbc"
 	"github.com/datazip-inc/olake/types"
 	"github.com/datazip-inc/olake/utils"
+	"github.com/datazip-inc/olake/utils/errs"
 	"github.com/datazip-inc/olake/utils/testutils/testhandler"
 	"github.com/jmoiron/sqlx"
 	"github.com/stretchr/testify/assert"
@@ -123,6 +124,7 @@ func TestMSSQLGetOrSplitChunks(t *testing.T) {
 		wantRows   int
 		wantToSync int64
 		wantErr    string
+		wantCode   string
 	}{
 		{
 			name:       "a primary key splits on sampled keys",
@@ -263,6 +265,7 @@ func TestMSSQLGetOrSplitChunks(t *testing.T) {
 			statements: append(orders[:2:2], `UPDATE STATISTICS dbo.orders WITH ROWCOUNT = 0`),
 			table:      "orders",
 			wantErr:    "Please run UPDATE STATISTICS",
+			wantCode:   codeTableStatsMissing,
 		},
 		{
 			name:       "an empty table the login may not read fails the split",
@@ -423,6 +426,10 @@ func TestMSSQLGetOrSplitChunks(t *testing.T) {
 			assert.Equal(t, tc.wantToSync, pool.GetStats().TotalRecordsToSync.Load(), "records to sync come from the table statistics")
 			if tc.wantErr != "" {
 				require.ErrorContains(t, err, tc.wantErr)
+				require.Equal(t, tc.wantCode, errs.From(err).Code)
+				if tc.wantCode != "" {
+					require.Equal(t, errs.ConfigInvalid, errs.From(err).Category)
+				}
 				return
 			}
 			require.NoError(t, err)

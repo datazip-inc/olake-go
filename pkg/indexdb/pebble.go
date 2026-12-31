@@ -115,7 +115,7 @@ type pebbleIndex struct {
 
 func openIndex(dir string, opts StoreOptions) (*pebbleIndex, error) {
 	if err := os.MkdirAll(dir, 0o755); err != nil {
-		return nil, fmt.Errorf("failed to create stream index directory %s: %s", dir, err)
+		return nil, fmt.Errorf("failed to create stream index directory %s: %w", dir, err)
 	}
 
 	pebbleOpts := &pebble.Options{
@@ -137,7 +137,7 @@ func openIndex(dir string, opts StoreOptions) (*pebbleIndex, error) {
 
 	db, err := pebble.Open(dir, pebbleOpts)
 	if err != nil {
-		return nil, fmt.Errorf("failed to open pebble db at %s: %s", dir, err)
+		return nil, fmt.Errorf("failed to open pebble db at %s: %w", dir, err)
 	}
 
 	index := &pebbleIndex{
@@ -192,15 +192,15 @@ func (i *pebbleIndex) Lookup(key string) (types.RowLocation, bool, error) {
 		return types.RowLocation{}, false, nil
 	}
 	if err != nil {
-		return types.RowLocation{}, false, fmt.Errorf("failed to read stream index for key[%s]: %s", key, err)
+		return types.RowLocation{}, false, fmt.Errorf("failed to read stream index for key[%s]: %w", key, err)
 	}
 
 	fileID, position, decodeErr := decodeRow(value)
 	if err := closer.Close(); err != nil {
-		return types.RowLocation{}, false, fmt.Errorf("failed to release stream index read for key[%s]: %s", key, err)
+		return types.RowLocation{}, false, fmt.Errorf("failed to release stream index read for key[%s]: %w", key, err)
 	}
 	if decodeErr != nil {
-		return types.RowLocation{}, false, fmt.Errorf("corrupt stream index entry for key[%s]: %s", key, decodeErr)
+		return types.RowLocation{}, false, fmt.Errorf("corrupt stream index entry for key[%s]: %w", key, decodeErr)
 	}
 
 	path, err := i.filePath(fileID)
@@ -228,7 +228,7 @@ func (i *pebbleIndex) Commit(batch *types.StreamIndexThread, snapshotID *int64) 
 
 	if snapshotID != nil {
 		if err := pending.Set(metaKey(metaSnapshot), binary.AppendVarint(nil, *snapshotID), nil); err != nil {
-			return fmt.Errorf("failed to stage stream index checkpoint[%d] in %s: %s", *snapshotID, i.dir, err)
+			return fmt.Errorf("failed to stage stream index checkpoint[%d] in %s: %w", *snapshotID, i.dir, err)
 		}
 	}
 
@@ -237,7 +237,7 @@ func (i *pebbleIndex) Commit(batch *types.StreamIndexThread, snapshotID *int64) 
 	}
 
 	if err := pending.Commit(pebble.Sync); err != nil {
-		return fmt.Errorf("failed to commit stream index changes in %s: %s", i.dir, err)
+		return fmt.Errorf("failed to commit stream index changes in %s: %w", i.dir, err)
 	}
 
 	return nil
@@ -253,7 +253,7 @@ func (i *pebbleIndex) stageChange(batch *pebble.Batch, key string, loc types.Row
 		return err
 	}
 	if err := batch.Set(rowKey(key), encodeRow(fileID, uint64(loc.Position)), nil); err != nil {
-		return fmt.Errorf("failed to stage stream index entry for key[%s]: %s", key, err)
+		return fmt.Errorf("failed to stage stream index entry for key[%s]: %w", key, err)
 	}
 
 	return nil
@@ -265,7 +265,7 @@ func (i *pebbleIndex) LastCommittedSnapshot() (int64, error) {
 		return 0, nil
 	}
 	if err != nil {
-		return 0, fmt.Errorf("failed to read indexed snapshot from stream index %s: %s", i.dir, err)
+		return 0, fmt.Errorf("failed to read indexed snapshot from stream index %s: %w", i.dir, err)
 	}
 	defer closer.Close()
 
@@ -283,7 +283,7 @@ func (i *pebbleIndex) Truncate() error {
 
 	for _, prefix := range [][]byte{{prefixRow}, {prefixIDToFilePath}, {prefixFileByPath}, {prefixMeta}} {
 		if err := batch.DeleteRange(prefix, prefixEnd(prefix), nil); err != nil {
-			return fmt.Errorf("failed to clear stream index %s: %s", i.dir, err)
+			return fmt.Errorf("failed to clear stream index %s: %w", i.dir, err)
 		}
 	}
 
@@ -292,7 +292,7 @@ func (i *pebbleIndex) Truncate() error {
 	}
 
 	if err := batch.Commit(pebble.Sync); err != nil {
-		return fmt.Errorf("failed to commit stream index truncate for %s: %s", i.dir, err)
+		return fmt.Errorf("failed to commit stream index truncate for %s: %w", i.dir, err)
 	}
 
 	i.fileMu.Lock()
@@ -307,7 +307,7 @@ func (i *pebbleIndex) Truncate() error {
 
 func (i *pebbleIndex) Close() error {
 	if err := i.db.Close(); err != nil {
-		return fmt.Errorf("failed to close stream index %s: %s", i.dir, err)
+		return fmt.Errorf("failed to close stream index %s: %w", i.dir, err)
 	}
 	return nil
 }
@@ -338,16 +338,16 @@ func (i *pebbleIndex) fileID(path string) (uint64, error) {
 		batch := i.db.NewBatch()
 		defer batch.Close()
 		if err := batch.Set(fileByIDKey(id), []byte(path), nil); err != nil {
-			return 0, fmt.Errorf("failed to stage file id[%d] for %s: %s", id, path, err)
+			return 0, fmt.Errorf("failed to stage file id[%d] for %s: %w", id, path, err)
 		}
 		if err := batch.Set(fileByPathKey(path), be64(id), nil); err != nil {
-			return 0, fmt.Errorf("failed to stage file path %s: %s", path, err)
+			return 0, fmt.Errorf("failed to stage file path %s: %w", path, err)
 		}
 		if err := setCounter(batch, metaNextFileID, id+1); err != nil {
 			return 0, err
 		}
 		if err := batch.Commit(pebble.Sync); err != nil {
-			return 0, fmt.Errorf("failed to intern file path %s: %s", path, err)
+			return 0, fmt.Errorf("failed to intern file path %s: %w", path, err)
 		}
 
 		i.nextFileID = id + 1
@@ -364,7 +364,7 @@ func (i *pebbleIndex) readFileID(path string) (uint64, bool, error) {
 		return 0, false, nil
 	}
 	if err != nil {
-		return 0, false, fmt.Errorf("failed to read file id for %s: %s", path, err)
+		return 0, false, fmt.Errorf("failed to read file id for %s: %w", path, err)
 	}
 	defer closer.Close()
 
@@ -398,12 +398,12 @@ func (i *pebbleIndex) filePath(id uint64) (string, error) {
 func (i *pebbleIndex) readFilePath(id uint64) (string, error) {
 	value, closer, err := i.db.Get(fileByIDKey(id))
 	if err != nil {
-		return "", fmt.Errorf("failed to resolve indexed file id[%d] in %s: %s", id, i.dir, err)
+		return "", fmt.Errorf("failed to resolve indexed file id[%d] in %s: %w", id, i.dir, err)
 	}
 
 	path := string(value)
 	if err := closer.Close(); err != nil {
-		return "", fmt.Errorf("failed to release file id[%d] read: %s", id, err)
+		return "", fmt.Errorf("failed to release file id[%d] read: %w", id, err)
 	}
 
 	return path, nil
@@ -416,7 +416,7 @@ func (i *pebbleIndex) readMetaKey(name []byte) (uint64, error) {
 	}
 
 	if err != nil {
-		return 0, fmt.Errorf("failed to read stream index counter %s in %s: %s", name, i.dir, err)
+		return 0, fmt.Errorf("failed to read stream index counter %s in %s: %w", name, i.dir, err)
 	}
 	defer closer.Close()
 
@@ -473,7 +473,7 @@ func decodeRow(value []byte) (fileID uint64, position int64, err error) {
 
 func setCounter(batch *pebble.Batch, name []byte, value uint64) error {
 	if err := batch.Set(metaKey(name), binary.AppendUvarint(nil, value), nil); err != nil {
-		return fmt.Errorf("failed to stage stream index counter %s: %s", name, err)
+		return fmt.Errorf("failed to stage stream index counter %s: %w", name, err)
 	}
 	return nil
 }

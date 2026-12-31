@@ -204,7 +204,7 @@ func (r *unavailableValuesResolver) fetchRow(pending *pendingRead, stored map[st
 	var row map[string]json.RawMessage
 	if encoded, _ := fieldValue(field).(string); encoded != "" {
 		if err := json.Unmarshal([]byte(encoded), &row); err != nil {
-			return fmt.Errorf("failed to parse stored row: %s", err)
+			return fmt.Errorf("failed to parse stored row: %w", err)
 		}
 	}
 	for _, column := range pending.columns {

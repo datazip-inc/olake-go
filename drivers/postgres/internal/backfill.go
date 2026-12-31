@@ -13,6 +13,7 @@ import (
 	"github.com/datazip-inc/olake/pkg/jdbc"
 	"github.com/datazip-inc/olake/types"
 	"github.com/datazip-inc/olake/utils"
+	"github.com/datazip-inc/olake/utils/errs"
 	"github.com/datazip-inc/olake/utils/logger"
 	"github.com/datazip-inc/olake/utils/typeutils"
 )
@@ -197,7 +198,8 @@ func (p *Postgres) splitTableIntoChunks(ctx context.Context, stream types.Stream
 			return element == chunkColumn
 		})
 		if !contains {
-			return nil, fmt.Errorf("provided split column is not a primary key")
+			return nil, errs.Precondition(errs.ConfigInvalid, codeChunkColumnNotKey,
+				fmt.Errorf("provided split column is not a primary key"))
 		}
 
 		chunkColType, _ := stream.Schema().GetType(chunkColumn)

@@ -6,6 +6,7 @@ import (
 	"testing"
 
 	"github.com/datazip-inc/olake/constants"
+	"github.com/datazip-inc/olake/utils/errs"
 	"github.com/go-mysql-org/go-mysql/mysql"
 	"github.com/go-mysql-org/go-mysql/replication"
 	"github.com/stretchr/testify/require"
@@ -68,6 +69,9 @@ func TestBinlog_Compare(t *testing.T) {
 				got, err := checkpoint.Compare(file)
 				if tt.invalid {
 					require.ErrorIs(t, err, constants.ErrNonRetryable)
+					// two saved checkpoints, not a live server that changed
+					require.Equal(t, errs.StateInvalid, errs.From(err).Category)
+					require.Equal(t, "mysql.checkpoint_server_uuid_mismatch", errs.From(err).Code)
 					return
 				}
 				require.NoError(t, err)

@@ -22,6 +22,28 @@ import (
 	"github.com/jmoiron/sqlx"
 )
 
+// Codes for conditions the binlog reader detects itself, where the server never named the failure.
+const (
+	codeSyncGTIDDisabled               = "mysql.sync_gtid_disabled"
+	codeInitialWaitExceeded            = "mysql.binlog_initial_wait_exceeded"
+	codeBinlogDisabled                 = "mysql.binlog_disabled"
+	codeReplicationServerUUIDMismatch  = "mysql.replication_server_uuid_mismatch"
+	codeResumeServerUUIDMismatch       = "mysql.resume_server_uuid_mismatch"
+	codeMigrationServerUUIDMismatch    = "mysql.gtid_migration_server_uuid_mismatch"
+	codeCheckpointServerUUIDMismatch   = "mysql.checkpoint_server_uuid_mismatch"
+	codeGTIDInvalid                    = "mysql.gtid_invalid"
+	codeGTIDIncomparable               = "mysql.gtid_incomparable"
+	codeGTIDDisabled                   = "mysql.gtid_disabled"
+	codeGTIDHistoryMissing             = "mysql.gtid_history_missing"
+	codeGTIDPurged                     = "mysql.gtid_purged"
+	codeBinlogEventUnsupported         = "mysql.binlog_event_unsupported"
+	codeXAUnsupported                  = "mysql.xa_unsupported"
+	codeSchemaDrift                    = "mysql.binlog_schema_drift"
+	codeMigrationCheckpointInsideEvent = "mysql.gtid_migration_checkpoint_inside_event"
+	codeMigrationBoundaryMismatch      = "mysql.gtid_migration_boundary_mismatch"
+	codeMigrationFileRangeInvalid      = "mysql.gtid_migration_file_range_invalid"
+)
+
 // Connection manages the binlog syncer and streamer for multiple streams.
 type Connection struct {
 	syncer          *replication.BinlogSyncer
@@ -118,7 +140,8 @@ func (c *Connection) validateReplicationServer(conn *client.Conn) error {
 		if err != nil {
 			return fmt.Errorf("failed to read replication server UUID: %w", err)
 		}
-		return (Binlog{Position: c.CurrentPos, ServerUUID: c.ServerUUID}).ValidateServerUUID(serverUUID)
+		return errs.Precondition(errs.CDCPositionLost, codeReplicationServerUUIDMismatch,
+			(Binlog{Position: c.CurrentPos, ServerUUID: c.ServerUUID}).ValidateServerUUID(serverUUID))
 	}
 
 	result, err := conn.Execute(jdbc.MySQLGTIDStateQuery())
@@ -212,7 +235,8 @@ func (c *Connection) StreamMessages(ctx context.Context, client *sqlx.DB, latest
 		}
 		if !messageReceived && c.initialWaitTime > 0 && time.Since(startTime) > c.initialWaitTime {
 			if run.target.GTIDSet != nil {
-				return fmt.Errorf("initial wait time expired before reaching the MySQL sync target")
+				return errs.Precondition(errs.Timeout, codeInitialWaitExceeded,
+					fmt.Errorf("initial wait time expired before reaching the MySQL sync target"))
 			}
 			logger.Warnf("no records found in given initial wait time, try increasing it")
 			return nil
@@ -309,7 +333,7 @@ func (c *Connection) prepareSyncTarget(ctx context.Context, client *sqlx.DB, lat
 	case c.gtidSet != nil:
 		run.mode = gtidMode
 		if latestState.GTIDSet == nil {
-			return syncRun{}, errs.Precondition(errs.CDCPositionLost, "mysql.gtid_disabled",
+			return syncRun{}, errs.Precondition(errs.CDCPositionLost, codeSyncGTIDDisabled,
 				fmt.Errorf("%w: a GTID checkpoint requires gtid_mode=ON on the source", constants.ErrNonRetryable))
 		}
 		var err error
@@ -326,7 +350,7 @@ func (c *Connection) prepareSyncTarget(ctx context.Context, client *sqlx.DB, lat
 		run.mode = fileMode
 		if !run.recovering || latestState.ServerUUID != "" {
 			if err := c.Checkpoint().ValidateServerUUID(latestState.ServerUUID); err != nil {
-				return syncRun{}, err
+				return syncRun{}, errs.Precondition(errs.CDCPositionLost, codeResumeServerUUIDMismatch, err)
 			}
 		}
 		if c.ServerUUID == "" {
@@ -504,7 +528,7 @@ func readBinlogStatus(ctx context.Context, conn sqlx.QueryerContext, mysqlFlavor
 		if err := rows.Err(); err != nil {
 			return Binlog{}, fmt.Errorf("failed to read master status: %w", err)
 		}
-		return Binlog{}, errs.Precondition(errs.CDCPreconditionFailed, "mysql.binlog_disabled", ErrNoBinlogPosition)
+		return Binlog{}, errs.Precondition(errs.CDCPreconditionFailed, codeBinlogDisabled, ErrNoBinlogPosition)
 	}
 
 	var file string
@@ -537,6 +561,5 @@ func (b Binlog) ValidateServerUUID(serverUUID string) error {
 	if b.ServerUUID == "" || b.ServerUUID == serverUUID {
 		return nil
 	}
-	return errs.Precondition(errs.CDCPositionLost, "mysql.server_uuid_mismatch",
-		fmt.Errorf("%w: MySQL server UUID changed from %q to %q; cannot resume binlog position %s on a different server; reconnect to the original server", constants.ErrNonRetryable, b.ServerUUID, serverUUID, b.Position))
+	return fmt.Errorf("%w: MySQL server UUID changed from %q to %q; cannot resume binlog position %s on a different server; reconnect to the original server", constants.ErrNonRetryable, b.ServerUUID, serverUUID, b.Position)
 }

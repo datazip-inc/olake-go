@@ -8,6 +8,7 @@ import (
 
 	"github.com/stretchr/testify/require"
 	"github.com/twmb/franz-go/pkg/kadm"
+	"github.com/twmb/franz-go/pkg/kgo"
 
 	"github.com/datazip-inc/olake/utils/errs"
 	"github.com/datazip-inc/olake/utils/testutils/testhandler"
@@ -48,10 +49,23 @@ func TestClassify(t *testing.T) {
 			},
 		},
 		{
+			name: "a broker that hangs up before its first answer is a wrong TLS or SASL setting",
+			request: func(context.Context, *kadm.Client, string) error {
+				return &kgo.ErrFirstReadEOF{}
+			},
+			want: errs.Failure{
+				Category:     errs.ConfigInvalid,
+				ClassifiedBy: errs.ClassifiedByVendor,
+				Code:         "first_read_eof",
+				Component:    "kafka",
+			},
+		},
+		{
 			name: "an error that is not Kafka's is left to the shared rules",
 			want: errs.Failure{
 				Category:     errs.Canceled,
 				ClassifiedBy: errs.ClassifiedByStdlib,
+				Code:         "context_canceled",
 			},
 		},
 	}

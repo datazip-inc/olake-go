@@ -4,6 +4,7 @@ import (
 	"errors"
 	"testing"
 
+	"github.com/datazip-inc/olake/utils/errs"
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 )
@@ -20,6 +21,7 @@ func TestCheckCmd(t *testing.T) {
 		setupErr    error
 		checkErr    error
 		wantErr     string
+		wantErrCode string
 		wantStatus  string
 		wantMessage string
 	}{
@@ -54,13 +56,21 @@ func TestCheckCmd(t *testing.T) {
 			wantMessage: refused.Error(),
 		},
 		{
-			name:    "a source config that is not JSON fails the command",
-			config:  "{host",
-			wantErr: "failed to unmarshal file",
+			name:        "a source config that is not JSON fails the command",
+			config:      "{host",
+			wantErr:     "failed to unmarshal file",
+			wantErrCode: "config.check_unmarshaling_failed",
 		},
 		{
-			name:    "no config at all fails the command",
-			wantErr: "no connector config or destination config provided",
+			name:        "a destination config that is not JSON fails the command",
+			destination: "{type",
+			wantErr:     "failed to unmarshal file",
+			wantErrCode: "destination.check_unmarshaling_failed",
+		},
+		{
+			name:        "no config at all fails the command",
+			wantErr:     "no connector config or destination config provided",
+			wantErrCode: "config.check_flags_missing",
 		},
 	}
 
@@ -81,6 +91,8 @@ func TestCheckCmd(t *testing.T) {
 
 			if tc.wantErr != "" {
 				require.ErrorContains(t, err, tc.wantErr)
+				assert.Equal(t, tc.wantErrCode, errs.From(err).Code)
+				assert.Equal(t, errs.ConfigInvalid, errs.From(err).Category)
 				return
 			}
 			require.NoError(t, err)

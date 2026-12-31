@@ -86,15 +86,14 @@ func RunPrerequisites(ctx context.Context, checks []Prerequisite) types.Prerequi
 // when every failure is a check that could not be evaluated, the causes are kept so the failure
 // is classified by them (network, permission, timeout) rather than as a misconfiguration.
 func RequireCDCPrerequisites(driverType string, prerequisites types.PrerequisiteResults) error {
-	var names []string
+	var names, misconfigured []string
 	var causes []error
-	misconfigured := false
 	for _, c := range prerequisites {
 		if !c.Required || c.Passed {
 			continue
 		}
 		if c.Err == nil {
-			misconfigured = true
+			misconfigured = append(misconfigured, c.Name)
 			names = append(names, c.Name)
 			continue
 		}
@@ -105,10 +104,14 @@ func RequireCDCPrerequisites(driverType string, prerequisites types.Prerequisite
 	if len(names) == 0 {
 		return nil
 	}
-	if misconfigured {
-		// a definite misconfiguration is the actionable failure, even if another check also errored
-		return errs.Precondition(errs.CDCPreconditionFailed,
-			fmt.Sprintf("%s.cdc_prerequisites_failed", driverType),
+	if len(misconfigured) > 0 {
+		// a definite misconfiguration is the actionable failure, even if another check also errored.
+		// One unmet check is named in the code, so telemetry tells wal_level from a missing slot.
+		code := fmt.Sprintf("%s.cdc_prerequisites_failed", driverType)
+		if len(misconfigured) == 1 {
+			code = fmt.Sprintf("%s.prerequisite_%s_unmet", driverType, misconfigured[0])
+		}
+		return errs.Precondition(errs.CDCPreconditionFailed, code,
 			fmt.Errorf("required CDC prerequisites not met: %s", strings.Join(names, ", ")))
 	}
 	return fmt.Errorf("required CDC prerequisites could not be evaluated: %s: %w",

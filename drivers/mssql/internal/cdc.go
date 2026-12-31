@@ -285,7 +285,7 @@ func (m *MSSQL) manageCaptureInstances(ctx context.Context, streamIDs []string, 
 		// Find the newest valid instance
 		activeIdx, selected := newestValidInstance(instances, currentCursorLSN)
 		if selected == nil {
-			return errs.Precondition(errs.CDCPositionLost, codeLSNBeforeCaptureStart,
+			return errs.Precondition(errs.CDCPositionLost, codeCursorLSNBeforeCaptureStart,
 				fmt.Errorf("LSN %s for stream %s is older than any available scan instances; please perform a full refresh", currentCursorLSN, streamID))
 		}
 

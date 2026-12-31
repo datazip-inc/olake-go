@@ -8,6 +8,7 @@ import (
 
 	"github.com/datazip-inc/olake/constants"
 	"github.com/datazip-inc/olake/drivers/abstract"
+	"github.com/datazip-inc/olake/utils/errs"
 	"github.com/datazip-inc/olake/utils/logger"
 	"github.com/jackc/pglogrepl"
 	"github.com/jackc/pgx/v5/pgproto3"
@@ -57,7 +58,8 @@ func (w *wal2jsonReplicator) StreamChanges(ctx context.Context, db *sqlx.DB, cal
 			return nil
 		default:
 			if !messageReceived && w.socket.initialWaitTime > 0 && time.Since(cdcStartTime) > w.socket.initialWaitTime {
-				return fmt.Errorf("%w, try increasing it or do full load", constants.ErrNonRetryable)
+				return errs.Precondition(errs.Timeout, codeWal2jsonInitialWaitExceeded,
+					fmt.Errorf("%w, try increasing it or do full load", constants.ErrNonRetryable))
 			}
 
 			if w.socket.ClientXLogPos >= w.socket.CurrentWalPosition {

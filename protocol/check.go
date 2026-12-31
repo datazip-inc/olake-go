@@ -19,19 +19,25 @@ var checkCmd = &cobra.Command{
 	PreRunE: func(_ *cobra.Command, _ []string) error {
 		// If connector is not set, we are checking the destination
 		if destinationConfigPath == "not-set" && configPath == "not-set" {
-			return errs.Precondition(errs.ConfigInvalid, codeFlagMissing,
+			return errs.Precondition(errs.ConfigInvalid, codeCheckFlagsMissing,
 				fmt.Errorf("no connector config or destination config provided"))
 		}
 
 		// check for destination config
 		if destinationConfigPath != "not-set" {
 			destinationConfig = &types.WriterConfig{}
-			return utils.UnmarshalFile(destinationConfigPath, destinationConfig, true)
+			if err := utils.UnmarshalFile(destinationConfigPath, destinationConfig, true); err != nil {
+				return errs.Precondition(errs.ConfigInvalid, codeCheckDestinationUnmarshalingFailed, err)
+			}
+			return nil
 		}
 
 		// check for source config
 		if configPath != "not-set" {
-			return utils.UnmarshalFile(configPath, connector.GetConfigRef(), true)
+			if err := utils.UnmarshalFile(configPath, connector.GetConfigRef(), true); err != nil {
+				return errs.Precondition(errs.ConfigInvalid, codeCheckConfigUnmarshalingFailed, err)
+			}
+			return nil
 		}
 
 		return nil

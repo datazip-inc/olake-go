@@ -6,6 +6,7 @@ import (
 	"testing"
 
 	"github.com/datazip-inc/olake/constants"
+	"github.com/datazip-inc/olake/utils/errs"
 	"github.com/go-mysql-org/go-mysql/mysql"
 	"github.com/go-mysql-org/go-mysql/replication"
 	"github.com/stretchr/testify/require"
@@ -20,14 +21,16 @@ func TestGTIDRebuild_Observe(t *testing.T) {
 		query     string
 		deliver   bool
 		wantError string
+		category  errs.Category
+		code      string
 	}{
-		{"processed anonymous history", replication.ANONYMOUS_GTID_EVENT, 300, "", false, ""},
-		{"pending anonymous transaction", replication.ANONYMOUS_GTID_EVENT, 500, "", false, "unsupported event"},
-		{"processed row", replication.WRITE_ROWS_EVENTv2, 400, "", false, ""},
-		{"remaining row", replication.WRITE_ROWS_EVENTv2, 500, "", true, ""},
-		{"checkpoint inside event", replication.WRITE_ROWS_EVENTv2, 450, "", false, "inside a binlog event"},
-		{"processed XA query", replication.QUERY_EVENT, 300, "XA START 'x'", false, ""},
-		{"pending XA query", replication.QUERY_EVENT, 500, "XA START 'x'", false, "XA transactions"},
+		{"processed anonymous history", replication.ANONYMOUS_GTID_EVENT, 300, "", false, "", "", ""},
+		{"pending anonymous transaction", replication.ANONYMOUS_GTID_EVENT, 500, "", false, "unsupported event", errs.UnsupportedFeature, codeBinlogEventUnsupported},
+		{"processed row", replication.WRITE_ROWS_EVENTv2, 400, "", false, "", "", ""},
+		{"remaining row", replication.WRITE_ROWS_EVENTv2, 500, "", true, "", "", ""},
+		{"checkpoint inside event", replication.WRITE_ROWS_EVENTv2, 450, "", false, "inside a binlog event", errs.StateInvalid, codeMigrationCheckpointInsideEvent},
+		{"processed XA query", replication.QUERY_EVENT, 300, "XA START 'x'", false, "", "", ""},
+		{"pending XA query", replication.QUERY_EVENT, 500, "XA START 'x'", false, "XA transactions", errs.UnsupportedFeature, codeXAUnsupported},
 	}
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
@@ -41,6 +44,8 @@ func TestGTIDRebuild_Observe(t *testing.T) {
 			if tt.wantError != "" {
 				require.ErrorIs(t, err, constants.ErrNonRetryable)
 				require.ErrorContains(t, err, tt.wantError)
+				require.Equal(t, tt.category, errs.From(err).Category)
+				require.Equal(t, tt.code, errs.From(err).Code)
 				return
 			}
 			require.NoError(t, err)
@@ -64,13 +69,15 @@ func TestConnection_FinishMigration(t *testing.T) {
 		require.NoError(t, progress.consume(&replication.BinlogEvent{Header: &replication.EventHeader{EventType: event.kind}, Event: event.event}))
 	}
 	tests := []struct {
-		name, target        string
-		recovering, invalid bool
+		name, target string
+		recovering   bool
+		category     errs.Category
+		code         string
 	}{
-		{"status GTIDs lag the file position", testSID + ":1", false, false},
-		{"exact persisted recovery boundary", testSID + ":1-2", true, false},
-		{"persisted recovery boundary cannot change", testSID + ":1", true, true},
-		{"unmapped executed transaction", testSID + ":1-3", false, true},
+		{"status GTIDs lag the file position", testSID + ":1", false, "", ""},
+		{"exact persisted recovery boundary", testSID + ":1-2", true, "", ""},
+		{"persisted recovery boundary cannot change", testSID + ":1", true, errs.StateInvalid, codeMigrationBoundaryMismatch},
+		{"unmapped executed transaction", testSID + ":1-3", false, errs.StateInvalid, codeMigrationBoundaryMismatch},
 	}
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
@@ -78,8 +85,10 @@ func TestConnection_FinishMigration(t *testing.T) {
 			require.NoError(t, err)
 			conn := &Connection{targetGTIDSet: target, changeFilter: NewChangeFilter(nil, Binlog{}, false, nil)}
 			err = conn.finishMigration(progress, tt.recovering)
-			if tt.invalid {
+			if tt.code != "" {
 				require.ErrorIs(t, err, constants.ErrNonRetryable)
+				require.Equal(t, tt.category, errs.From(err).Category)
+				require.Equal(t, tt.code, errs.From(err).Code)
 				require.Nil(t, conn.gtidSet)
 				return
 			}
@@ -107,6 +116,8 @@ func TestConnection_PrepareMigration(t *testing.T) {
 			err = conn.prepareMigration(target)
 			if owner == "b" {
 				require.ErrorIs(t, err, constants.ErrNonRetryable)
+				require.Equal(t, errs.CDCPositionLost, errs.From(err).Category)
+				require.Equal(t, "mysql.gtid_migration_server_uuid_mismatch", errs.From(err).Code)
 				return
 			}
 			require.NoError(t, err)

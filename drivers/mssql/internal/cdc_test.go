@@ -101,8 +101,6 @@ func TestMSSQLStreamChanges(t *testing.T) {
 	}
 	for _, tc := range testCases {
 		t.Run(tc.name, func(t *testing.T) {
-			// Every case writes the same row to the same table, so a change leaking between databases shows in got.
-			t.Parallel()
 			config := testConfig(testhandler.New(t))
 			require.NoError(t, mssqltest.Exec(t.Context(), config.Database, "CREATE TABLE dbo.users (id int PRIMARY KEY, name nvarchar(50))"))
 			// Setup requires CDC on the database and a capture job, which the first captured table brings.
@@ -327,8 +325,6 @@ func TestMSSQLPreCDC(t *testing.T) {
 	}
 	for _, tc := range testCases {
 		t.Run(tc.name, func(t *testing.T) {
-			// Each case waits for SQL Server Agent's capture job, so the cases wait together.
-			t.Parallel()
 			config := testConfig(testhandler.New(t))
 			require.NoError(t, mssqltest.Exec(t.Context(), config.Database, "CREATE TABLE dbo.users (id int PRIMARY KEY, name nvarchar(50))"))
 			require.NoError(t, mssqltest.EnableCDC(t.Context(), config.Database, "users"))

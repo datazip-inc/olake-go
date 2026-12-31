@@ -273,7 +273,7 @@ func TestDropStreams(t *testing.T) {
 			destination: "no-such-destination",
 			streams:     streams,
 			wantErr:     "invalid destination type has been passed [no-such-destination]",
-			wantCode:    "destination.type_invalid",
+			wantCode:    "destination.drop_type_invalid",
 		},
 	}
 

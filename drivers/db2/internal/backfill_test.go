@@ -15,6 +15,7 @@ import (
 	"github.com/datazip-inc/olake/destination"
 	"github.com/datazip-inc/olake/pkg/jdbc"
 	"github.com/datazip-inc/olake/types"
+	"github.com/datazip-inc/olake/utils/errs"
 	"github.com/datazip-inc/olake/utils/typeutils"
 	"github.com/jmoiron/sqlx"
 	"github.com/stretchr/testify/assert"
@@ -87,6 +88,7 @@ func TestDB2GetOrSplitChunks(t *testing.T) {
 		wantRows   int
 		wantToSync int64
 		wantErr    string
+		wantCode   string
 	}{
 		{
 			name:       "a keyed table splits into key ranges that read every row once",
@@ -157,6 +159,7 @@ func TestDB2GetOrSplitChunks(t *testing.T) {
 			statements: orders,
 			table:      "ORDERS",
 			wantErr:    "Please run CLP command:\tRUNSTATS ON TABLE",
+			wantCode:   codeTableStatsMissing,
 		},
 		{
 			name:       "a table that is gone fails the split",
@@ -249,6 +252,10 @@ func TestDB2GetOrSplitChunks(t *testing.T) {
 			assert.Equal(t, tc.wantToSync, pool.GetStats().TotalRecordsToSync.Load(), "records to sync come from the table statistics")
 			if tc.wantErr != "" {
 				require.ErrorContains(t, err, tc.wantErr)
+				require.Equal(t, tc.wantCode, errs.From(err).Code)
+				if tc.wantCode != "" {
+					require.Equal(t, errs.ConfigInvalid, errs.From(err).Category)
+				}
 				return
 			}
 			require.NoError(t, err)

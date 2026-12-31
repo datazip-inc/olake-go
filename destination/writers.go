@@ -502,7 +502,7 @@ func DropStreams(ctx context.Context, config *types.WriterConfig, dropStreams []
 
 	initWriter, found := RegisteredWriters[config.Type]
 	if !found {
-		return errs.Precondition(errs.ConfigInvalid, codeDestinationTypeInvalid,
+		return errs.Precondition(errs.ConfigInvalid, codeDropDestinationTypeInvalid,
 			fmt.Errorf("invalid destination type has been passed [%s]", config.Type))
 	}
 

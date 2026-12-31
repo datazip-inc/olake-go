@@ -4,6 +4,7 @@ import java.nio.file.Files;
 import java.nio.file.Paths;
 import java.sql.SQLException;
 
+import com.google.api.client.http.HttpResponseException;
 import com.google.protobuf.Any;
 import com.google.rpc.Code;
 import com.google.rpc.ErrorInfo;
@@ -226,7 +227,7 @@ public final class OlakeFailures {
 
     /**
      * Reports the HTTP response that failed, walking outward-in like vendorCode: from the status
-     * an AWS SDK service exception keeps, or from an HttpError attached to the exception. Null
+     * an AWS SDK or Google HTTP client exception keeps, or from an HttpError attached to the exception. Null
      * where the failure was not an HTTP response.
      */
     private static HttpError httpError(Throwable cause) {
@@ -235,6 +236,10 @@ public final class OlakeFailures {
         for (int depth = 0; t != null && depth < 16; depth++) {
             if (t instanceof SdkServiceException && ((SdkServiceException) t).statusCode() > 0) {
                 return new HttpError(((SdkServiceException) t).statusCode(), null);
+            }
+            // The Google HTTP client, which GCS uses, keeps the status on its own exception.
+            if (t instanceof HttpResponseException && ((HttpResponseException) t).getStatusCode() > 0) {
+                return new HttpError(((HttpResponseException) t).getStatusCode(), null);
             }
             for (Throwable suppressed : t.getSuppressed()) {
                 if (suppressed instanceof HttpError) {

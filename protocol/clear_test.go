@@ -35,6 +35,7 @@ func TestClearCmd(t *testing.T) {
 		dropErr          error
 		wantErr          string
 		wantErrCode      string
+		wantCategory     errs.Category
 		wantDropped      []string
 		// wantCursors are the cursors the state file holds after the run, nil for no state file
 		wantCursors map[string]string
@@ -62,7 +63,7 @@ func TestClearCmd(t *testing.T) {
 			stateJSON:       savedState,
 			omitDestination: true,
 			wantErr:         "--destination not passed",
-			wantErrCode:     "config.flag_missing",
+			wantErrCode:     "config.clear_destination_flag_missing",
 			wantCursors:     map[string]string{"db.a": "10", "db.b": "99"},
 		},
 		{
@@ -77,14 +78,15 @@ func TestClearCmd(t *testing.T) {
 			name:         "a state file that does not exist fails before anything is dropped",
 			missingState: true,
 			wantErr:      "does not exist",
-			wantErrCode:  "config.file_unreadable",
+			wantErrCode:  "state.clear_unmarshaling_failed",
+			wantCategory: errs.StateInvalid,
 		},
 		{
 			name:               "a destination config that does not exist fails before anything is dropped",
 			stateJSON:          savedState,
 			missingDestination: true,
 			wantErr:            "does not exist",
-			wantErrCode:        "config.file_unreadable",
+			wantErrCode:        "destination.unmarshaling_failed",
 			wantCursors:        map[string]string{"db.a": "10", "db.b": "99"},
 		},
 		{
@@ -92,7 +94,7 @@ func TestClearCmd(t *testing.T) {
 			stateJSON:        savedState,
 			garbledSelection: true,
 			wantErr:          "failed to read selected_streams",
-			wantErrCode:      "config.malformed_json",
+			wantErrCode:      "catalog.selected_streams_unmarshaling_failed",
 			wantCursors:      map[string]string{"db.a": "10", "db.b": "99"},
 		},
 		{
@@ -146,6 +148,9 @@ func TestClearCmd(t *testing.T) {
 				require.ErrorContains(t, err, tc.wantErr)
 				if tc.wantErrCode != "" {
 					assert.Equal(t, tc.wantErrCode, errs.From(err).Code)
+				}
+				if tc.wantCategory != "" {
+					assert.Equal(t, tc.wantCategory, errs.From(err).Category)
 				}
 			} else {
 				require.NoError(t, err)

@@ -7,6 +7,7 @@ import (
 
 	"github.com/datazip-inc/olake/constants"
 	"github.com/datazip-inc/olake/types"
+	"github.com/datazip-inc/olake/utils/errs"
 )
 
 type mockStream struct {
@@ -227,6 +228,13 @@ func TestCheckStreamsInPublication(t *testing.T) {
 
 			if tt.isNonRetryable && !errors.Is(err, constants.ErrNonRetryable) {
 				t.Errorf("expected ErrNonRetryable to be wrapped in error, got: %v", err)
+			}
+			wantCode := codePublicationTablesAbsent
+			if len(tt.pubTables) == 0 {
+				wantCode = codePublicationEmpty
+			}
+			if got := errs.From(err); got.Category != errs.CDCPreconditionFailed || got.Code != wantCode {
+				t.Errorf("expected cdc precondition %s, got: %+v", wantCode, got)
 			}
 		})
 	}

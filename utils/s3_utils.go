@@ -35,22 +35,22 @@ func resolveS3Path(ctx context.Context, s3Path string) (s3PathMapping, error) {
 
 	resp, err := s3util.GetObject(ctx, bucket, key)
 	if err != nil {
-		return s3PathMapping{}, fmt.Errorf("failed to download %s: %s", s3Path, err)
+		return s3PathMapping{}, fmt.Errorf("failed to download %s: %w", s3Path, err)
 	}
 	defer resp.Body.Close()
 
 	localPath := filepath.Join(s3LocalPath(), path.Base(key))
 	file, err := os.Create(localPath)
 	if err != nil {
-		return s3PathMapping{}, fmt.Errorf("failed to create local file for %s: %s", s3Path, err)
+		return s3PathMapping{}, fmt.Errorf("failed to create local file for %s: %w", s3Path, err)
 	}
 
 	if _, err = io.Copy(file, resp.Body); err != nil {
 		file.Close()
-		return s3PathMapping{}, fmt.Errorf("failed to write local file for %s: %s", s3Path, err)
+		return s3PathMapping{}, fmt.Errorf("failed to write local file for %s: %w", s3Path, err)
 	}
 	if err := file.Close(); err != nil {
-		return s3PathMapping{}, fmt.Errorf("failed to close local file for %s: %s", s3Path, err)
+		return s3PathMapping{}, fmt.Errorf("failed to close local file for %s: %w", s3Path, err)
 	}
 
 	return s3PathMapping{localPath: localPath}, nil
@@ -161,7 +161,7 @@ func FinalizeS3Upload(ctx context.Context, noSave bool) error {
 
 		s3Key := path.Join(s3util.JobPrefix, file.name)
 		if uploadErr := s3util.UploadFileToS3(ctx, file.local, s3util.JobBucket, s3Key); uploadErr != nil {
-			return fmt.Errorf("failed to upload config folder artifacts to S3: %s", uploadErr)
+			return fmt.Errorf("failed to upload config folder artifacts to S3: %w", uploadErr)
 		}
 		logger.Infof("uploaded %s to s3://%s/%s", file.name, s3util.JobBucket, s3Key)
 	}

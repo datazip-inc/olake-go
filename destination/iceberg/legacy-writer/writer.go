@@ -66,7 +66,7 @@ func (w *LegacyWriter) Write(ctx context.Context, records []types.RawRecord) err
 		if w.indexThread != nil && opType != "r" && opType != "c" {
 			previous, found, err := w.indexThread.Lookup(olakeID)
 			if err != nil {
-				return fmt.Errorf("failed to look up row[%s] in index: %s", olakeID, err)
+				return fmt.Errorf("failed to look up row[%s] in index: %w", olakeID, err)
 			}
 			_, existsInBatch := seenRecords[olakeID]
 			if found {
@@ -91,7 +91,7 @@ func (w *LegacyWriter) Write(ctx context.Context, records []types.RawRecord) err
 			}
 			fv, err := toProtoFieldValue(field.IceType, val)
 			if err != nil {
-				return fmt.Errorf("field[%s]: %s", field.Key, err)
+				return fmt.Errorf("field[%s]: %w", field.Key, err)
 			}
 			protoColumnsValue = append(protoColumnsValue, fv)
 		}
@@ -195,7 +195,7 @@ func (w *LegacyWriter) Close(ctx context.Context, finalMetadataState any) error 
 	if w.indexThread != nil {
 		indexBaseSnapshotID, err := w.options.TableIndex.LastCommittedSnapshot()
 		if err != nil {
-			return fmt.Errorf("failed to get last committed snapshot ID: %s", err)
+			return fmt.Errorf("failed to get last committed snapshot ID: %w", err)
 		}
 
 		request.Metadata.BaseSnapshotId = &indexBaseSnapshotID
@@ -219,7 +219,7 @@ func (w *LegacyWriter) Close(ctx context.Context, finalMetadataState any) error 
 		batch := w.indexThread
 		w.indexThread = nil
 		if err := w.options.TableIndex.Commit(batch, &ingestResponse.SnapshotId); err != nil {
-			return fmt.Errorf("failed to apply stream index: %s", err)
+			return fmt.Errorf("failed to apply stream index: %w", err)
 		}
 	}
 
@@ -237,7 +237,7 @@ func RawDataColumnBuffer(record types.RawRecord, protoSchema []*proto.IcebergPay
 	// 2. Add stringified data as a single column
 	bytesData, err := json.Marshal(record.Data)
 	if err != nil {
-		return nil, fmt.Errorf("failed to marshal data in normalization: %s", err)
+		return nil, fmt.Errorf("failed to marshal data in normalization: %w", err)
 	}
 	dataMap[constants.StringifiedData] = string(bytesData)
 
@@ -253,7 +253,7 @@ func RawDataColumnBuffer(record types.RawRecord, protoSchema []*proto.IcebergPay
 
 		fv, err := toProtoFieldValue(field.IceType, value)
 		if err != nil {
-			return nil, fmt.Errorf("field[%s]: %s", field.Key, err)
+			return nil, fmt.Errorf("field[%s]: %w", field.Key, err)
 		}
 
 		protoColumnsValue = append(protoColumnsValue, fv)
@@ -267,7 +267,7 @@ func toProtoFieldValue(iceType string, val any) (*proto.IcebergPayload_IceRecord
 	case "boolean":
 		v, err := typeutils.ReformatBool(val)
 		if err != nil {
-			return nil, fmt.Errorf("failed to reformat rawValue[%v] as bool value: %s", val, err)
+			return nil, fmt.Errorf("failed to reformat rawValue[%v] as bool value: %w", val, err)
 		}
 		return &proto.IcebergPayload_IceRecord_FieldValue{
 			Value: &proto.IcebergPayload_IceRecord_FieldValue_BoolValue{BoolValue: v},
@@ -276,7 +276,7 @@ func toProtoFieldValue(iceType string, val any) (*proto.IcebergPayload_IceRecord
 	case "int":
 		v, err := typeutils.ReformatInt32(val)
 		if err != nil {
-			return nil, fmt.Errorf("failed to reformat rawValue[%v] of type[%T] as int32 value: %s", val, val, err)
+			return nil, fmt.Errorf("failed to reformat rawValue[%v] of type[%T] as int32 value: %w", val, val, err)
 		}
 		return &proto.IcebergPayload_IceRecord_FieldValue{
 			Value: &proto.IcebergPayload_IceRecord_FieldValue_IntValue{IntValue: v},
@@ -285,7 +285,7 @@ func toProtoFieldValue(iceType string, val any) (*proto.IcebergPayload_IceRecord
 	case "long":
 		v, err := typeutils.ReformatInt64(val)
 		if err != nil {
-			return nil, fmt.Errorf("failed to reformat rawValue[%v] of type[%T] as long value: %s", val, val, err)
+			return nil, fmt.Errorf("failed to reformat rawValue[%v] of type[%T] as long value: %w", val, val, err)
 		}
 		return &proto.IcebergPayload_IceRecord_FieldValue{
 			Value: &proto.IcebergPayload_IceRecord_FieldValue_LongValue{LongValue: v},
@@ -294,7 +294,7 @@ func toProtoFieldValue(iceType string, val any) (*proto.IcebergPayload_IceRecord
 	case "float":
 		v, err := typeutils.ReformatFloat32(val)
 		if err != nil {
-			return nil, fmt.Errorf("failed to reformat rawValue[%v] of type[%T] as float32 value: %s", val, val, err)
+			return nil, fmt.Errorf("failed to reformat rawValue[%v] of type[%T] as float32 value: %w", val, val, err)
 		}
 		return &proto.IcebergPayload_IceRecord_FieldValue{
 			Value: &proto.IcebergPayload_IceRecord_FieldValue_FloatValue{FloatValue: v},
@@ -303,7 +303,7 @@ func toProtoFieldValue(iceType string, val any) (*proto.IcebergPayload_IceRecord
 	case "double":
 		v, err := typeutils.ReformatFloat64(val)
 		if err != nil {
-			return nil, fmt.Errorf("failed to reformat rawValue[%v] of type[%T] as double value: %s", val, val, err)
+			return nil, fmt.Errorf("failed to reformat rawValue[%v] of type[%T] as double value: %w", val, val, err)
 		}
 		return &proto.IcebergPayload_IceRecord_FieldValue{
 			Value: &proto.IcebergPayload_IceRecord_FieldValue_DoubleValue{DoubleValue: v},
@@ -332,7 +332,7 @@ func toProtoFieldValue(iceType string, val any) (*proto.IcebergPayload_IceRecord
 	case "binary":
 		b, err := typeutils.ReformatBytes(val)
 		if err != nil {
-			return nil, fmt.Errorf("failed to reformat rawValue of type[%T] as binary value: %s", val, err)
+			return nil, fmt.Errorf("failed to reformat rawValue of type[%T] as binary value: %w", val, err)
 		}
 		return &proto.IcebergPayload_IceRecord_FieldValue{
 			Value: &proto.IcebergPayload_IceRecord_FieldValue_BytesValue{BytesValue: b},
@@ -342,7 +342,7 @@ func toProtoFieldValue(iceType string, val any) (*proto.IcebergPayload_IceRecord
 		if width, isFixed := types.IcebergFixedWidth(iceType); isFixed {
 			b, err := typeutils.ReformatBytes(val)
 			if err != nil {
-				return nil, fmt.Errorf("failed to reformat rawValue of type[%T] as %s value: %s", val, iceType, err)
+				return nil, fmt.Errorf("failed to reformat rawValue of type[%T] as %s value: %w", val, iceType, err)
 			}
 			if len(b) != width {
 				return nil, fmt.Errorf("%s holds exactly %d bytes, got %d", iceType, width, len(b))

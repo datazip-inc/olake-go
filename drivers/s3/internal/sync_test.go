@@ -18,6 +18,7 @@ import (
 	"github.com/datazip-inc/olake/destination"
 	"github.com/datazip-inc/olake/drivers/s3/internal/pkg/parser"
 	"github.com/datazip-inc/olake/types"
+	"github.com/datazip-inc/olake/utils/errs"
 	"github.com/datazip-inc/olake/utils/testutils"
 )
 
@@ -448,12 +449,14 @@ func TestCDCNotSupported(t *testing.T) {
 		_, err := s.StreamChanges(ctx, 0, nil, nil)
 		assert.Error(t, err)
 		assert.Contains(t, err.Error(), "CDC is not supported")
+		assert.Equal(t, "s3.stream_changes_unsupported", errs.From(err).Code)
 	})
 
 	t.Run("PostCDC returns error", func(t *testing.T) {
 		err := s.PostCDC(ctx, 0)
 		assert.Error(t, err)
 		assert.Contains(t, err.Error(), "CDC is not supported")
+		assert.Equal(t, "s3.post_cdc_unsupported", errs.From(err).Code)
 	})
 }
 

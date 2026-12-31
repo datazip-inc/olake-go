@@ -97,7 +97,7 @@ drivers/<name>/olake sync --config ... --destination ... --available-streams ...
 
 - **Formatting:** `gofmt` + `golangci-lint`. Run after every Go change.
 - **Logging:** `utils/logger` (zerolog). NEVER use `fmt.Println` or `log.Println`.
-- **Errors:** wrap with context, `fmt.Errorf("failed to <action>: %w", err)`. Mark failures that must not retry with `constants.ErrNonRetryable`.
+- **Errors:** wrap with context, `fmt.Errorf("failed to <action>: %w", err)`. Mark failures that must not retry with `constants.ErrNonRetryable`. Never `%v`, `%s` or `err.Error()` for an error: failure telemetry reads the chain. A condition OLake detects itself: `errs.Precondition(category, code, err)` with a named constant code `"<component>.<condition>"`, one code per raise site. See AGENTS.md.
 - **JSON tags:** `snake_case` (e.g. `json:"aws_region,omitempty"`).
 - **Concurrency:** Use `utils.CxGroup` and `utils.Concurrent`. Use `safego.Recovery` for goroutines.
 - **Tests:** integration tests live in `tests/<driver>/` and are named by driver and suite (`TestPostgresDiscover`, `TestPostgresSync`, `TestPostgres2PC`); Performance = `TestXxxPerformance`.

@@ -101,7 +101,7 @@ func getServerConfigJSON(config *Config, port int, arrowWriterEnabled bool, gcpC
 		// Horizon and BigLake
 		addMapKeyIfNotEmpty("header.X-Iceberg-Access-Delegation", config.RESTAccessDelegation)
 	default:
-		return nil, errs.Precondition(errs.ConfigInvalid, codeUnsupportedCatalogType,
+		return nil, errs.Precondition(errs.ConfigInvalid, codeJavaClientCatalogTypeUnsupported,
 			fmt.Errorf("unsupported catalog type: %s", config.CatalogType))
 	}
 	// Only set access keys if explicitly provided, otherwise they'll be picked up from

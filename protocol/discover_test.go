@@ -96,7 +96,7 @@ func TestDiscoverCmd(t *testing.T) {
 			name:        "a missing config file fails discover",
 			args:        []string{"--config", "missing.json"},
 			wantErr:     "missing.json",
-			wantErrCode: "config.file_unreadable",
+			wantErrCode: "config.discover_unmarshaling_failed",
 		},
 		{
 			name:        "an unknown target query engine fails before connecting",
@@ -109,7 +109,7 @@ func TestDiscoverCmd(t *testing.T) {
 			name:        "converting needs the legacy streams file",
 			args:        []string{"--convert-streams"},
 			wantErr:     "--convert-streams requires --streams",
-			wantErrCode: "config.flag_missing",
+			wantErrCode: "config.convert_streams_without_streams",
 		},
 		{
 			name:          "converting splits a legacy streams file without connecting",
@@ -175,28 +175,28 @@ func TestDiscoverCmd(t *testing.T) {
 			args:        []string{"--config", "config.json", "--destination", "missing_destination.json"},
 			setupErr:    notToConnect,
 			wantErr:     "missing_destination.json",
-			wantErrCode: "config.file_unreadable",
+			wantErrCode: "destination.unmarshaling_failed",
 		},
 		{
 			name:        "an empty --config fails before connecting",
 			args:        []string{"--config", ""},
 			setupErr:    notToConnect,
 			wantErr:     "--config not passed",
-			wantErrCode: "config.flag_missing",
+			wantErrCode: "config.discover_config_flag_missing",
 		},
 		{
 			name:        "a saved catalog that does not exist fails before connecting",
 			args:        []string{"--config", "config.json", "--available-streams", "available_streams.json", "--selected-streams", "selected_streams.json"},
 			setupErr:    notToConnect,
 			wantErr:     "available_streams.json",
-			wantErrCode: "config.file_unreadable",
+			wantErrCode: "catalog.available_streams_unmarshaling_failed",
 		},
 		{
 			name:        "converting a streams file that does not exist fails",
 			args:        []string{"--convert-streams", "--streams", "streams.json"},
 			setupErr:    notToConnect,
 			wantErr:     "streams.json",
-			wantErrCode: "config.file_unreadable",
+			wantErrCode: "catalog.streams_unmarshaling_failed",
 		},
 	}
 

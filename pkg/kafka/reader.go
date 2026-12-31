@@ -8,12 +8,17 @@ import (
 	"github.com/datazip-inc/olake/constants"
 	"github.com/datazip-inc/olake/types"
 	"github.com/datazip-inc/olake/utils"
+	"github.com/datazip-inc/olake/utils/errs"
 	"github.com/datazip-inc/olake/utils/logger"
 	"github.com/twmb/franz-go/pkg/kadm"
 	"github.com/twmb/franz-go/pkg/kerr"
 	"github.com/twmb/franz-go/pkg/kgo"
 	"github.com/twmb/franz-go/pkg/kmsg"
 )
+
+// codePartitionsLost marks a reader the consumer group dropped: another member took its partitions,
+// its session expired, or the group refused it.
+const codePartitionsLost = "kafka.partitions_lost"
 
 // NewReaderManager creates a new Kafka reader manager
 func NewReaderManager(config ReaderConfig) *ReaderManager {
@@ -444,7 +449,8 @@ func (r *ReaderManager) FetchExitState() (stop bool, err error) {
 		logger.Warnf("stopping kafka CDC processing gracefully due to consumer group rebalance")
 		return true, nil
 	case nonRetryableExit:
-		return true, fmt.Errorf("%w: kafka sync aborted due to partition loss during consumer group rebalance", constants.ErrNonRetryable)
+		return true, errs.Precondition(errs.ConcurrencyConflict, codePartitionsLost,
+			fmt.Errorf("%w: kafka sync aborted due to partition loss during consumer group rebalance", constants.ErrNonRetryable))
 	default:
 		return true, fmt.Errorf("%w: kafka sync aborted: unexpected exit mode", constants.ErrNonRetryable)
 	}

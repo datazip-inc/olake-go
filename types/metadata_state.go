@@ -33,7 +33,7 @@ func SetMetadataState(mtState any, threadID string) (*MetadataState, error) {
 	} else {
 		stateBytes, err := json.Marshal(mtState)
 		if err != nil {
-			return nil, fmt.Errorf("failed to marshal metadata state: %s", err)
+			return nil, fmt.Errorf("failed to marshal metadata state: %w", err)
 		}
 		metadataState.State = string(stateBytes)
 	}

@@ -14,13 +14,15 @@ import (
 // Codes for conditions this driver detects itself; the resume token is the only state it
 // validates before asking the server.
 const (
-	codeResumeTokenMissing     = "mongodb.resume_token_missing" // #nosec G101 -- a failure code, not a credential
-	codeResumeTokenInvalid     = "mongodb.resume_token_invalid" // #nosec G101 -- a failure code, not a credential
-	codeHostsMissing           = "mongodb.hosts_missing"
-	codeDatabaseMissing        = "mongodb.database_missing"
-	codeUsernameMissing        = "mongodb.username_missing"
-	codeAuthDBMissing          = "mongodb.authdb_missing"
-	codeConfigValidationFailed = "mongodb.config_validation_failed"
+	codeResumeTokenMissing       = "mongodb.resume_token_missing"        // #nosec G101 -- a failure code, not a credential
+	codeStreamResumeTokenMissing = "mongodb.stream_resume_token_missing" // #nosec G101 -- a failure code, not a credential
+	codeResumeTokenInvalid       = "mongodb.resume_token_invalid"        // #nosec G101 -- a failure code, not a credential
+	codeStreamResumeTokenEmpty   = "mongodb.stream_resume_token_empty"   // #nosec G101 -- a failure code, not a credential
+	codeHostsMissing             = "mongodb.hosts_missing"
+	codeDatabaseMissing          = "mongodb.database_missing"
+	codeUsernameMissing          = "mongodb.username_missing"
+	codeAuthDBMissing            = "mongodb.authdb_missing"
+	codeConfigValidationFailed   = "mongodb.config_validation_failed"
 )
 
 // commandCodeCategories maps a MongoDB server error code to a failure category. Codes marked
@@ -77,7 +79,23 @@ func classify(err error) *errs.Failure {
 	if f := fromServerCode(err); f != nil {
 		return f
 	}
-	return fromServerSelection(err)
+	if f := fromServerSelection(err); f != nil {
+		return f
+	}
+	return fromNetworkLabel(err)
+}
+
+// fromNetworkLabel classifies a command the driver lost on the wire. It carries no server code,
+// only the NetworkError label, with the socket error underneath for the shared rules to read.
+func fromNetworkLabel(err error) *errs.Failure {
+	var commandErr mongo.CommandError
+	if !errors.As(err, &commandErr) || !commandErr.HasErrorLabel("NetworkError") {
+		return nil
+	}
+	if underlying := errs.Standard(err); underlying.Category != errs.Unclassified {
+		return &underlying
+	}
+	return &errs.Failure{Category: errs.NetworkUnreachable, ClassifiedBy: errs.ClassifiedByVendor, Code: "NetworkError"}
 }
 
 // fromServerCode classifies anything carrying a MongoDB error code. Two types carry one:
@@ -112,7 +130,8 @@ func fromServerSelection(err error) *errs.Failure {
 	}
 
 	// Our own context ended the wait; the shared rules already tell cancellation and deadline apart.
-	if errors.Is(err, context.Canceled) || errors.Is(err, context.DeadlineExceeded) {
+	// Only the selection is asked: a cancellation joined to it is the cleanup that followed.
+	if errors.Is(selectionErr, context.Canceled) || errors.Is(selectionErr, context.DeadlineExceeded) {
 		return nil
 	}
 
@@ -140,14 +159,15 @@ func fromServerSelection(err error) *errs.Failure {
 }
 
 // serverCode reads MongoDB's error code out of whichever type carries it. Both are value types,
-// so errors.As gets a value target rather than a pointer.
+// so errors.As gets a value target rather than a pointer. Code 0 is no server's: the driver sets
+// it on a command it lost on the wire.
 func serverCode(err error) (int32, bool) {
 	var commandErr mongo.CommandError
-	if errors.As(err, &commandErr) {
+	if errors.As(err, &commandErr) && commandErr.Code != 0 {
 		return commandErr.Code, true
 	}
 	var wireErr mongodriver.Error
-	if errors.As(err, &wireErr) {
+	if errors.As(err, &wireErr) && wireErr.Code != 0 {
 		return wireErr.Code, true
 	}
 	return 0, false

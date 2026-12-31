@@ -55,6 +55,7 @@ func TestClassify(t *testing.T) {
 			want: errs.Failure{
 				Category:     errs.Timeout,
 				ClassifiedBy: errs.ClassifiedByStdlib,
+				Code:         "deadline_exceeded",
 			},
 		},
 	}

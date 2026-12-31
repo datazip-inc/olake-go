@@ -15,6 +15,7 @@ import (
 	"github.com/datazip-inc/olake/drivers/postgres/internal/waljs"
 	"github.com/datazip-inc/olake/types"
 	"github.com/datazip-inc/olake/utils"
+	"github.com/datazip-inc/olake/utils/errs"
 	"github.com/datazip-inc/olake/utils/testutils"
 	"github.com/datazip-inc/olake/utils/testutils/sshtest"
 	"github.com/datazip-inc/olake/utils/testutils/testhandler"
@@ -320,6 +321,7 @@ func TestPostgresPreCDC(t *testing.T) {
 		// savedLSN is the position a previous sync saved; the first sync has none.
 		savedLSN string
 		wantErr  string
+		wantCode string
 	}{
 		{
 			name:        "starts the first sync at the position the slot confirms",
@@ -341,12 +343,14 @@ func TestPostgresPreCDC(t *testing.T) {
 			publication: "olake_missing_publication",
 			slot:        true,
 			wantErr:     `publication "olake_missing_publication" does not exist`,
+			wantCode:    codePublicationNotFound,
 		},
 		{
 			name:        "fails when a selected table is not in the publication",
 			publication: "orders_publication",
 			slot:        true,
 			wantErr:     "are NOT tracked by publication",
+			wantCode:    codePublicationTablesAbsent,
 		},
 		{
 			name:        "fails when the replication slot does not exist",
@@ -381,6 +385,9 @@ func TestPostgresPreCDC(t *testing.T) {
 			err := p.PreCDC(t.Context(), []types.StreamInterface{types.NewStream("users", "public", nil).Wrap(0)})
 			if tc.wantErr != "" {
 				require.ErrorContains(t, err, tc.wantErr)
+				if tc.wantCode != "" {
+					assert.Equal(t, tc.wantCode, errs.From(err).Code)
+				}
 				assert.Nil(t, state.GetGlobal(), "a failed start saves no position")
 				return
 			}

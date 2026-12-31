@@ -11,17 +11,20 @@ import (
 
 // Codes for conditions this driver detects itself, where the server never named the failure.
 const (
-	codeGlobalStateInvalid     = "mysql.global_state_invalid"
-	codeServerIDMissing        = "mysql.server_id_missing"
-	codeMetadataStateInvalid   = "mysql.metadata_state_invalid"
-	codePortInvalid            = "mysql.port_invalid"
-	codeTableNotVisible        = "mysql.table_not_visible"
-	codeHostMissing            = "mysql.host_missing"
-	codeHostSchemeIncluded     = "mysql.host_scheme_included"
-	codeUsernameMissing        = "mysql.username_missing"
-	codePasswordMissing        = "mysql.password_missing"
-	codeConfigValidationFailed = "mysql.config_validation_failed"
-	codeSessionTimeZoneNotUTC  = "mysql.session_time_zone_not_utc"
+	codeGlobalStateInvalid          = "mysql.global_state_invalid"
+	codeServerIDMissing             = "mysql.server_id_missing"
+	codeMetadataStateInvalid        = "mysql.metadata_state_invalid"
+	codeRecoveryCheckpointsDisagree = "mysql.recovery_checkpoints_disagree"
+	codePortInvalid                 = "mysql.port_invalid"
+	codeCDCPortInvalid              = "mysql.cdc_port_invalid"
+	codeTableNotVisible             = "mysql.table_not_visible"
+	codeTableStatsMissing           = "mysql.table_stats_missing"
+	codeHostMissing                 = "mysql.host_missing"
+	codeHostSchemeIncluded          = "mysql.host_scheme_included"
+	codeUsernameMissing             = "mysql.username_missing"
+	codePasswordMissing             = "mysql.password_missing"
+	codeConfigValidationFailed      = "mysql.config_validation_failed"
+	codeSessionTimeZoneNotUTC       = "mysql.session_time_zone_not_utc"
 )
 
 // errnoCategories maps a MySQL server error number to a failure category. Numbers are stable
@@ -87,6 +90,7 @@ var errnoCategories = map[uint16]errs.Category{
 	1381: errs.CDCPreconditionFailed, // ER_NO_BINARY_LOGGING
 
 	// The server rejected a setting the config asked for.
+	1193: errs.ConfigInvalid, // ER_UNKNOWN_SYSTEM_VARIABLE — jdbc_url_params names one the server does not have
 	1298: errs.ConfigInvalid, // ER_UNKNOWN_TIME_ZONE — jdbc_url_params.time_zone (below state version 10)
 	1231: errs.ConfigInvalid, // ER_WRONG_VALUE_FOR_VAR
 	3159: errs.ConfigInvalid, // ER_SECURE_TRANSPORT_REQUIRED — ssl.mode disabled against a TLS-only server
@@ -115,10 +119,9 @@ func classify(err error) *errs.Failure {
 	case errors.As(err, &binlogErr):
 		errno = binlogErr.Code
 
-	case errors.Is(err, mysql.ErrInvalidConn):
-		// The connection died mid-request and go-sql-driver replaced the network error with this
-		// sentinel, leaving nothing for the shared rules. driver.ErrBadConn is deliberately not
-		// checked: database/sql retries that one, and the retry carries the real network error.
+	case errors.Is(err, mysql.ErrInvalidConn), errors.Is(err, binlogmysql.ErrBadConn):
+		// The connection died mid-request and the library replaced the network error with its own
+		// sentinel, leaving nothing for the shared rules, which do read driver.ErrBadConn.
 		return &errs.Failure{
 			Category:     errs.NetworkUnreachable,
 			ClassifiedBy: errs.ClassifiedByVendor,

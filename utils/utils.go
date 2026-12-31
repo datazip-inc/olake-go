@@ -19,7 +19,6 @@ import (
 	"time"
 
 	"github.com/datazip-inc/olake/constants"
-	"github.com/datazip-inc/olake/utils/errs"
 	"github.com/datazip-inc/olake/utils/logger"
 	"github.com/goccy/go-json"
 	"github.com/oklog/ulid"
@@ -125,11 +124,11 @@ func Unmarshal(from, object any) error {
 	reformatted := reformatInnerMaps(from)
 	b, err := json.Marshal(reformatted)
 	if err != nil {
-		return fmt.Errorf("error marshaling object: %s", err)
+		return fmt.Errorf("error marshaling object: %w", err)
 	}
 	err = json.Unmarshal(b, object)
 	if err != nil {
-		return fmt.Errorf("error unmarshalling from object: %s", err)
+		return fmt.Errorf("error unmarshalling from object: %w", err)
 	}
 
 	return nil
@@ -171,12 +170,12 @@ func CheckIfFilesExists(files ...string) error {
 		// Check if the file or directory exists
 		_, err := os.Stat(file)
 		if os.IsNotExist(err) {
-			return fmt.Errorf("%s does not exist: %s", file, err)
+			return fmt.Errorf("%s does not exist: %w", file, err)
 		}
 
 		_, err = os.ReadFile(file)
 		if err != nil {
-			return fmt.Errorf("failed to read %s: %s", file, err)
+			return fmt.Errorf("failed to read %s: %w", file, err)
 		}
 	}
 
@@ -190,31 +189,25 @@ func CheckIfFilesExists(files ...string) error {
 // }
 
 func UnmarshalFile(file string, dest any, credsFile bool) error {
-	// Classified here because nothing further up can tell a missing file from an unreadable
-	// one from a wrong encryption key.
 	if err := CheckIfFilesExists(file); err != nil {
-		return errs.Precondition(errs.ConfigInvalid, "config.file_unreadable", err)
+		return err
 	}
 	data, err := os.ReadFile(file)
 	if err != nil {
-		return errs.Precondition(errs.ConfigInvalid, "config.file_unreadable",
-			fmt.Errorf("file not found : %w", err))
+		return fmt.Errorf("file not found : %w", err)
 	}
 	decryptedJSON := data
 	// Use the encryption package to decrypt JSON
 	if credsFile && viper.GetString(constants.EncryptionKey) != "" {
 		dConfig, err := Decrypt(string(data))
 		if err != nil {
-			// A wrong or missing --encryption-key, not a malformed config.
-			return errs.Precondition(errs.ConfigDecryptFailed, "config.decrypt_failed",
-				fmt.Errorf("failed to decrypt config file[%s]: %w", file, err))
+			return fmt.Errorf("failed to decrypt config file[%s]: %w", file, err)
 		}
 		decryptedJSON = []byte(dConfig)
 	}
 	err = json.Unmarshal(decryptedJSON, dest)
 	if err != nil {
-		return errs.Precondition(errs.ConfigInvalid, "config.malformed_json",
-			fmt.Errorf("failed to unmarshal file[%s]: %w", file, err))
+		return fmt.Errorf("failed to unmarshal file[%s]: %w", file, err)
 	}
 	return nil
 }

@@ -48,6 +48,7 @@ func TestKafkaChunkIterator(t *testing.T) {
 					return nil
 				})
 			require.Equal(t, tc.want, errs.From(err).Category)
+			require.Equal(t, codeChunkIteratorUnsupported, errs.From(err).Code)
 		})
 	}
 }

@@ -53,7 +53,7 @@ func FilterRecords(ctx context.Context, records []types.RawRecord, filter types.
 			}
 			parsedVal, err := ParseFilterValue(dataType, cond.Value)
 			if err != nil && err != ErrNullValue {
-				return nil, fmt.Errorf("failed to parse filter value for column [%s]: %s", cond.Column, err)
+				return nil, fmt.Errorf("failed to parse filter value for column [%s]: %w", cond.Column, err)
 			}
 			conditions[i] = parsedCondition{
 				column:   cond.Column,

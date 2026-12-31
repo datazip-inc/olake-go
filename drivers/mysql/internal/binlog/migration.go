@@ -23,7 +23,7 @@ func (p *gtidRebuild) observe(event *replication.BinlogEvent, current, resume my
 	if event.Header.LogPos > 0 && current.Name == resume.Name {
 		pos := event.Header.LogPos
 		if pos > resume.Pos && pos-event.Header.EventSize < resume.Pos {
-			return false, errs.Precondition(errs.StateInvalid, "mysql.gtid_migration_invalid",
+			return false, errs.Precondition(errs.StateInvalid, codeMigrationCheckpointInsideEvent,
 				fmt.Errorf("%w: legacy checkpoint is inside a binlog event", constants.ErrNonRetryable))
 		}
 		withinTarget = pos > resume.Pos
@@ -63,7 +63,7 @@ func (p *gtidRebuild) consume(event *replication.BinlogEvent) error {
 func (c *Connection) finishMigration(progress gtidRebuild, recovering bool) error {
 	if progress.gtidSet == nil || progress.transaction.active || !progress.gtidSet.Contain(c.targetGTIDSet) ||
 		(recovering && !progress.gtidSet.Equal(c.targetGTIDSet)) {
-		return errs.Precondition(errs.StateInvalid, "mysql.gtid_migration_invalid",
+		return errs.Precondition(errs.StateInvalid, codeMigrationBoundaryMismatch,
 			fmt.Errorf("%w: binlog transactions do not match the GTID migration boundary", constants.ErrNonRetryable))
 	}
 	// SHOW status reads GTIDs and position separately; the consumed binlog proves their mapping.
@@ -74,11 +74,11 @@ func (c *Connection) finishMigration(progress gtidRebuild, recovering bool) erro
 func (c *Connection) prepareMigration(target Binlog) error {
 	if target.ServerUUID == "" || target.Position.Name == "" || target.Position.Pos < 4 ||
 		c.CurrentPos.Name == "" || c.CurrentPos.Pos < 4 || c.CurrentPos.Compare(target.Position) > 0 {
-		return errs.Precondition(errs.StateInvalid, "mysql.gtid_migration_invalid",
+		return errs.Precondition(errs.StateInvalid, codeMigrationFileRangeInvalid,
 			fmt.Errorf("%w: invalid file range for GTID migration", constants.ErrNonRetryable))
 	}
 	if err := c.Checkpoint().ValidateServerUUID(target.ServerUUID); err != nil {
-		return err
+		return errs.Precondition(errs.CDCPositionLost, codeMigrationServerUUIDMismatch, err)
 	}
 	set, err := parseGTIDSet(*target.GTIDSet)
 	if err != nil {

@@ -35,7 +35,7 @@ var discoverCmd = &cobra.Command{
 
 		if convertStreams {
 			if streamsPath == "" {
-				return errs.Precondition(errs.ConfigInvalid, codeFlagMissing,
+				return errs.Precondition(errs.ConfigInvalid, codeConvertStreamsWithoutStreams,
 					fmt.Errorf("--convert-streams requires --streams"))
 			}
 			return nil
@@ -46,11 +46,11 @@ var discoverCmd = &cobra.Command{
 		}
 
 		if !configPassed() {
-			return errs.Precondition(errs.ConfigInvalid, codeFlagMissing, fmt.Errorf("--config not passed"))
+			return errs.Precondition(errs.ConfigInvalid, codeDiscoverConfigMissing, fmt.Errorf("--config not passed"))
 		}
 
 		if err := utils.UnmarshalFile(configPath, connector.GetConfigRef(), true); err != nil {
-			return err
+			return errs.Precondition(errs.ConfigInvalid, codeDiscoverConfigUnmarshalingFailed, err)
 		}
 
 		destinationDatabasePrefix = utils.Ternary(destinationDatabasePrefix == "", connector.Type(), destinationDatabasePrefix).(string)

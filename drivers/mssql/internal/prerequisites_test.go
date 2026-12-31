@@ -370,7 +370,6 @@ func TestMSSQLPrerequisites(t *testing.T) {
 	require.NoError(t, mssqltest.EnableCDC(t.Context(), captured, "users"))
 	for _, tc := range testCases {
 		t.Run(tc.name, func(t *testing.T) {
-			t.Parallel()
 			config := testConfig(testhandler.New(t))
 			config.UpdateMethod = tc.updateMethod
 			config.ManageCaptureInstances = true

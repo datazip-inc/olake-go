@@ -129,7 +129,7 @@ func (w *ArrowWriter) getRecordPartition(record types.RawRecord, olakeTimestamp 
 
 		pathStr, typedVal, err := TransformValue(fieldValue, pInfo.Transform, colType)
 		if err != nil {
-			return "", nil, fmt.Errorf("failed to get transformed value: %s", err)
+			return "", nil, fmt.Errorf("failed to get transformed value: %w", err)
 		}
 
 		paths = append(paths, ConstructColPath(pathStr, pInfo.SchemaField, pInfo.Transform))
@@ -227,7 +227,7 @@ func (w *ArrowWriter) indexRecord(writer *Writer, olakeID string, opType string,
 	if w.upsertMode && opType != "r" && opType != "c" {
 		previous, found, err := w.indexThread.Lookup(olakeID)
 		if err != nil {
-			return fmt.Errorf("failed to look up row[%s] in index: %s", olakeID, err)
+			return fmt.Errorf("failed to look up row[%s] in index: %w", olakeID, err)
 		}
 		if found {
 			writer.positionalDeletes = append(writer.positionalDeletes, PositionalDelete{
@@ -269,7 +269,7 @@ func (w *ArrowWriter) Write(ctx context.Context, records []types.RawRecord) erro
 				if err := writer.positionalDeleteWriter.currentWriter.WriteBuffered(posRecord); err != nil {
 					posRecord.Release()
 
-					return fmt.Errorf("failed to write positional delete record: %s", err)
+					return fmt.Errorf("failed to write positional delete record: %w", err)
 				}
 
 				writer.positionalDeleteWriter.currentRowCount += posRecord.NumRows()
@@ -285,7 +285,7 @@ func (w *ArrowWriter) Write(ctx context.Context, records []types.RawRecord) erro
 				if err := writer.equalityDeleteWriter.currentWriter.WriteBuffered(record); err != nil {
 					record.Release()
 
-					return fmt.Errorf("failed to write equality delete record: %s", err)
+					return fmt.Errorf("failed to write equality delete record: %w", err)
 				}
 
 				writer.equalityDeleteWriter.currentRowCount += record.NumRows()
@@ -299,13 +299,13 @@ func (w *ArrowWriter) Write(ctx context.Context, records []types.RawRecord) erro
 
 		record, err := createArrowRecord(writer.data, w.allocator, w.arrowSchema[fileTypeData])
 		if err != nil {
-			return fmt.Errorf("failed to create arrow record: %s", err)
+			return fmt.Errorf("failed to create arrow record: %w", err)
 		}
 
 		if err := writer.dataWriter.currentWriter.WriteBuffered(record); err != nil {
 			record.Release()
 
-			return fmt.Errorf("failed to write data record: %s", err)
+			return fmt.Errorf("failed to write data record: %w", err)
 		}
 
 		writer.dataWriter.currentRowCount += record.NumRows()
@@ -347,7 +347,7 @@ func (w *ArrowWriter) roll(ctx context.Context, rw *RollingWriter, partitionKey 
 
 	newWriter, err := w.newRollingWriter(ctx, *w.arrowSchema[rw.fileType], rw.fileType, rw.partitionValues, rw.filePath)
 	if err != nil {
-		return nil, fmt.Errorf("failed to create new rolling writer after flush: %s", err)
+		return nil, fmt.Errorf("failed to create new rolling writer after flush: %w", err)
 	}
 
 	newFilePath, err := w.allocateFilePath(ctx, partitionKey)
@@ -386,7 +386,7 @@ func (w *ArrowWriter) flush(ctx context.Context, rw *RollingWriter, partitionKey
 	}
 
 	if err := rw.currentWriter.Close(); err != nil {
-		return fmt.Errorf("failed to close writer during flush: %s", err)
+		return fmt.Errorf("failed to close writer during flush: %w", err)
 	}
 
 	if err := w.uploadFile(ctx, rw, partitionKey); err != nil {
@@ -446,7 +446,7 @@ func (w *ArrowWriter) Close(ctx context.Context, finalMetadataState any) (err er
 	if w.indexThread != nil {
 		indexBaseSnapshotID, err := w.options.TableIndex.LastCommittedSnapshot()
 		if err != nil {
-			return fmt.Errorf("failed to get last committed snapshot ID: %s", err)
+			return fmt.Errorf("failed to get last committed snapshot ID: %w", err)
 		}
 
 		commitRequest.Metadata.BaseSnapshotId = &indexBaseSnapshotID
@@ -457,7 +457,7 @@ func (w *ArrowWriter) Close(ctx context.Context, finalMetadataState any) (err er
 
 	response, err := w.server.SendClientRequest(commitCtx, commitRequest)
 	if err != nil {
-		return fmt.Errorf("failed to commit arrow files: %s", err)
+		return fmt.Errorf("failed to commit arrow files: %w", err)
 	}
 
 	committedSnapshotID := response.(*proto.ArrowIngestResponse).SnapshotId
@@ -468,7 +468,7 @@ func (w *ArrowWriter) Close(ctx context.Context, finalMetadataState any) (err er
 		batch := w.indexThread
 		w.indexThread = nil
 		if applyErr := w.options.TableIndex.Commit(batch, committedSnapshotID); applyErr != nil {
-			return fmt.Errorf("failed to apply stream index: %s", applyErr)
+			return fmt.Errorf("failed to apply stream index: %w", applyErr)
 		}
 	}
 
@@ -524,7 +524,7 @@ func (w *ArrowWriter) initialize(ctx context.Context) error {
 
 	dataFieldIDs, err := parseFieldIDsFromIcebergSchema(w.fileschemajson[fileTypeData])
 	if err != nil {
-		return fmt.Errorf("failed to parse data schema field IDs: %s", err)
+		return fmt.Errorf("failed to parse data schema field IDs: %w", err)
 	}
 
 	w.allocator = memory.NewGoAllocator()
@@ -542,7 +542,7 @@ func (w *ArrowWriter) initialize(ctx context.Context) error {
 func (w *ArrowWriter) initializeDeleteSchemas() error {
 	deleteFieldIDs, err := parseFieldIDsFromIcebergSchema(w.fileschemajson[fileTypeEqualityDelete])
 	if err != nil {
-		return fmt.Errorf("failed to parse delete schema field IDs: %s", err)
+		return fmt.Errorf("failed to parse delete schema field IDs: %w", err)
 	}
 
 	olakeIDFieldID, ok := deleteFieldIDs[constants.OlakeID]
@@ -598,7 +598,7 @@ func (w *ArrowWriter) createWriter(ctx context.Context, pKey string, values []an
 
 	rw, err := w.newRollingWriter(ctx, schema, fileType, values, filePath)
 	if err != nil {
-		return nil, fmt.Errorf("failed to create rolling writer: %s", err)
+		return nil, fmt.Errorf("failed to create rolling writer: %w", err)
 	}
 
 	return rw, nil
@@ -618,7 +618,7 @@ func (w *ArrowWriter) newRollingWriter(ctx context.Context, arrowSchema arrow.Sc
 
 	pqWriter, err := newParquetWriter(ctx, &arrowSchema, buf, getDefaultWriterProps(), kvMeta)
 	if err != nil {
-		return nil, fmt.Errorf("failed to create parquet writer: %s", err)
+		return nil, fmt.Errorf("failed to create parquet writer: %w", err)
 	}
 
 	return &RollingWriter{
@@ -659,7 +659,7 @@ func (w *ArrowWriter) sendPendingVectors(ctx context.Context) error {
 	for path, pending := range w.pendingVectors {
 		partitionValues, err := toProtoPartitionValues(pending.partitionValues)
 		if err != nil {
-			return fmt.Errorf("failed to convert partition values of %s: %s", path, err)
+			return fmt.Errorf("failed to convert partition values of %s: %w", path, err)
 		}
 
 		entries = append(entries, &proto.ArrowPayload_DeletionVectorBatch_Entry{
@@ -683,7 +683,7 @@ func (w *ArrowWriter) sendPendingVectors(ctx context.Context) error {
 	defer cancel()
 
 	if _, err := w.server.SendClientRequest(reqCtx, request); err != nil {
-		return fmt.Errorf("failed to send deletion vector rows: %s", err)
+		return fmt.Errorf("failed to send deletion vector rows: %w", err)
 	}
 
 	w.pendingVectors = make(map[string]*pendingVector)
@@ -739,7 +739,7 @@ func (w *ArrowWriter) uploadFile(ctx context.Context, rw *RollingWriter, partiti
 
 	protoPartitionValues, err := toProtoPartitionValues(rw.partitionValues)
 	if err != nil {
-		return fmt.Errorf("failed to convert partition values: %s", err)
+		return fmt.Errorf("failed to convert partition values: %w", err)
 	}
 
 	fileMeta := &proto.ArrowPayload_FileMetadata{

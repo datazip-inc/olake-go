@@ -119,6 +119,7 @@ func TestHandleWriterCleanupClassification(t *testing.T) {
 			panicValue:       "boom",
 			expectedCategory: errs.Canceled,
 			expectedBy:       errs.ClassifiedByStdlib,
+			expectedCode:     "context_canceled",
 		},
 		// Join is a tree; the classified branch must still win after the panic wrap
 		{
@@ -945,7 +946,7 @@ func TestCloseWritersReturnsPanicAsError(t *testing.T) {
 	assert.Contains(t, err.Error(), "stream[s2]: panic recovered while closing writer: boom")
 	got := errs.From(err)
 	assert.Equal(t, errs.InternalError, got.Category)
-	assert.Equal(t, codeWriterPanicRecovered, got.Code)
+	assert.Equal(t, codeCommitPanicRecovered, got.Code)
 }
 
 // closeTestDestination is a destination type registered only by the tests below, so they can build
@@ -1117,7 +1118,7 @@ func TestHandleWriterCleanupClosePanicBecomesError(t *testing.T) {
 
 	require.Error(t, err)
 	assert.Contains(t, err.Error(), fmt.Sprintf("stream[%s]: panic recovered while closing writer: boom", ids[1]))
-	assert.Equal(t, codeWriterPanicRecovered, errs.From(err).Code)
+	assert.Equal(t, codeCommitPanicRecovered, errs.From(err).Code)
 	assert.True(t, canceled)
 	assert.ElementsMatch(t, ids, rec.committed)
 }

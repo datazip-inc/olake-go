@@ -4,13 +4,29 @@ import (
 	"context"
 	"crypto/tls"
 	"crypto/x509"
+	"database/sql/driver"
 	"errors"
 	"fmt"
+	"go/ast"
+	"go/parser"
+	"go/token"
+	"io"
+	"io/fs"
+	"maps"
 	"net"
+	"net/url"
+	"os"
+	"path"
+	"path/filepath"
+	"slices"
+	"strconv"
+	"strings"
 	"syscall"
 	"testing"
+	"testing/fstest"
 	"time"
 
+	"github.com/datazip-inc/olake/constants"
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 )
@@ -249,6 +265,11 @@ func TestAttachAndPrecondition(t *testing.T) {
 // TestStandard covers every shared stdlib rule and the ordering between them. The order is the
 // substance: a TLS failure arrives wrapped in a network error and must not read as unreachable.
 func TestStandard(t *testing.T) {
+	parseErr := func(raw string) error {
+		_, err := url.Parse(raw)
+		require.Error(t, err)
+		return fmt.Errorf("cannot parse `%s`: %w", "dsn", err)
+	}
 	testCases := []struct {
 		name             string
 		err              error
@@ -256,9 +277,19 @@ func TestStandard(t *testing.T) {
 		expectedCode     string
 	}{
 		// lifecycle, checked before deadlines
-		{name: "context canceled", err: context.Canceled, expectedCategory: Canceled},
-		{name: "canceled through a wrap", err: fmt.Errorf("stopped: %w", context.Canceled), expectedCategory: Canceled},
-		{name: "deadline exceeded", err: context.DeadlineExceeded, expectedCategory: Timeout},
+		{name: "context canceled", err: context.Canceled, expectedCategory: Canceled, expectedCode: "context_canceled"},
+		{name: "canceled through a wrap", err: fmt.Errorf("stopped: %w", context.Canceled), expectedCategory: Canceled, expectedCode: "context_canceled"},
+		{name: "only cancellations joined", err: errors.Join(context.Canceled, fmt.Errorf("cleanup: %w", context.Canceled)), expectedCategory: Canceled, expectedCode: "context_canceled"},
+		// the non-retryable marker is not a failure of its own, so a stop that carries it is still a stop
+		{name: "non-retryable stop", err: fmt.Errorf("%w: stopped: %w", constants.ErrNonRetryable, context.Canceled), expectedCategory: Canceled, expectedCode: "context_canceled"},
+		{name: "deadline exceeded", err: context.DeadlineExceeded, expectedCategory: Timeout, expectedCode: "deadline_exceeded"},
+		// a failure followed by the canceled cleanup is the failure, not a cancellation
+		{
+			name:             "canceled cleanup after a network failure",
+			err:              fmt.Errorf("%w: post cdc error: %w", &net.OpError{Op: "read", Err: syscall.ECONNRESET}, context.Canceled),
+			expectedCategory: NetworkUnreachable,
+			expectedCode:     "connection_reset",
+		},
 
 		// TLS, checked before the generic network case
 		{name: "tls cert verification", err: &tls.CertificateVerificationError{Err: errors.New("bad")}, expectedCategory: TLSFailed},
@@ -288,10 +319,24 @@ func TestStandard(t *testing.T) {
 		{name: "network down", err: &net.OpError{Op: "dial", Err: syscall.ENETDOWN}, expectedCategory: NetworkUnreachable, expectedCode: "network_down"},
 		{name: "broken pipe", err: &net.OpError{Op: "write", Err: syscall.EPIPE}, expectedCategory: NetworkUnreachable, expectedCode: "broken_pipe"},
 		// net.Error.Timeout() is checked before the socket cases, so this never reaches syscallCode
-		{name: "errno that reports a timeout", err: &net.OpError{Op: "dial", Err: syscall.ETIMEDOUT}, expectedCategory: Timeout},
+		{name: "errno that reports a timeout", err: &net.OpError{Op: "dial", Err: syscall.ETIMEDOUT}, expectedCategory: Timeout, expectedCode: "network_timeout"},
 		// an errno with no entry reports nothing rather than a raw number
 		{name: "errno with no entry", err: &net.OpError{Op: "dial", Err: syscall.EACCES}, expectedCategory: NetworkUnreachable},
 		{name: "op error with an opaque cause", err: &net.OpError{Op: "dial", Err: errors.New("opaque")}, expectedCategory: NetworkUnreachable},
+
+		// the other end hung up, which leaves no socket error to read
+		{name: "closed while reading", err: fmt.Errorf("failed to receive message: %w", io.ErrUnexpectedEOF), expectedCategory: NetworkUnreachable, expectedCode: "connection_closed"},
+		{name: "closed during a tls handshake", err: fmt.Errorf("tls error: %w", io.EOF), expectedCategory: NetworkUnreachable, expectedCode: "connection_closed"},
+		{name: "closed before the query", err: fmt.Errorf("%w: %w", constants.ErrNonRetryable, driver.ErrBadConn), expectedCategory: NetworkUnreachable, expectedCode: "connection_closed"},
+
+		// local disk, whichever component wrote to it
+		{name: "disk full", err: &fs.PathError{Op: "write", Path: "/index/000001.log", Err: syscall.ENOSPC}, expectedCategory: ResourceExhausted, expectedCode: "no_space_left"},
+		{name: "read-only filesystem", err: &fs.PathError{Op: "open", Path: "/data", Err: syscall.EROFS}, expectedCategory: PermissionDenied, expectedCode: "read_only_filesystem"},
+		{name: "path that does not exist", err: &fs.PathError{Op: "open", Path: "/data", Err: syscall.ENOENT}, expectedCategory: ConfigInvalid, expectedCode: "path_not_found"},
+
+		// a connection string the config made unparseable
+		{name: "host with a space", err: parseErr("postgres://user@db%20host:5432/app"), expectedCategory: ConfigInvalid, expectedCode: "url_invalid"},
+		{name: "bad escape", err: parseErr("postgres://user:pa%zz@db:5432/app"), expectedCategory: ConfigInvalid, expectedCode: "url_invalid"},
 	}
 
 	for _, tc := range testCases {
@@ -303,6 +348,26 @@ func TestStandard(t *testing.T) {
 			assert.Empty(t, got.ErrorType, "error_type is only reported when nothing matched")
 		})
 	}
+
+	// a failure no rule names stays unclassified when a canceled cleanup is joined to it
+	t.Run("canceled cleanup after an unclassified failure", func(t *testing.T) {
+		got := Standard(fmt.Errorf("%w: post cdc error: %w", errors.New("wal stream ended"), context.Canceled))
+		assert.Equal(t, Unclassified, got.Category)
+		assert.Equal(t, ClassifiedByDefault, got.ClassifiedBy)
+
+		marked := fmt.Errorf("%w: %w", constants.ErrNonRetryable, errors.New("wal stream ended"))
+		got = Standard(fmt.Errorf("%w: post cdc error: %w", marked, context.Canceled))
+		assert.Equal(t, Unclassified, got.Category, "the marker does not hide the failure it marks")
+
+		described := fmt.Errorf("%w: gtid purged on the server", constants.ErrNonRetryable)
+		got = Standard(fmt.Errorf("%w: post cdc error: %w", described, context.Canceled))
+		assert.Equal(t, Unclassified, got.Category, "the marker under its own text is that failure")
+	})
+
+	// a file another process has locked says it timed out, but no network did
+	t.Run("locked file", func(t *testing.T) {
+		assert.Equal(t, Unclassified, Standard(fmt.Errorf("failed to open pebble db: %w", syscall.EAGAIN)).Category)
+	})
 
 	t.Run("nil error", func(t *testing.T) {
 		got := Standard(nil)
@@ -466,3 +531,290 @@ func TestClassifiedByDefaultAccompaniesUnclassified(t *testing.T) {
 			"classified_by=%q must only ever accompany an unclassified category", ClassifiedByDefault)
 	}
 }
+
+// The rest of this file reads OLake's source instead of running it: every errs.Precondition call
+// must raise a code of its own, so a code in telemetry leads to one line. findCodeUses reads the
+// calls, codeViolations applies the rules, TestCodeViolations shows the rules catch what they
+// should, and TestPreconditionCodesAreDeterministic applies them to the repository.
+
+// sourceRoots are the folders and files, relative to the repository root, that raise failures.
+var sourceRoots = []string{"connector.go", "constants", "destination", "drivers", "pkg", "protocol", "types", "utils"}
+
+// codeVariables are the files that pass a code through a variable or a helper. Each one picks the
+// code from named constants or a fixed format next to the call, so every code it can send is still
+// raised at that one call.
+var codeVariables = map[string]bool{
+	"drivers/abstract/prerequisites.go": true, // names the one unmet check, else the shared code
+	"drivers/mssql/internal/config.go":  true, // code(main, primary) picks the primary-host variant
+	"utils/ssh.go":                      true, // the dial failure, split by the shared rules
+	"utils/validation.go":               true, // one helper raises both limits it validates
+}
+
+// codeUse is one errs.Precondition call: where it is and the code it raises.
+type codeUse struct {
+	pos     string // file:line
+	code    string // the constant's value, or a "%s.<condition>" format the connector's name fills in
+	problem string // why the code cannot be read from the call; empty when it can
+}
+
+func TestPreconditionCodesAreDeterministic(t *testing.T) {
+	root, err := filepath.Abs("../..")
+	require.NoError(t, err)
+
+	uses := findCodeUses(t, os.DirFS(root), sourceRoots...)
+	require.NotEmpty(t, uses, "found no errs.Precondition calls: the walk is broken")
+	assert.Empty(t, codeViolations(uses))
+}
+
+func TestCodeViolations(t *testing.T) {
+	// goFile makes a source file whose first line is its package clause, so body starts at line 2.
+	goFile := func(body string) *fstest.MapFile {
+		return &fstest.MapFile{Data: []byte("package p\n" + body)}
+	}
+
+	testCases := []struct {
+		name           string
+		files          fstest.MapFS
+		wantViolations []string
+	}{
+		{
+			name: "a named constant",
+			files: fstest.MapFS{"a/a.go": goFile(`const codeX = "a.x"
+var _ = errs.Precondition(c, codeX, err)`)},
+		},
+		{
+			name:  "a connector format",
+			files: fstest.MapFS{"a/a.go": goFile(`var _ = errs.Precondition(c, fmt.Sprintf("%s.x", driver), err)`)},
+		},
+		{
+			name: "a variable in a file on the code-variables list",
+			files: fstest.MapFS{
+				"a/a.go": goFile(`const codeX = "a.x"
+var _ = errs.Precondition(c, codeX, err)`),
+				"utils/ssh.go": goFile(`var _ = errs.Precondition(c, code, err)`),
+			},
+		},
+		{
+			name: "test files are not read",
+			files: fstest.MapFS{
+				"a/a.go": goFile(`const codeX = "a.x"
+var _ = errs.Precondition(c, codeX, err)`),
+				"a/a_test.go": goFile(`var _ = errs.Precondition(c, "a.fake", err)`),
+			},
+		},
+		{
+			name:           "a string literal",
+			files:          fstest.MapFS{"a/a.go": goFile(`var _ = errs.Precondition(c, "a.x", err)`)},
+			wantViolations: []string{"a/a.go:2: the code must be a named constant, not *ast.BasicLit"},
+		},
+		{
+			name: "a constant of another package",
+			files: fstest.MapFS{
+				"a/a.go": goFile(`var _ = errs.Precondition(c, codeX, err)`),
+				"b/b.go": goFile(`const codeX = "b.x"`),
+			},
+			wantViolations: []string{"a/a.go:2: code codeX is not a string constant of its package"},
+		},
+		{
+			name:           "a computed suffix",
+			files:          fstest.MapFS{"a/a.go": goFile(`var _ = errs.Precondition(c, fmt.Sprintf("%s.%s", driver, check), err)`)},
+			wantViolations: []string{`a/a.go:2: a computed code must be fmt.Sprintf("%s.<condition>", connector)`},
+		},
+		{
+			name: "a code without a component",
+			files: fstest.MapFS{"a/a.go": goFile(`const codeX = "x"
+var _ = errs.Precondition(c, codeX, err)`)},
+			wantViolations: []string{`a/a.go:3: code "x" is not <component>.<condition>`},
+		},
+		{
+			name: "one code at two sites",
+			files: fstest.MapFS{"a/a.go": goFile(`const codeX = "a.x"
+var _ = errs.Precondition(c, codeX, err)
+var _ = errs.Precondition(c, codeX, err)`)},
+			wantViolations: []string{`code "a.x" is raised at 2 sites, give each its own: a/a.go:3, a/a.go:4`},
+		},
+		{
+			name: "two constants with one value",
+			files: fstest.MapFS{
+				"a/a.go": goFile(`const codeX = "a.x"
+var _ = errs.Precondition(c, codeX, err)`),
+				"b/b.go": goFile(`const codeY = "a.x"
+var _ = errs.Precondition(c, codeY, err)`),
+			},
+			wantViolations: []string{`code "a.x" is raised at 2 sites, give each its own: a/a.go:3, b/b.go:3`},
+		},
+		{
+			name: "a constant that spells a connector format's code",
+			files: fstest.MapFS{
+				"a/a.go": goFile(`const codeX = "mysql.x"
+var _ = errs.Precondition(c, codeX, err)`),
+				"b/b.go": goFile(`var _ = errs.Precondition(c, fmt.Sprintf("%s.x", driver), err)`),
+			},
+			wantViolations: []string{`code "mysql.x" at a/a.go:3 equals what "%s.x" produces at b/b.go:2`},
+		},
+	}
+
+	for _, tc := range testCases {
+		t.Run(tc.name, func(t *testing.T) {
+			uses := findCodeUses(t, tc.files, ".")
+			require.NotEmpty(t, uses, "found no errs.Precondition calls: the walk is broken")
+			assert.Equal(t, tc.wantViolations, codeViolations(uses))
+		})
+	}
+}
+
+// findCodeUses parses the non-test Go files under roots and returns every errs.Precondition call,
+// its code read against the string constants of the call's package. A file on the code-variables
+// list may pass a code the parser cannot read; those calls are left out.
+func findCodeUses(t *testing.T, fsys fs.FS, roots ...string) []codeUse {
+	t.Helper()
+	type parsedFile struct {
+		path string
+		file *ast.File
+	}
+	var files []parsedFile
+	constants := map[string]map[string]string{} // package folder -> constant name -> value
+	fset := token.NewFileSet()
+	for _, root := range roots {
+		err := fs.WalkDir(fsys, root, func(name string, d fs.DirEntry, err error) error {
+			if err != nil || d.IsDir() || !strings.HasSuffix(name, ".go") || strings.HasSuffix(name, "_test.go") {
+				return err
+			}
+			src, err := fs.ReadFile(fsys, name)
+			if err != nil {
+				return err
+			}
+			file, err := parser.ParseFile(fset, name, src, 0)
+			if err != nil {
+				return err
+			}
+			files = append(files, parsedFile{path: name, file: file})
+			dir := path.Dir(name)
+			if constants[dir] == nil {
+				constants[dir] = map[string]string{}
+			}
+			maps.Copy(constants[dir], stringConstants(file))
+			return nil
+		})
+		require.NoError(t, err)
+	}
+
+	var uses []codeUse
+	for _, f := range files {
+		ast.Inspect(f.file, func(n ast.Node) bool {
+			call, ok := n.(*ast.CallExpr)
+			if !ok || !isSelector(call.Fun, "errs", "Precondition") || len(call.Args) != 3 {
+				return true
+			}
+			code, problem := readCode(call.Args[1], constants[path.Dir(f.path)])
+			if problem != "" && codeVariables[f.path] {
+				return true
+			}
+			pos := fmt.Sprintf("%s:%d", f.path, fset.Position(call.Pos()).Line)
+			uses = append(uses, codeUse{pos: pos, code: code, problem: problem})
+			return true
+		})
+	}
+	return uses
+}
+
+// codeViolations returns every way uses break the code rules, in a stable order.
+func codeViolations(uses []codeUse) []string {
+	var violations []string
+	sites := map[string][]string{} // code -> the calls that raise it
+	for _, use := range uses {
+		if use.problem != "" {
+			violations = append(violations, use.pos+": "+use.problem)
+			continue
+		}
+		if component, condition, _ := strings.Cut(use.code, "."); !isFormat(use.code) && (component == "" || condition == "") {
+			violations = append(violations, fmt.Sprintf("%s: code %q is not <component>.<condition>", use.pos, use.code))
+		}
+		sites[use.code] = append(sites[use.code], use.pos)
+	}
+
+	codes := slices.Sorted(maps.Keys(sites))
+	for _, code := range codes {
+		if len(sites[code]) > 1 {
+			violations = append(violations, fmt.Sprintf("code %q is raised at %d sites, give each its own: %s",
+				code, len(sites[code]), strings.Join(sites[code], ", ")))
+		}
+	}
+	// A connector's own constant must not spell a code that a format produces for some connector.
+	for _, code := range codes {
+		for _, format := range codes {
+			if !isFormat(code) && isFormat(format) && strings.HasSuffix(code, format[len("%s"):]) {
+				violations = append(violations, fmt.Sprintf("code %q at %s equals what %q produces at %s",
+					code, sites[code][0], format, sites[format][0]))
+			}
+		}
+	}
+	return violations
+}
+
+// readCode returns the code a call's argument names, or why it names none.
+func readCode(arg ast.Expr, constants map[string]string) (code, problem string) {
+	switch arg := arg.(type) {
+	case *ast.Ident:
+		if value, ok := constants[arg.Name]; ok {
+			return value, ""
+		}
+		return "", fmt.Sprintf("code %s is not a string constant of its package", arg.Name)
+	case *ast.CallExpr:
+		if format, ok := sprintfFormat(arg); ok && isFormat(format) && !strings.Contains(format[len("%s."):], "%") {
+			return format, ""
+		}
+		return "", `a computed code must be fmt.Sprintf("%s.<condition>", connector)`
+	default:
+		return "", fmt.Sprintf("the code must be a named constant, not %T", arg)
+	}
+}
+
+// stringConstants returns the file's package-level string constants by name.
+func stringConstants(file *ast.File) map[string]string {
+	constants := map[string]string{}
+	for _, decl := range file.Decls {
+		gen, ok := decl.(*ast.GenDecl)
+		if !ok || gen.Tok != token.CONST {
+			continue
+		}
+		for _, spec := range gen.Specs {
+			valueSpec := spec.(*ast.ValueSpec)
+			for i, name := range valueSpec.Names {
+				if i >= len(valueSpec.Values) {
+					continue
+				}
+				if lit, ok := valueSpec.Values[i].(*ast.BasicLit); ok && lit.Kind == token.STRING {
+					constants[name.Name], _ = strconv.Unquote(lit.Value)
+				}
+			}
+		}
+	}
+	return constants
+}
+
+// sprintfFormat returns the literal format of a fmt.Sprintf call.
+func sprintfFormat(call *ast.CallExpr) (string, bool) {
+	if !isSelector(call.Fun, "fmt", "Sprintf") || len(call.Args) == 0 {
+		return "", false
+	}
+	lit, ok := call.Args[0].(*ast.BasicLit)
+	if !ok || lit.Kind != token.STRING {
+		return "", false
+	}
+	format, err := strconv.Unquote(lit.Value)
+	return format, err == nil
+}
+
+// isSelector reports whether expr is pkg.name, such as errs.Precondition.
+func isSelector(expr ast.Expr, pkg, name string) bool {
+	sel, ok := expr.(*ast.SelectorExpr)
+	if !ok || sel.Sel.Name != name {
+		return false
+	}
+	ident, ok := sel.X.(*ast.Ident)
+	return ok && ident.Name == pkg
+}
+
+// isFormat reports whether code is a "%s.<condition>" format rather than a code of its own.
+func isFormat(code string) bool { return strings.HasPrefix(code, "%s.") }

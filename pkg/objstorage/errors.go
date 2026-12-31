@@ -1,6 +1,36 @@
 package objstorage
 
-import "github.com/datazip-inc/olake/utils/errs"
+import (
+	"errors"
+	"fmt"
+
+	"github.com/aws/smithy-go"
+	"github.com/datazip-inc/olake/utils/errs"
+)
+
+// StatusCategory maps the HTTP status of an object storage answer to a category, or "" where the
+// status says nothing useful on its own. It is for an answer whose error code is unknown or missing,
+// as for a HEAD request. Shared so a status means the same thing on both sides of a sync.
+func StatusCategory(status int) errs.Category {
+	switch {
+	case status == 301, status == 307:
+		// The bucket is in another region or behind another endpoint, both fixed in the config.
+		return errs.ConfigInvalid
+	case status == 401:
+		return errs.AuthFailed
+	case status == 403:
+		return errs.PermissionDenied
+	case status == 404:
+		return errs.ObjectNotFound
+	case status == 408:
+		return errs.Timeout
+	case status == 429:
+		return errs.ResourceExhausted
+	case status >= 500:
+		return errs.NetworkUnreachable
+	}
+	return ""
+}
 
 // ServiceCodeCategories maps the error code S3 returns to a failure category. The code is the
 // service's own identifier, reported unchanged:
@@ -31,6 +61,12 @@ var ServiceCodeCategories = map[string]errs.Category{
 	"AuthorizationHeaderMalformed":       errs.ConfigInvalid,
 	"IllegalLocationConstraintException": errs.ConfigInvalid,
 	"InvalidBucketName":                  errs.ConfigInvalid,
+
+	// A header the request carries asks for something the service does not implement, such as the
+	// checksum trailer newer SDKs send by default.
+	"NotImplemented": errs.UnsupportedFeature,
+	// Alibaba OSS refuses path-style access, which OLake always uses with a custom endpoint.
+	"SecondLevelDomainForbidden": errs.UnsupportedFeature,
 
 	// Throttled, not broken.
 	"SlowDown":             errs.ResourceExhausted,
@@ -85,4 +121,36 @@ var ServiceCodeCategories = map[string]errs.Category{
 	"XMinioStorageFull":              errs.ResourceExhausted, // MinIO: drives below the free-space threshold
 	"XMinioAdminBucketQuotaExceeded": errs.ResourceExhausted, // MinIO: bucket quota reached
 	"QuotaExceeded":                  errs.ResourceExhausted, // Ceph RGW: user or bucket quota reached
+}
+
+// FromAPIError classifies anything the service answered with. The API code is preferred; where
+// there is none — S3 answers several requests with a bare status and no body — the status
+// stands in, which is also what makes S3-compatible endpoints classify at all.
+func FromAPIError(err error) *errs.Failure {
+	var apiErr smithy.APIError
+	if !errors.As(err, &apiErr) {
+		return nil
+	}
+
+	code := apiErr.ErrorCode()
+	if category, ok := ServiceCodeCategories[code]; ok {
+		return &errs.Failure{Category: category, ClassifiedBy: errs.ClassifiedByVendor, Code: code}
+	}
+
+	// Read through an interface, not a concrete type: the SDK has two response-error types and
+	// both answer it.
+	var httpErr interface{ HTTPStatusCode() int }
+	if errors.As(err, &httpErr) {
+		if category := StatusCategory(httpErr.HTTPStatusCode()); category != "" {
+			if code == "" {
+				// Prefixed so a bare status cannot be read as a service code; both share
+				// one telemetry field.
+				code = fmt.Sprintf("http_%d", httpErr.HTTPStatusCode())
+			}
+			return &errs.Failure{Category: category, ClassifiedBy: errs.ClassifiedByVendor, Code: code}
+		}
+	}
+
+	// No mapping and no usable status; the code alone makes the gap actionable.
+	return &errs.Failure{Category: errs.Unclassified, ClassifiedBy: errs.ClassifiedByDefault, Code: code}
 }

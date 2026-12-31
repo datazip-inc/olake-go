@@ -1980,7 +1980,7 @@ func TestResolveCatalog(t *testing.T) {
 				}
 				if tc.expectedCode != "" {
 					got := errs.From(errs.Classify(err))
-					assert.Equal(t, errs.CatalogError, got.Category)
+					assert.Equal(t, errs.ConfigInvalid, got.Category)
 					assert.Equal(t, tc.expectedCode, got.Code)
 				}
 				return

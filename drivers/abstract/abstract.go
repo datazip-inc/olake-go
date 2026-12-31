@@ -17,8 +17,12 @@ import (
 	"github.com/datazip-inc/olake/utils/logger"
 )
 
-// codeWriterPanicRecovered names a panic recovered inside a writer thread, distinct from sync command.
-const codeWriterPanicRecovered = "sync.writer_panic_recovered"
+// Codes for a panic recovered inside a reader or writer thread, and while committing a writer,
+// distinct from the sync command's own.
+const (
+	codeWriterPanicRecovered = "sync.writer_panic_recovered"
+	codeCommitPanicRecovered = "sync.commit_panic_recovered"
+)
 
 type CDCChange struct {
 	Stream       types.StreamInterface
@@ -473,7 +477,7 @@ func handleWriterCleanup(ctx context.Context, cancel context.CancelFunc, err *er
 	}
 
 	if closeErr != nil {
-		*err = utils.Ternary(*err == nil, closeErr, fmt.Errorf("%s: prev error: %w", closeErr, *err)).(error)
+		*err = utils.Ternary(*err == nil, closeErr, fmt.Errorf("%s: prev error: %w", closeErr, *err)).(error) //nolint:errorlint // the earlier failure is the cause: the close failure stays out of the chain telemetry classifies
 	}
 	if *err != nil {
 		cancel()
@@ -495,7 +499,7 @@ func closeWriters(writers map[string]*destination.WriterThread, limit int, close
 	return utils.ConcurrentAll(streamIDs, limit, func(streamID string, _ int) (err error) {
 		defer func() {
 			if r := recover(); r != nil {
-				err = errs.Precondition(errs.InternalError, codeWriterPanicRecovered,
+				err = errs.Precondition(errs.InternalError, codeCommitPanicRecovered,
 					fmt.Errorf("stream[%s]: panic recovered while closing writer: %v", streamID, r))
 			}
 		}()

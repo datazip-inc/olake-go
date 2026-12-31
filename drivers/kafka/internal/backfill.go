@@ -16,6 +16,6 @@ func (k *Kafka) GetOrSplitChunks(_ context.Context, _ *destination.WriterPool, _
 }
 
 func (k *Kafka) ChunkIterator(_ context.Context, _ types.StreamInterface, _ types.Chunk, _ abstract.BackfillMsgFn) error {
-	return errs.Precondition(errs.UnsupportedFeature, codeBackfillUnsupported,
+	return errs.Precondition(errs.UnsupportedFeature, codeChunkIteratorUnsupported,
 		fmt.Errorf("ChunkIterator not supported for Kafka driver"))
 }

@@ -31,7 +31,7 @@ func (i *Iceberg) reconcileTableIndex(ctx context.Context, index types.StreamInd
 			TargetMode: protoDeleteMode(i.stream.GetUpdateType()),
 		})
 		if err != nil {
-			return fmt.Errorf("failed to migrate equality deletes of table[%s]: %s", table, err)
+			return fmt.Errorf("failed to migrate equality deletes of table[%s]: %w", table, err)
 		}
 
 		logger.Infof("Table[%s]: rewrote %d equality delete file(s) as %d %s delete(s)",
@@ -40,7 +40,7 @@ func (i *Iceberg) reconcileTableIndex(ctx context.Context, index types.StreamInd
 
 	indexedSnapshotID, err := index.LastCommittedSnapshot()
 	if err != nil {
-		return fmt.Errorf("failed to read stream index checkpoint of table[%s]: %s", table, err)
+		return fmt.Errorf("failed to read stream index checkpoint of table[%s]: %w", table, err)
 	}
 
 	if indexedSnapshotID == tableSnapshotID && !hasEqualityDeletes {
@@ -65,14 +65,14 @@ func (i *Iceberg) fillTableIndex(ctx context.Context, index types.StreamIndex, t
 		FromSnapshotId: fromSnapshotID,
 	})
 	if err != nil {
-		return fmt.Errorf("failed to start stream index scan: %s", err)
+		return fmt.Errorf("failed to start stream index scan: %w", err)
 	}
 
 	// if fromSnapshotID is not provided, we need to truncate the index before rebuilding it
 	if fromSnapshotID == nil {
 		logger.Infof("Table[%s]: not found starting index snapshot id, truncating stream index before rebuild", table)
 		if err := index.Truncate(); err != nil {
-			return fmt.Errorf("failed to empty stream index before rebuild: %s", err)
+			return fmt.Errorf("failed to empty stream index before rebuild: %w", err)
 		}
 	} else {
 		logger.Infof("Table[%s]: starting stream index scan from snapshot[%d]", table, *fromSnapshotID)
@@ -80,7 +80,7 @@ func (i *Iceberg) fillTableIndex(ctx context.Context, index types.StreamIndex, t
 
 	snapshotID, entries, err := drainTableIndexScan(posIterator, index)
 	if err != nil {
-		return fmt.Errorf("failed to drain table index scan of table[%s]: %s", table, err)
+		return fmt.Errorf("failed to drain table index scan of table[%s]: %w", table, err)
 	}
 
 	logger.Infof("Indexed %d row(s) up to snapshot[%d]", entries, snapshotID)
@@ -101,7 +101,7 @@ func drainTableIndexScan(posIterator proto.TableIndexService_ScanTableForIndexin
 			return nil
 		}
 		if err := index.Commit(pending, nil); err != nil {
-			return fmt.Errorf("failed to flush %d stream index row(s): %s", buffered, err)
+			return fmt.Errorf("failed to flush %d stream index row(s): %w", buffered, err)
 		}
 		pending = types.NewStreamIndexThread(index)
 		buffered = 0
@@ -114,13 +114,13 @@ func drainTableIndexScan(posIterator proto.TableIndexService_ScanTableForIndexin
 			// The checkpoint rides with the final flush, written only after every
 			// entry the scan produced is durable in the index.
 			if err := index.Commit(pending, &snapshotID); err != nil {
-				return 0, 0, fmt.Errorf("failed to checkpoint stream index at snapshot[%d]: %s", snapshotID, err)
+				return 0, 0, fmt.Errorf("failed to checkpoint stream index at snapshot[%d]: %w", snapshotID, err)
 			}
 			return snapshotID, entries, nil
 		}
 
 		if err != nil {
-			return 0, 0, fmt.Errorf("stream index scan failed: %s", err)
+			return 0, 0, fmt.Errorf("stream index scan failed: %w", err)
 		}
 
 		snapshotID = batch.GetSnapshotId()
@@ -136,7 +136,7 @@ func drainTableIndexScan(posIterator proto.TableIndexService_ScanTableForIndexin
 
 		if buffered >= indexScanFlushRows {
 			if err := flush(); err != nil {
-				return 0, 0, fmt.Errorf("failed to flush stream index: %s", err)
+				return 0, 0, fmt.Errorf("failed to flush stream index: %w", err)
 			}
 		}
 	}

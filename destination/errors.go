@@ -2,8 +2,12 @@ package destination
 
 import "errors"
 
-// codeDestinationTypeInvalid names a destination type the config asked for and no writer serves.
-const codeDestinationTypeInvalid = "destination.type_invalid"
+// Codes for a destination type the config asked for and no writer serves: building a writer pool,
+// and dropping streams.
+const (
+	codeDestinationTypeInvalid     = "destination.type_invalid"
+	codeDropDestinationTypeInvalid = "destination.drop_type_invalid"
+)
 
 // writeFailure marks an error raised by the writer itself — a record that could not be encoded,
 // flushed or committed. It carries no category on purpose: classification takes the innermost

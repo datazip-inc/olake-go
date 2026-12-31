@@ -10,6 +10,7 @@ import (
 
 	"github.com/datazip-inc/olake/constants"
 	"github.com/datazip-inc/olake/drivers/abstract"
+	"github.com/datazip-inc/olake/pkg/objstorage"
 	"github.com/datazip-inc/olake/types"
 	"github.com/datazip-inc/olake/utils"
 	"github.com/datazip-inc/olake/utils/errs"
@@ -111,12 +112,13 @@ var RootCmd = &cobra.Command{
 
 		// Checked last so a resolution failure is reported through the
 		// now-initialized logger instead of being silently discarded.
-		return s3Err
+		return errs.Precondition(s3JobCategory(s3Err), codeS3DownloadFailed, s3Err)
 	},
 	// After a successful subcommand (sync/discover/clear). Cobra skips this hook when
 	// RunE failed, which matches FinalizeS3Upload's "do not upload a failed run" rule.
 	PersistentPostRunE: func(cmd *cobra.Command, _ []string) error {
-		return utils.FinalizeS3Upload(cmd.Context(), noSave)
+		err := utils.FinalizeS3Upload(cmd.Context(), noSave)
+		return errs.Precondition(s3JobCategory(err), codeS3UploadFailed, err)
 	},
 	RunE: func(cmd *cobra.Command, args []string) error {
 		if len(args) == 0 {
@@ -217,6 +219,12 @@ func init() {
 const (
 	// Codes for conditions the CLI detects itself, before any connector is reached.
 	codeFlagMissing                  = "config.flag_missing"
+	codeSyncDestinationMissing       = "config.sync_destination_flag_missing"
+	codeSyncConfigMissing            = "config.sync_config_flag_missing"
+	codeDiscoverConfigMissing        = "config.discover_config_flag_missing"
+	codeConvertStreamsWithoutStreams = "config.convert_streams_without_streams"
+	codeClearDestinationMissing      = "config.clear_destination_flag_missing"
+	codeCheckFlagsMissing            = "config.check_flags_missing"
 	codeConflictingCatalogFlags      = "config.conflicting_catalog_flags"
 	codeConflictingDifferenceFlags   = "config.conflicting_difference_flags"
 	codeIncompleteCatalogFlagPair    = "config.incomplete_catalog_flag_pair"
@@ -229,8 +237,22 @@ const (
 	codeUpdateTypeInvalid = "catalog.update_type_invalid"
 	// codeDestinationConfigInvalid marks a destination config discover cannot read.
 	codeDestinationConfigInvalid = "config.destination_invalid"
+	// Codes for an S3 job's files that could not be read before the command or saved after it.
+	codeS3DownloadFailed = "config.s3_download_failed"
+	codeS3UploadFailed   = "config.s3_upload_failed"
 	// recovered panic as an internal error
 	codePanicRecovered = "sync.panic_recovered"
+
+	// Codes for a config, state or spec file a command cannot unmarshal: missing, unreadable, malformed
+	// or not opened by --encryption-key. One per call site.
+	codeCheckConfigUnmarshalingFailed      = "config.check_unmarshaling_failed"
+	codeDiscoverConfigUnmarshalingFailed   = "config.discover_unmarshaling_failed"
+	codeSyncConfigUnmarshalingFailed       = "config.sync_unmarshaling_failed"
+	codeCheckDestinationUnmarshalingFailed = "destination.check_unmarshaling_failed"
+	codeDestinationUnmarshalingFailed      = "destination.unmarshaling_failed"
+	codeSyncStateUnmarshalingFailed        = "state.sync_unmarshaling_failed"
+	codeClearStateUnmarshalingFailed       = "state.clear_unmarshaling_failed"
+	codeSpecUnmarshalingFailed             = "spec.unmarshaling_failed"
 )
 
 // validateCatalogFlags rejects --streams combined with --available-streams/--selected-streams,
@@ -276,6 +298,18 @@ func validateDifferenceFlags() error {
 	return nil
 }
 
+// s3JobCategory says why the config, streams or state files a job keeps in S3 (OLAKE_STORAGE_MODE=s3,
+// any driver) could not be downloaded or uploaded. It is not about the S3 source.
+func s3JobCategory(err error) errs.Category {
+	if category := errs.Standard(err).Category; category != errs.Unclassified {
+		return category
+	}
+	if answer := objstorage.FromAPIError(err); answer != nil && answer.Category != errs.Unclassified {
+		return answer.Category
+	}
+	return errs.ConfigInvalid
+}
+
 // configPassed reports whether --config was set; its default is "not-set".
 func configPassed() bool {
 	return configPath != "" && configPath != "not-set"
@@ -293,7 +327,10 @@ func loadDestinationConfig() error {
 	if !destinationPassed() {
 		return nil
 	}
-	return utils.UnmarshalFile(destinationConfigPath, destinationConfig, true)
+	if err := utils.UnmarshalFile(destinationConfigPath, destinationConfig, true); err != nil {
+		return errs.Precondition(errs.ConfigInvalid, codeDestinationUnmarshalingFailed, err)
+	}
+	return nil
 }
 
 // recoverToError turns a panic into a classified error written through err, then re-panics so
@@ -331,8 +368,14 @@ func ReportFailure(err error) {
 	if errorSource == "" && connector != nil {
 		errorSource = connector.Type()
 	}
+	// The source only when one was configured: the UI tests a destination by running check in
+	// any source's image, and that image's driver is not the failure's source.
+	var sourceType string
+	if connector != nil && configPassed() {
+		sourceType = connector.Type()
+	}
 	// Set only by sync, which is what makes this event joinable to the rest of the run's shape.
-	telemetry.TrackFailure(executedCommand(), errorSource, syncID, destinationConfig, f)
+	telemetry.TrackFailure(executedCommand(), errorSource, sourceType, syncID, destinationConfig, f)
 	telemetry.Flush()
 }
 

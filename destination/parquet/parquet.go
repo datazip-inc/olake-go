@@ -87,18 +87,18 @@ func (p *Parquet) initStore() error {
 func (p *Parquet) createNewPartitionFile(basePath string) error {
 	relativeDir, err := filepath.Rel(p.basePath, basePath)
 	if err != nil {
-		return fmt.Errorf("failed to get relative parquet partition path: %s", err)
+		return fmt.Errorf("failed to get relative parquet partition path: %w", err)
 	}
 
 	directoryPath := filepath.Join(p.config.Path, basePath)
 	if p.store != nil {
 		if p.tempDir == "" {
 			if err := os.MkdirAll(p.config.Path, os.ModePerm); err != nil {
-				return fmt.Errorf("failed to create parquet temp path[%s]: %s", p.config.Path, err)
+				return fmt.Errorf("failed to create parquet temp path[%s]: %w", p.config.Path, err)
 			}
 			p.tempDir, err = os.MkdirTemp(p.config.Path, parquetTempDirPattern)
 			if err != nil {
-				return fmt.Errorf("failed to create parquet temp directory: %s", err)
+				return fmt.Errorf("failed to create parquet temp directory: %w", err)
 			}
 		}
 		directoryPath = filepath.Join(p.tempDir, relativeDir)
@@ -484,7 +484,7 @@ func (p *Parquet) uploadPqFiles(ctx context.Context, dataFiles []*FileMetadata) 
 		err := p.retryRemote(uploadCtx, func(retryCtx context.Context) error {
 			file, err := os.Open(info.path)
 			if err != nil {
-				return fmt.Errorf("failed to open file %s: %s", info.path, err)
+				return fmt.Errorf("failed to open file %s: %w", info.path, err)
 			}
 			defer file.Close()
 			if err := p.store.UploadFile(retryCtx, stagingKey, file); err != nil {
@@ -544,7 +544,7 @@ func (p *Parquet) Close(ctx context.Context, finalMetadataState any) error {
 	}
 	if err != nil {
 		if closeErr := p.closePqFiles(true); closeErr != nil {
-			return fmt.Errorf("%w: failed to close parquet files: %s", err, closeErr)
+			return fmt.Errorf("%w: failed to close parquet files: %w", err, closeErr)
 		}
 		return err
 	}
@@ -816,6 +816,7 @@ func (p *Parquet) clearRemoteFiles(ctx context.Context, paths []string) error {
 func init() {
 	var parquetConfig *Config
 	destination.RegisteredWriters[types.Parquet] = func(config any) (destination.Writer, func(ctx context.Context), error) {
+		inUse.Store(true)
 		if parquetConfig != nil {
 			// for already initialized writer, return the same config instance
 			return &Parquet{
@@ -830,7 +831,8 @@ func init() {
 		}
 
 		if err := parquetConfig.Validate(); err != nil {
-			return nil, nil, fmt.Errorf("failed to validate parquet config: %w", err)
+			return nil, nil, errs.Precondition(errs.ConfigInvalid, codeConfigValidationFailed,
+				fmt.Errorf("failed to validate parquet config: %w", err))
 		}
 
 		return &Parquet{

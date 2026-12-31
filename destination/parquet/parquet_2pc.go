@@ -129,7 +129,7 @@ func (p *Parquet) finalizeStreamStaging(ctx context.Context, prefix string, stat
 func backfillFinishState(threadID string) ([]byte, error) {
 	data, err := json.Marshal(parquet2PCBackfillFinish{ThreadID: threadID})
 	if err != nil {
-		return nil, fmt.Errorf("failed to marshal parquet 2pc backfill finish state: %s", err)
+		return nil, fmt.Errorf("failed to marshal parquet 2pc backfill finish state: %w", err)
 	}
 	return data, nil
 }
@@ -142,7 +142,7 @@ func (p *Parquet) readBackfillFinish(ctx context.Context, key string) (string, e
 
 	var state parquet2PCBackfillFinish
 	if err := json.Unmarshal(data, &state); err != nil {
-		return "", fmt.Errorf("failed to unmarshal parquet 2pc backfill finish state: %s", err)
+		return "", fmt.Errorf("failed to unmarshal parquet 2pc backfill finish state: %w", err)
 	}
 	if state.ThreadID == "" {
 		return "", fmt.Errorf("parquet 2pc backfill thread ID is missing from finish state")
@@ -155,7 +155,7 @@ func (p *Parquet) readBackfillFinish(ctx context.Context, key string) (string, e
 func streamFinishState(finalMetadataState any) ([]byte, types.MetadataState, error) {
 	data, err := json.Marshal(finalMetadataState)
 	if err != nil {
-		return nil, types.MetadataState{}, fmt.Errorf("failed to marshal parquet 2pc finish state: %s", err)
+		return nil, types.MetadataState{}, fmt.Errorf("failed to marshal parquet 2pc finish state: %w", err)
 	}
 	state, err := parseFinishState(data)
 	if err != nil {
@@ -175,7 +175,7 @@ func parseFinishState(data []byte) (*types.MetadataState, error) {
 
 	var state types.MetadataState
 	if err := json.Unmarshal(trimmedData, &state); err != nil {
-		return nil, fmt.Errorf("failed to unmarshal parquet 2pc finish state: %s", err)
+		return nil, fmt.Errorf("failed to unmarshal parquet 2pc finish state: %w", err)
 	}
 	return &state, nil
 }
@@ -222,10 +222,10 @@ func (p *Parquet) commitStreamMetadata(ctx context.Context, finishedState types.
 func (p *Parquet) writeMetadata(ctx context.Context, state *types.MetadataState) error {
 	data, err := json.Marshal(state)
 	if err != nil {
-		return fmt.Errorf("failed to marshal parquet 2pc metadata: %s", err)
+		return fmt.Errorf("failed to marshal parquet 2pc metadata: %w", err)
 	}
 	if err := p.writeObject(ctx, p.metadataObjectKey(), data); err != nil {
-		return fmt.Errorf("failed to write parquet 2pc metadata: %s", err)
+		return fmt.Errorf("failed to write parquet 2pc metadata: %w", err)
 	}
 	return nil
 }
@@ -260,7 +260,7 @@ func mergeState(current, next any) (any, error) {
 	}
 	data, err := json.Marshal(currentState)
 	if err != nil {
-		return nil, fmt.Errorf("failed to marshal merged parquet 2pc state: %s", err)
+		return nil, fmt.Errorf("failed to marshal merged parquet 2pc state: %w", err)
 	}
 	return string(data), nil
 }
@@ -287,12 +287,12 @@ func (p *Parquet) readMetadata(ctx context.Context) (*types.MetadataState, error
 		if objectNotFound(p.store, err) {
 			return nil, nil //nolint:nilnil // missing metadata denotes a fresh table
 		}
-		return nil, fmt.Errorf("failed to read parquet 2pc metadata: %s", err)
+		return nil, fmt.Errorf("failed to read parquet 2pc metadata: %w", err)
 	}
 
 	var state types.MetadataState
 	if err := json.Unmarshal(data, &state); err != nil {
-		return nil, fmt.Errorf("failed to unmarshal parquet 2pc metadata: %s", err)
+		return nil, fmt.Errorf("failed to unmarshal parquet 2pc metadata: %w", err)
 	}
 	return &state, nil
 }
