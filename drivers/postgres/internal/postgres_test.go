@@ -1,19 +1,23 @@
 package driver
 
 import (
+	"bytes"
 	"context"
+	"encoding/hex"
 	"maps"
 	"slices"
 	"testing"
 
 	"github.com/stretchr/testify/require"
 
+	"github.com/datazip-inc/olake/constants"
 	"github.com/datazip-inc/olake/drivers/postgres/internal/postgrestest"
 	"github.com/datazip-inc/olake/drivers/postgres/internal/waljs"
 	"github.com/datazip-inc/olake/types"
 	"github.com/datazip-inc/olake/utils"
 	"github.com/datazip-inc/olake/utils/testutils/sshtest"
 	"github.com/datazip-inc/olake/utils/testutils/testhandler"
+	"github.com/datazip-inc/olake/utils/typeutils"
 )
 
 func TestPostgresGetStreamNames(t *testing.T) {
@@ -118,7 +122,8 @@ func TestPostgresProduceSchema(t *testing.T) {
 					born date,
 					payload jsonb,
 					tags text[],
-					state mood
+					state mood,
+					photo bytea
 				)`,
 			},
 			table: "accounts",
@@ -138,6 +143,7 @@ func TestPostgresProduceSchema(t *testing.T) {
 				"payload":    {types.String, types.Null},
 				"tags":       {types.Array, types.Null},
 				"state":      {types.String, types.Null},
+				"photo":      {types.Binary, types.Null},
 			},
 			wantPrimaryKey: []string{"id"},
 			wantCursorFields: []string{
@@ -154,7 +160,7 @@ func TestPostgresProduceSchema(t *testing.T) {
 				"born",
 				"payload",
 				"tags",
-				"state",
+				"state", "photo",
 			},
 			wantSyncModes: []types.SyncMode{types.FULLREFRESH, types.INCREMENTAL},
 		},
@@ -430,6 +436,57 @@ func TestPostgresMaxRetries(t *testing.T) {
 	for _, tc := range testCases {
 		t.Run(tc.name, func(t *testing.T) {
 			require.Equal(t, tc.want, (&Postgres{config: tc.config}).MaxRetries())
+		})
+	}
+}
+
+func TestPostgresDataTypeConverter(t *testing.T) {
+	large := bytes.Repeat([]byte{0x00, 0xff, 'a', '\\'}, 1<<18)
+	testCases := []struct {
+		name string
+		// stateVersion is the state the sync loads, 0 being a sync that starts without one.
+		stateVersion int
+		columnType   string
+		value        any
+		want         any
+		wantErr      string
+	}{
+		// The full load and the incremental sync scan a bytea as bytes.
+		{name: "scanned bytes", columnType: "BYTEA", value: []byte{0x89, 'P', 'N', 'G', 0xff}, want: []byte{0x89, 'P', 'N', 'G', 0xff}},
+		{name: "scanned empty bytes", columnType: "BYTEA", value: []byte{}, want: []byte{}},
+		{name: "scanned bytes that spell the hex form", columnType: "BYTEA", value: []byte(`\x61`), want: []byte(`\x61`)},
+		// Change sync gets a bytea in the text form the server's bytea_output selects.
+		{name: "hex text", columnType: "bytea", value: `\x89504e47ff`, want: []byte{0x89, 'P', 'N', 'G', 0xff}},
+		{name: "empty hex text", columnType: "bytea", value: `\x`, want: []byte{}},
+		{name: "large hex text", columnType: "bytea", value: `\x` + hex.EncodeToString(large), want: large},
+		{name: "escape text", columnType: "bytea", value: `\211PNG\377\000`, want: []byte{0x89, 'P', 'N', 'G', 0xff, 0x00}},
+		{name: "escape text of a backslash before an x", columnType: "bytea", value: `\\x61`, want: []byte(`\x61`)},
+		{name: "empty escape text", columnType: "bytea", value: "", want: []byte{}},
+		{name: "odd hex text", columnType: "bytea", value: `\x895`, wantErr: "failed to decode bytea hex text"},
+		{name: "escape text cut short", columnType: "bytea", value: `ab\37`, wantErr: "invalid bytea escape sequence at byte 2"},
+		{name: "null", columnType: "bytea", value: nil, wantErr: typeutils.ErrNullValue.Error()},
+		{name: "text column that spells the hex form", columnType: "text", value: `\x6162`, want: `\x6162`},
+		{name: "bytea array", columnType: "bytea[]", value: `{"\\x6162"}`, want: []any{`{"\\x6162"}`}},
+		// State saved before version 12 keeps the text its destination column was created for.
+		{name: "scanned bytes with version 11 state", stateVersion: 11, columnType: "BYTEA", value: []byte{0x89, 0xff}, want: "\x89\xff"},
+		{name: "hex text with version 11 state", stateVersion: 11, columnType: "bytea", value: `\x89504e47ff`, want: `\x89504e47ff`},
+		{name: "hex text with version 7 state", stateVersion: 7, columnType: "bytea", value: `\x89504e47ff`, want: `\x89504e47ff`},
+	}
+	for _, tc := range testCases {
+		t.Run(tc.name, func(t *testing.T) {
+			if tc.stateVersion != 0 {
+				loaded := constants.LoadedStateVersion
+				constants.LoadedStateVersion = tc.stateVersion
+				t.Cleanup(func() { constants.LoadedStateVersion = loaded })
+			}
+
+			got, err := (&Postgres{}).dataTypeConverter(tc.value, tc.columnType)
+			if tc.wantErr != "" {
+				require.ErrorContains(t, err, tc.wantErr)
+				return
+			}
+			require.NoError(t, err)
+			require.Equal(t, tc.want, got)
 		})
 	}
 }

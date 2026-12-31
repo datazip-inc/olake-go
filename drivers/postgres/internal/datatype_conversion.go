@@ -2,9 +2,13 @@ package driver
 
 import (
 	"database/sql"
+	"encoding/hex"
+	"fmt"
+	"strings"
 
 	"github.com/datazip-inc/olake/drivers/postgres/internal/waljs"
 	"github.com/datazip-inc/olake/types"
+	"github.com/datazip-inc/olake/utils"
 	"github.com/datazip-inc/olake/utils/typeutils"
 )
 
@@ -41,7 +45,7 @@ var pgTypeToDataTypes = map[string]types.DataType{
 	// strings
 	"bit varying":       types.String,
 	"box":               types.String,
-	"bytea":             types.String,
+	"bytea":             types.Binary,
 	"character":         types.String,
 	"char":              types.String,
 	"varbit":            types.String,
@@ -113,4 +117,49 @@ func pgColumnTypeName(colType *sql.ColumnType) string {
 		return typeutils.DecimalColumnType(name, precision, waljs.NumericScale(scale))
 	}
 	return name
+}
+
+// gateBinaryType keeps binary columns as text for state from before Postgres mapped bytea to binary.
+func gateBinaryType(datatype types.DataType) types.DataType {
+	if datatype == types.Binary && !utils.IsPostgresBinarySupported() {
+		return types.String
+	}
+	return datatype
+}
+
+// decodeByteaText returns the bytes behind bytea's text output, in the form the server's bytea_output picks:
+// hex (\x followed by two digits per byte) or escape (a backslash as \\, other unprintable bytes as \ooo octal).
+// Escape output doubles every backslash, so only hex output starts with \x.
+func decodeByteaText(text string) ([]byte, error) {
+	if digits, isHex := strings.CutPrefix(text, `\x`); isHex {
+		decoded, err := hex.DecodeString(digits)
+		if err != nil {
+			return nil, fmt.Errorf("failed to decode bytea hex text: %w", err)
+		}
+		return decoded, nil
+	}
+
+	decoded := make([]byte, 0, len(text))
+	for i := 0; i < len(text); i++ {
+		if text[i] != '\\' {
+			decoded = append(decoded, text[i])
+			continue
+		}
+		rest := text[i+1:]
+		switch {
+		case strings.HasPrefix(rest, `\`):
+			decoded = append(decoded, '\\')
+			i++
+		case len(rest) >= 3 && rest[0] >= '0' && rest[0] <= '3' && isOctalDigit(rest[1]) && isOctalDigit(rest[2]):
+			decoded = append(decoded, (rest[0]-'0')<<6|(rest[1]-'0')<<3|(rest[2]-'0'))
+			i += 3
+		default:
+			return nil, fmt.Errorf("invalid bytea escape sequence at byte %d", i)
+		}
+	}
+	return decoded, nil
+}
+
+func isOctalDigit(char byte) bool {
+	return char >= '0' && char <= '7'
 }

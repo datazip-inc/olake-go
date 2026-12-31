@@ -82,6 +82,12 @@ var syncCmd = &cobra.Command{
 			return err
 		}
 
+		// discover maps bytea at the latest state version, so a catalog can say binary for a column that
+		// this state still writes as text
+		if connector.Type() == string(constants.Postgres) && !utils.IsPostgresBinarySupported() {
+			catalog.KeepBinaryAsText()
+		}
+
 		state.RWMutex = &sync.RWMutex{}
 
 		//version

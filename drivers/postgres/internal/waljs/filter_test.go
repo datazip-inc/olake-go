@@ -10,6 +10,7 @@ import (
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 
+	"github.com/datazip-inc/olake/constants"
 	"github.com/datazip-inc/olake/drivers/abstract"
 	"github.com/datazip-inc/olake/types"
 	"github.com/datazip-inc/olake/utils/typeutils"
@@ -42,6 +43,8 @@ func TestChangeFilterFilterWalJsChange(t *testing.T) {
 		wantRows    int
 		want        []abstract.CDCChange
 		wantErr     string
+		// stateVersion is the state the sync loads, 0 being a sync that starts without one.
+		stateVersion int
 	}{
 		{
 			name: "emits an insert with its columns and the next lsn",
@@ -127,9 +130,31 @@ func TestChangeFilterFilterWalJsChange(t *testing.T) {
 			callbackErr: errUnwritable,
 			wantErr:     errUnwritable.Error(),
 		},
+		{
+			name:    "bytea gets back the hex prefix the plugin leaves out",
+			message: `{"nextlsn":"0/16B3780","timestamp":"2024-01-02 03:04:05.123456+00","change":[{"kind":"insert","schema":"public","table":"users","columnnames":["photo","empty","none","note"],"columntypes":["bytea","bytea","bytea","text"],"columnvalues":["89504e47ff","",null,"616263"]}]}`,
+			wantLSN: 0x16B3780, wantRows: 1,
+			want: []abstract.CDCChange{{Stream: users, Timestamp: committedAt, Kind: "insert",
+				Data:         map[string]any{"photo": `\x89504e47ff`, "empty": `\x`, "none": nil, "note": "616263"},
+				ExtraColumns: map[string]any{CDCLSN: "0/16B3780"}}},
+		},
+		{
+			name:    "bytea with version 11 state stays as the plugin sends it",
+			message: `{"nextlsn":"0/16B3780","timestamp":"2024-01-02 03:04:05.123456+00","change":[{"kind":"insert","schema":"public","table":"users","columnnames":["photo","empty","none","note"],"columntypes":["bytea","bytea","bytea","text"],"columnvalues":["89504e47ff","",null,"616263"]}]}`,
+			wantLSN: 0x16B3780, wantRows: 1, stateVersion: 11,
+			want: []abstract.CDCChange{{Stream: users, Timestamp: committedAt, Kind: "insert",
+				Data:         map[string]any{"photo": `89504e47ff`, "empty": ``, "none": nil, "note": "616263"},
+				ExtraColumns: map[string]any{CDCLSN: "0/16B3780"}}},
+		},
 	}
 	for _, tc := range testCases {
 		t.Run(tc.name, func(t *testing.T) {
+			if tc.stateVersion != 0 {
+				loaded := constants.LoadedStateVersion
+				constants.LoadedStateVersion = tc.stateVersion
+				t.Cleanup(func() { constants.LoadedStateVersion = loaded })
+			}
+
 			var got []abstract.CDCChange
 			lsn, rows, err := NewChangeFilter(convertLikeDriver, users).FilterWalJsChange(t.Context(), []byte(tc.message),
 				func(_ context.Context, change abstract.CDCChange) error {

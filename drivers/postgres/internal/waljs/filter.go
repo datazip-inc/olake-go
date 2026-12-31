@@ -47,6 +47,10 @@ func (c ChangeFilter) FilterWalJsChange(ctx context.Context, change []byte, OnFi
 		data := make(map[string]any)
 		for i, val := range values {
 			colType := types[i]
+			// wal2json leaves out the \x that marks bytea's hex text, which pgoutput keeps
+			if hexDigits, isText := val.(string); isText && colType == "bytea" && utils.IsPostgresBinarySupported() {
+				val = `\x` + hexDigits
+			}
 			conv, err := c.converter(val, colType)
 			if err != nil && err != typeutils.ErrNullValue {
 				return nil, err

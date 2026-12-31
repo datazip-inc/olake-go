@@ -86,17 +86,13 @@ import (
 // KNOWN BUG: MySQL TIME(6) with a zero fraction differs between backfill (-838:59:59.000000) and CDC (-838:59:59):
 // go-mysql prints the fraction only when it is not zero. The MySQL suites use only non-zero fractions.
 //
-// KNOWN BUG: Postgres bytea differs between backfill and CDC, and backfill corrupts it: backfill reads the raw bytes
-// into a string, so bytes that are not valid UTF-8 (0x89, 0xff) become U+FFFD, while CDC writes the text form
-// (\x89504e47ff). The column is a string (drivers/postgres/internal/datatype_conversion.go:44). No suite has bytea.
-//
 // KNOWN BUG: Postgres arrays differ between backfill ({1,2,3}) and CDC (["{1,2,3}"], one string inside an array). No
 // suite has an array column.
 //
-// KNOWN BUG: the legacy writer fails on string values that are not valid UTF-8 (Postgres bytea, Oracle RAW and BLOB,
-// MSSQL geometry and geography): it sends them as proto strings (destination/iceberg/legacy-writer/writer.go:343), and
-// the sync fails with "grpc: error while marshaling ... invalid UTF-8", retried until it gives up. Only MySQL maps
-// binary columns to the binary type. No suite has such a value: the Oracle suites hold text in RAW and BLOB.
+// KNOWN BUG: the legacy writer fails on string values that are not valid UTF-8 (Oracle RAW and BLOB, MSSQL geometry
+// and geography): it sends them as proto strings (destination/iceberg/legacy-writer/writer.go:343), and
+// the sync fails with "grpc: error while marshaling ... invalid UTF-8", retried until it gives up. Only MySQL and
+// Postgres map binary columns to the binary type. No suite has such a value: the Oracle suites hold text in RAW and BLOB.
 //
 // KNOWN BUG: the Kafka _cdc_timestamp column is inconsistent between normalization on and off. The Kafka driver does
 // not register the CDC-timestamp column (supportsCdcColumn returns false for Kafka, drivers/abstract/abstract.go:496),

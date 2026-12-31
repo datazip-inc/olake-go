@@ -66,11 +66,16 @@ import (
 //     * Every driver: the arrow writer's day and hour partition values of a timestamptz round down before 1970
 //       and no longer saturate outside 1677-2262, as Iceberg counts them.
 //
-//   - Version 11: (Current Version) Unsigned 32-bit values are detected as Int64.
+//   - Version 11: Unsigned 32-bit values are detected as Int64.
 //     * Earlier uint and uint32 were detected as Int32, so values above 2^31-1 wrapped negative.
 //     * Reaches a MongoDB top-level BSON Timestamp, and MySQL _cdc_binlog_file_pos on a table created before CDC
 //       was enabled.
 //     * Older state keeps detecting them as Int32 so existing destination columns do not change type.
+//
+//   - Version 12: (Current Version) Postgres bytea maps to Binary.
+//     * Full refresh, incremental and CDC all write the column's exact bytes, where a scan wrote them as text and
+//       CDC wrote the \x hex text Postgres sends.
+//     * Older state keeps bytea as String so existing destination columns do not change type.
 
 var (
 	// LatestStateVersion is the current version of the state file format.

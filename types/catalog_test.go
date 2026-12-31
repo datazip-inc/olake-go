@@ -2280,3 +2280,38 @@ func TestToLegacyStreamMetadataUpdateType(t *testing.T) {
 		})
 	}
 }
+
+func TestCatalogKeepBinaryAsText(t *testing.T) {
+	testCases := []struct {
+		name    string
+		catalog *Catalog
+		want    map[string][]DataType
+	}{
+		{
+			name: "binary becomes string and nothing else changes",
+			catalog: &Catalog{Streams: []*ConfiguredStream{{Stream: &Stream{Schema: createSchemaFromTemplate(map[string]*Property{
+				"photo": {Type: NewSet(Binary, Null)},
+				"id":    {Type: NewSet(Int64)},
+				"note":  {Type: NewSet(String, Null)},
+			})}}}},
+			want: map[string][]DataType{
+				"photo": {String, Null},
+				"id":    {Int64},
+				"note":  {String, Null},
+			},
+		},
+		{
+			name:    "a stream without a schema is skipped",
+			catalog: &Catalog{Streams: []*ConfiguredStream{{Stream: &Stream{}}, {}}},
+		},
+	}
+	for _, tc := range testCases {
+		t.Run(tc.name, func(t *testing.T) {
+			tc.catalog.KeepBinaryAsText()
+			for column, want := range tc.want {
+				_, property := tc.catalog.Streams[0].Stream.Schema.GetProperty(column)
+				require.ElementsMatch(t, want, property.Type.Array(), "column %s", column)
+			}
+		})
+	}
+}

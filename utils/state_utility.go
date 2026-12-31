@@ -39,3 +39,13 @@ const uint32SupportStateVersion = 11
 func IsUint32Supported() bool {
 	return constants.LoadedStateVersion >= uint32SupportStateVersion
 }
+
+// postgresBinarySupportStateVersion is the first state version that keeps Postgres bytea values as bytes. MySQL has
+// done so since binarySupportStateVersion, so Postgres state from before this one holds text under a version that
+// already allows binary.
+const postgresBinarySupportStateVersion = 12
+
+// IsPostgresBinarySupported reports whether the loaded state (version 12 on) maps Postgres bytea to binary.
+func IsPostgresBinarySupported() bool {
+	return constants.LoadedStateVersion >= postgresBinarySupportStateVersion
+}

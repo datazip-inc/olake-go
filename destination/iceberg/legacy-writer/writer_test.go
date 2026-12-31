@@ -15,6 +15,7 @@ import (
 	"github.com/datazip-inc/olake/utils/typeutils"
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
+	goproto "google.golang.org/protobuf/proto"
 )
 
 func decimalValue(t *testing.T, dataType types.DataType, text string) typeutils.Decimal {
@@ -235,6 +236,9 @@ func TestToProtoFieldValue(t *testing.T) {
 			}
 			require.NoError(t, err)
 			assert.Equal(t, tc.want, fv.GetValue())
+			// The message must also survive the trip to the Java writer.
+			_, err = goproto.Marshal(fv)
+			require.NoError(t, err)
 			if tc.reusesValue {
 				assert.Same(t, unsafe.StringData(tc.value.(string)), unsafe.StringData(fv.GetStringValue()))
 			}

@@ -1,5 +1,5 @@
 {
-  "latest_state_version": 11,
+  "latest_state_version": 12,
   "baselines": [
     {
       "state_version": 0,
@@ -72,6 +72,12 @@
       "release_tag": "v1.3.3",
       "drivers": "mongodb,mysql",
       "note": "unsigned 32-bit values are detected as Int64 instead of Int32, where a value above 2^31-1 wrapped negative: a mongodb top-level BSON Timestamp, and mysql _cdc_binlog_file_pos on a table created before CDC was enabled; older state keeps Int32"
+    },
+    {
+      "state_version": 12,
+      "release_tag": "v1.4.0",
+      "drivers": "postgres",
+      "note": "postgres bytea maps to binary instead of string: full refresh, incremental and CDC all write the column's exact bytes, where older state writes raw bytes as text on a scan and the \\x hex text from CDC"
     }
   ]
 }

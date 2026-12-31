@@ -164,6 +164,26 @@ func ResolveCatalog(streamsFilePath, availableStreamsFilePath, selectedStreamsFi
 	return legacyToCanonical(legacy), nil
 }
 
+// KeepBinaryAsText turns every binary column of the catalog into a string column.
+func (c *Catalog) KeepBinaryAsText() {
+	for _, stream := range c.Streams {
+		if stream.Stream == nil || stream.Stream.Schema == nil {
+			continue
+		}
+		stream.Stream.Schema.Properties.Range(func(_, value any) bool {
+			property := value.(*Property)
+			dataTypes := property.Type.Array()
+			for i, dataType := range dataTypes {
+				if dataType == Binary {
+					dataTypes[i] = String
+				}
+			}
+			property.Type = NewSet(dataTypes...)
+			return true
+		})
+	}
+}
+
 // sortByNamespaceStreamName sorts the catalog so it is written in the same order on every run.
 // It sorts streams[] by namespace, then stream name, and the streams under each
 // selected_streams namespace by stream_name. The namespace keys need no sorting:

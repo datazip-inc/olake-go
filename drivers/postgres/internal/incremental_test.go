@@ -16,8 +16,8 @@ import (
 
 // incrementalEvents is the table the incremental tests read: rows 3 and 4 have no updated_at, so only seq orders them.
 var incrementalEvents = []string{
-	`CREATE TABLE events (id int PRIMARY KEY, updated_at timestamp, seq bigint)`,
-	`INSERT INTO events VALUES (1, '2024-01-01 00:00:00', 1), (2, '2024-01-03 00:00:00', 2), (3, NULL, 3), (4, NULL, 1)`,
+	`CREATE TABLE events (id int PRIMARY KEY, updated_at timestamp, seq bigint, token bytea)`,
+	`INSERT INTO events VALUES (1, '2024-01-01 00:00:00', 1, '\x01'), (2, '2024-01-03 00:00:00', 2, '\xff02'), (3, NULL, 3, NULL), (4, NULL, 1, '\x00')`,
 }
 
 // incrementalEventsStream returns the events stream of this test's own database, synced incrementally on cursorField.
@@ -65,6 +65,14 @@ func TestPostgresStreamIncrementalChanges(t *testing.T) {
 				"seq": float64(1),
 			},
 			wantIDs: []int32{2, 3},
+		},
+		{
+			name:        "a bytea cursor saved as hex compares as bytes",
+			cursorField: "token",
+			state: map[string]any{
+				"token": "01",
+			},
+			wantIDs: []int32{2},
 		},
 		{
 			name:        "a timestamp cursor saved as text compares as a timestamp",

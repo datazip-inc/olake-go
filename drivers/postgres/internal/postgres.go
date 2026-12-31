@@ -284,7 +284,7 @@ func (p *Postgres) ProduceSchema(ctx context.Context, streamID types.StreamID) (
 			stream.WithCursorField(column.Name)
 			var datatype types.DataType
 			if val, found := pgTypeToDataTypes[*column.DataType]; found {
-				datatype = val
+				datatype = gateBinaryType(val)
 				// numeric_precision is also set for integer and float columns, in binary digits; numeric_scale is
 				// the type modifier's unsigned scale bits, 2046 for a scale of -2
 				if *column.DataType == "numeric" && column.NumericPrecision.Valid && column.NumericScale.Valid {
@@ -338,6 +338,10 @@ func (p *Postgres) dataTypeConverter(value interface{}, columnType string) (inte
 	if value == nil {
 		return nil, typeutils.ErrNullValue
 	}
-	olakeType := typeutils.ExtractAndMapColumnType(columnType, pgTypeToDataTypes)
+	olakeType := gateBinaryType(typeutils.ExtractAndMapColumnType(columnType, pgTypeToDataTypes))
+	// a scan returns bytea as bytes; only replication sends it as text
+	if text, isText := value.(string); isText && olakeType == types.Binary {
+		return decodeByteaText(text)
+	}
 	return typeutils.ReformatValue(olakeType, value)
 }

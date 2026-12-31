@@ -273,12 +273,13 @@ func TestPostgresChunkIterator(t *testing.T) {
 		`INSERT INTO items SELECT generate_series(1, 5)`,
 	}
 	testCases := []struct {
-		name        string
-		statements  []string
-		table       string
-		chunkColumn string
-		chunk       types.Chunk
-		filter      string
+		name         string
+		statements   []string
+		table        string
+		chunkColumn  string
+		chunk        types.Chunk
+		filter       string
+		filterConfig *types.FilterConfig
 		// cursorField syncs the stream incrementally on it.
 		cursorField string
 		// want maps the id of each row read to the bytes it was sized at.
@@ -345,6 +346,24 @@ func TestPostgresChunkIterator(t *testing.T) {
 			want:        map[string]int64{"4": 4, "5": 4},
 		},
 		{
+			name:       "filters a bytea column by its hex digits",
+			statements: []string{blobs, `INSERT INTO blobs (id, payload) VALUES (1, '\x89504e47ff'), (2, '\x00'), (3, NULL)`},
+			table:      "blobs",
+			chunk:      wholeTable,
+			filterConfig: &types.FilterConfig{Conditions: []types.FilterCondition{
+				{Column: "payload", Operator: "=", Value: "89504e47ff"},
+			}},
+			want: map[string]int64{"1": 9},
+		},
+		{
+			name:       "a legacy filter on a bytea column keeps the text form of Postgres",
+			statements: []string{blobs, `INSERT INTO blobs (id, payload) VALUES (1, '\x89504e47ff'), (2, '\x00'), (3, NULL)`},
+			table:      "blobs",
+			chunk:      wholeTable,
+			filter:     `payload = "\x89504e47ff"`,
+			want:       map[string]int64{"1": 9},
+		},
+		{
 			name:       "fails on a filter it cannot parse",
 			statements: items,
 			table:      "items",
@@ -375,6 +394,10 @@ func TestPostgresChunkIterator(t *testing.T) {
 			stream := schema.Wrap(0)
 			stream.StreamMetadata.ChunkColumn = tc.chunkColumn
 			stream.StreamMetadata.Filter = tc.filter
+			if tc.filterConfig != nil {
+				stream.StreamMetadata.Normalization = new(true)
+				stream.StreamMetadata.FilterConfig = tc.filterConfig
+			}
 			if tc.cursorField != "" {
 				stream.StreamMetadata.SyncMode = types.INCREMENTAL
 				stream.StreamMetadata.CursorField = tc.cursorField

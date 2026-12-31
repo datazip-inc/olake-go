@@ -1499,8 +1499,12 @@ func SQLFilter(stream types.StreamInterface, driver string, thresholdFilter stri
 		}
 		switch v := value.(type) {
 		case []byte:
-			// MySQL's hex literal; only MySQL maps a column to binary
-			valueSQL = fmt.Sprintf("X'%x'", v)
+			if driverType == constants.Postgres {
+				// X'..' is a bit string in Postgres
+				valueSQL = fmt.Sprintf(`'\x%x'::bytea`, v)
+			} else {
+				valueSQL = fmt.Sprintf("X'%x'", v)
+			}
 		case string:
 			// TODO: Audit Unicode handling of string filters with special characters (Ω, ⚡, emoji, etc.) for all JDBC drivers (MSSQL, Postgres, MySQL, Oracle, DB2).
 			// default: treat as escaped string
@@ -1644,7 +1648,7 @@ func GetMaxCursorValues(ctx context.Context, client *sqlx.DB, driverType constan
 	bytesConverter := func(cursorType types.DataType, value any) any {
 		switch v := value.(type) {
 		case []byte:
-			if driverType == constants.MySQL && cursorType == types.Binary {
+			if (driverType == constants.MySQL || driverType == constants.Postgres) && cursorType == types.Binary {
 				return v
 			}
 			return string(v)

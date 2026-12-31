@@ -100,6 +100,15 @@ func TestSQLFilter(t *testing.T) {
 			want: "`data` = X'616263'",
 		},
 		{
+			name:         "postgres bytea literal",
+			driver:       "postgres",
+			stateVersion: 12,
+			conditions: []types.FilterCondition{
+				{Column: "data", Operator: "=", Value: "616263"},
+			},
+			want: `"data" = '\x616263'::bytea`,
+		},
+		{
 			name:         "text before state version 8",
 			driver:       "mysql",
 			stateVersion: 7,
@@ -751,6 +760,14 @@ func TestGetMaxCursorValues(t *testing.T) {
 			driver:      constants.MySQL,
 			cursor:      "token",
 			wantQuery:   "SELECT MAX(`token`) FROM `public`.`users`",
+			row:         []driver.Value{[]byte{0x00, 0xff}},
+			wantPrimary: []byte{0x00, 0xff},
+		},
+		{
+			name:        "postgres binary cursor stays bytes",
+			driver:      constants.Postgres,
+			cursor:      "token",
+			wantQuery:   `SELECT MAX("token") FROM "public"."users"`,
 			row:         []driver.Value{[]byte{0x00, 0xff}},
 			wantPrimary: []byte{0x00, 0xff},
 		},
