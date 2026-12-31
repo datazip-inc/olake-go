@@ -47,6 +47,8 @@ Add MongoDB credentials in following format in `config.json` file. To check more
    }
 ```
 
+`read_preference` applies to both SRV and replica set connections. For SRV-based connections, set `srv` to `true` and leave `replica_set` empty.
+
 ## Commands
 ### Discover Command
 
