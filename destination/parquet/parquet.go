@@ -152,6 +152,12 @@ func (p *Parquet) getOrCreatePartitionFile(basePath string) (*FileMetadata, erro
 func (p *Parquet) Setup(ctx context.Context, stream types.StreamInterface, schema any, options *destination.Options) (any, *types.MetadataState, error) {
 	p.options = options
 	p.stream = stream
+
+	// Two catalog columns resolving to one destination name would collapse into a
+	// single parquet field, losing the other column without a trace.
+	if err := stream.Schema().ValidateDestinationNames(stream.ResolveColumnName, stream.IsSelectedColumn()); err != nil {
+		return nil, nil, fmt.Errorf("stream %s: %w", stream.ID(), err)
+	}
 	p.partitionedFiles = make(map[string][]*FileMetadata)
 	p.basePath = filepath.Join(p.stream.GetDestinationDatabase(nil), p.stream.GetDestinationTable())
 	p.schema = make(typeutils.Fields)

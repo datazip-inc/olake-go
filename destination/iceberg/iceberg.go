@@ -68,6 +68,12 @@ func (i *Iceberg) Spec() any {
 func (i *Iceberg) Setup(ctx context.Context, stream types.StreamInterface, _ any, options *destination.Options) (any, *types.MetadataState, error) {
 	i.options = options
 	i.stream = stream
+
+	// Two catalog columns resolving to one destination name would put the same field
+	// name twice in the Iceberg schema, with two different types.
+	if err := stream.Schema().ValidateDestinationNames(stream.ResolveColumnName, stream.IsSelectedColumn()); err != nil {
+		return nil, nil, fmt.Errorf("stream %s: %w", stream.ID(), err)
+	}
 	i.partitionInfo = make([]internal.PartitionInfo, 0)
 	i.schema = make(map[string]string)
 

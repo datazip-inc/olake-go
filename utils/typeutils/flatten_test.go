@@ -21,6 +21,28 @@ const (
 
 var testTimestamp = time.Date(2023, 1, 1, 0, 0, 0, 0, time.UTC)
 
+func TestFlattenDestinationNameCollision(t *testing.T) {
+	flattener := NewFlattener(utils.Reformat)
+
+	t.Run("two keys resolving to one name fail the record", func(t *testing.T) {
+		_, err := flattener.Flatten(types.Record{"user-id": "a", "user_id": int64(7)})
+		assert.Error(t, err)
+		assert.Contains(t, err.Error(), `"user_id"`)
+	})
+
+	t.Run("a nil value cannot collide because it writes nothing", func(t *testing.T) {
+		out, err := flattener.Flatten(types.Record{"user-id": nil, "user_id": int64(7)})
+		assert.NoError(t, err)
+		assert.Equal(t, types.Record{"user_id": int64(7)}, out)
+	})
+
+	t.Run("distinct resolved names pass", func(t *testing.T) {
+		out, err := flattener.Flatten(types.Record{"user-id": "a", "user_name": "b"})
+		assert.NoError(t, err)
+		assert.Equal(t, types.Record{"user_id": "a", "user_name": "b"}, out)
+	})
+}
+
 // TestFlatten tests the public Flatten method of FlattenerImpl
 func TestFlatten(t *testing.T) {
 	tests := []struct {
