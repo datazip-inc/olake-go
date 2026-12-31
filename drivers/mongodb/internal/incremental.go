@@ -137,15 +137,20 @@ func (m *Mongo) FetchMaxCursorValues(ctx context.Context, stream types.StreamInt
 
 // ThresholdFilter creates MongoDB cursor conditions for incremental sync
 // This is used to avoid duplication of records during backfill by filtering out
-// documents with cursor values greater than the max cursor value
+// documents with cursor values greater than the max cursor value.
+// A full refresh applies it too when its state already holds a cursor; with no cursor in state no condition is added, required for mo.
 func (m *Mongo) ThresholdFilter(stream types.StreamInterface) (bson.A, error) {
-	if stream.GetSyncMode() != types.INCREMENTAL {
+	if syncMode := stream.GetSyncMode(); syncMode != types.INCREMENTAL && syncMode != types.FULLREFRESH {
 		return bson.A{}, nil
 	}
 
 	primaryCursor, secondaryCursor := stream.Cursor()
 	maxPrimaryCursorValue := m.state.GetCursor(stream.Self(), primaryCursor)
 	maxSecondaryCursorValue := m.state.GetCursor(stream.Self(), secondaryCursor)
+	// a full refresh with no saved primary cursor reads everything.
+	if stream.GetSyncMode() == types.FULLREFRESH && maxPrimaryCursorValue == nil {
+		return bson.A{}, nil
+	}
 
 	var conditions bson.A
 
