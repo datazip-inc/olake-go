@@ -43,7 +43,8 @@
                             "type": "string",
                             "title": "SASL JAAS Config",
                             "description": "JAAS configuration string (e.g., org.apache.kafka.common.security.plain.PlainLoginModule required username=\"user\" password=\"pass\";)",
-                            "minLength": 1
+                            "minLength": 1,
+                            "format": "password"
                         }
                     },
                     "required": [
@@ -73,7 +74,8 @@
                             "type": "string",
                             "title": "SASL JAAS Config",
                             "description": "JAAS configuration string (e.g., org.apache.kafka.common.security.plain.PlainLoginModule required username=\"user\" password=\"pass\";)",
-                            "minLength": 1
+                            "minLength": 1,
+                            "format": "password"
                         },
                         "tls_skip_verify": {
                             "type": "boolean",
@@ -127,7 +129,8 @@
                                                     "type": "string",
                                                     "title": "Client Key",
                                                     "description": "Client private key content for mTLS authentication in PEM format",
-                                                    "multiline": true
+                                                    "multiline": true,
+                                                    "format": "password"
                                                 }
                                             }
                                         },
@@ -223,7 +226,8 @@
                                                     "type": "string",
                                                     "title": "Client Key",
                                                     "description": "Client private key content for mTLS authentication in PEM format",
-                                                    "multiline": true
+                                                    "multiline": true,
+                                                    "format": "password"
                                                 }
                                             }
                                         },
@@ -378,7 +382,8 @@
                                                     "type": "string",
                                                     "title": "Password",
                                                     "description": "Password for Schema Registry authentication",
-                                                    "minLength": 1
+                                                    "minLength": 1,
+                                                    "format": "password"
                                                 }
                                             },
                                             "required": [
@@ -395,7 +400,8 @@
                                                     "type": "string",
                                                     "title": "Bearer Token",
                                                     "description": "Bearer token for Schema Registry authentication",
-                                                    "minLength": 1
+                                                    "minLength": 1,
+                                                    "format": "password"
                                                 }
                                             },
                                             "required": [

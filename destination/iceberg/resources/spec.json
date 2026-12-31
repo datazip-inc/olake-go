@@ -221,7 +221,8 @@
                 "credential": {
                   "type": "string",
                   "title": "REST Credential",
-                  "description": "OAuth2 client credentials in client_id:client_secret format"
+                  "description": "OAuth2 client credentials in client_id:client_secret format",
+                  "format": "password"
                 },
                 "oauth2_uri": {
                   "type": "string",
@@ -363,7 +364,8 @@
                         "credential": {
                           "type": "string",
                           "title": "REST Credential",
-                          "description": "OAuth2 client credentials in client_id:client_secret format"
+                          "description": "OAuth2 client credentials in client_id:client_secret format",
+                          "format": "password"
                         },
                         "oauth2_uri": {
                           "type": "string",
@@ -477,7 +479,8 @@
                         "credential": {
                           "type": "string",
                           "title": "REST Credential",
-                          "description": "OAuth2 client credentials in client_id:client_secret format"
+                          "description": "OAuth2 client credentials in client_id:client_secret format",
+                          "format": "password"
                         },
                         "oauth2_uri": {
                           "type": "string",
@@ -590,7 +593,8 @@
                         "credential": {
                           "type": "string",
                           "title": "REST Credential",
-                          "description": "Client secret or credential for OAuth2 (Usually id:secret)"
+                          "description": "Client secret or credential for OAuth2 (Usually id:secret)",
+                          "format": "password"
                         },
                         "oauth2_uri": {
                           "type": "string",
@@ -754,7 +758,8 @@
                         "credential": {
                           "type": "string",
                           "title": "REST Credential",
-                          "description": "OAuth2 client credentials in client_id:client_secret format"
+                          "description": "OAuth2 client credentials in client_id:client_secret format",
+                          "format": "password"
                         },
                         "oauth2_uri": {
                           "type": "string",
@@ -876,7 +881,8 @@
                         "credential": {
                           "type": "string",
                           "title": "REST Credential",
-                          "description": "OAuth2 client credentials in client_id:client_secret format"
+                          "description": "OAuth2 client credentials in client_id:client_secret format",
+                          "format": "password"
                         },
                         "oauth2_uri": {
                           "type": "string",
@@ -1039,7 +1045,8 @@
                         "credential": {
                           "type": "string",
                           "title": "Key-pair JWT",
-                          "description": "JWT signed with your snowflake key pair used as iceberg credential"
+                          "description": "JWT signed with your snowflake key pair used as iceberg credential",
+                          "format": "password"
                         },
                         "oauth2_uri": {
                           "type": "string",
@@ -1060,7 +1067,8 @@
                         "credential": {
                           "type": "string",
                           "title": "Programmatic Access Token",
-                          "description": "Snowflake PAT used as iceberg credential"
+                          "description": "Snowflake PAT used as iceberg credential",
+                          "format": "password"
                         }
                       },
                       "required": [
