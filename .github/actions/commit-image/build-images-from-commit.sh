@@ -42,11 +42,11 @@ if ! jar_log=$(make -C "$SRC" iceberg.jar 2>&1); then
 fi
 echo "built the iceberg jar in $((SECONDS - started))s"
 
-# TODO: we can use make command for build once this PR merges as local builds gets tagged as olake/source... instead of olakego/source...
 build_driver_image() {
   local log="$WORK/$1.log"
-  if ! docker buildx build --progress=plain --cache-from type=gha,scope=olake-base \
-      --load --build-arg DRIVER_NAME="$1" -t "olakego/source-$1:$TAG" "$SRC" > "$log" 2>&1; then
+  if ! make -C "$SRC" "docker.$1.build" IMAGE_TAG="$TAG" \
+      DOCKER_BUILD="docker buildx build --progress=plain --cache-from type=gha,scope=olake-base --load" \
+      > "$log" 2>&1; then
     echo "::group::build $1 -- FAILED"
     cat "$log"
     echo "::endgroup::"
