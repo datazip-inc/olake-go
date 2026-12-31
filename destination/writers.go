@@ -32,6 +32,8 @@ type (
 		mu          sync.RWMutex
 		schema      any
 		streamIndex types.StreamIndex
+		// flattener is shared, so columns with one output key are found across the stream's threads
+		flattener typeutils.Flattener
 	}
 
 	Stats struct {
@@ -236,6 +238,19 @@ func (w *WriterPool) NewWriter(ctx context.Context, stream types.StreamInterface
 			streamArtifact.schema = threadSchema
 		}
 
+		if streamArtifact.flattener == nil && stream.NormalizationEnabled() {
+			// flatten a record of the known columns first, so each takes its output key before a new one can
+			known := make(types.Record)
+			for _, column := range stream.Schema().ColumnNames() {
+				known[column] = nil
+			}
+			flattener := typeutils.NewFlattener(stream.ResolveColumnName)
+			if _, err := flattener.Flatten(stream.RetainSelectedColumns()(known)); err != nil {
+				return nil, nil, fmt.Errorf("failed to flatten known columns: %w", err)
+			}
+			streamArtifact.flattener = flattener
+		}
+
 		return writerThread, prevStreamState, nil
 	}()
 	if err != nil {
@@ -255,7 +270,7 @@ func (w *WriterPool) NewWriter(ctx context.Context, stream types.StreamInterface
 	if stream.NormalizationEnabled() {
 		thread.flattenQueue = make(chan pushedRecord, flattenQueueSize)
 		thread.group.Add(func(ctx context.Context) error {
-			return thread.flatten(ctx, stream.ResolveColumnName)
+			return thread.flatten(ctx)
 		})
 	}
 	return thread, prevStreamState, nil
@@ -312,14 +327,13 @@ func (wt *WriterThread) bufferRecord(record types.RawRecord, sourceBytes int64) 
 
 // flatten flattens the records Push sends and buffers them in order, so the buffer holds no nested source
 // record. It returns nil once Close closes the queue and every pushed record is buffered.
-func (wt *WriterThread) flatten(ctx context.Context, resolveColumnName func(string) string) (err error) {
+func (wt *WriterThread) flatten(ctx context.Context) (err error) {
 	defer func() {
 		if rec := recover(); rec != nil {
 			err = fmt.Errorf("panic recovered in flatten: %v", rec)
 		}
 	}()
 
-	flattener := typeutils.NewFlattener(resolveColumnName)
 	for {
 		select {
 		case <-ctx.Done():
@@ -328,7 +342,7 @@ func (wt *WriterThread) flatten(ctx context.Context, resolveColumnName func(stri
 			if !ok {
 				return nil
 			}
-			data, flattenErr := flattener.Flatten(pushed.record.Data)
+			data, flattenErr := wt.streamArtifact.flattener.Flatten(pushed.record.Data)
 			if flattenErr != nil {
 				return fmt.Errorf("failed to flatten record: %w", flattenErr)
 			}

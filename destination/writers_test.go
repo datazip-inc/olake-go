@@ -956,3 +956,58 @@ func TestWriterThreadClose(t *testing.T) {
 		})
 	}
 }
+
+// Columns with one destination name must fail the sync even when no single thread sees both.
+func TestWriterThreadsShareColumnNames(t *testing.T) {
+	testCases := []struct {
+		name        string
+		knownColumn string           // in the stream's schema before the sync
+		records     []map[string]any // one per thread
+		expectedErr string
+	}{
+		{
+			name:        "two new columns in different threads",
+			records:     []map[string]any{{"userId": 1}, {"UserId": 2}},
+			expectedErr: `columns "userId" and "UserId" both resolve to [userid]`,
+		},
+		{
+			name:        "a new column clashes with a known one no thread sees",
+			knownColumn: "userId",
+			records:     []map[string]any{{"UserId": 2}},
+			expectedErr: `columns "userId" and "UserId" both resolve to [userid]`,
+		},
+		{
+			name:        "the same column in different threads",
+			knownColumn: "userId",
+			records:     []map[string]any{{"userId": 1}, {"userId": 2}},
+		},
+	}
+
+	for _, tc := range testCases {
+		t.Run(tc.name, func(t *testing.T) {
+			normalized := true
+			pool := &WriterPool{stats: &Stats{}, batchSize: 10, initWriter: func(any) (Writer, func(context.Context), error) { return &prefixWriter{}, nil, nil }}
+			stream := types.NewStream("users", "public", nil)
+			if tc.knownColumn != "" {
+				stream.UpsertField(tc.knownColumn, types.Int64, true, false)
+			}
+			configured := stream.Wrap(0)
+			configured.StreamMetadata.Normalization = &normalized
+			pool.writerSchema.Store(configured.ID(), &writerSchema{})
+
+			var err error
+			for _, data := range tc.records {
+				thread, _, newErr := pool.NewWriter(t.Context(), configured)
+				require.NoError(t, newErr)
+				data["id"] = 0
+				require.NoError(t, thread.Push(t.Context(), types.RawRecord{Data: data}, 0))
+				err = errors.Join(err, thread.Close(t.Context(), nil))
+			}
+			if tc.expectedErr == "" {
+				require.NoError(t, err)
+				return
+			}
+			require.ErrorContains(t, err, tc.expectedErr)
+		})
+	}
+}

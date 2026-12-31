@@ -101,7 +101,14 @@ func (i *Iceberg) Setup(ctx context.Context, stream types.StreamInterface, _ any
 
 	// Row-identity column, sent even where the catalog forbids declaring it.
 	identifierField := constants.OlakeID
-	iceSchema := stream.Schema().ToIceberg(!stream.NormalizationEnabled(), i.stream, partitionFields...)
+	columns := stream.Schema()
+	if stream.NormalizationEnabled() {
+		columns, err = stream.Self().DestinationSchema()
+		if err != nil {
+			return nil, nil, fmt.Errorf("%w: failed to resolve columns of stream[%s]: %w", constants.ErrNonRetryable, stream.ID(), err)
+		}
+	}
+	iceSchema := columns.ToIceberg(!stream.NormalizationEnabled(), i.stream, partitionFields...)
 	requestPayload := proto.IcebergPayload{
 		Type: proto.IcebergPayload_GET_OR_CREATE_TABLE,
 		Metadata: &proto.IcebergPayload_Metadata{
