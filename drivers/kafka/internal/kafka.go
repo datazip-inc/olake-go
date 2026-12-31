@@ -295,6 +295,11 @@ func (k *Kafka) createDialer() ([]kgo.Opt, error) {
 		kgo.SeedBrokers(utils.SplitAndTrim(k.config.BootstrapServers)...),
 	}
 
+	// Brokers with a rack-aware replica selector then serve fetches from the replica in this rack, not the leader
+	if k.config.ClientRack != "" {
+		opts = append(opts, kgo.Rack(k.config.ClientRack), kgo.WithHooks(&rackReporter{clientRack: k.config.ClientRack}))
+	}
+
 	// Parse SASL credentials
 	username, password, err := parseSASLPlain(k.config.Protocol.SASLJAASConfig)
 	if err != nil && k.config.Protocol.SASLJAASConfig != "" {

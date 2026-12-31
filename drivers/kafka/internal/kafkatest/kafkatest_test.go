@@ -77,7 +77,7 @@ func TestKafkaSourceCreate(t *testing.T) {
 		{
 			name:     "fails when the broker cannot be reached",
 			canceled: true,
-			wantErr:  "operation was canceled",
+			wantErr:  context.Canceled.Error(),
 		},
 	}
 	for _, tc := range testCases {
@@ -123,7 +123,7 @@ func TestKafkaSourceDrop(t *testing.T) {
 		{
 			name:     "fails when the broker cannot be reached",
 			canceled: true,
-			wantErr:  "operation was canceled",
+			wantErr:  context.Canceled.Error(),
 		},
 	}
 	for _, tc := range testCases {

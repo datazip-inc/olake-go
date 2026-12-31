@@ -271,6 +271,12 @@
             "description": "Perl-style regular expression to filter topics by name (optional)",
             "default": ""
         },
+        "client_rack": {
+            "type": "string",
+            "title": "Client Rack",
+            "description": "Rack or availability zone OLake runs in, matching the brokers' broker.rack (on Amazon MSK, the AZ ID such as use1-az1). Reads from the closest replica when the brokers use a rack-aware replica selector (optional)",
+            "default": ""
+        },
         "max_threads": {
             "type": "integer",
             "title": "Max Threads",

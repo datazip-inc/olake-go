@@ -17,6 +17,7 @@ type Config struct {
 	ThreadsEqualTotalPartitions bool                        `json:"threads_equal_total_partitions,omitempty"`
 	SchemaRegistry              *kafka.SchemaRegistryClient `json:"schema_registry,omitempty"`
 	TopicPattern                string                      `json:"topic_pattern,omitempty"` // Perl-style regex to filter topics (optional)
+	ClientRack                  string                      `json:"client_rack,omitempty"`   // rack this process runs in, to fetch from the closest replica (optional)
 }
 
 type ProtocolConfig struct {

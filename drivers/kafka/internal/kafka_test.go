@@ -312,6 +312,32 @@ func TestKafkaSetup(t *testing.T) {
 	}
 }
 
+func TestKafkaCreateDialerRack(t *testing.T) {
+	testCases := []struct {
+		name       string
+		clientRack string
+	}{
+		{name: "sends no rack by default"},
+		{name: "sends the configured rack", clientRack: "use1-az1"},
+	}
+	for _, tc := range testCases {
+		t.Run(tc.name, func(t *testing.T) {
+			k := &Kafka{config: &Config{
+				BootstrapServers: "localhost:9092",
+				Protocol:         ProtocolConfig{SecurityProtocol: "PLAINTEXT"},
+				ClientRack:       tc.clientRack,
+			}}
+			dialer, err := k.createDialer()
+			require.NoError(t, err)
+			client, err := kgo.NewClient(dialer...)
+			require.NoError(t, err)
+			defer client.Close()
+
+			require.Equal(t, tc.clientRack, client.OptValue(kgo.Rack))
+		})
+	}
+}
+
 func TestKafkaGetStreamNames(t *testing.T) {
 	testCases := []struct {
 		name string
