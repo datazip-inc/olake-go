@@ -6,7 +6,6 @@ import (
 	"encoding/csv"
 	"encoding/json"
 	"errors"
-	"fmt"
 	"io"
 	"net/url"
 
@@ -41,7 +40,7 @@ func init() { errs.Register("s3", classify) }
 // classify reads S3's API code, the response status, or a decoder failure, returning nil for
 // anything else. The category comes from the error, never the call site.
 func classify(err error) *errs.Failure {
-	if f := fromAPIError(err); f != nil {
+	if f := objstorage.FromAPIError(err); f != nil {
 		return f
 	}
 	if f := fromDecoder(err); f != nil {
@@ -70,38 +69,6 @@ func classify(err error) *errs.Failure {
 		}
 	}
 	return nil
-}
-
-// fromAPIError classifies anything the service answered with. The API code is preferred; where
-// there is none — S3 answers several requests with a bare status and no body — the status
-// stands in, which is also what makes S3-compatible endpoints classify at all.
-func fromAPIError(err error) *errs.Failure {
-	var apiErr smithy.APIError
-	if !errors.As(err, &apiErr) {
-		return nil
-	}
-
-	code := apiErr.ErrorCode()
-	if category, ok := objstorage.ServiceCodeCategories[code]; ok {
-		return &errs.Failure{Category: category, ClassifiedBy: errs.ClassifiedByVendor, Code: code}
-	}
-
-	// Read through an interface, not a concrete type: the SDK has two response-error types and
-	// both answer it.
-	var httpErr interface{ HTTPStatusCode() int }
-	if errors.As(err, &httpErr) {
-		if category := objstorage.StatusCategory(httpErr.HTTPStatusCode()); category != "" {
-			if code == "" {
-				// Prefixed so a bare status cannot be read as a service code; both share
-				// one telemetry field.
-				code = fmt.Sprintf("http_%d", httpErr.HTTPStatusCode())
-			}
-			return &errs.Failure{Category: category, ClassifiedBy: errs.ClassifiedByVendor, Code: code}
-		}
-	}
-
-	// No mapping and no usable status; the code alone makes the gap actionable.
-	return &errs.Failure{Category: errs.Unclassified, ClassifiedBy: errs.ClassifiedByDefault, Code: code}
 }
 
 // fromDecoder classifies a file that arrived intact and could not be read. Keyed on the decoder's

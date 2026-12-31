@@ -275,7 +275,7 @@ func TestAbstractDriverIncremental(t *testing.T) {
 				ID:    "db.s_10_<nil>",
 				State: 15,
 			},
-			wantErr:     "failed to unmarshal previous metadata state of type[int]",
+			wantErr:     "failed to typecast previous metadata state of type[int] to string",
 			wantErrCode: "postgres.incremental_metadata_state_not_string",
 			wantCursor:  "10",
 			wantCommitted: &types.MetadataState{

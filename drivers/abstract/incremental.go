@@ -114,7 +114,7 @@ func (a *AbstractDriver) Incremental(mainCtx context.Context, pool *destination.
 				if !ok {
 					return errs.Precondition(errs.StateInvalid,
 						fmt.Sprintf("%s.incremental_metadata_state_not_string", a.driver.Type()),
-						fmt.Errorf("failed to unmarshal previous metadata state of type[%T]", prevMetadataState.State))
+						fmt.Errorf("failed to typecast previous metadata state of type[%T] to string", prevMetadataState.State))
 				}
 
 				var mtState map[string]any

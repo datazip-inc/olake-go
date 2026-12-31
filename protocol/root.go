@@ -10,6 +10,7 @@ import (
 
 	"github.com/datazip-inc/olake/constants"
 	"github.com/datazip-inc/olake/drivers/abstract"
+	"github.com/datazip-inc/olake/pkg/objstorage"
 	"github.com/datazip-inc/olake/types"
 	"github.com/datazip-inc/olake/utils"
 	"github.com/datazip-inc/olake/utils/errs"
@@ -292,12 +293,14 @@ func validateDifferenceFlags() error {
 	return nil
 }
 
-// s3JobCategory is the category the shared rules give err, such as canceled, timeout, network or
-// local disk, and config_invalid where they give none: usually the bucket, credentials or path the
-// job was given.
+// s3JobCategory says why the config, streams or state files a job keeps in S3 (OLAKE_STORAGE_MODE=s3,
+// any driver) could not be downloaded or uploaded. It is not about the S3 source.
 func s3JobCategory(err error) errs.Category {
 	if category := errs.Standard(err).Category; category != errs.Unclassified {
 		return category
+	}
+	if answer := objstorage.FromAPIError(err); answer != nil && answer.Category != errs.Unclassified {
+		return answer.Category
 	}
 	return errs.ConfigInvalid
 }

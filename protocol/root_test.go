@@ -6,6 +6,7 @@ import (
 	"errors"
 	"fmt"
 	"net"
+	"net/http"
 	"os"
 	"os/exec"
 	"path/filepath"
@@ -16,6 +17,8 @@ import (
 	"testing"
 	"time"
 
+	"github.com/aws/smithy-go"
+	smithyhttp "github.com/aws/smithy-go/transport/http"
 	"github.com/datazip-inc/olake/constants"
 	"github.com/datazip-inc/olake/types"
 	"github.com/datazip-inc/olake/utils/errs"
@@ -516,6 +519,14 @@ func TestS3JobUploadFailure(t *testing.T) {
 	assert.Equal(t, errs.ConfigInvalid, errs.From(err).Category)
 }
 
+// s3Answer is the error the AWS SDK returns for a response with a status; cause is what it read in the body.
+func s3Answer(status int, cause error) error {
+	return fmt.Errorf("failed to download: %w", &smithy.OperationError{ServiceID: "S3", OperationName: "GetObject", Err: &smithyhttp.ResponseError{
+		Response: &smithyhttp.Response{Response: &http.Response{StatusCode: status}},
+		Err:      cause,
+	}})
+}
+
 func TestS3JobCategory(t *testing.T) {
 	testCases := []struct {
 		name string
@@ -524,7 +535,10 @@ func TestS3JobCategory(t *testing.T) {
 	}{
 		{name: "an unreachable endpoint", err: &net.OpError{Op: "dial", Err: syscall.ECONNREFUSED}, want: errs.NetworkUnreachable},
 		{name: "a stopped run", err: fmt.Errorf("failed to upload: %w", context.Canceled), want: errs.Canceled},
-		{name: "a failure only the job's settings explain", err: errors.New("AccessDenied"), want: errs.ConfigInvalid},
+		{name: "keys that may not read the bucket", err: s3Answer(http.StatusForbidden, &smithy.GenericAPIError{Code: "AccessDenied"}), want: errs.PermissionDenied},
+		{name: "a proxy that answers for S3", err: s3Answer(http.StatusBadGateway, &smithy.GenericAPIError{Code: "BadGateway"}), want: errs.NetworkUnreachable},
+		{name: "an answer no rule knows", err: s3Answer(http.StatusBadRequest, &smithy.GenericAPIError{Code: "InvalidArgument"}), want: errs.ConfigInvalid},
+		{name: "a failure only the job's settings explain", err: errors.New("invalid s3 uri: s3://job"), want: errs.ConfigInvalid},
 	}
 	for _, tc := range testCases {
 		t.Run(tc.name, func(t *testing.T) {
