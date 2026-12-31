@@ -73,6 +73,15 @@ func TestCompare(t *testing.T) {
 		{"negative_inf_vs_number", math.Inf(-1), -1100000000.00, -1},
 		{"zero_vs_negative_zero", 0, -0, 0},
 
+		// numbers of different kinds compare by their exact values
+		{"int_vs_larger_float", int64(30), float64(30.5), -1},
+		{"int_vs_equal_float", int32(30), float64(30), 0},
+		{"negative_int_vs_smaller_float", int64(-30), float64(-30.5), 1},
+		{"uint_vs_larger_float", uint64(1), float32(1.5), -1},
+		{"float_vs_int_beyond_float_precision", float64(1 << 53), int64(1<<53 + 1), -1},
+		{"uint_vs_negative_int", uint64(5), int64(-1), 1},
+		{"int_vs_uint_beyond_int64", int64(-1), uint64(math.MaxUint64), -1},
+
 		// time
 		{"time_equal", baseTime, baseTime, 0},
 		{"time_less", baseTime, laterTime, -1},

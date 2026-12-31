@@ -1193,6 +1193,29 @@ func TestFilterRecords_TypeCoercion(t *testing.T) {
 		assert.Len(t, result, 1)
 	})
 
+	t.Run("float filter value against integer records in a double column", func(t *testing.T) {
+		// a double column can still hold integer values in a batch, e.g. a field that is an
+		// int in some source documents and a double in others
+		records := []types.RawRecord{
+			makeRecord(map[string]any{"amount": int64(30)}),
+			makeRecord(map[string]any{"amount": float64(30.5)}),
+			makeRecord(map[string]any{"amount": int32(31)}),
+		}
+		filter := types.FilterConfig{
+			LogicalOperator: "AND",
+			Conditions: []types.FilterCondition{
+				{Column: "amount", Operator: ">=", Value: 30.5},
+			},
+		}
+		schema := makeIcebergSchema(map[string]string{"amount": "double"})
+
+		result, err := FilterRecords(ctx, records, filter, false, schema, utils.Reformat, false)
+		require.NoError(t, err)
+		require.Len(t, result, 2)
+		assert.Equal(t, float64(30.5), result[0].Data["amount"])
+		assert.Equal(t, int32(31), result[1].Data["amount"])
+	})
+
 	t.Run("string boolean value", func(t *testing.T) {
 		records := []types.RawRecord{
 			makeRecord(map[string]any{"active": true}),

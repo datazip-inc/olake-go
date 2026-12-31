@@ -4,6 +4,8 @@ import (
 	"bytes"
 	"encoding/json"
 	"fmt"
+	"math"
+	"math/big"
 	"reflect"
 	"strings"
 	"time"
@@ -28,6 +30,12 @@ func Compare(a, b any) int {
 	// string forms the same way the default case does for the reverse order
 	if isNumber(a) && !isNumber(b) {
 		return strings.Compare(fmt.Sprintf("%v", a), fmt.Sprintf("%v", b))
+	}
+
+	// converting one kind of number to another can truncate (30.5 to 30) or wrap (-1 to a huge
+	// uint64), so numbers of different kinds compare by their exact values
+	if isNumber(a) && isNumber(b) && numberKind(a) != numberKind(b) {
+		return compareNumbers(a, b)
 	}
 
 	switch aVal := a.(type) {
@@ -138,4 +146,42 @@ func isNumber(v any) bool {
 		return true
 	}
 	return false
+}
+
+// numberKind groups a number as a signed integer, an unsigned integer or a float.
+func numberKind(v any) reflect.Kind {
+	switch rv := reflect.ValueOf(v); {
+	case rv.CanInt():
+		return reflect.Int
+	case rv.CanUint():
+		return reflect.Uint
+	default:
+		return reflect.Float64
+	}
+}
+
+// compareNumbers compares two Go numbers of any kind by their exact values. NaN compares
+// equal to everything, as it does when two floats are compared.
+func compareNumbers(a, b any) int {
+	aBig, bBig := exactNumber(a), exactNumber(b)
+	if aBig == nil || bBig == nil {
+		return 0
+	}
+	return aBig.Cmp(bBig)
+}
+
+// exactNumber holds a Go number as a big.Float without rounding it, or returns nil for NaN.
+func exactNumber(v any) *big.Float {
+	switch rv := reflect.ValueOf(v); {
+	case rv.CanInt():
+		return new(big.Float).SetInt64(rv.Int())
+	case rv.CanUint():
+		return new(big.Float).SetUint64(rv.Uint())
+	default:
+		f := rv.Float()
+		if math.IsNaN(f) {
+			return nil
+		}
+		return new(big.Float).SetFloat64(f)
+	}
 }
