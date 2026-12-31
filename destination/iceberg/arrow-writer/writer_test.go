@@ -50,7 +50,7 @@ func openWriter(t *testing.T, table *destinationtest.IcebergTable, stream *types
 		session.PartitionFields = append(session.PartitionFields, &proto.IcebergPayload_PartitionField{Field: partition.SchemaField, Transform: partition.Transform})
 	}
 	table.OpenSession(t, session)
-	w, err := New(t.Context(), options, partitionInfo, table.Schema, stream, table, !options.Backfill, types.NewStreamIndexThread(options.TableIndex))
+	w, err := New(t.Context(), options, partitionInfo, nil, table.Schema, stream, table, !options.Backfill, types.NewStreamIndexThread(options.TableIndex))
 	require.NoError(t, err)
 	return w
 }
@@ -400,7 +400,7 @@ func TestNew(t *testing.T) {
 				server = table
 			}
 
-			_, err := New(t.Context(), &destination.Options{ThreadID: table.Namespace}, nil, table.Schema, usersStream(types.UpdateTypeEquality, nil), server, true, nil)
+			_, err := New(t.Context(), &destination.Options{ThreadID: table.Namespace}, nil, nil, table.Schema, usersStream(types.UpdateTypeEquality, nil), server, true, nil)
 			if tc.wantErr != "" {
 				require.ErrorContains(t, err, tc.wantErr)
 				return
