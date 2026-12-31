@@ -31,6 +31,7 @@ const (
 	IcebergPayload_GET_OR_CREATE_TABLE  IcebergPayload_PayloadType = 4
 	IcebergPayload_REFRESH_TABLE_SCHEMA IcebergPayload_PayloadType = 5
 	IcebergPayload_CLOSE_SESSION        IcebergPayload_PayloadType = 6
+	IcebergPayload_WRITE_TEST_FILE      IcebergPayload_PayloadType = 7
 )
 
 // Enum value maps for IcebergPayload_PayloadType.
@@ -43,6 +44,7 @@ var (
 		4: "GET_OR_CREATE_TABLE",
 		5: "REFRESH_TABLE_SCHEMA",
 		6: "CLOSE_SESSION",
+		7: "WRITE_TEST_FILE",
 	}
 	IcebergPayload_PayloadType_value = map[string]int32{
 		"RECORDS":              0,
@@ -52,6 +54,7 @@ var (
 		"GET_OR_CREATE_TABLE":  4,
 		"REFRESH_TABLE_SCHEMA": 5,
 		"CLOSE_SESSION":        6,
+		"WRITE_TEST_FILE":      7,
 	}
 )
 
@@ -2145,7 +2148,7 @@ var File_records_ingest_proto protoreflect.FileDescriptor
 
 const file_records_ingest_proto_rawDesc = "" +
 	"\n" +
-	"\x14records_ingest.proto\x12\x14io.olake.iceberg.rpc\"\xf3\r\n" +
+	"\x14records_ingest.proto\x12\x14io.olake.iceberg.rpc\"\x88\x0e\n" +
 	"\x0eIcebergPayload\x12D\n" +
 	"\x04type\x18\x01 \x01(\x0e20.io.olake.iceberg.rpc.IcebergPayload.PayloadTypeR\x04type\x12I\n" +
 	"\bmetadata\x18\x02 \x01(\v2-.io.olake.iceberg.rpc.IcebergPayload.MetadataR\bmetadata\x12H\n" +
@@ -2193,7 +2196,7 @@ const file_records_ingest_proto_rawDesc = "" +
 	"bytesValueB\a\n" +
 	"\x05valueB\x13\n" +
 	"\x11_delete_file_pathB\x12\n" +
-	"\x10_delete_position\"\x8f\x01\n" +
+	"\x10_delete_position\"\xa4\x01\n" +
 	"\vPayloadType\x12\v\n" +
 	"\aRECORDS\x10\x00\x12\n" +
 	"\n" +
@@ -2203,7 +2206,8 @@ const file_records_ingest_proto_rawDesc = "" +
 	"DROP_TABLE\x10\x03\x12\x17\n" +
 	"\x13GET_OR_CREATE_TABLE\x10\x04\x12\x18\n" +
 	"\x14REFRESH_TABLE_SCHEMA\x10\x05\x12\x11\n" +
-	"\rCLOSE_SESSION\x10\x06\"~\n" +
+	"\rCLOSE_SESSION\x10\x06\x12\x13\n" +
+	"\x0fWRITE_TEST_FILE\x10\a\"~\n" +
 	"\n" +
 	"DeleteMode\x12\x1b\n" +
 	"\x17DELETE_MODE_UNSPECIFIED\x10\x00\x12\x18\n" +

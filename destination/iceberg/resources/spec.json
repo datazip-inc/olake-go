@@ -457,7 +457,10 @@
               "required": [
                 "rest_catalog_url",
                 "rest_auth_type",
-                "s3_endpoint"
+                "s3_endpoint",
+                "aws_access_key",
+                "aws_secret_key",
+                "aws_region"
               ],
               "dependencies": {
                 "rest_auth_type": {

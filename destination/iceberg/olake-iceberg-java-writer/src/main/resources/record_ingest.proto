@@ -18,6 +18,7 @@ message IcebergPayload {
     GET_OR_CREATE_TABLE = 4;
     REFRESH_TABLE_SCHEMA = 5;
     CLOSE_SESSION = 6;
+    WRITE_TEST_FILE = 7;
   }
   
   PayloadType type = 1;

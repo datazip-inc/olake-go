@@ -281,6 +281,15 @@ func (i *Iceberg) Check(ctx context.Context) error {
 
 	ingestResponse = resInsert.(*proto.RecordIngestResponse)
 	logger.Debugf("Thread[%s]: record inserted successfully: %s", i.server.defaultServerID, ingestResponse.GetResult())
+
+	// The record never reaches storage, so a small test file makes wrong or read-only keys fail the check.
+	// The JVM deletes the file after writing it; keys without delete access leave it behind.
+	if _, err := i.server.SendClientRequest(ctx, &proto.IcebergPayload{
+		Type:     proto.IcebergPayload_WRITE_TEST_FILE,
+		Metadata: &proto.IcebergPayload_Metadata{ThreadId: i.server.defaultServerID},
+	}); err != nil {
+		return fmt.Errorf("failed to write test file: %w", err)
+	}
 	return nil
 }
 

@@ -886,14 +886,16 @@ func TestIcebergCheck(t *testing.T) {
 				return
 			}
 			require.NoError(t, err)
+			table.Namespace += "_test_olake"
+			table.Name = table.Namespace
+			// Check deletes its test file and never uploads its record, so it leaves nothing in storage.
+			require.Empty(t, table.StoredData(t))
 			// Check leaves its record uncommitted, where no reader sees it.
 			_, err = server.SendClientRequest(t.Context(), &proto.IcebergPayload{
 				Type:     proto.IcebergPayload_COMMIT,
 				Metadata: &proto.IcebergPayload_Metadata{ThreadId: server.defaultServerID},
 			})
 			require.NoError(t, err)
-			table.Namespace += "_test_olake"
-			table.Name = table.Namespace
 			rows := table.Files(t).Live
 			require.Len(t, rows, 1)
 			require.Equal(t, `{"name":"olake"}`, rows[0][constants.StringifiedData])
