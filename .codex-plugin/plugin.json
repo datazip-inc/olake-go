@@ -1,0 +1,40 @@
+{
+  "name": "olake",
+  "version": "0.1.0",
+  "description": "Agent skills for OLake Go: CLI sync pipelines from databases, Kafka, and S3 into Apache Iceberg or Parquet.",
+  "author": {
+    "name": "Datazip",
+    "url": "https://olake.io"
+  },
+  "homepage": "https://olake.io",
+  "repository": "https://github.com/datazip-inc/olake-go",
+  "license": "Apache-2.0",
+  "keywords": [
+    "olake",
+    "iceberg",
+    "cdc",
+    "parquet",
+    "etl",
+    "data-lake"
+  ],
+  "skills": "./skills/",
+  "interface": {
+    "displayName": "OLake Go",
+    "shortDescription": "Replicate databases, Kafka, and S3 into Iceberg or Parquet.",
+    "longDescription": "Use OLake Go skills to configure sources and destinations, discover streams, run full-refresh / incremental / CDC syncs, and choose Iceberg catalogs or plain Parquet writers. Covers the Cobra CLI (spec, check, discover, sync, clear-destination), Streams v2 flags, Docker images, and local builds via build.sh.",
+    "developerName": "Datazip",
+    "category": "Developer Tools",
+    "capabilities": [
+      "Read",
+      "Write"
+    ],
+    "websiteURL": "https://olake.io",
+    "logo": "./.agents/olake-logo.jpg",
+    "brandColor": "#2563eb",
+    "defaultPrompt": [
+      "Help me sync Postgres tables into an Iceberg JDBC catalog with OLake Go",
+      "Write a destination.json for Iceberg on MinIO and run discover + sync",
+      "Explain when to use equality deletes vs positional deletes vs deletion vectors"
+    ]
+  }
+}
