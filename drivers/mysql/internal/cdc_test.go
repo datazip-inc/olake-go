@@ -344,7 +344,7 @@ func TestMySQL_StreamChanges(t *testing.T) {
 				config.Host = sshtest.PrivateHost
 			}
 			m := &MySQL{config: config}
-			require.NoError(t, m.Setup(t.Context()))
+			require.NoError(t, setupDriver(t.Context(), m))
 			t.Cleanup(func() { _ = m.Close() })
 			run := func(statements ...string) {
 				for _, statement := range statements {

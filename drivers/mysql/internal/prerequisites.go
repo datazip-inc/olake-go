@@ -156,7 +156,7 @@ func retentionResult(retention time.Duration) (string, bool, error) {
 	return utils.HumanDuration(retention), retention >= constants.RecommendedCDCLogRetention, nil
 }
 
-// Prerequisites returns the CDC setup checks evaluated in Setup.
+// Prerequisites returns the CDC setup checks evaluated by the abstract layer.
 func (m *MySQL) Prerequisites() types.PrerequisiteResults {
 	return m.prerequisites
 }

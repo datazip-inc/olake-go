@@ -35,7 +35,7 @@ func (checkOnlyWriter) Check(context.Context) error { return nil }
 func setupTestMongo(t *testing.T, collection string, docs []any) *Mongo {
 	t.Helper()
 	m := &Mongo{config: testConfig(testhandler.New(t), mongodbtest.Source)}
-	require.NoError(t, m.Setup(t.Context()))
+	require.NoError(t, setupDriver(t.Context(), m))
 	t.Cleanup(func() { _ = m.Close(context.Background()) })
 	db := m.client.Database(m.config.Database)
 	require.NoError(t, db.CreateCollection(t.Context(), collection))

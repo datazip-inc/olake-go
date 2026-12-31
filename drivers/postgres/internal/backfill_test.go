@@ -220,7 +220,7 @@ func TestPostgresGetOrSplitChunks(t *testing.T) {
 				t.Cleanup(func() { constants.EffectiveParquetSize = defaultBytes })
 			}
 			p := &Postgres{config: testConfig(testhandler.New(t))}
-			require.NoError(t, p.Setup(t.Context()))
+			require.NoError(t, setupDriver(t.Context(), p))
 			t.Cleanup(p.CloseConnection)
 			for _, statement := range tc.statements {
 				_, err := p.client.ExecContext(t.Context(), statement)
@@ -364,7 +364,7 @@ func TestPostgresChunkIterator(t *testing.T) {
 	for _, tc := range testCases {
 		t.Run(tc.name, func(t *testing.T) {
 			p := &Postgres{config: testConfig(testhandler.New(t))}
-			require.NoError(t, p.Setup(t.Context()))
+			require.NoError(t, setupDriver(t.Context(), p))
 			t.Cleanup(p.CloseConnection)
 			for _, statement := range tc.statements {
 				_, err := p.client.ExecContext(t.Context(), statement)

@@ -42,14 +42,15 @@ const (
 
 // MySQL represents the MySQL database driver
 type MySQL struct {
-	config     *Config
-	client     *sqlx.DB
-	sshClient  *ssh.Client
-	CDCSupport bool // indicates if the MySQL instance supports CDC
-	cdcConfig  CDC
-	BinlogConn *binlog.Connection
-	streams    []types.StreamInterface
-	state      *types.State // reference to globally present state
+	config      *Config
+	client      *sqlx.DB
+	sshClient   *ssh.Client
+	CDCSupport  bool // indicates if the MySQL instance supports CDC
+	cdcConfig   CDC
+	cdcSelected bool
+	BinlogConn  *binlog.Connection
+	streams     []types.StreamInterface
+	state       *types.State // reference to globally present state
 	// chunkPlans holds, per stream ID, the chunkPlan this sync split the stream on. A pointer, as
 	// GetStreamNames copies the struct; set in Setup.
 	chunkPlans *sync.Map
@@ -58,8 +59,7 @@ type MySQL struct {
 	// typeMapping is mysqlTypeToDataTypes for the loaded state version, built once in Setup so the
 	// per-value conversion never rebuilds it.
 	typeMapping map[string]types.DataType
-	// prerequisites holds the CDC setup checks evaluated in Setup; when the config selects CDC,
-	// unmet required checks fail Setup via abstract.RequireCDCPrerequisites.
+	// prerequisites holds the CDC setup checks evaluated by the abstract layer.
 	prerequisites types.PrerequisiteResults
 }
 
@@ -136,8 +136,8 @@ func (m *MySQL) Setup(ctx context.Context) error {
 			return fmt.Errorf("failed to open database connection: %w", err)
 		}
 	}
-	// Test connection. Only the ping and timezone detection share this timeout; the prerequisites
-	// below run under ctx, since RunPrerequisites bounds each check on its own.
+	// Test connection. Only ping and timezone detection share this timeout; the abstract layer
+	// runs prerequisites under ctx, bounding each check on its own.
 	pingCtx, cancel := context.WithTimeout(ctx, 10*time.Second)
 	defer cancel()
 	// Set connection pool size
@@ -162,16 +162,28 @@ func (m *MySQL) Setup(ctx context.Context) error {
 			cdc.InitialWaitTime = minCDCInitialWaitTime
 		}
 
-		// The config selects CDC, so an unmet requirement fails the connection test rather than
-		// leaving a source that cannot sync.
-		m.prerequisites = abstract.RunPrerequisites(ctx, m.prerequisiteChecks())
-		if err := abstract.RequireCDCPrerequisites(m.Type(), m.prerequisites); err != nil {
-			return err
-		}
-
-		m.CDCSupport = true
+		m.cdcSelected = true
 		m.cdcConfig = *cdc
 	}
+	return nil
+}
+
+// PrerequisiteChecks returns CDC checks when CDC was selected.
+func (m *MySQL) PrerequisiteChecks() []abstract.Prerequisite {
+	if !m.cdcSelected {
+		return nil
+	}
+	return m.prerequisiteChecks()
+}
+
+// SetPrerequisites records results from the abstract setup flow.
+func (m *MySQL) SetPrerequisites(results types.PrerequisiteResults) {
+	m.prerequisites = results
+}
+
+// SetupAfterPrerequisites enables CDC after required checks pass.
+func (m *MySQL) SetupAfterPrerequisites(context.Context) error {
+	m.CDCSupport = m.cdcSelected
 	return nil
 }
 

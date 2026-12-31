@@ -253,7 +253,7 @@ func TestPostgresStreamChanges(t *testing.T) {
 				config.Host = sshtest.PrivateIP
 			}
 			p := &Postgres{config: config}
-			require.NoError(t, p.Setup(t.Context()))
+			require.NoError(t, setupDriver(t.Context(), p))
 			t.Cleanup(p.CloseConnection)
 			p.SetupState(&types.State{RWMutex: &sync.RWMutex{}, Type: types.GlobalType})
 			streams := []types.StreamInterface{types.NewStream("users", "public", nil).Wrap(0), types.NewStream("orders", "public", nil).Wrap(0)}
@@ -369,7 +369,7 @@ func TestPostgresPreCDC(t *testing.T) {
 			}
 			require.NoError(t, postgrestest.Exec(t.Context(), config.Database, statements...))
 			p := &Postgres{config: config}
-			require.NoError(t, p.Setup(t.Context()))
+			require.NoError(t, setupDriver(t.Context(), p))
 			t.Cleanup(p.CloseConnection)
 			p.cdcConfig = CDC{ReplicationSlot: config.Database, Publication: tc.publication}
 			state := &types.State{RWMutex: &sync.RWMutex{}, Type: types.GlobalType}
@@ -415,7 +415,7 @@ func (r endedReplicator) StreamChanges(context.Context, *sqlx.DB, abstract.CDCMs
 func disconnectedReplicator(t *testing.T, p *Postgres) waljs.Replicator {
 	t.Helper()
 	p.config = testConfig(testhandler.New(t))
-	require.NoError(t, p.Setup(t.Context()))
+	require.NoError(t, setupDriver(t.Context(), p))
 	t.Cleanup(p.CloseConnection)
 	replicator, err := waljs.NewReplicator(t.Context(), &waljs.Config{
 		Connection: *p.config.Connection,

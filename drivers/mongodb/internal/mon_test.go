@@ -58,7 +58,7 @@ func TestMongoGetStreamNames(t *testing.T) {
 		t.Run(tc.name, func(t *testing.T) {
 			config := testConfig(testhandler.New(t), mongodbtest.Source)
 			m := &Mongo{config: config}
-			require.NoError(t, m.Setup(t.Context()))
+			require.NoError(t, setupDriver(t.Context(), m))
 			t.Cleanup(func() { _ = m.Close(context.Background()) })
 			for _, collection := range tc.collections {
 				require.NoError(t, m.client.Database(config.Database).CreateCollection(t.Context(), collection))
@@ -344,7 +344,7 @@ func TestMongoSetup(t *testing.T) {
 			}
 			t.Cleanup(func() { _ = m.Close(context.Background()) })
 
-			err := m.Setup(t.Context())
+			err := setupDriver(t.Context(), m)
 			if tc.wantErr != "" {
 				require.ErrorContains(t, err, tc.wantErr)
 				return

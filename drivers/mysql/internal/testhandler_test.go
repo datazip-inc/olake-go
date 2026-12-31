@@ -24,7 +24,7 @@ func testConfig(h *testhandler.Handler) *Config {
 func standardSource(t *testing.T, statements ...string) *MySQL {
 	t.Helper()
 	m := &MySQL{config: testConfig(testhandler.New(t))}
-	require.NoError(t, m.Setup(t.Context()))
+	require.NoError(t, setupDriver(t.Context(), m))
 	t.Cleanup(func() { _ = m.Close() })
 	for _, statement := range statements {
 		_, err := m.client.ExecContext(t.Context(), statement)
@@ -46,7 +46,7 @@ func connectAs(t *testing.T, config *Config, grants ...string) *MySQL {
 	limited := *config
 	useUser(t, &limited, grants...)
 	m := &MySQL{config: &limited}
-	require.NoError(t, m.Setup(t.Context()))
+	require.NoError(t, setupDriver(t.Context(), m))
 	t.Cleanup(func() { _ = m.Close() })
 	return m
 }

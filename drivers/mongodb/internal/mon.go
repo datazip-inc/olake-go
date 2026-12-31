@@ -87,15 +87,15 @@ const (
 )
 
 type Mongo struct {
-	config     *Config
-	client     *mongo.Client
-	CDCSupport bool // indicates if the MongoDB instance supports Change Streams
-	cdcCursor  sync.Map
-	state      *types.State // reference to globally present state
-	streams    []types.StreamInterface
-	sshDialer  *MongoSSHDialer
-	// prerequisites holds the CDC setup checks evaluated in Setup; when the config selects CDC,
-	// unmet required checks fail Setup via abstract.RequireCDCPrerequisites.
+	config      *Config
+	client      *mongo.Client
+	CDCSupport  bool // indicates if the MongoDB instance supports Change Streams
+	cdcSelected bool
+	cdcCursor   sync.Map
+	state       *types.State // reference to globally present state
+	streams     []types.StreamInterface
+	sshDialer   *MongoSSHDialer
+	// prerequisites holds the CDC setup checks evaluated by the abstract layer.
 	prerequisites types.PrerequisiteResults
 }
 
@@ -180,13 +180,8 @@ func (m *Mongo) Setup(ctx context.Context) error {
 
 	m.client = conn
 
-	if err := m.setupCDC(ctx); err != nil {
-		return err
-	}
-	pingCtx, cancel := context.WithTimeout(ctx, 1*time.Minute)
-	defer cancel()
-
-	return m.client.Ping(pingCtx, options.Client().ReadPreference)
+	m.setupCDC()
+	return nil
 }
 
 // applyDefaultCompressors keeps the network compressors the user chose with the "compressors"
@@ -199,33 +194,43 @@ func applyDefaultCompressors(opts *options.ClientOptions) {
 	}
 }
 
-// setupCDC evaluates the change-stream prerequisites and records whether CDC can run.
-func (m *Mongo) setupCDC(ctx context.Context) error {
-	var cdcSelected bool
+// setupCDC records whether CDC was explicitly selected.
+func (m *Mongo) setupCDC() {
 	switch utils.UpdateMethodType(m.config.UpdateMethod) {
 	case constants.UpdateMethodStandalone:
 		logger.Info("Standard Replication is selected")
-		return nil
 	case constants.UpdateMethodCDC:
 		logger.Info("Found CDC Configuration")
-		cdcSelected = true
+		m.cdcSelected = true
 	default:
 		// Config predates update_method: change streams stay available, and the prerequisites
 		// are reported without blocking anything (legacy sources must keep syncing).
 		logger.Info("No update method configured, keeping change streams available for this source")
 	}
+}
 
-	m.prerequisites = abstract.RunPrerequisites(ctx, m.prerequisiteChecks(cdcSelected))
-	if cdcSelected {
-		// The config selects CDC, so an unmet requirement fails the connection test rather than
-		// leaving a source that cannot sync.
-		if err := abstract.RequireCDCPrerequisites(m.Type(), m.prerequisites); err != nil {
-			return err
-		}
+// PrerequisiteChecks returns change-stream checks unless standalone replication was selected.
+func (m *Mongo) PrerequisiteChecks() []abstract.Prerequisite {
+	if utils.UpdateMethodType(m.config.UpdateMethod) == constants.UpdateMethodStandalone {
+		return nil
 	}
-	// Reached only once the required checks pass, or for a legacy config whose checks are
-	// advisory: those sources kept change streams before update_method existed.
-	m.CDCSupport = true
+	return m.prerequisiteChecks(m.cdcSelected)
+}
+
+// SetPrerequisites records results from the abstract setup flow.
+func (m *Mongo) SetPrerequisites(results types.PrerequisiteResults) {
+	m.prerequisites = results
+}
+
+// SetupAfterPrerequisites verifies the selected read preference and sets CDC support.
+func (m *Mongo) SetupAfterPrerequisites(ctx context.Context) error {
+	pingCtx, cancel := context.WithTimeout(ctx, time.Minute)
+	defer cancel()
+	if err := m.client.Ping(pingCtx, options.Client().ReadPreference); err != nil {
+		return err
+	}
+	// Legacy config keeps change streams available; standalone mode does not support CDC.
+	m.CDCSupport = utils.UpdateMethodType(m.config.UpdateMethod) != constants.UpdateMethodStandalone
 	return nil
 }
 

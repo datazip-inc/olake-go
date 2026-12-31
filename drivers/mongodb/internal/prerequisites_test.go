@@ -5,12 +5,17 @@ import (
 	"testing"
 	"time"
 
+	"github.com/datazip-inc/olake/drivers/abstract"
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 	"go.mongodb.org/mongo-driver/bson"
 	"go.mongodb.org/mongo-driver/bson/primitive"
 	"go.mongodb.org/mongo-driver/mongo/integration/mtest"
 )
+
+func setupDriver(ctx context.Context, driver abstract.DriverInterface) error {
+	return abstract.NewAbstractDriver(ctx, driver).Setup(ctx)
+}
 
 const oplogNS = "local.oplog.rs"
 

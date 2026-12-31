@@ -142,7 +142,7 @@ func TestClassify(t *testing.T) {
 			case tc.editConfig != nil:
 				m := &Mongo{config: testConfig(testhandler.New(t), mongodbtest.Source)}
 				tc.editConfig(m.config)
-				cause = m.Setup(t.Context())
+				cause = setupDriver(t.Context(), m)
 				require.Error(t, cause)
 			case tc.command != nil:
 				m := setupTestMongo(t, "orders", nil)
