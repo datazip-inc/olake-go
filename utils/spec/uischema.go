@@ -515,13 +515,14 @@ const KafkaUISchema = `{
   "ui:sections": [
     {"id": "cdc", "title": "Change data capture (CDC)", "cdc": "not_supported"},
     {"id": "connection", "title": "Connection details", "fields": ["bootstrap_servers", "consumer_group_id", "topic_pattern", "protocol", "use_schema_registry", "schema_registry"]},
-    {"id": "additional", "title": "Additional configuration", "fields": ["threads_equal_total_partitions", "max_threads", "backoff_retry_count"]}
+    {"id": "additional", "title": "Additional configuration", "fields": ["threads_equal_total_partitions", "max_threads", "backoff_retry_count", "client_rack"]}
   ],
   "ui:grid": [
     { "bootstrap_servers": 24 },
     { "consumer_group_id": 12, "topic_pattern": 12 },
     { "threads_equal_total_partitions": 12, "max_threads": 12 },
     { "backoff_retry_count": 12, "protocol": 12 },
+    { "client_rack": 12 },
     { "use_schema_registry": 24 },
     { "schema_registry": 24 }
   ],

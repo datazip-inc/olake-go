@@ -21,10 +21,16 @@ func TypeFromValue(v interface{}) types.DataType {
 	switch val := v.(type) {
 	case bool:
 		return types.Bool
-	case int, int8, int16, int32, uint, uint8, uint16, uint32:
+	case int, int8, int16, int32, uint8, uint16:
 		return types.Int32
 	case int64, uint64:
 		return types.Int64
+	case uint, uint32:
+		// Int32 cannot hold values above 2^31-1; state below version 11 keeps it so existing columns keep their type
+		if utils.IsUint32Supported() {
+			return types.Int64
+		}
+		return types.Int32
 	case float32:
 		return types.Float32
 	case float64:
@@ -133,11 +139,16 @@ func typeFromValueReflect(v interface{}) types.DataType {
 		return types.Null
 	case reflect.Bool:
 		return types.Bool
-	case reflect.Int, reflect.Int8, reflect.Int16, reflect.Int32,
-		reflect.Uint, reflect.Uint8, reflect.Uint16, reflect.Uint32:
+	case reflect.Int, reflect.Int8, reflect.Int16, reflect.Int32, reflect.Uint8, reflect.Uint16:
 		return types.Int32
 	case reflect.Int64, reflect.Uint64:
 		return types.Int64
+	case reflect.Uint, reflect.Uint32:
+		// Int32 cannot hold values above 2^31-1; state below version 11 keeps it so existing columns keep their type
+		if utils.IsUint32Supported() {
+			return types.Int64
+		}
+		return types.Int32
 	case reflect.Float32:
 		return types.Float32
 	case reflect.Float64:

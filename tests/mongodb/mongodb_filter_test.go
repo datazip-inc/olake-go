@@ -175,7 +175,7 @@ var mongodbFilterCases = []mongodbFilterCase{
 	{
 		// t6: Or of a BSON Timestamp field and an integer. The driver hands the
 		// Timestamp's seconds to the destination as uint32 (filterMongoObject), so on Iceberg the destination filter
-		// compares them as unsigned integers; on Parquet the value is reformatted to int32 first. The bound
+		// compares them as unsigned integers; on Parquet the value is reformatted to int64 first. The bound
 		// equals the standard documents' seconds: the inserted document 999 (id_int 0) is kept by the timestamp
 		// alone (0), and the updated document 1 (Timestamp 1754905699, -1) by its id_int 200.
 		// KNOWN BUG: the full load and CDC disagree on a BSON Timestamp field. The pushdown sends

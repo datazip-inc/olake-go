@@ -30,3 +30,12 @@ const fixedTimeSupportStateVersion = 10
 func IsFixedTimeSupported() bool {
 	return constants.LoadedStateVersion >= fixedTimeSupportStateVersion
 }
+
+// uint32SupportStateVersion is the first state version that detects uint and uint32 values as Int64.
+// Older state keeps detecting them as Int32 so an existing destination column does not change type on upgrade.
+const uint32SupportStateVersion = 11
+
+// IsUint32Supported reports whether the loaded state (version 11 on) detects uint and uint32 values as Int64 rather than Int32
+func IsUint32Supported() bool {
+	return constants.LoadedStateVersion >= uint32SupportStateVersion
+}

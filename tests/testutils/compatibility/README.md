@@ -9,8 +9,8 @@ same destination schema.
 The suite asserts this by running the same scenario twice in parallel and
 comparing the two destinations:
 
-- **reference run** — every sync on the baseline build
-- **upgrade run** — the stateless load on the baseline build; then `discover`
+- **reference run**: every sync on the baseline build
+- **upgrade run**: the stateless load on the baseline build; then `discover`
   on the candidate with the existing catalog, so the candidate's merge runs,
   and every sync after it on the candidate
 
@@ -24,7 +24,7 @@ It therefore serves two purposes:
   semantics. If a gate is removed or altered, the upgrade run diverges from the
   reference run and the suite fails.
 - **a PR that needs a gate is caught before merge.** If a change alters what
-  olake writes and is not gated, the two runs disagree — which is the signal
+  olake writes and is not gated, the two runs disagree, which is the signal
   that the change needs a state version.
 
 ## 2. `constants/state-versions.json`
@@ -55,11 +55,11 @@ skipping the ones whose `drivers` does not include the driver under test. Each
 entry becomes one full reference-vs-upgrade comparison against that release's
 image.
 
-So with the manifest at state version 7, mysql is verified against v0.3.17,
-v0.4.1 and v0.7.0 — every older release whose state version update touched
-it from the `"*"` floor in `compatibility_rules.json` up, not just the most
-recent one. v0.9.1, which introduced version 7 itself, is not run: its state
-files carry the version the candidate writes.
+So with the manifest at state version 10, mysql is verified against v0.3.17,
+v0.4.1, v0.7.0, v0.12.2 and v1.2.0: every older release whose state version
+update touched it from the `"*"` floor in `compatibility_rules.json` up, not
+just the most recent one. v1.3.0, which introduced version 10 itself, is not
+run: its state files carry the version the candidate writes.
 
 Passing `COMPATIBILITY_BASELINE=<tag|sha|image>` runs that single baseline
 instead. CI uses the PR's base commit for the per-PR check, and runs all the
@@ -69,7 +69,7 @@ older releases with a state version update in the separate
 > **Adding a state version in a PR: use a pre-release tag.**
 > The compatibility tests only reach releases already in the manifest, so a PR
 > introducing version N is verified against every version **before** N. The
-> entry for N itself needs a `release_tag` that exists as an image — a
+> entry for N itself needs a `release_tag` that exists as an image: a
 > pre-release tag cut from the PR. The next version's run against all the older
 > releases with a state version update then picks up N automatically, because
 > it is by then a published release in the manifest.
@@ -86,7 +86,7 @@ into `staging` and `master`.
 
 ## 3. `compatibility_rules.json`
 
-Some baselines genuinely cannot match today's build — an old release predates
+Some baselines genuinely cannot match today's build: an old release predates
 a driver, or has a known bug in a specific column type. Rather than teach the
 harness about each case, the exceptions are declared as data:
 
@@ -150,7 +150,7 @@ Both sides run in parallel on their own source table and, through the
 destination database prefix each side hands its discover, their own
 destination namespace, then the two destinations are compared: row counts,
 per-column values, and the destination schema. Columns that cannot match by
-construction — `_olake_timestamp`, CDC log coordinates, server-generated ids —
+construction (`_olake_timestamp`, CDC log coordinates, server-generated ids)
 are compared by type only, per `compatibility_rules.json`.
 
 Once the rows match, the destinations' metadata is compared too: Iceberg

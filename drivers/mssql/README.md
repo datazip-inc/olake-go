@@ -1,5 +1,5 @@
 # MSSQL Driver
-The MSSQL Driver enables data synchronization from Microsoft SQL Server to your desired destination. It supports **Full Refresh**, **Incremental**, and **CDC (Change Data Capture)** modes.
+The MSSQL Driver enables data synchronization from Microsoft SQL Server to your desired destination. It supports **Full Refresh**, **Incremental**, **CDC (Change Data Capture)** and **Strict CDC** modes.
 
 ---
 
@@ -19,7 +19,7 @@ The MSSQL Driver enables data synchronization from Microsoft SQL Server to your 
 To run the MSSQL Driver, configure the following files with your specific credentials and settings:
 
 - **`config.json`**: SQL Server connection details.
-- **`streams.json`**: List of tables and fields to sync (generated using the *Discover* command).
+- **`available_streams.json`** and **`selected_streams.json`**: the streams found in the source, and the ones to sync with their settings (generated using the *Discover* command).
 - **`write.json`**: Configuration for the destination where the data will be written.
 
 Place these files in your project directory before running the commands.
@@ -106,7 +106,12 @@ If CDC is enabled, this query will return the capture instance name.
 
 ### Discover Command
 
-The *Discover* command generates json content for `streams.json` file, which defines the schema of the tables to be synced.
+The *Discover* command reads the tables in the source and writes two files next to the config file:
+- `available_streams.json`: every stream found, with its schema, `supported_sync_modes`, `source_defined_primary_key`, `available_cursor_fields` and `default_stream_properties`.
+- `selected_streams.json`: the streams to sync, grouped by namespace, with the settings of each stream. A first discover selects every stream.
+
+It also writes the same catalog as a single `streams.json`, the legacy format read by the deprecated `--streams` flag.
+To rediscover without losing your selection and settings, pass the existing files with `--available-streams` and `--selected-streams`: discover updates them in place and leaves streams that are new since the last discover unselected.
 
 #### Usage
 To run the Discover command, use the following syntax
@@ -114,74 +119,99 @@ To run the Discover command, use the following syntax
    ./build.sh driver-mssql discover --config /path/to/config.json
    ```
 
-To run discover and save output directly to streams file:
-   ```bash
-   ./build.sh driver-mssql discover --config /path/to/config.json > /path/to/streams.json
-   ```
-
 #### Example Response (Formatted)
-After executing the Discover command, a formatted response will look like this:
+After executing the Discover command, the two files look like this (shortened).
+
+`selected_streams.json`:
 ```json
 {
-  "type": "CATALOG",
-  "catalog": {
-      "selected_streams": {
-         "dbo": [
-               {
-                  "partition_regex": "",
-                  "stream_name": "table_1",
-                  "normalization": false,
-                  "append_mode": false,
-                  "chunk_column": ""
-               }
-         ]
-      },
-      "streams": [
-         {
-         "stream": {
-            "name": "table_1",
-            "namespace": "dbo",
-            ...
-         }
-         }
-      ]
+  "selected_streams": {
+    "dbo": [
+      {
+        "partition_regex": "",
+        "stream_name": "table_1",
+        "sync_mode": "cdc"
+      }
+    ]
   }
 }
 ```
 
+`available_streams.json`:
+```json
+{
+  "streams": [
+    {
+      "stream": {
+        "name": "table_1",
+        "namespace": "dbo",
+        "type_schema": { "properties": { ... } },
+        "supported_sync_modes": ["full_refresh", "incremental", "cdc", "strict_cdc"],
+        "source_defined_primary_key": ["id"],
+        "available_cursor_fields": ["id", "updated_at"],
+        "sync_mode": "cdc",
+        "default_stream_properties": { "normalization": true, "append_mode": false, "update_type": "eq" },
+        ...
+      }
+    }
+  ]
+}
+```
+
 #### Configure Streams
-Before running the Sync command, the generated `streams.json` file must be configured. Follow these steps:
+Before running the Sync command, edit `selected_streams.json` and leave `available_streams.json` as discover wrote it.
+A setting in a `selected_streams.json` entry takes priority over the same field in `available_streams.json`, and an omitted `normalization`, `append_mode` or `update_type` follows the stream's `default_stream_properties`.
+Follow these steps:
 - Remove Unnecessary Streams:<br>
-   Remove streams from selected streams.
+   Remove the entries of the streams you do not want to sync. Only the streams listed in `selected_streams.json` are synced.
 - Add Partition based on Column Value
    Modify partition_regex field to partition destination data based on column value
+- Add `chunk_column` (a column with no `NULL` values, such as the primary key, on which full load chunks are split)
 
 - Modify Each Stream:<br>
    For each stream you want to sync:<br>
-   - Add the following properties:
+   - Set `sync_mode` to one of the stream's `supported_sync_modes` (`full_refresh`, `incremental`, `cdc`, `strict_cdc`):
       ```json
-      "sync_mode": "cdc",
+      "sync_mode": "cdc"
       ```
-   - Specify the cursor field (only for incremental syncs):
-      ```json
-      "cursor_field": "<cursor field from available_cursor_fields>"
-      ```
-   - To enable `append_mode` mode, explicitly set it to `true` in the selected stream configuration. \
-      Similarly, for `chunk_column`, ensure it is defined in the stream settings as required.
+   - To enable `append_mode`, explicitly set it to `true` in the selected stream configuration.
       ```json
          "selected_streams": {
             "dbo": [
                   {
                      "partition_regex": "",
                      "stream_name": "table_1",
-                     "normalization": false,
-                     "append_mode": false,
-                     "chunk_column": ""
+                     "sync_mode": "cdc",
+                     "normalization": true,
+                     "append_mode": true,
+                     "chunk_column": "id"
                   }
             ]
-         },
+         }
       ```
-      
+   - Add `filter_config` to sync only the rows that match your conditions. It filters the full load and later CDC and incremental changes.
+     It needs `"normalization": true` and takes one or two conditions, joined by `logical_operator` (`and` or `or`).
+     The operators are `=`, `!=`, `>`, `>=`, `<` and `<=`. Write numbers and booleans without quotes, and strings and timestamps in quotes.
+      ```json
+         "selected_streams": {
+            "dbo": [
+                  {
+                     "partition_regex": "",
+                     "stream_name": "table_1",
+                     "sync_mode": "cdc",
+                     "normalization": true,
+                     "filter_config": {
+                        "logical_operator": "and",
+                        "conditions": [
+                           { "column": "id", "operator": ">", "value": 1 },
+                           { "column": "created_at", "operator": "<=", "value": "2025-05-27T11:43:40Z" }
+                        ]
+                     }
+                  }
+            ]
+         }
+      ```
+
    - Add `cursor_field` from set of `available_cursor_fields` in case of incremental sync. This column will be used to track which rows from the table must be synced. If the primary cursor field is expected to contain `null` values, a fallback cursor field can be specified after the primary cursor field using a colon separator. The system will use the fallback cursor when the primary cursor is `null`.
         > **Note**: For incremental sync to work correctly, the primary cursor field (and fallback cursor field if defined) must contain at least one non-null value. Defined cursor fields cannot be entirely null.
       ```json
@@ -189,25 +219,13 @@ Before running the Sync command, the generated `streams.json` file must be confi
          "cursor_field": "UPDATED_AT:CREATED_AT" // UPDATED_AT is the primary cursor field, CREATED_AT is the fallback cursor field (which can be skipped if the primary cursor is not expected to contain null values)
       ```
 
-   - The `filter` mode under selected_streams allows you to define precise criteria for selectively syncing data from your source.
-      ```json
-         "selected_streams": {
-            "dbo": [
-                  {
-                     "partition_regex": "",
-                     "stream_name": "table_1",
-                     "normalization": false,
-                     "filter": "id > 1 and created_at <= \"2025-05-27T11:43:40.497+00:00\""
-                  }
-            ]
-         },
-      ```
-      For primitive types, directly provide the value without using any quotes.
-
 - Final Streams Example
 <br> `normalization` determines that level 1 flattening is required. <br>
 <br> The `append_mode` flag determines whether records can be written to the iceberg delete file. If set to true, no records will be written to the delete file. Know more about delete file: [Iceberg MOR and COW](https://olake.io/iceberg/mor-vs-cow)<br>
-<br>The `chunk_column` used to divide data into chunks for efficient parallel querying and extraction from the database.<br>
+<br> `update_type` picks how Iceberg marks replaced rows: `eq` (equality deletes), `pos` (positional deletes) or `dv` (deletion vectors), from the stream's `available_update_types`.<br>
+<br> `chunk_column` names the column on which a full load is split into chunks that are read in parallel.<br>
+   The column must have no `NULL` values, because a full load can miss rows when it does.<br>
+   `selected_streams.json`:
    ```json
    {
       "selected_streams": {
@@ -215,22 +233,13 @@ Before running the Sync command, the generated `streams.json` file must be confi
                {
                   "partition_regex": "",
                   "stream_name": "table_1",
-                  "normalization": false,
+                  "sync_mode": "cdc",
+                  "normalization": true,
                   "append_mode": false,
                   "chunk_column": ""
                }
          ]
-      },
-      "streams": [
-         {
-            "stream": {
-               "name": "table_1",
-               "namespace": "dbo",
-               ...
-               "sync_mode": "cdc"
-            }
-         }
-      ]
+      }
    }
    ```
 
@@ -263,13 +272,12 @@ Example (For AWS S3 + Glue Configuration)
   {
       "type": "ICEBERG",
       "writer": {
-        "s3_path": "s3://{bucket_name}/{path_prefix}/",
+        "catalog_type": "glue",
+        "iceberg_s3_path": "s3://{bucket_name}/{path_prefix}/",
         "aws_region": "ap-south-1",
         "aws_access_key": "XXX",
         "aws_secret_key": "XXX",
-        "database": "olake_iceberg",
-        "grpc_port": 50051,
-        "server_host": "localhost"
+        "iceberg_db": "olake_iceberg"
       }
   }
   ```
@@ -297,12 +305,12 @@ Find more about writer docs [here.](https://olake.io/docs/category/destinations-
 The *Sync* command fetches data from SQL Server and ingests it into the destination.
 
 ```bash
-./build.sh driver-mssql sync --config /path/to/config.json --catalog /path/to/streams.json --destination /path/to/write.json
+./build.sh driver-mssql sync --config /path/to/config.json --available-streams /path/to/available_streams.json --selected-streams /path/to/selected_streams.json --destination /path/to/write.json
 ```
 
 To run sync with state
 ```bash
-./build.sh driver-mssql sync --config /path/to/config.json --catalog /path/to/streams.json --destination /path/to/write.json --state /path/to/state.json
+./build.sh driver-mssql sync --config /path/to/config.json --available-streams /path/to/available_streams.json --selected-streams /path/to/selected_streams.json --destination /path/to/write.json --state /path/to/state.json
 ```
 
 ### State File

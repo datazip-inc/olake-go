@@ -61,6 +61,7 @@ var RootCmd = &cobra.Command{
 		}, telemetry.PropsFiles())
 		// set global variables
 		viper.SetDefault(constants.ConfigFolder, os.TempDir())
+		viper.SetDefault(constants.TelemetryFolder, os.TempDir())
 		viper.SetDefault(constants.StatePath, filepath.Join(os.TempDir(), "state.json"))
 		viper.SetDefault(constants.StreamsPath, filepath.Join(os.TempDir(), "streams.json"))
 		viper.SetDefault(constants.AvailableStreamsPath, filepath.Join(os.TempDir(), "available_streams.json"))
@@ -71,29 +72,33 @@ var RootCmd = &cobra.Command{
 		// An S3 job without --config or --destination (spec) has no folder to derive: filepath.Dir("not-set")
 		// would give ".", so keep the TempDir defaults, where ResolveS3Paths downloads the telemetry files.
 		noPathFlag := configPath == "not-set" && destinationConfigPath == "not-set"
-		if s3Err == nil && !noSave && (!s3.IsS3Job() || !noPathFlag) {
+		if s3Err == nil && (!s3.IsS3Job() || !noPathFlag) {
 			configFolder := utils.Ternary(configPath == "not-set", filepath.Dir(destinationConfigPath), filepath.Dir(configPath)).(string)
-			streamsPathEnv := utils.Ternary(streamsPath == "", filepath.Join(configFolder, "streams.json"), streamsPath).(string)
-			streamsDir := filepath.Dir(streamsPathEnv)
-			availableStreamsPathEnv := utils.Ternary(availableStreamsPath == "", filepath.Join(streamsDir, "available_streams.json"), availableStreamsPath).(string)
-			selectedStreamsPathEnv := utils.Ternary(selectedStreamsPath == "", filepath.Join(streamsDir, "selected_streams.json"), selectedStreamsPath).(string)
-			diffBaseDir := configFolder
-			switch {
-			case streamsPath != "":
-				diffBaseDir = filepath.Dir(streamsPath)
-			case availableStreamsPath != "":
-				diffBaseDir = filepath.Dir(availableStreamsPath)
+			// Telemetry files (telemetry.json, user_id.txt) live in the job folder with or without --no-save
+			viper.Set(constants.TelemetryFolder, configFolder)
+			if !noSave {
+				streamsPathEnv := utils.Ternary(streamsPath == "", filepath.Join(configFolder, "streams.json"), streamsPath).(string)
+				streamsDir := filepath.Dir(streamsPathEnv)
+				availableStreamsPathEnv := utils.Ternary(availableStreamsPath == "", filepath.Join(streamsDir, "available_streams.json"), availableStreamsPath).(string)
+				selectedStreamsPathEnv := utils.Ternary(selectedStreamsPath == "", filepath.Join(streamsDir, "selected_streams.json"), selectedStreamsPath).(string)
+				diffBaseDir := configFolder
+				switch {
+				case streamsPath != "":
+					diffBaseDir = filepath.Dir(streamsPath)
+				case availableStreamsPath != "":
+					diffBaseDir = filepath.Dir(availableStreamsPath)
+				}
+				differencePathEnv := filepath.Join(diffBaseDir, "difference_streams.json")
+				statePathEnv := utils.Ternary(statePath == "", filepath.Join(configFolder, "state.json"), statePath).(string)
+				viper.Set(constants.ConfigFolder, configFolder)
+				viper.Set(constants.StatePath, statePathEnv)
+				viper.Set(constants.StreamsPath, streamsPathEnv)
+				viper.Set(constants.DifferencePath, differencePathEnv)
+				viper.Set(constants.DifferenceAvailableStreamsPath, filepath.Join(diffBaseDir, "difference_available_streams.json"))
+				viper.Set(constants.DifferenceSelectedStreamsPath, filepath.Join(diffBaseDir, "difference_selected_streams.json"))
+				viper.Set(constants.AvailableStreamsPath, availableStreamsPathEnv)
+				viper.Set(constants.SelectedStreamsPath, selectedStreamsPathEnv)
 			}
-			differencePathEnv := filepath.Join(diffBaseDir, "difference_streams.json")
-			statePathEnv := utils.Ternary(statePath == "", filepath.Join(configFolder, "state.json"), statePath).(string)
-			viper.Set(constants.ConfigFolder, configFolder)
-			viper.Set(constants.StatePath, statePathEnv)
-			viper.Set(constants.StreamsPath, streamsPathEnv)
-			viper.Set(constants.DifferencePath, differencePathEnv)
-			viper.Set(constants.DifferenceAvailableStreamsPath, filepath.Join(diffBaseDir, "difference_available_streams.json"))
-			viper.Set(constants.DifferenceSelectedStreamsPath, filepath.Join(diffBaseDir, "difference_selected_streams.json"))
-			viper.Set(constants.AvailableStreamsPath, availableStreamsPathEnv)
-			viper.Set(constants.SelectedStreamsPath, selectedStreamsPathEnv)
 		}
 
 		if encryptionKey != "" {

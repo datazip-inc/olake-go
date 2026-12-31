@@ -177,14 +177,14 @@ func TestMongoProduceSampledSchema(t *testing.T) {
 			wantErr:  "failed to produce schema",
 		},
 		{
-			name: "a BSON timestamp field is an integer",
+			name: "a BSON timestamp field is a long, its seconds are a uint32",
 			docs: []any{
 				bson.D{{Key: "_id", Value: int32(1)}, {Key: "ts", Value: primitive.Timestamp{T: 1700000000, I: 1}}},
 			},
 			limit: 10,
 			wantColumns: map[string][]types.DataType{
 				"_id": {types.Int32},
-				"ts":  {types.Int32},
+				"ts":  {types.Int64},
 			},
 			wantSyncModes: []types.SyncMode{types.FULLREFRESH, types.INCREMENTAL},
 		},

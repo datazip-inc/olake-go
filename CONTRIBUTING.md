@@ -1,13 +1,13 @@
 # Contributing to OLake
 
-We truly value and appreciate all contributions — every effort makes a difference, and proper credit will always be given.  
+We truly value and appreciate all contributions: every effort makes a difference, and proper credit will always be given.  
 To ensure consistency, we follow a structured contribution process. All guidelines and details have been consolidated into the official OLake documentation. Please refer to the links below for more information:
 
 - [Contribute To OLake](https://olake.io/docs/community/contributing)
 - [How To Raise A PR](https://olake.io/docs/community/issues-and-prs)
 - [Setting Up A Development Environment](https://olake.io/docs/community/setting-up-a-dev-env)
-- **Running tests locally** — run `make help` for all local database-stack and test targets (e.g. `make test.integration.<driver>` for a driver's whole suite, `make test.discover.<driver>` / `make test.sync.<driver>` / `make test.2pc.<driver>` for one of them, `make test.unit`)
-- **Backward compatibility tests** — see
+- **Running tests locally** - run `make help` for all local database-stack and test targets (e.g. `make test.integration.<driver>` for a driver's whole suite, `make test.discover.<driver>` / `make test.sync.<driver>` / `make test.2pc.<driver>` for one of them, and `make test.unit` after `make testutils.all.start` starts the containers the unit tests use)
+- **Backward compatibility tests** - see
   [tests/testutils/compatibility/README.md](tests/testutils/compatibility/README.md)
   for what the suite asserts, how `constants/state-versions.json` drives it,
   and what a PR introducing a state version has to add
@@ -26,12 +26,12 @@ If you’re participating in SWoC 2026, look out for issues labeled:
 * **`advanced`**
 
 These labels help you choose issues based on your experience level.
-We welcome all kinds of contributions — bug fixes, documentation improvements, tests, and feature enhancements.
+We welcome all kinds of contributions - bug fixes, documentation improvements, tests, and feature enhancements.
 
 👉 [Check our open issues here](../../issues)
 
 ---
-Let’s hack, learn, and grow together this Hacktoberfest. Happy contributing & happy engineering! ⚡ 
+Let’s hack, learn, and grow together. Happy contributing & happy engineering! ⚡ 
 ---
 
 ## Getting Help

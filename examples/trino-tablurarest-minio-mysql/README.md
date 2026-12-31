@@ -23,6 +23,9 @@ This example demonstrates an end-to-end data lakehouse pipeline:
 ### 1. Start the Demo Stack
 
 ```bash
+# Start the base OLake stack first: it creates the olake-network this example joins
+curl -sSL https://raw.githubusercontent.com/datazip-inc/olake-ui/master/docker-compose-v1.yml | docker compose -f - up -d
+
 # Navigate to this example directory
 cd examples/trino-tablurarest-minio-mysql
 

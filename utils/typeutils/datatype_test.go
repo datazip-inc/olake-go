@@ -50,10 +50,10 @@ func TestTypeFromValue(t *testing.T) {
 		{name: "int8_min", input: int8(math.MinInt8), expected: types.Int32},
 		{name: "int16_max", input: int16(math.MaxInt16), expected: types.Int32},
 		{name: "int32_min", input: int32(math.MinInt32), expected: types.Int32},
-		{name: "uint", input: uint(100), expected: types.Int32},
+		{name: "uint", input: uint(100), expected: types.Int64},
 		{name: "uint8_max", input: uint8(math.MaxUint8), expected: types.Int32},
 		{name: "uint16_max", input: uint16(math.MaxUint16), expected: types.Int32},
-		{name: "uint32_max", input: uint32(math.MaxUint32), expected: types.Int32},
+		{name: "uint32_max", input: uint32(math.MaxUint32), expected: types.Int64},
 
 		{name: "int64_max", input: int64(math.MaxInt64), expected: types.Int64},
 		{name: "int64_min", input: int64(math.MinInt64), expected: types.Int64},
@@ -111,7 +111,7 @@ func TestTypeFromValue(t *testing.T) {
 		{name: "json_number_float", input: json.Number("42.5"), expected: types.Float64},
 		{name: "json_number_invalid", input: json.Number("invalid"), expected: types.Float64},
 		{name: "int8_pointer_not_direct_switch", input: &int8Value, expected: types.Int32},
-		{name: "uint_pointer_not_direct_switch", input: &uintValue, expected: types.Int32},
+		{name: "uint_pointer_not_direct_switch", input: &uintValue, expected: types.Int64},
 		{name: "string_pointer_date", input: &dateStringValue, expected: types.Timestamp},
 		{name: "string_pointer_timestamp_milli", input: &dateTimeMilliStringValue, expected: types.TimestampMilli},
 		{name: "string_pointer_empty", input: &emptyStringValue, expected: types.String},
@@ -119,6 +119,39 @@ func TestTypeFromValue(t *testing.T) {
 
 	for _, tc := range testCases {
 		t.Run(tc.name, func(t *testing.T) {
+			assert.Equal(t, tc.expected, TypeFromValue(tc.input))
+		})
+	}
+}
+
+func TestTypeFromValueUnsigned(t *testing.T) {
+	type namedUint32 uint32
+	uint32Value := uint32(math.MaxUint32)
+
+	testCases := []struct {
+		name         string
+		stateVersion int
+		input        any
+		expected     types.DataType
+	}{
+		{name: "uint32_max", stateVersion: 11, input: uint32(math.MaxUint32), expected: types.Int64},
+		{name: "uint", stateVersion: 11, input: uint(1), expected: types.Int64},
+		{name: "uint32_pointer", stateVersion: 11, input: &uint32Value, expected: types.Int64},
+		{name: "named_uint32_by_reflect", stateVersion: 11, input: namedUint32(1), expected: types.Int64},
+		{name: "uint16_stays_int32", stateVersion: 11, input: uint16(math.MaxUint16), expected: types.Int32},
+		{name: "uint32_max_before_version_11", stateVersion: 10, input: uint32(math.MaxUint32), expected: types.Int32},
+		{name: "uint_before_version_11", stateVersion: 10, input: uint(1), expected: types.Int32},
+		{name: "uint32_pointer_before_version_11", stateVersion: 10, input: &uint32Value, expected: types.Int32},
+		{name: "named_uint32_by_reflect_before_version_11", stateVersion: 10, input: namedUint32(1), expected: types.Int32},
+		{name: "uint64_before_version_11", stateVersion: 10, input: uint64(1), expected: types.Int64},
+	}
+
+	old := constants.LoadedStateVersion
+	t.Cleanup(func() { constants.LoadedStateVersion = old })
+
+	for _, tc := range testCases {
+		t.Run(tc.name, func(t *testing.T) {
+			constants.LoadedStateVersion = tc.stateVersion
 			assert.Equal(t, tc.expected, TypeFromValue(tc.input))
 		})
 	}
