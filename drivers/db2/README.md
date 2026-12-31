@@ -262,4 +262,4 @@ The *Sync* command fetches data from DB2 LUW and ingests it into the destination
 ./build.sh driver-db2 sync --config /db2/examples/config.json --available-streams /db2/examples/available_streams.json --selected-streams /db2/examples/selected_streams.json --destination /db2/examples/write.json --state /db2/examples/state.json
 ```
 
-Find more at [DB2 LUW Docs](https://olake.io/docs/category/db2)
+Find more at [DB2 LUW Docs](https://olake.io/docs/connectors/db2/)

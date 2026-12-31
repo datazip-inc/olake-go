@@ -246,4 +246,4 @@ The *Sync* command fetches data from Oracle and ingests it into the destination.
 ./build.sh driver-oracle sync --config /oracle/examples/config.json --available-streams /oracle/examples/available_streams.json --selected-streams /oracle/examples/selected_streams.json --destination /oracle/examples/write.json
 ```
 
-Find more at [Oracle Docs](https://olake.io/docs/category/oracle)
+Find more at [Oracle Docs](https://olake.io/docs/connectors/oracle/)

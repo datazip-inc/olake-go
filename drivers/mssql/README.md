@@ -25,7 +25,7 @@ To run the MSSQL Driver, configure the following files with your specific creden
 Place these files in your project directory before running the commands.
 
 ### Config File
-Add SQL Server credentials in following format in `config.json` file. [More details.](https://olake.io/docs/connectors/mssql/config)
+Add SQL Server credentials in following format in `config.json` file. [More details.](https://olake.io/docs/connectors/mssql/)
    ```json
    {
     "host": "sql-server-host",
