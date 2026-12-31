@@ -84,7 +84,7 @@ func TestDB2Setup(t *testing.T) {
 			config := testConfig(testhandler.New(t))
 			tc.configure(config)
 			driver := &DB2{config: config}
-			t.Cleanup(driver.CloseConnection)
+			t.Cleanup(func() { _ = driver.Close(context.Background()) })
 
 			err := driver.Setup(t.Context())
 

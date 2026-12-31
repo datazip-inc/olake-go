@@ -64,7 +64,7 @@ func TestPostgresGetStreamNames(t *testing.T) {
 			config.Schemas = tc.schemas
 			p := &Postgres{config: config}
 			require.NoError(t, p.Setup(t.Context()))
-			t.Cleanup(p.CloseConnection)
+			t.Cleanup(func() { _ = p.Close(context.Background()) })
 			for _, table := range tc.tables {
 				_, err := p.client.ExecContext(t.Context(), table)
 				require.NoError(t, err)
@@ -206,7 +206,7 @@ func TestPostgresProduceSchema(t *testing.T) {
 		t.Run(tc.name, func(t *testing.T) {
 			p := &Postgres{config: testConfig(testhandler.New(t))}
 			require.NoError(t, p.Setup(t.Context()))
-			t.Cleanup(p.CloseConnection)
+			t.Cleanup(func() { _ = p.Close(context.Background()) })
 			p.CDCSupport = tc.cdc
 			for _, statement := range tc.statements {
 				_, err := p.client.ExecContext(t.Context(), statement)
@@ -324,7 +324,7 @@ func TestPostgresSetup(t *testing.T) {
 			}
 			tc.configure(config)
 			p := &Postgres{config: config}
-			t.Cleanup(p.CloseConnection)
+			t.Cleanup(func() { _ = p.Close(context.Background()) })
 
 			err := p.Setup(t.Context())
 			if tc.wantErr != "" {

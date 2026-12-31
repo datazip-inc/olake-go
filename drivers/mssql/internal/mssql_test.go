@@ -152,7 +152,7 @@ func TestMSSQLProduceSchema(t *testing.T) {
 			}
 			m := &MSSQL{config: config}
 			require.NoError(t, m.Setup(t.Context()))
-			t.Cleanup(func() { _ = m.Close() })
+			t.Cleanup(func() { _ = m.Close(context.Background()) })
 			ctx, cancel := context.WithCancel(t.Context())
 			defer cancel()
 			if tc.canceled {
@@ -315,7 +315,7 @@ func TestMSSQLSetup(t *testing.T) {
 			config := testConfig(testhandler.New(t))
 			tc.configure(config)
 			m := &MSSQL{config: config}
-			t.Cleanup(func() { _ = m.Close() })
+			t.Cleanup(func() { _ = m.Close(context.Background()) })
 
 			err := m.Setup(t.Context())
 			if tc.wantErr != "" {

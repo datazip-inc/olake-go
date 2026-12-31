@@ -418,7 +418,7 @@ func TestMySQLPrerequisites(t *testing.T) {
 			}
 			m := &MySQL{config: config}
 			err := m.Setup(t.Context())
-			t.Cleanup(func() { _ = m.Close() })
+			t.Cleanup(func() { _ = m.Close(context.Background()) })
 			if tc.wantErr != "" {
 				require.ErrorContains(t, err, tc.wantErr)
 			} else {

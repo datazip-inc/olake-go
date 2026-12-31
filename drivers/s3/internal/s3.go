@@ -423,8 +423,10 @@ func getDecompressedReader(body io.ReadCloser, key string) (io.ReadCloser, error
 	return body, nil
 }
 
-// CloseConnection closes the S3 client connection
-func (s *S3) CloseConnection() {
+// Close closes the S3 client connection
+func (s *S3) Close(_ context.Context) error {
 	logger.Info("Closing S3 connection")
 	// S3 client doesn't require explicit cleanup
+
+	return nil
 }

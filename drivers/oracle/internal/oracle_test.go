@@ -320,7 +320,7 @@ func TestOracleSetup(t *testing.T) {
 		t.Run(tc.name, func(t *testing.T) {
 			config := tc.config(testhandler.New(t))
 			driver := &Oracle{config: config}
-			t.Cleanup(func() { _ = driver.Close() })
+			t.Cleanup(func() { _ = driver.Close(context.Background()) })
 
 			err := driver.Setup(t.Context())
 

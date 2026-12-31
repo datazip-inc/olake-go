@@ -61,7 +61,7 @@ func TestClassify(t *testing.T) {
 			if tc.request != nil {
 				k := &Kafka{config: testConfig(testhandler.New(t))}
 				require.NoError(t, k.Setup(t.Context()))
-				t.Cleanup(func() { _ = k.Close() })
+				t.Cleanup(func() { _ = k.Close(context.Background()) })
 				cause = tc.request(t.Context(), k.adminClient, k.config.ConsumerGroupID)
 				require.Error(t, cause)
 			}

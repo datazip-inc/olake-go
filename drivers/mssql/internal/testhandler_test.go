@@ -1,6 +1,7 @@
 package driver
 
 import (
+	"context"
 	"testing"
 
 	"github.com/stretchr/testify/require"
@@ -42,6 +43,6 @@ func connectStandard(t *testing.T, config *Config, statements ...string) *MSSQL 
 	config.UpdateMethod = map[string]any{"type": "Standalone"}
 	m := &MSSQL{config: config}
 	require.NoError(t, m.Setup(t.Context()))
-	t.Cleanup(func() { _ = m.Close() })
+	t.Cleanup(func() { _ = m.Close(context.Background()) })
 	return m
 }

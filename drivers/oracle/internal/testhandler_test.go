@@ -1,6 +1,7 @@
 package driver
 
 import (
+	"context"
 	"strings"
 	"sync"
 	"testing"
@@ -41,7 +42,7 @@ func testOracleTable(t *testing.T, statements []string, table string) (*Oracle, 
 	driver := &Oracle{config: testConfig(h)}
 	driver.config.JDBCURLParams = map[string]string{"SERVER LOCATION": serverLocation.String()}
 	require.NoError(t, driver.Setup(t.Context()))
-	t.Cleanup(func() { _ = driver.Close() })
+	t.Cleanup(func() { _ = driver.Close(context.Background()) })
 	for _, statement := range statements {
 		_, err := driver.client.ExecContext(t.Context(), statement)
 		require.NoError(t, err, statement)

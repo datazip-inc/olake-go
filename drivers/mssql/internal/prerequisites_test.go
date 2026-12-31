@@ -386,7 +386,7 @@ func TestMSSQLPrerequisites(t *testing.T) {
 			}
 			m := &MSSQL{config: config}
 			require.NoError(t, m.Setup(t.Context()))
-			t.Cleanup(func() { _ = m.Close() })
+			t.Cleanup(func() { _ = m.Close(context.Background()) })
 
 			got := map[string]string{}
 			for _, check := range m.Prerequisites() {

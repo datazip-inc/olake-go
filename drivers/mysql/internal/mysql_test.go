@@ -516,7 +516,7 @@ func TestMySQLGetStreamNames(t *testing.T) {
 			} else {
 				m = &MySQL{config: testConfig(testhandler.New(t))}
 				require.NoError(t, m.Setup(t.Context()))
-				t.Cleanup(func() { _ = m.Close() })
+				t.Cleanup(func() { _ = m.Close(context.Background()) })
 				for _, table := range tc.tables {
 					_, err := m.client.ExecContext(t.Context(), table)
 					require.NoError(t, err)
@@ -620,7 +620,7 @@ func TestMySQLSetupUTCSession(t *testing.T) {
 			config.JDBCURLParams = tc.params
 			m := &MySQL{config: &config}
 			require.NoError(t, m.Setup(t.Context()))
-			t.Cleanup(func() { _ = m.Close() })
+			t.Cleanup(func() { _ = m.Close(context.Background()) })
 			// no idle connections, so each query runs on a new connection
 			m.client.SetMaxIdleConns(0)
 			// replicates the behavior of setting up 20 connections using the same setup
@@ -823,7 +823,7 @@ func TestMySQLProduceSchema(t *testing.T) {
 		t.Run(tc.name, func(t *testing.T) {
 			m := &MySQL{config: testConfig(testhandler.New(t))}
 			require.NoError(t, m.Setup(t.Context()))
-			t.Cleanup(func() { _ = m.Close() })
+			t.Cleanup(func() { _ = m.Close(context.Background()) })
 			m.CDCSupport = tc.cdc
 			for _, statement := range tc.statements {
 				_, err := m.client.ExecContext(t.Context(), statement)
@@ -952,7 +952,7 @@ func TestMySQLSetup(t *testing.T) {
 			m := &MySQL{config: config}
 
 			err := m.Setup(t.Context())
-			t.Cleanup(func() { _ = m.Close() })
+			t.Cleanup(func() { _ = m.Close(context.Background()) })
 			if tc.wantErr != "" {
 				require.ErrorContains(t, err, tc.wantErr)
 				return

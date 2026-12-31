@@ -9,6 +9,5 @@ func main() {
 	driver := &driver.Postgres{
 		CDCSupport: false,
 	}
-	defer driver.CloseConnection()
 	olake.RegisterDriver(driver)
 }

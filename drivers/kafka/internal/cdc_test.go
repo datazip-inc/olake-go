@@ -593,7 +593,7 @@ func TestKafkaStreamChanges(t *testing.T) {
 				own := *config
 				k := &Kafka{config: &own}
 				require.NoError(t, k.Setup(t.Context()))
-				t.Cleanup(func() { _ = k.Close() })
+				t.Cleanup(func() { _ = k.Close(context.Background()) })
 				k.SetupState(&types.State{RWMutex: &sync.RWMutex{}, Type: types.GlobalType})
 				require.NoError(t, k.PreCDC(t.Context(), []types.StreamInterface{stream}))
 				return k
@@ -712,7 +712,7 @@ func TestKafkaPreCDC(t *testing.T) {
 			topic := h.Database(kafkatest.Source)
 			k := &Kafka{config: config}
 			require.NoError(t, k.Setup(t.Context()))
-			t.Cleanup(func() { _ = k.Close() })
+			t.Cleanup(func() { _ = k.Close(context.Background()) })
 			require.NoError(t, k.client.ProduceSync(t.Context(), &kgo.Record{Topic: topic, Value: []byte(`{"id":1}`)}).FirstErr())
 			state := &types.State{RWMutex: &sync.RWMutex{}, Type: types.GlobalType}
 			k.SetupState(state)
@@ -762,7 +762,7 @@ func TestKafkaPostCDC(t *testing.T) {
 			h := testhandler.New(t)
 			k := &Kafka{config: testConfig(h)}
 			require.NoError(t, k.Setup(t.Context()))
-			t.Cleanup(func() { _ = k.Close() })
+			t.Cleanup(func() { _ = k.Close(context.Background()) })
 			topic := h.Database(kafkatest.Source)
 			require.NoError(t, k.client.ProduceSync(t.Context(), &kgo.Record{Topic: topic, Value: []byte(`{"id":1}`)}).FirstErr())
 			k.SetupState(&types.State{RWMutex: &sync.RWMutex{}, Type: types.GlobalType})

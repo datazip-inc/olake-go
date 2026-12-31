@@ -345,7 +345,7 @@ func TestMySQL_StreamChanges(t *testing.T) {
 			}
 			m := &MySQL{config: config}
 			require.NoError(t, m.Setup(t.Context()))
-			t.Cleanup(func() { _ = m.Close() })
+			t.Cleanup(func() { _ = m.Close(context.Background()) })
 			run := func(statements ...string) {
 				for _, statement := range statements {
 					_, err := m.client.ExecContext(t.Context(), statement)
