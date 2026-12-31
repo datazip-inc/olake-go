@@ -243,17 +243,22 @@ func TestConfigPathPrefixNormalization(t *testing.T) {
 		{
 			name:           "path with trailing slash",
 			pathPrefix:     "data/files/",
-			expectedPrefix: "data/files",
+			expectedPrefix: "data/files/",
 		},
 		{
 			name:           "path with both slashes",
 			pathPrefix:     "/data/files/",
-			expectedPrefix: "data/files",
+			expectedPrefix: "data/files/",
 		},
 		{
 			name:           "path without slashes",
 			pathPrefix:     "data/files",
 			expectedPrefix: "data/files",
+		},
+		{
+			name:           "only slashes",
+			pathPrefix:     "///",
+			expectedPrefix: "",
 		},
 		{
 			name:           "empty path",

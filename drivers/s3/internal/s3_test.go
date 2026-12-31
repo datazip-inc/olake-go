@@ -2,12 +2,15 @@ package driver
 
 import (
 	"context"
+	"io"
 	"maps"
 	"slices"
+	"strings"
 	"testing"
 	"time"
 
 	"github.com/datazip-inc/olake/drivers/s3/internal/pkg/parser"
+	"github.com/datazip-inc/olake/pkg/objstorage"
 	"github.com/datazip-inc/olake/types"
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
@@ -623,6 +626,88 @@ func TestDefaultNormalization(t *testing.T) {
 		t.Run(string(tt.format), func(t *testing.T) {
 			s := &S3{config: &Config{FileFormat: tt.format}}
 			assert.Equal(t, tt.want, s.DefaultNormalization())
+		})
+	}
+}
+
+type stubObjectStore struct {
+	keys []string
+}
+
+func (s *stubObjectStore) Check(context.Context) error { return nil }
+
+func (s *stubObjectStore) List(_ context.Context, prefix string, fn func(objstorage.ObjectInfo) error) error {
+	for _, key := range s.keys {
+		if !strings.HasPrefix(key, prefix) {
+			continue
+		}
+		if err := fn(objstorage.ObjectInfo{Key: key, Size: 1, LastModified: time.Unix(0, 0).UTC()}); err != nil {
+			return err
+		}
+	}
+	return nil
+}
+
+func (s *stubObjectStore) Open(context.Context, string) (io.ReadCloser, error) {
+	return io.NopCloser(strings.NewReader("")), nil
+}
+
+func TestGetStreamNamesTrailingSlashPrefix(t *testing.T) {
+	store := &stubObjectStore{
+		keys: []string{
+			"orders/2026/current.csv",
+			"orders_archive/2026/archive.csv",
+		},
+	}
+
+	tests := []struct {
+		name        string
+		pathPrefix  string
+		wantStreams []string
+	}{
+		{
+			name:        "trailing slash excludes sibling prefix",
+			pathPrefix:  "orders/",
+			wantStreams: []string{"2026"},
+		},
+		{
+			name:        "leading and trailing slash excludes sibling prefix",
+			pathPrefix:  "/orders/",
+			wantStreams: []string{"2026"},
+		},
+		{
+			name:        "bare prefix without trailing slash matches sibling prefix",
+			pathPrefix:  "orders",
+			wantStreams: []string{"2026", "_archive"},
+		},
+	}
+
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			t.Parallel()
+			config := &Config{
+				BucketName:      "test-bucket",
+				Region:          "us-east-1",
+				AccessKeyID:     "test-key",
+				SecretAccessKey: "test-secret",
+				FileFormat:      FormatCSV,
+				PathPrefix:      tt.pathPrefix,
+			}
+			require.NoError(t, config.Validate())
+
+			s := &S3{
+				config: config,
+				store:  store,
+			}
+
+			streams, err := s.GetStreamNames(t.Context())
+			require.NoError(t, err)
+
+			got := make([]string, len(streams))
+			for i, stream := range streams {
+				got[i] = stream.Name
+			}
+			assert.ElementsMatch(t, tt.wantStreams, got)
 		})
 	}
 }

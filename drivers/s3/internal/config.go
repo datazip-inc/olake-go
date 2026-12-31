@@ -161,9 +161,9 @@ func (c *Config) Validate() error {
 		return err
 	}
 
-	// Normalize path prefix (remove leading/trailing slashes)
+	// Normalize path prefix (remove leading slashes, preserve trailing slash to avoid matching sibling prefixes)
 	if c.PathPrefix != "" {
-		c.PathPrefix = strings.Trim(c.PathPrefix, "/")
+		c.PathPrefix = strings.TrimLeft(c.PathPrefix, "/")
 	}
 
 	return nil
