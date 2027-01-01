@@ -102,7 +102,16 @@ func TestCompare(t *testing.T) {
 		{"bool_true_vs_true", true, true, 0},
 		{"bool_false_vs_true", false, true, -1},
 		{"bool_true_vs_false", true, false, 1},
-
+		
+		// bool vs other types (fallback to string comparison)
+  		{"bool_true_vs_string_equal", true, "true", 0},
+  		{"bool_false_vs_string_equal", false, "false", 0},
+  		{"bool_false_vs_string_true", false, "true", -1},
+  		{"bool_true_vs_string_false", true, "false", 1},
+  		{"bool_true_vs_int", true, 1, 1},
+  		{"int_vs_bool_true", 1, true, -1},
+  		{"bool_false_vs_float", false, float64(0), 1},
+		
 		// strings
 		{"empty_string_vs_empty_string", "", "", 0},
 		{"empty_string_vs_non_empty_string", "", "1", -1},
