@@ -304,12 +304,14 @@ func (p *Postgres) PostCDC(ctx context.Context, _ int) error {
 	if p.replicator == nil {
 		return nil
 	}
-	defer waljs.Cleanup(ctx, p.replicator.Socket())
+	replicator := p.replicator
+	defer waljs.Cleanup(ctx, replicator.Socket())
 	select {
 	case <-ctx.Done():
+		p.replicator = nil
 		return ctx.Err()
 	default:
-		socket := p.replicator.Socket()
+		socket := replicator.Socket()
 		finalLSN := socket.ClientXLogPos.String()
 		// Acknowledge the replication slot BEFORE writing the state file.
 		// If the ack fails the state stays at its old value, so both the slot and

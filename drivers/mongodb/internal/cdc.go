@@ -226,6 +226,7 @@ func (m *Mongo) handleChangeDoc(ctx context.Context, cursor *mongo.ChangeStream,
 func (m *Mongo) PostCDC(ctx context.Context, streamIndex int) error {
 	select {
 	case <-ctx.Done():
+		m.cdcCursor.Delete(m.streams[streamIndex].ID())
 		return ctx.Err()
 	default:
 		val, ok := m.cdcCursor.Load(m.streams[streamIndex].ID())

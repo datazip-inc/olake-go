@@ -207,7 +207,9 @@ func TestKafkaStreamChanges(t *testing.T) {
 		want      []abstract.CDCChange
 		// wantCommitted is the offset the consumer group has committed once the sync ends.
 		wantCommitted int64
-		wantErr       string
+		// wantSavedGroup asserts that StreamChanges saved consumer_group_id into global state.
+		wantSavedGroup bool
+		wantErr        string
 	}{
 		{
 			name:     "streams a message",
@@ -397,10 +399,11 @@ func TestKafkaStreamChanges(t *testing.T) {
 			wantErr:   "encountered null values for the dedup keys",
 		},
 		{
-			name:          "a destination ahead of the broker moves the broker to its offset and reads nothing",
-			messages:      [][]byte{alice, bob},
-			metadata:      `{"partition_0": 1}`,
-			wantCommitted: 1,
+			name:           "a destination ahead of the broker moves the broker to its offset and reads nothing",
+			messages:       [][]byte{alice, bob},
+			metadata:       `{"partition_0": 1}`,
+			wantCommitted:  1,
+			wantSavedGroup: true,
 		},
 		{
 			name:     "a destination offset past the end of the partition fails",
@@ -647,6 +650,10 @@ func TestKafkaStreamChanges(t *testing.T) {
 				return cmp.Compare(first, second)
 			})
 			require.Equal(t, tc.want, got)
+			if tc.wantSavedGroup {
+				require.NotNil(t, k.state.GetGlobal())
+				require.Equal(t, map[string]any{"consumer_group_id": k.consumerGroupID}, k.state.GetGlobal().State)
+			}
 			offsets, err := admin.FetchOffsets(t.Context(), config.ConsumerGroupID)
 			require.NoError(t, err)
 			for partition := range partitions {
@@ -745,6 +752,7 @@ func TestKafkaPreCDC(t *testing.T) {
 func TestKafkaPostCDC(t *testing.T) {
 	testCases := []struct {
 		name     string
+		pending  bool
 		canceled bool
 		wantErr  error
 	}{
@@ -753,6 +761,7 @@ func TestKafkaPostCDC(t *testing.T) {
 		},
 		{
 			name:     "fails once the sync is canceled",
+			pending:  true,
 			canceled: true,
 			wantErr:  context.Canceled,
 		},
@@ -767,6 +776,11 @@ func TestKafkaPostCDC(t *testing.T) {
 			require.NoError(t, k.client.ProduceSync(t.Context(), &kgo.Record{Topic: topic, Value: []byte(`{"id":1}`)}).FirstErr())
 			k.SetupState(&types.State{RWMutex: &sync.RWMutex{}, Type: types.GlobalType})
 			require.NoError(t, k.PreCDC(t.Context(), []types.StreamInterface{types.NewStream(topic, "topics", nil).Wrap(0)}))
+			if tc.pending {
+				k.checkpointMessage.Store(0, map[types.PartitionKey]*kgo.Record{
+					{Topic: topic, Partition: 0}: {Topic: topic, Partition: 0, Offset: 0},
+				})
+			}
 			ctx, cancel := context.WithCancel(t.Context())
 			defer cancel()
 			if tc.canceled {
@@ -774,6 +788,10 @@ func TestKafkaPostCDC(t *testing.T) {
 			}
 
 			require.ErrorIs(t, k.PostCDC(ctx, 0), tc.wantErr)
+			if tc.canceled {
+				_, exists := k.checkpointMessage.Load(0)
+				require.False(t, exists, "a canceled sync clears the failed attempt's pending offsets")
+			}
 			offsets, err := kadm.NewClient(k.client).FetchOffsets(t.Context(), topic)
 			require.NoError(t, err)
 			_, committed := offsets.Lookup(topic, 0)

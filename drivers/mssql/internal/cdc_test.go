@@ -181,17 +181,19 @@ func TestMSSQLPostCDC(t *testing.T) {
 	// savedLSN is the position a previous sync saved, which PreCDC keeps.
 	const savedLSN = "0000002a000001000003"
 	testCases := []struct {
-		name     string
-		canceled bool
-		wantErr  error
+		name       string
+		pendingLSN string
+		canceled   bool
+		wantErr    error
 	}{
 		{
 			name: "keeps the saved position of a stream that streamed none",
 		},
 		{
-			name:     "a canceled context saves nothing",
-			canceled: true,
-			wantErr:  context.Canceled,
+			name:       "a canceled context saves nothing",
+			pendingLSN: "0000002a000001000004",
+			canceled:   true,
+			wantErr:    context.Canceled,
 		},
 	}
 	for _, tc := range testCases {
@@ -208,6 +210,9 @@ func TestMSSQLPostCDC(t *testing.T) {
 			state.SetCursor(stream, cdcCursorKey, savedLSN)
 			m.SetupState(state)
 			require.NoError(t, m.PreCDC(t.Context(), []types.StreamInterface{stream}))
+			if tc.pendingLSN != "" {
+				m.lsnMap.Store(stream.ID(), tc.pendingLSN)
+			}
 			ctx, cancel := context.WithCancel(t.Context())
 			defer cancel()
 			if tc.canceled {
@@ -216,6 +221,10 @@ func TestMSSQLPostCDC(t *testing.T) {
 
 			require.ErrorIs(t, m.PostCDC(ctx, 0), tc.wantErr)
 			require.Equal(t, savedLSN, m.state.GetCursor(stream, cdcCursorKey))
+			if tc.canceled {
+				_, exists := m.lsnMap.Load(stream.ID())
+				require.False(t, exists, "a canceled sync clears the failed attempt's pending LSN")
+			}
 		})
 	}
 }

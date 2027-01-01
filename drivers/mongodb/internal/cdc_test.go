@@ -859,6 +859,10 @@ func TestMongoPostCDC(t *testing.T) {
 			require.ErrorIs(t, m.PostCDC(ctx, 0), tc.wantErr)
 			require.Equal(t, tc.wantData, m.state.GetCursor(stream, cdcCursorField))
 			require.Equal(t, tc.wantResumeToken, m.state.GetCursor(stream, cdcResumeTokenField))
+			if tc.canceled {
+				_, exists := m.cdcCursor.Load(stream.ID())
+				require.False(t, exists, "a canceled sync clears the failed attempt's pending resume token")
+			}
 		})
 	}
 }

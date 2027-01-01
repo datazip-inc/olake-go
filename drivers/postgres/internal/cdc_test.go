@@ -473,6 +473,9 @@ func TestPostgresPostCDC(t *testing.T) {
 			} else {
 				require.NoError(t, err)
 			}
+			if tc.canceled {
+				assert.Nil(t, p.replicator, "a canceled sync clears the failed attempt's replicator")
+			}
 			var saved waljs.WALState
 			require.NoError(t, utils.Unmarshal(state.GetGlobal().State, &saved))
 			assert.Equal(t, "0/100", saved.LSN, "the position is saved only after the slot confirms it")
