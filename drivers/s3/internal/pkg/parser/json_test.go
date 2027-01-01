@@ -249,6 +249,11 @@ func TestJSONParserInferSchema(t *testing.T) {
 			want:   map[string]types.DataType{"id": types.Float64, "name": types.String},
 		},
 		{
+			name:   "quoted large IDs are inferred as strings",
+			reader: strings.NewReader(`[{"id":"9007199254740992","amount":1.5},{"id":"9007199254740993","amount":2.5}]`),
+			want:   map[string]types.DataType{"id": types.String, "amount": types.Float64},
+		},
+		{
 			name:    "a file that cannot be read fails",
 			reader:  iotest.ErrReader(errors.New("connection reset")),
 			wantErr: "failed to read JSON file: connection reset",
@@ -317,6 +322,24 @@ func TestJSONParserStreamRecords(t *testing.T) {
 			want: []map[string]any{
 				{"id": float64(1)},
 				{"id": float64(2), "tags": []any{"a"}},
+			},
+		},
+		{
+			name:   "JSONL preserves distinct quoted IDs across the float64 precision boundary",
+			config: JSONConfig{LineDelimited: true},
+			input:  `{"id":"9007199254740992"}` + "\n" + `{"id":"9007199254740993"}`,
+			want: []map[string]any{
+				{"id": "9007199254740992"},
+				{"id": "9007199254740993"},
+			},
+		},
+		{
+			name:   "a JSON array preserves quoted large IDs alongside numeric amounts",
+			config: JSONConfig{LineDelimited: false},
+			input:  `[{"id":"9007199254740992","amount":1.5},{"id":"9007199254740993","amount":2.5}]`,
+			want: []map[string]any{
+				{"id": "9007199254740992", "amount": 1.5},
+				{"id": "9007199254740993", "amount": 2.5},
 			},
 		},
 		{

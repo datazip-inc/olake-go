@@ -46,6 +46,12 @@ Use the `json` block to override parsing of JSON files.
 | --- | --- | --- | --- |
 | `line_delimited` | boolean | `true` | When true, treat each line as a separate record; set to false for JSON arrays or single objects |
 
+**Large integer identifiers.** The JSON reader decodes numbers as `float64`.
+For example, `9007199254740992` and `9007199254740993` decode to the same value.
+For a new feed, export identifiers that require exact digits as JSON strings
+such as `{"id":"9007199254740993"}` before any floating-point conversion.
+For an existing stream, check schema compatibility before changing the field type.
+
 ### Parquet-specific tuning
 Use the `parquet` block to control how Parquet files are read.
 | Field | Type | Default | Description |
