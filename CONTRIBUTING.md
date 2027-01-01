@@ -16,7 +16,7 @@ To ensure consistency, we follow a structured contribution process. All guidelin
 
 ## ❄️ Social Winter of Code (SWoC 2027) @OLake
 
-OLake is officially open for **Social Winter of Code 2026 contributions**! 🚀
+OLake is officially open for **Social Winter of Code 2027 contributions**! 🚀
 
 If you’re participating in SWoC 2027, look out for issues labeled:
 
