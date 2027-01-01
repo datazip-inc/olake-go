@@ -14,13 +14,13 @@ To ensure consistency, we follow a structured contribution process. All guidelin
 
 ---
 
-## ❄️ Social Winter of Code (SWoC 2026) @OLake
+## ❄️ Social Winter of Code (SWoC 2027) @OLake
 
 OLake is officially open for **Social Winter of Code 2026 contributions**! 🚀
 
-If you’re participating in SWoC 2026, look out for issues labeled:
+If you’re participating in SWoC 2027, look out for issues labeled:
 
-* **`SWoC26`**
+* **`SWoC27`**
 * **`beginner`**
 * **`intermediate`**
 * **`advanced`**
