@@ -453,6 +453,9 @@ func TestMySQL_PostCDC(t *testing.T) {
 				if !errors.Is(err, context.Canceled) {
 					t.Fatalf("expected cancellation, got %v", err)
 				}
+				if m.BinlogConn != nil {
+					t.Fatalf("expected BinlogConn to be cleared on cancel, got %+v", m.BinlogConn)
+				}
 			} else {
 				if err != nil {
 					t.Fatal(err)

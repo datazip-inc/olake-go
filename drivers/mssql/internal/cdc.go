@@ -181,6 +181,7 @@ func (m *MSSQL) StreamChanges(ctx context.Context, streamIndex int, metadataStat
 func (m *MSSQL) PostCDC(ctx context.Context, streamIndex int) error {
 	select {
 	case <-ctx.Done():
+		m.lsnMap.Delete(m.streams[streamIndex].ID())
 		return ctx.Err()
 	default:
 		stream := m.streams[streamIndex]

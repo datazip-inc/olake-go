@@ -219,14 +219,16 @@ func (m *MySQL) PostCDC(ctx context.Context, _ int) error {
 	if m.BinlogConn == nil {
 		return nil
 	}
-	defer m.BinlogConn.Cleanup()
+	conn := m.BinlogConn
+	defer conn.Cleanup()
 	select {
 	case <-ctx.Done():
+		m.BinlogConn = nil
 		return ctx.Err()
 	default:
 		m.state.SetGlobal(MySQLGlobalState{
-			ServerID: m.BinlogConn.ServerID,
-			State:    m.BinlogConn.Checkpoint(),
+			ServerID: conn.ServerID,
+			State:    conn.Checkpoint(),
 		})
 		return nil
 	}

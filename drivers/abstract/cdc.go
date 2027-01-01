@@ -121,6 +121,12 @@ func (a *AbstractDriver) streamChanges(mainCtx context.Context, pool *destinatio
 	// false          → steady-state, inserts emit "c" (write only).
 	dedupInserts := make(map[string]bool, len(streams))
 
+	// Deferred before creating writers so a failed or panicking pool.NewWriter still closes
+	// any writers already opened and cancels cdcCtx before PostCDC runs.
+	// Each writer close is a final flush and a commit to its own table; run up to max_threads of them
+	// at once, the same bound backfill uses for its chunk writers.
+	defer handleWriterCleanup(cdcCtx, cdcCtxCancel, &err, cdcWriters{writers: writers, closeLimit: a.driver.MaxConnections()}, "", &finalMetadataState, &clearDedup)
+
 	for _, stream := range streams {
 		threadID := generateThreadID(stream.ID(), "")
 		w, writerMeta, createErr := pool.NewWriter(cdcCtx, stream, destination.WithThreadID(threadID), destination.WithApplyFilter(true), destination.WithKeepDeletesThroughFilter(slices.Contains(constants.CDCKeepDeletesThroughFilterDrivers, constants.DriverType(a.driver.Type()))))
@@ -139,10 +145,6 @@ func (a *AbstractDriver) streamChanges(mainCtx context.Context, pool *destinatio
 		}
 		metadataStates[stream.ID()] = writerMetaState
 	}
-
-	// each writer close is a final flush and a commit to its own table; run up to max_threads of them
-	// at once, the same bound backfill uses for its chunk writers
-	defer handleWriterCleanup(cdcCtx, cdcCtxCancel, &err, cdcWriters{writers: writers, closeLimit: a.driver.MaxConnections()}, "", &finalMetadataState, &clearDedup)
 
 	finalMetadataState, err = a.driver.StreamChanges(cdcCtx, streamIndex, metadataStates, func(ctx context.Context, change CDCChange) error {
 		writer := writers[change.Stream.ID()]

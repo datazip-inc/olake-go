@@ -96,7 +96,8 @@ func (k *Kafka) StreamChanges(ctx context.Context, readerID int, metadataStates 
 
 	// A successful recovery stops processing for this reader so the next run starts from the recovered offsets.
 	if isRecoveryPerformed {
-		logger.Infof("reader[%d]: recovery performed for this sync, skipping this reader", readerID)
+		k.state.SetGlobal(map[string]any{"consumer_group_id": k.consumerGroupID})
+		logger.Infof("reader[%d]: recovery performed for this sync, skipping this reader, saved consumer_group_id: %s", readerID, k.consumerGroupID)
 		return nil, err
 	}
 
@@ -279,6 +280,7 @@ func (k *Kafka) StreamChanges(ctx context.Context, readerID int, metadataStates 
 func (k *Kafka) PostCDC(ctx context.Context, readerIdx int) error {
 	select {
 	case <-ctx.Done():
+		k.checkpointMessage.Delete(readerIdx)
 		return ctx.Err()
 	default:
 		readerID, _ := k.readerManager.GetReaderIDAndClientID(readerIdx)
