@@ -63,16 +63,18 @@ func Compare(a, b any) int {
 	case Date:
 		return compareTime(aVal.Time, b)
 	case DateTime:
-		return compareTime(aVal.Time, b)
-	case bool:
-		bBool := b.(bool)
-		// false < true
-		if !aVal && bBool {
-			return -1
-		} else if aVal && !bBool {
-			return 1
-		}
-		return 0
+		return compareTime(aVal.Time, b)case bool:
+  	bBool, ok := b.(bool)
+  	if !ok {
+  		return strings.Compare(fmt.Sprintf("%v", a), fmt.Sprintf("%v", b))
+  	}
+  	// false < true
+  	if !aVal && bBool {
+  		return -1
+  	} else if aVal && !bBool {
+  		return 1
+  	}
+  	return 0
 	case []byte:
 		bBytes, bIsBytes := b.([]byte)
 		switch {
