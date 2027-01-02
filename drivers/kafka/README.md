@@ -186,7 +186,7 @@ An omitted `normalization`, `append_mode` or `update_type` follows the stream's 
       ```json
       "sync_mode": "strict_cdc"
       ```
-   - `append_mode` is `true` by default for the Kafka driver. Set it to `false`, with `dedup_keys` naming the message fields that identify a record, to upsert instead of append.
+   - `append_mode` is `true` by default for the Kafka driver. Set it to `false`, with `dedup_keys` naming the message fields that identify a record, to upsert instead of append when the destination supports upserts (such as Iceberg). Parquet always appends, even when `append_mode` is `false` and `dedup_keys` are set.
 
 - Final Streams Example
 <br> `normalization` determines that level 1 flattening is required. <br>

@@ -34,6 +34,7 @@ In this mode, you run the Go code, which starts the Java process, and then attac
 
 1. Open the Java code as a project in a separate IDE window.
 2. One sync starts one Java process (port 50051) for all its streams. Select a single stream in `selected_streams.json` when you want breakpoints to hit for one table only.
+   For a full-refresh stream, sync starts a JVM to drop the destination table and shuts it down before starting a second JVM for writes. Both wait for a debugger, so attach again after the drop JVM exits to debug the writing JVM.
 
 #### Debugging Steps
 
@@ -83,7 +84,7 @@ The generated code of both sides is committed. Change both `.proto` files togeth
 
 Unit tests:
 ```bash
-mvn test
+mvn -f destination/iceberg/olake-iceberg-java-writer/pom.xml test
 ```
 
 End to end with a sync:

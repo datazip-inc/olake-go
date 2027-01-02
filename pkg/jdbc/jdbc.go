@@ -1512,7 +1512,7 @@ func SQLFilter(stream types.StreamInterface, driver string, thresholdFilter stri
 				if t, err := time.Parse(time.RFC3339, v); err == nil {
 					switch driverType {
 					case constants.Oracle:
-						valueSQL = fmt.Sprintf("TO_TIMESTAMP('%s', 'YYYY-MM-DD HH24:MI:SS.FF')", t.UTC().Format("2006-01-02 15:04:05.000"))
+						valueSQL = fmt.Sprintf("TO_TIMESTAMP('%s', 'YYYY-MM-DD HH24:MI:SS.FF9')", t.UTC().Format("2006-01-02 15:04:05.000000000"))
 					case constants.DB2:
 						// DB2 TIMESTAMP() scalar accepts 'YYYY-MM-DD HH:MM:SS.ffffff'
 						valueSQL = fmt.Sprintf("TIMESTAMP('%s')", t.UTC().Format("2006-01-02 15:04:05.000000"))

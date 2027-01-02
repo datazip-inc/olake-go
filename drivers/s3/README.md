@@ -179,8 +179,12 @@ The source reads from the MinIO of the destination stack (`destination/iceberg/l
 `tests/s3/testdata/<format>/` holds the committed `source.template.json` plus the expected discover output as templates: `available_streams.template.json` and `selected_streams.template.json`, and `streams.template.json` for the streams v1 suites. The destination configs are shared in `tests/testdata/`.
 
 ```sh
-# every s3 suite: starts MinIO and the destination stack, builds the Iceberg JAR, then runs (from repo root)
+# integration suites (excludes Performance, Memory and Compatibility, including TestS3Compatibility):
+# starts MinIO and the destination stack, builds the Iceberg JAR, then runs (from repo root)
 make test.integration.s3
+
+# backward-compatibility suite (TestS3Compatibility)
+make test.compatibility.s3
 
 # or one suite against an already-up stack
 make test.discover.s3

@@ -175,6 +175,14 @@ func TestSQLFilter(t *testing.T) {
 			want:   `"deleted_at" IS NULL`,
 		},
 		{
+			name:   "oracle timestamp preserves nanosecond precision",
+			driver: "oracle",
+			conditions: []types.FilterCondition{
+				{Column: "updated_at", Operator: ">", Value: "2025-05-27T11:43:40.0005Z"},
+			},
+			want: `"updated_at" > TO_TIMESTAMP('2025-05-27 11:43:40.000500000', 'YYYY-MM-DD HH24:MI:SS.FF9')`,
+		},
+		{
 			name:   "legacy not null",
 			driver: "db2",
 			filter: "deleted_at != NULL",
