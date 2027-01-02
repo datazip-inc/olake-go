@@ -142,6 +142,7 @@ Follow these steps:
          }
       ```
    - Add `filter_config` to sync only the rows that match your conditions. It filters the full load and later CDC and incremental changes.
+     If a row matches during the full load and a later CDC or incremental update stops matching, filtering drops the update without deleting the previously written destination row; maintaining a current filtered view requires separate reconciliation.
      It needs `"normalization": true` and takes one or two conditions, joined by `logical_operator` (`and` or `or`).
      The operators are `=`, `!=`, `>`, `>=`, `<` and `<=`. Write numbers and booleans without quotes, and strings and timestamps in quotes.
       ```json

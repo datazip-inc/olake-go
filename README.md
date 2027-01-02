@@ -227,7 +227,7 @@ For advanced users and automation, OLake Go's core logic is exposed via a CLI. T
 * `check`: Validates connection configurations for sources and destinations.
 * `discover`: Returns all available streams (e.g., tables) and their schemas from a source.
 * `sync`: Executes the data replication job, extracting from the source and writing to the destination.
-* `clear-destination` : Clears data and state for the streams selected in `selected_streams.json` (or the legacy `streams.json`).
+* `clear-destination` : Clears data and state for the streams selected in `selected_streams.json` (or the legacy `streams.json`). Pass the job's existing state file with `--state`; otherwise it starts with empty state and leaves the old state file untouched.
 
 **Find out more about CLI [here](https://olake.io/docs/install/docker-cli/).**
 
